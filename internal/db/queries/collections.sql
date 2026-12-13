@@ -1,6 +1,7 @@
--- billing.payment_collections: interactive payment pages, wallets, and direct
--- card-charge locks that pay one invoice or checkout session. Settlement writes
--- the money facts on any collection; the action runner never touches this table.
+-- billing.payment_collections: interactive payment pages and wallets that pay
+-- one invoice or checkout session. Direct card-charge collections live on
+-- billing.actions (collection_bound_at). Settlement writes the money facts on
+-- interactive collections; the action runner never touches this table.
 
 -- name: GetCollection :one
 SELECT * FROM billing.payment_collections
@@ -21,28 +22,60 @@ INSERT INTO billing.payment_collections (
     sqlc.narg(rail_state)::jsonb, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
--- name: BindCollection :execrows
--- Makes an action written in this transaction the collection of an invoice or
--- checkout session, from now; the live-collection index refuses a second live
--- one. Binding it again to the same payable changes nothing.
-INSERT INTO billing.payment_collections (
-    id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id,
-    action_id, amount, currency, status, bound_at, created_at, updated_at
-)
-SELECT a.id, a.merchant_id, a.rail, 'card_charge', a.psp_id,
-       sqlc.arg(customer_id)::uuid, sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid,
-       a.id, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, 'processing',
-       sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
-FROM billing.actions a
-WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.id = sqlc.arg(id)::uuid
-  AND a.psp_id IS NOT NULL
-ON CONFLICT (merchant_id, id) DO UPDATE SET
-    updated_at = billing.payment_collections.updated_at
-WHERE billing.payment_collections.customer_id = sqlc.arg(customer_id)::uuid
-  AND billing.payment_collections.invoice_id IS NOT DISTINCT FROM sqlc.narg(invoice_id)::uuid
-  AND billing.payment_collections.checkout_session_id IS NOT DISTINCT FROM sqlc.narg(checkout_session_id)::uuid
-  AND billing.payment_collections.amount = sqlc.arg(amount)::bigint
-  AND billing.payment_collections.currency = sqlc.arg(currency)::text;
+-- name: BindActionCollection :execrows
+-- Makes an action written in this transaction the direct collection of an
+-- invoice or checkout session, from now; the partial live-collection index on
+-- billing.actions refuses a second live action on the same payable, and the
+-- NOT EXISTS guard refuses binding while a live interactive collection holds
+-- the same payable. Binding it again to the same payable with the same terms
+-- changes nothing.
+UPDATE billing.actions
+SET customer_id = COALESCE(customer_id, sqlc.arg(customer_id)::uuid),
+    invoice_id = COALESCE(invoice_id, sqlc.narg(invoice_id)::uuid),
+    checkout_session_id = COALESCE(checkout_session_id, sqlc.narg(checkout_session_id)::uuid),
+    amount = COALESCE(amount, sqlc.arg(amount)::bigint),
+    currency = COALESCE(currency, sqlc.arg(currency)::text),
+    collection_bound_at = COALESCE(collection_bound_at, sqlc.arg(now)::timestamptz),
+    updated_at = CASE WHEN collection_bound_at IS NULL THEN sqlc.arg(now)::timestamptz ELSE updated_at END
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND psp_id IS NOT NULL
+  AND (
+      (
+          collection_bound_at IS NULL
+          AND (customer_id IS NULL OR customer_id = sqlc.arg(customer_id)::uuid)
+          AND (invoice_id IS NULL OR invoice_id IS NOT DISTINCT FROM sqlc.narg(invoice_id)::uuid)
+          AND (checkout_session_id IS NULL OR checkout_session_id IS NOT DISTINCT FROM sqlc.narg(checkout_session_id)::uuid)
+          AND (amount IS NULL OR amount = sqlc.arg(amount)::bigint)
+          AND (currency IS NULL OR currency = sqlc.arg(currency)::text)
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.payment_collections pc
+              WHERE pc.merchant_id = billing.actions.merchant_id
+                AND pc.status = 'requires_action'
+                AND (
+                    (sqlc.narg(invoice_id)::uuid IS NOT NULL AND pc.invoice_id = sqlc.narg(invoice_id)::uuid)
+                    OR (sqlc.narg(checkout_session_id)::uuid IS NOT NULL AND pc.checkout_session_id = sqlc.narg(checkout_session_id)::uuid)
+                )
+          )
+      )
+      OR (
+          collection_bound_at IS NOT NULL
+          AND customer_id = sqlc.arg(customer_id)::uuid
+          AND invoice_id IS NOT DISTINCT FROM sqlc.narg(invoice_id)::uuid
+          AND checkout_session_id IS NOT DISTINCT FROM sqlc.narg(checkout_session_id)::uuid
+          AND amount = sqlc.arg(amount)::bigint
+          AND currency = sqlc.arg(currency)::text
+      )
+  );
+
+-- name: SetActionPaymentID :execrows
+-- Records the settled payment on a direct charge action (write-once).
+UPDATE billing.actions
+SET payment_id = sqlc.arg(payment_id)::uuid,
+    updated_at = COALESCE(sqlc.narg(now)::timestamptz, now())
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND payment_id IS NULL;
 
 -- name: MergeCollectionRailState :execrows
 -- A waiting collection's page or wallet state, as its provider opened it.
@@ -51,27 +84,16 @@ SET rail_state = COALESCE(rail_state, '{}'::jsonb) || sqlc.arg(rail_state)::json
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'requires_action';
 
 -- name: CloseCollection :execrows
--- Ends a collection waiting on its customer without money: failed_terminal
--- (declined, or its page lapsed) or expired. Direct card charges close when
--- their action terminates (CloseActionCollection).
+-- Ends an interactive collection waiting on its customer without money:
+-- failed_terminal (declined, or its page lapsed) or expired.
 UPDATE billing.payment_collections
 SET status = sqlc.arg(status)::text, last_failure_reason = sqlc.narg(reason)::text, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'requires_action' AND sqlc.arg(status)::text IN ('failed_terminal', 'expired');
 
--- name: CloseActionCollection :execrows
--- Ends a direct card-charge collection whose backing action terminated without
--- settling money, releasing the live-collection lock on its payable.
-UPDATE billing.payment_collections
-SET status = CASE WHEN sqlc.arg(status)::text = 'failed_terminal' THEN 'failed_terminal' ELSE 'expired' END,
-    last_failure_reason = sqlc.narg(reason)::text,
-    updated_at = COALESCE(sqlc.narg(now)::timestamptz, NOW())
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND action_id = sqlc.arg(action_id)::uuid
-  AND status = 'processing';
-
 -- name: SettleCollection :execrows
--- Money moved for a collection: it names its payment and transaction. A
--- waiting page or processing card charge succeeds, as does a closed hosted page
+-- Money moved for an interactive collection: it names its payment and
+-- transaction. A waiting page or wallet succeeds, as does a closed hosted page
 -- or wallet collection money proves paid late. A settled collection keeps its
 -- first payment.
 UPDATE billing.payment_collections
@@ -83,8 +105,7 @@ SET payment_id = sqlc.arg(payment_id)::uuid,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status <> 'succeeded' AND payment_id IS NULL
-  AND (status IN ('requires_action', 'processing')
-       OR (status IN ('failed_terminal', 'expired') AND collection_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')));
+  AND status IN ('requires_action', 'failed_terminal', 'expired');
 
 -- name: ExpireWaitingCollections :execrows
 -- Invoice collections still waiting on their customer past their deadline, a
@@ -160,14 +181,26 @@ FOR SHARE OF p,c;
 
 -- name: CountInvoiceFailedCollectionsByPSP :many
 -- An invoice's failed collections, by the PSP each went through.
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
-  AND status = 'failed_terminal'
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM (
+    SELECT psp_id FROM billing.payment_collections
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
+      AND status = 'failed_terminal'
+    UNION ALL
+    SELECT psp_id FROM billing.actions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
+      AND collection_bound_at IS NOT NULL AND status = 'failed_terminal' AND psp_id IS NOT NULL
+) failed
 GROUP BY psp_id;
 
 -- name: CountCheckoutSessionFailedCollectionsByPSP :many
 -- A checkout session's failed collections, by the PSP each went through.
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
-  AND status = 'failed_terminal'
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM (
+    SELECT psp_id FROM billing.payment_collections
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+      AND status = 'failed_terminal'
+    UNION ALL
+    SELECT psp_id FROM billing.actions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+      AND collection_bound_at IS NOT NULL AND status = 'failed_terminal' AND psp_id IS NOT NULL
+) failed
 GROUP BY psp_id;

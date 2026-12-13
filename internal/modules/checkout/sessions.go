@@ -1034,8 +1034,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 		return nil, err
 	}
 	if row.CollectionID != nil {
-		// A page or wallet closes with the session; a challenged card
-		// payment is closed by its verifier (abandonAttempt).
+		// A page or wallet closes with the session.
 		reason := "the checkout session expired"
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
 			MerchantID: row.MerchantID, ID: *row.CollectionID, Status: models.OperationExpired, Reason: &reason, Now: now,
@@ -1045,6 +1044,9 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 			return row.CollectionID, nil
 		}
+	} else if row.CollectionActionID != nil && row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
+		// A challenged card payment is closed by its verifier (AbandonCollection).
+		return row.CollectionActionID, nil
 	}
 	return nil, nil
 }

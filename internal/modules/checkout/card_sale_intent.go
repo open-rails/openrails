@@ -970,13 +970,6 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if n != 1 {
 			return intents.ErrClaimLost
 		}
-		if status != intents.StatusSucceeded {
-			if _, err := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-				MerchantID: in.MerchantID, ActionID: in.ID, Status: status, Reason: &reason, Now: &now,
-			}); err != nil {
-				return err
-			}
-		}
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil
 	})

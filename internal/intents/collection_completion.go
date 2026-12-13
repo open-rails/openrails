@@ -244,21 +244,5 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 	if result != 1 {
 		return fmt.Errorf("collection terminal write did not update its accepted operation: %w", ErrClaimLost)
 	}
-	if status != StatusSucceeded {
-		if _, err := s.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: in.MerchantID, ActionID: in.ID, Status: status, Reason: textOrNil(reason), Now: &now,
-		}); err != nil {
-			return err
-		}
-	} else {
-		// Safety close: if a succeeded collection settled without a payment
-		// (e.g., a reversed renewal voided with payment == nil), release any
-		// still-processing payment_collections row so the invoice is not wedged.
-		if _, err := s.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: in.MerchantID, ActionID: in.ID, Status: StatusExpired, Reason: textOrNil(reason), Now: &now,
-		}); err != nil {
-			return err
-		}
-	}
 	return nil
 }

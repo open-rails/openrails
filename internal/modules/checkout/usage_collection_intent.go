@@ -122,7 +122,7 @@ func (h *InvoiceCollectionHandler) CheckRelevance(ctx context.Context, intent ge
 		}
 		return intents.Relevance{}, err
 	}
-	if inv.CollectionID != nil && *inv.CollectionID == intent.ID {
+	if inv.CollectionActionID != nil && *inv.CollectionActionID == intent.ID {
 		return intents.StillRelevant(), nil
 	}
 	due := collectible(inv)
@@ -197,7 +197,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	// Atomically verify collectibility (including partial payments & credit
 	// notes), bind usage.StartCollection, and record the write-ahead submission
 	// fence in one transaction so a parked/failed Prepare never leaves a live
-	// payment_collections lock or wedged 'processing' invoice.
+	// collection lock or wedged 'processing' invoice.
 	var owned, notCollectible, first bool
 	var proof intents.CollectionNonexecutionProof
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -224,7 +224,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
 					return werr
 				}
-				if werr == nil && (waiting.Status == models.OperationRequiresAction || waiting.Status == string(billing.PaymentIntentProcessing)) {
+				if werr == nil && waiting.Status == models.OperationRequiresAction {
 					return nil
 				}
 			}
@@ -636,7 +636,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			}
 		}
 		attempt := intent.ID
-		if _, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: intent.MerchantID, ID: intent.ID, PaymentID: p.PaymentID, TransactionID: &transactionID, Now: now}); err != nil {
+		if _, err := q.SetActionPaymentID(ctx, gen.SetActionPaymentIDParams{MerchantID: intent.MerchantID, ID: intent.ID, PaymentID: p.PaymentID, Now: &now}); err != nil {
 			return err
 		}
 		paid, err := usage.Pay(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, p.Amount, &p.PaymentID, &attempt, now)
@@ -907,7 +907,7 @@ func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
 		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
 		(invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction)) &&
-		invoice.CollectionID != nil && *invoice.CollectionID == operation
+		invoice.CollectionActionID != nil && *invoice.CollectionActionID == operation
 }
 
 func derefInt32(v *int32) int32 {

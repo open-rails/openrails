@@ -790,7 +790,7 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		if err != nil {
 			return err
 		}
-		return startPayable(ctx, q, mid.UUID(), document, intent.ID, chosen.PSPID, charged, now)
+		return startActionPayable(ctx, q, mid.UUID(), document, intent.ID, chosen.PSPID, charged, now)
 	})
 	if err != nil {
 		var pgErr interface{ SQLState() string }
@@ -1156,17 +1156,23 @@ func (s *Collector) InvoiceOperation(ctx context.Context, operationID uuid.UUID)
 // Stripe's in-page authentication of the attempt's payment, or the Solana
 // Pay transaction request their wallet opens.
 func (s *Collector) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.CollectionID == nil {
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() {
 		return nil, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
-	switch {
-	case err != nil:
-		return nil, err
-	case solana:
-		return s.invoiceSolanaAction(invoice, attempt), nil
-	case stripeCheckoutCollection(attempt), ccbillCollection(attempt):
-		return invoiceHostedAction(attempt), nil
+	if invoice.CollectionID != nil {
+		attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
+		switch {
+		case err != nil:
+			return nil, err
+		case solana:
+			return s.invoiceSolanaAction(invoice, attempt), nil
+		case stripeCheckoutCollection(attempt), ccbillCollection(attempt):
+			return invoiceHostedAction(attempt), nil
+		}
+		return nil, nil
+	}
+	if invoice.CollectionActionID == nil {
+		return nil, nil
 	}
 	if railReg == nil && s.deps != nil {
 		railReg = s.deps.railsRegistry
@@ -1174,7 +1180,7 @@ func (s *Collector) InvoiceNextAction(ctx context.Context, invoice *invoices.Inv
 	if railReg == nil {
 		return nil, errors.New("invoice authentication is unavailable")
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionID)
+	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionActionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1205,21 +1211,27 @@ func (s *Collector) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoic
 		}
 		return InvoiceCharge{}, err
 	}
-	if invoice.CollectionID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
+	if !invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing) {
 		return InvoiceCharge{}, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
-	switch {
-	case err != nil:
-		return InvoiceCharge{}, err
-	case solana:
-		return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, attempt, signature)
-	case stripeCheckoutCollection(attempt):
-		return s.confirmInvoiceHosted(ctx, attempt)
-	case ccbillCollection(attempt):
-		return s.confirmInvoiceCCBill(ctx, attempt)
+	if invoice.CollectionID != nil {
+		attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
+		switch {
+		case err != nil:
+			return InvoiceCharge{}, err
+		case solana:
+			return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, attempt, signature)
+		case stripeCheckoutCollection(attempt):
+			return s.confirmInvoiceHosted(ctx, attempt)
+		case ccbillCollection(attempt):
+			return s.confirmInvoiceCCBill(ctx, attempt)
+		}
+		return InvoiceCharge{}, nil
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionID)
+	if invoice.CollectionActionID == nil {
+		return InvoiceCharge{}, nil
+	}
+	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionActionID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -1236,7 +1248,7 @@ func (s *Collector) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoic
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.CollectionID, current)
+	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.CollectionActionID, current)
 }
 
 // invoiceClosedKey marks the sale of an invoice canceled or expired while its
@@ -1251,11 +1263,13 @@ func (s *Collector) AbandonCollection(ctx context.Context, attemptID uuid.UUID) 
 	// invoice closed is recorded for review.
 	attempt, solana, err := s.invoiceSolanaAttempt(ctx, attemptID)
 	switch {
-	case err != nil || solana:
+	case err != nil && !db.IsNotFound(err):
 		return err
-	case stripeCheckoutCollection(attempt):
+	case err == nil && solana:
+		return nil
+	case err == nil && stripeCheckoutCollection(attempt):
 		return s.abandonInvoiceHosted(ctx, attempt)
-	case ccbillCollection(attempt):
+	case err == nil && ccbillCollection(attempt):
 		// Nothing to close at CCBill: a sale reported later settles late.
 		return nil
 	}

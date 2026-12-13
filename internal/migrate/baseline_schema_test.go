@@ -106,6 +106,15 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, relocated0002, "CREATE FUNCTION tenant_billing.derive_dunning_state(")
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0002))
+
+	// Verify incremental migration 0003 relocates cleanly to another schema.
+	raw0003, err := fs.ReadFile(postgresmigrations.FS, "0003_fold_card_charge_collections.up.sql")
+	require.NoError(t, err)
+	relocated0003, err := sqlschema.Rewrite(string(raw0003), "tenant_billing")
+	require.NoError(t, err)
+	require.Contains(t, relocated0003, "ON tenant_billing.actions (merchant_id, invoice_id)")
+	require.Contains(t, relocated0003, "DROP INDEX tenant_billing.payment_collections_action_id_idx;")
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0003))
 }
 
 func stripSQLCommentsAndStrings(sql string) string {
@@ -615,4 +624,48 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23505", pgErr.Code)
+
+	// Migration 0003 constraints: payment_collections drops action_id, rejects
+	// card_charge and processing; actions enforces actions_collection_bound_check;
+	// invoices/checkout_sessions enforce mutual exclusion between collection_id
+	// and collection_action_id.
+	var actionIDColCnt int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		 WHERE table_schema = 'billing' AND table_name = 'payment_collections' AND column_name = 'action_id'`,
+	).Scan(&actionIDColCnt))
+	require.Equal(t, 0, actionIDColCnt, "action_id must be dropped from billing.payment_collections")
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.payment_collections
+			(merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, amount, currency, status, expires_at)
+		 VALUES ($1, 'stripe', 'card_charge', $2, $3, $4, 1000000, 'USD', 'requires_action', now() + interval '1 hour')`,
+		merchantID, pspID, customerID, extInvID,
+	)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "payment_collections_collection_type_check", pgErr.ConstraintName)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.payment_collections
+			(merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, amount, currency, status)
+		 VALUES ($1, 'stripe', 'stripe_checkout', $2, $3, $4, 1000000, 'USD', 'processing')`,
+		merchantID, pspID, customerID, extInvID,
+	)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "payment_collections_status_check", pgErr.ConstraintName)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.actions
+			(merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, collection_bound_at)
+		 VALUES ($1, 'stripe', 'card_sale', 'card_sale:bound-no-payable', 'pending', now(), 'user', $2, now())`,
+		merchantID, pspID,
+	)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "actions_collection_bound_check", pgErr.ConstraintName)
 }

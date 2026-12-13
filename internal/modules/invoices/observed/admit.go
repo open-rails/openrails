@@ -261,19 +261,15 @@ func sameBill(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, b
 // A platform renewal can settle on its accepted attempt's account. An observed
 // provider bill or another engine operation cannot relax subscription binding.
 func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, b Bill) error {
-	if invoice.CollectionID == nil || !sameID(invoice.SubscriptionID, b.SubscriptionID) || invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd) {
+	if invoice.CollectionActionID == nil || !sameID(invoice.SubscriptionID, b.SubscriptionID) || invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd) {
 		return ErrConflict
 	}
-	in, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: merchantID, ID: *invoice.CollectionID})
+	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: merchantID, ID: *invoice.CollectionActionID})
 	if err != nil {
 		return err
 	}
-	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID != b.CustomerID || in.Amount != b.Total || in.Currency != b.Currency || in.Rail != models.DerefStr(b.Payment.Rail) || in.ActionID == nil {
+	if act.CollectionBoundAt == nil || act.InvoiceID == nil || *act.InvoiceID != invoice.ID || act.CustomerID == nil || *act.CustomerID != b.CustomerID || act.Amount == nil || *act.Amount != b.Total || act.Currency == nil || *act.Currency != b.Currency || act.Rail != models.DerefStr(b.Payment.Rail) {
 		return ErrConflict
-	}
-	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: merchantID, ID: *in.ActionID})
-	if err != nil {
-		return err
 	}
 	if act.IntentType != "subscription_collection" || !sameID(act.SubscriptionID, b.SubscriptionID) || act.PspID == nil || *act.PspID != b.PSPID || act.CardVaultID == nil {
 		return ErrConflict

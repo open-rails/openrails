@@ -38,12 +38,6 @@ func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time
 		if err != nil || expired == 0 {
 			return err
 		}
-		reason := "relevance window elapsed before execution"
-		if _, err = q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: mid.UUID(), ActionID: id, Status: StatusExpired, Reason: &reason, Now: &now,
-		}); err != nil {
-			return err
-		}
 		_, err = q.ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
 			MerchantID: mid.UUID(), OperationIds: []uuid.UUID{id}, Now: now,
 		})

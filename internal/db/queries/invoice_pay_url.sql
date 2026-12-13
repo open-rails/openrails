@@ -18,8 +18,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pay_url_secret_hash = sqlc.a
 
 -- name: CountInvoiceDeclines :one
 -- Collections of an invoice that failed.
-SELECT count(*) FROM billing.payment_collections
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed_terminal';
+SELECT (
+    (SELECT count(*) FROM billing.payment_collections
+     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed_terminal')
+    +
+    (SELECT count(*) FROM billing.actions
+     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
+       AND collection_bound_at IS NOT NULL AND status = 'failed_terminal')
+)::bigint;
 
 -- Credential directory: the merchant whose embedded pay URL an invoice
 -- id names, to frame it by that merchant's origins. The id is not a
@@ -41,7 +47,7 @@ SELECT o.merchant_id
 FROM billing.invoices o
 JOIN billing.merchants m ON m.id = o.merchant_id
 WHERE o.id = sqlc.arg(id)::uuid
-  AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL)
+  AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.collection_action_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL)
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2;
 
@@ -105,6 +111,12 @@ VALUES (sqlc.arg(merchant_id)::uuid, 'checkout_pay_url_creation', sqlc.arg(check
     sqlc.arg(now)::timestamptz, sqlc.arg(expires_at)::timestamptz);
 
 -- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.payment_collections
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
-  AND status = 'failed_terminal';
+SELECT (
+    (SELECT count(*) FROM billing.payment_collections
+     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+       AND status = 'failed_terminal')
+    +
+    (SELECT count(*) FROM billing.actions
+     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+       AND collection_bound_at IS NOT NULL AND status = 'failed_terminal')
+)::bigint;

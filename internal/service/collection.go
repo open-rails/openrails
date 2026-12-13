@@ -60,17 +60,28 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 	if err != nil {
 		return nil, err
 	}
-	op, err := rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
-	if errors.Is(err, pgx.ErrNoRows) {
+	attemptID := checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)
+	op, err := rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID})
+	if err == nil {
+		if op.CustomerID != invoice.CustomerID || op.InvoiceID == nil || *op.InvoiceID != invoice.ID {
+			return nil, invoices.ErrNotFound
+		}
+		return collectionReceipt(op)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	act, err := rt.DB.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: attemptID})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && act.CollectionBoundAt == nil) {
 		return nil, errNoCollection
 	}
 	if err != nil {
 		return nil, err
 	}
-	if op.CustomerID != invoice.CustomerID || op.InvoiceID == nil || *op.InvoiceID != invoice.ID {
+	if act.CustomerID == nil || *act.CustomerID != invoice.CustomerID || act.InvoiceID == nil || *act.InvoiceID != invoice.ID {
 		return nil, invoices.ErrNotFound
 	}
-	return collectionReceipt(ctx, rt.DB.Gen(ctx), op)
+	return actionCollectionReceipt(act)
 }
 
 // GetCheckoutSessionCollection reads the collection the original checkout
@@ -97,36 +108,37 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	if err != nil {
 		return nil, err
 	}
-	op, err := s.rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: session.MerchantID, ID: checkout.CollectionID(session.MerchantID, session.ID, "pay:"+key)})
-	if errors.Is(err, pgx.ErrNoRows) {
+	attemptID := checkout.CollectionID(session.MerchantID, session.ID, "pay:"+key)
+	op, err := s.rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: session.MerchantID, ID: attemptID})
+	if err == nil {
+		if session.CustomerID == nil || op.CustomerID != *session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
+			return nil, checkout.ErrNotFound
+		}
+		return collectionReceipt(op)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	act, err := s.rt.DB.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: session.MerchantID, ID: attemptID})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && act.CollectionBoundAt == nil) {
 		return nil, errNoCollection
 	}
 	if err != nil {
 		return nil, err
 	}
-	if session.CustomerID == nil || op.CustomerID != *session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
+	if session.CustomerID == nil || act.CustomerID == nil || *act.CustomerID != *session.CustomerID || act.CheckoutSessionID == nil || *act.CheckoutSessionID != session.ID {
 		return nil, checkout.ErrNotFound
 	}
-	return collectionReceipt(ctx, s.rt.DB.Gen(ctx), op)
+	return actionCollectionReceipt(act)
 }
 
-func collectionReceipt(ctx context.Context, q *gen.Queries, op gen.BillingPaymentCollection) (*billing.PaymentIntent, error) {
-	var action *gen.BillingAction
-	if op.ActionID != nil {
-		act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: op.MerchantID, ID: *op.ActionID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("collection %s action: %w", op.ID, err)
-		}
-		if err == nil {
-			action = &act
-		}
-	}
+func collectionReceipt(op gen.BillingPaymentCollection) (*billing.PaymentIntent, error) {
 	amount, err := moneyutil.FormatMoney(op.Amount, op.Currency)
 	if err != nil {
 		return nil, err
 	}
 	out := &billing.PaymentIntent{ID: billing.PaymentIntentID(op.ID), CustomerID: billing.CustomerID(op.CustomerID),
-		Status: collectionStatus(op, action), PSPID: billing.PSPID(op.PspID), Amount: amount, Currency: catalog.Currency(op.Currency)}
+		Status: collectionStatus(op), PSPID: billing.PSPID(op.PspID), Amount: amount, Currency: catalog.Currency(op.Currency)}
 	if op.InvoiceID != nil {
 		id := billing.InvoiceID(*op.InvoiceID)
 		out.InvoiceID = &id
@@ -139,10 +151,35 @@ func collectionReceipt(ctx context.Context, q *gen.Queries, op gen.BillingPaymen
 		id := billing.PaymentID(*op.PaymentID)
 		out.PaymentID = &id
 	}
+	return out, nil
+}
+
+func actionCollectionReceipt(action gen.BillingAction) (*billing.PaymentIntent, error) {
+	if action.CustomerID == nil || action.PspID == nil || action.Amount == nil || action.Currency == nil {
+		return nil, fmt.Errorf("collection action %s missing bound terms", action.ID)
+	}
+	amount, err := moneyutil.FormatMoney(*action.Amount, *action.Currency)
+	if err != nil {
+		return nil, err
+	}
+	out := &billing.PaymentIntent{ID: billing.PaymentIntentID(action.ID), CustomerID: billing.CustomerID(*action.CustomerID),
+		Status: actionCollectionStatus(action), PSPID: billing.PSPID(*action.PspID), Amount: amount, Currency: catalog.Currency(*action.Currency)}
+	if action.InvoiceID != nil {
+		id := billing.InvoiceID(*action.InvoiceID)
+		out.InvoiceID = &id
+	}
+	if action.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*action.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
+	if action.PaymentID != nil {
+		id := billing.PaymentID(*action.PaymentID)
+		out.PaymentID = &id
+	}
 	// A card sale names the method it charged; a new card's is kept only once
 	// it succeeded.
-	if action != nil && action.IntentType == payments.TypeCardSale && op.Status == intents.StatusSucceeded {
-		accepted, err := payments.DecodeNMISalePayload(*action)
+	if action.IntentType == payments.TypeCardSale && action.Status == intents.StatusSucceeded {
+		accepted, err := payments.DecodeNMISalePayload(action)
 		if err != nil {
 			return nil, err
 		}
@@ -154,9 +191,8 @@ func collectionReceipt(ctx context.Context, q *gen.Queries, op gen.BillingPaymen
 	return out, nil
 }
 
-// collectionStatus is a collection's status as its payment stands: a run
-// status is processing, unless its customer must authenticate.
-func collectionStatus(op gen.BillingPaymentCollection, action *gen.BillingAction) billing.PaymentIntentStatus {
+// collectionStatus is an interactive collection's status as its payment stands.
+func collectionStatus(op gen.BillingPaymentCollection) billing.PaymentIntentStatus {
 	switch op.Status {
 	case intents.StatusSucceeded:
 		return billing.PaymentIntentSucceeded
@@ -164,18 +200,30 @@ func collectionStatus(op gen.BillingPaymentCollection, action *gen.BillingAction
 		return billing.PaymentIntentFailed
 	case intents.StatusExpired:
 		return billing.PaymentIntentExpired
-	case intents.StatusSuperseded:
-		return billing.PaymentIntentCanceled
 	case models.OperationRequiresAction:
 		return billing.PaymentIntentRequiresAction
 	}
-	if action != nil {
-		var evidence struct {
-			AuthenticationRequired bool `json:"authentication_required"`
-		}
-		if json.Unmarshal(action.ResultEvidence, &evidence) == nil && evidence.AuthenticationRequired {
-			return billing.PaymentIntentRequiresAction
-		}
+	return billing.PaymentIntentProcessing
+}
+
+// actionCollectionStatus is a direct charge action's status as its payment
+// stands: a live run status is processing, unless its customer must authenticate.
+func actionCollectionStatus(action gen.BillingAction) billing.PaymentIntentStatus {
+	switch action.Status {
+	case intents.StatusSucceeded:
+		return billing.PaymentIntentSucceeded
+	case intents.StatusFailedTerminal:
+		return billing.PaymentIntentFailed
+	case intents.StatusExpired:
+		return billing.PaymentIntentExpired
+	case intents.StatusSuperseded, intents.StatusDiscarded:
+		return billing.PaymentIntentCanceled
+	}
+	var evidence struct {
+		AuthenticationRequired bool `json:"authentication_required"`
+	}
+	if json.Unmarshal(action.ResultEvidence, &evidence) == nil && evidence.AuthenticationRequired {
+		return billing.PaymentIntentRequiresAction
 	}
 	return billing.PaymentIntentProcessing
 }

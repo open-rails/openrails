@@ -356,12 +356,14 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 		stripePSPID, mid)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.actions (merchant_id, id, rail, intent_type, psp_id, customer_id, checkout_session_id, amount, currency, idempotency_key, status, next_attempt_at, origin, collection_bound_at, created_at, updated_at)
+		VALUES ($1, $2, 'nmi', 'card_sale', $3, $4, $5, 10000000, 'USD', 'audit-b7-proc', 'in_flight', $6, 'user', $6, $6, $6)
+	`, mid, uuid.New(), pspID, custID, csProc, now.Add(-2*time.Hour))
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.payment_collections (merchant_id, id, rail, collection_type, psp_id, customer_id, checkout_session_id, amount, currency, status, bound_at, expires_at, created_at, updated_at)
-		VALUES
-		  ($1, $2, 'nmi', 'card_charge', $3, $4, $5, 10000000, 'USD', 'processing', $6, NULL, $6, $6),
-		  ($1, $7, 'stripe', 'stripe_checkout', $11, $4, $8, 10000000, 'USD', 'requires_action', $9, $10, $9, $9)
-	`, mid, uuid.New(), pspID, custID, csProc, now.Add(-2*time.Hour),
-		uuid.New(), csHosted, now.Add(-30*time.Minute), now.Add(30*time.Minute), stripePSPID)
+		VALUES ($1, $2, 'stripe', 'stripe_checkout', $3, $4, $5, 10000000, 'USD', 'requires_action', $6, $7, $6, $6)
+	`, mid, uuid.New(), stripePSPID, custID, csHosted, now.Add(-30*time.Minute), now.Add(30*time.Minute))
 	require.NoError(t, err)
 
 	// At now (both bound > 15m ago): BOTH processing and unexpired requires_action hold the slot!

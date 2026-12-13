@@ -294,18 +294,18 @@ func TestStagedActions(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, stillActiveRenewal.Status, "renewal subscription must stay active under ReadOnly")
 
-		// ASSERT: Staged charge deferred BOTH renewal invoice opening AND payment_collections binding!
+		// ASSERT: Staged charge deferred BOTH renewal invoice opening AND action collection binding!
 		var renewalInvCount int
 		require.NoError(t, a.pool.QueryRow(t.Context(),
 			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
 				" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'subscription' AND subscription_bill_kind = 'renewal'",
 			a.alpha.MerchantID().UUID(), renewalSub.ID.UUID()).Scan(&renewalInvCount))
 		require.Equal(t, 0, renewalInvCount, "staging under ReadOnly must NOT open numbered renewal invoices")
-		var pcCount int
+		var boundCount int
 		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+
-				" WHERE merchant_id = $1 AND status = 'processing'", a.alpha.MerchantID().UUID()).Scan(&pcCount))
-		require.Equal(t, 0, pcCount, "staging under ReadOnly must NOT create processing payment_collections rows")
+			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND collection_bound_at IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')", a.alpha.MerchantID().UUID()).Scan(&boundCount))
+		require.Equal(t, 0, boundCount, "staging under ReadOnly must NOT bind collection_bound_at on staged actions")
 		var invPayStatus string
 		require.NoError(t, a.pool.QueryRow(t.Context(),
 			"SELECT payment_status FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
@@ -516,12 +516,12 @@ func TestStagedActions(t *testing.T) {
 			require.NotEqual(t, "subscription_collection", it.Kind, "discarded renewal must NOT be re-staged on subsequent billing pass")
 		}
 
-		// Verify zero processing payment_collections rows and no wedged invoice!
-		var pcCount int
+		// Verify zero live bound collection actions and no wedged invoice!
+		var boundCount int
 		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+
-				" WHERE merchant_id = $1 AND status = 'processing'", a.alpha.MerchantID().UUID()).Scan(&pcCount))
-		require.Equal(t, 0, pcCount)
+			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND collection_bound_at IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')", a.alpha.MerchantID().UUID()).Scan(&boundCount))
+		require.Equal(t, 0, boundCount)
 	})
 
 	t.Run("CheckRelevance_supersedes_when_live_state_moves_before_firing", func(t *testing.T) {

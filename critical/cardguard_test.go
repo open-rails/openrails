@@ -1027,7 +1027,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 		})
 		require.NoError(t, err)
 		// Link the checkout session to this pending collection just like payCard does.
-		_, err = rt.DB.Gen(mctx).StartCheckoutCollection(mctx, gen.StartCheckoutCollectionParams{
+		_, err = rt.DB.Gen(mctx).StartCheckoutActionCollection(mctx, gen.StartCheckoutActionCollectionParams{
 			MerchantID: mid.UUID(), ID: session.ID.UUID(), OperationID: enqueued.ID, PspID: pspID, Now: now,
 		})
 		require.NoError(t, err)

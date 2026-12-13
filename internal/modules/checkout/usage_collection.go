@@ -250,8 +250,8 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			if !opts.manual {
 				return nil
 			}
-			if invoice.CollectionID != nil {
-				live, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
+			if invoice.CollectionActionID != nil {
+				live, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: tid.UUID(), ID: *invoice.CollectionActionID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}
@@ -265,7 +265,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if err == nil && (waiting.Status == models.OperationRequiresAction || waiting.Status == string(billing.PaymentIntentProcessing)) {
+			if err == nil && waiting.Status == models.OperationRequiresAction {
 				if !opts.manual {
 					return nil
 				}
@@ -288,7 +288,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 		}
 		// Ensure at most one concurrent live invoice_collection action exists
 		// for this invoice across both system and user origins (even while
-		// held/deferred before billing.payment_collections binds it).
+		// held/deferred before collection_bound_at binds it).
 		if live, found, lerr := findLiveInvoiceCollection(ctx, q, tid.UUID(), invoiceID); lerr != nil {
 			return lerr
 		} else if found {
@@ -365,7 +365,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 		invID := invoiceID
 		methodID := method.ID
 		amount := due
-		// Defer binding billing.payment_collections and setting
+		// Defer binding billing.actions.collection_bound_at and setting
 		// invoices.payment_status='processing' until Execute claims the action
 		// so staged charges can be cleanly discarded while held.
 		intent, err := intents.NewStore(s.deps.db.NewWithPgxTx(tx)).Enqueue(ctx, intents.EnqueueParams{

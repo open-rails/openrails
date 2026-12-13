@@ -74,39 +74,6 @@ func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowa
 	return result.RowsAffected(), nil
 }
 
-const deleteClosedCardChargeCollectionsBefore = `-- name: DeleteClosedCardChargeCollectionsBefore :execrows
-DELETE FROM billing.payment_collections
-WHERE merchant_id = $1::uuid
-  AND id IN (
-    SELECT pc.id FROM billing.payment_collections pc
-    WHERE pc.merchant_id = $1::uuid
-      AND pc.collection_type = 'card_charge'
-      AND pc.status IN ('expired', 'failed_terminal')
-      AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
-      AND pc.updated_at < $2::timestamptz
-    ORDER BY pc.updated_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteClosedCardChargeCollectionsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A direct card charge collection lock that terminated without settling money.
-// Its backing action and payment attempts carry the permanent record; its
-// invoice or checkout session forgets it via ON DELETE SET NULL.
-func (q *Queries) DeleteClosedCardChargeCollectionsBefore(ctx context.Context, arg DeleteClosedCardChargeCollectionsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteClosedCardChargeCollectionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
@@ -486,21 +453,17 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND NOT COALESCE(pc.rail_state ? 'watch_ends_at', false)
     )
     OR EXISTS (
-        SELECT 1 FROM billing.payment_collections pc
-        WHERE pc.merchant_id = m.id
-          AND pc.collection_type = 'card_charge'
-          AND pc.status IN ('expired', 'failed_terminal')
-          AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
-          AND pc.updated_at < $4::timestamptz
-    )
-    OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
-          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL AND c.collection_action_id IS NULL
           AND c.expired_at < $5::timestamptz
           AND NOT EXISTS (
               SELECT 1 FROM billing.payment_collections pc
               WHERE pc.merchant_id = c.merchant_id AND pc.checkout_session_id = c.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.actions a
+              WHERE a.merchant_id = c.merchant_id AND a.checkout_session_id = c.id
           )
           AND NOT EXISTS (
               SELECT 1 FROM billing.discount_redemptions dr

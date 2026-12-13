@@ -423,7 +423,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		}
 		if fence != nil {
 			// Open the renewal invoice (if deferred at stage time), bind the
-			// live payment_collections lock, and mark invoices.payment_status =
+			// live collection lock on billing.actions, and mark invoices.payment_status =
 			// 'processing' atomically as execution fences submission so held
 			// staged charges create zero live invoices and can be discarded cleanly.
 			var inv gen.BillingInvoice
@@ -459,7 +459,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 					return err
 				}
 			}
-			if inv.CollectionID == nil || *inv.CollectionID != in.ID {
+			if inv.CollectionActionID == nil || *inv.CollectionActionID != in.ID {
 				if err := invoices.StartRenewalCollection(ctx, q, inv, in.ID, p.Instrument.PSPID, &p.PaymentMethodID, h.now()); err != nil {
 					return err
 				}

@@ -29,9 +29,12 @@ import (
 // invoice or checkout session, written before it is tried; each PSP answer is
 // its payment attempt, and money that moved its payment.
 
-const liveCollection = "status IN ('requires_action', 'processing')"
+const (
+	liveCollection       = "status = 'requires_action'"
+	liveActionCollection = "collection_bound_at IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')"
+)
 
-// collectionRow is a payable's collection as payment_collections holds it.
+// collectionRow is a payable's collection as payment_collections or bound actions holds it.
 type collectionRow struct {
 	ID         uuid.UUID
 	Type       string
@@ -41,12 +44,30 @@ type collectionRow struct {
 	PaymentID  *uuid.UUID
 }
 
-// collectionsOf are the collections naming payable (invoice_id or
+// collectionsOf are the interactive collections naming payable (invoice_id or
 // checkout_session_id), oldest first.
 func collectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []collectionRow {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT id, collection_type, status, customer_id, amount, payment_id FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+
 		" WHERE merchant_id = $1 AND "+pgx.Identifier{column}.Sanitize()+" = $2 ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payable)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []collectionRow
+	for rows.Next() {
+		var c collectionRow
+		require.NoError(t, rows.Scan(&c.ID, &c.Type, &c.Status, &c.CustomerID, &c.Amount, &c.PaymentID))
+		out = append(out, c)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// actionCollectionsOf are the bound direct charge actions naming payable
+// (invoice_id or checkout_session_id), oldest first.
+func actionCollectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []collectionRow {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT id, intent_type, status, customer_id, amount, payment_id FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND "+pgx.Identifier{column}.Sanitize()+" = $2 AND collection_bound_at IS NOT NULL ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payable)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []collectionRow
@@ -150,28 +171,28 @@ func TestOneOperationsTable(t *testing.T) {
 			winner = "tab-two"
 		}
 
-		// The winning tab's sale is the invoice's one live collection,
+		// The winning tab's sale is the invoice's one live collection action,
 		// written before its provider call; the refused tab wrote none.
-		live := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
+		live := actionCollectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
 		require.Len(t, live, 1)
-		require.Equal(t, "card_charge", live[0].Type)
-		require.Equal(t, "processing", live[0].Status)
+		require.Equal(t, "card_sale", live[0].Type)
+		require.Contains(t, []string{"pending", "in_flight", "unknown_needs_verify", "failed_retryable"}, live[0].Status)
 		require.Equal(t, customerOf(a.alice).UUID(), *live[0].CustomerID)
 		require.EqualValues(t, parseUSD(t, invoice.Total), *live[0].Amount)
 
-		// The lock is the schema's: a second live collection of the invoice
-		// is refused however it is written.
+		// The lock is the schema's: a second live collection action of the
+		// invoice is refused however it is written.
 		var psp uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), live[0].ID).Scan(&psp))
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+
-			" (merchant_id, rail, collection_type, status, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
-			" VALUES ($1, 'stripe', 'card_charge', 'processing', $2, $3, $4, $5, 'USD', now())",
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency, collection_bound_at)"+
+			" VALUES ($1, 'stripe', 'card_sale', 'dup-live-lock-test', 'in_flight', now(), 'user', $2, $3, $4, $5, 'USD', now())",
 			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), parseUSD(t, invoice.Total))
 		var pgErr *pgconn.PgError
 		require.True(t, errors.As(err, &pgErr), "a second live collection is refused: %v", err)
 		require.Equal(t, "23505", pgErr.Code)
-		require.Equal(t, "payment_collections_invoice_live_key", pgErr.ConstraintName)
+		require.Equal(t, "actions_invoice_collection_live_key", pgErr.ConstraintName)
 
 		gate.unblock()
 		var paid answer
@@ -191,11 +212,11 @@ func TestOneOperationsTable(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, tabs[winner], map[string]string{"Idempotency-Key": winner})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, p.effects(t), 1, "one debit across both tabs and the replay")
-		done := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
+		done := actionCollectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
 		require.Len(t, done, 1)
 		require.Equal(t, "succeeded", done[0].Status)
 		require.Equal(t, completed.Payment.PaymentID.UUID(), *done[0].PaymentID, "the collection names the payment it became")
-		require.Zero(t, recoveryCount(t, a.world, "payment_collections", "invoice_id = $2 AND "+liveCollection, invoice.ID.UUID()))
+		require.Zero(t, recoveryCount(t, a.world, "actions", "invoice_id = $2 AND "+liveActionCollection, invoice.ID.UUID()))
 	})
 
 	t.Run("OR-J08-S99/a-conflicting-checkout-waits-for-a-live-collection-and-goes-ahead-once-it-ends", func(t *testing.T) {
@@ -248,19 +269,12 @@ func TestOneOperationsTable(t *testing.T) {
 		waiting := readCheckout(t, raw)
 		require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
 
-		// One collection backed by one sale action, run and verified by the
-		// runner while the customer authenticates; its customer and terms are
-		// the session's.
-		ops := collectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
+		// One bound sale action, run and verified by the runner while the
+		// customer authenticates; its customer and terms are the session's.
+		ops := actionCollectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
 		require.Len(t, ops, 1)
-		require.Equal(t, "card_charge", ops[0].Type)
-		require.Equal(t, "processing", ops[0].Status)
-		var actionType, actionStatus string
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT intent_type, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-				" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), ops[0].ID).Scan(&actionType, &actionStatus))
-		require.Equal(t, "card_sale", actionType)
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, actionStatus)
+		require.Equal(t, "card_sale", ops[0].Type)
+		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, ops[0].Status)
 		require.EqualValues(t, parseUSD(t, waiting.Total), *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)
 		read := func() billing.PaymentIntent {
@@ -286,7 +300,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
 		require.NotNil(t, completed.Payment.PaymentID)
 
-		done := collectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
+		done := actionCollectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
 		require.Len(t, done, 1, "authentication completed the same operation")
 		require.Equal(t, ops[0].ID, done[0].ID)
 		require.Equal(t, "succeeded", done[0].Status)
@@ -310,9 +324,9 @@ func TestOneOperationsTable(t *testing.T) {
 		var renewal uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'subscription' AND period_starts_at = $3", a.alpha.MerchantID().UUID(), sub.ID.UUID(), due).Scan(&renewal))
-		declined := collectionsOf(t, a.world, "invoice_id", renewal)
+		declined := actionCollectionsOf(t, a.world, "invoice_id", renewal)
 		require.Len(t, declined, 1)
-		require.Equal(t, "card_charge", declined[0].Type)
+		require.Equal(t, "subscription_collection", declined[0].Type)
 		require.Equal(t, "failed_terminal", declined[0].Status)
 		require.Nil(t, declined[0].PaymentID)
 		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "action_id = $2 AND outcome = 'declined' AND payment_id IS NULL", declined[0].ID),
@@ -323,19 +337,19 @@ func TestOneOperationsTable(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
-		tries := collectionsOf(t, a.world, "invoice_id", renewal)
+		tries := actionCollectionsOf(t, a.world, "invoice_id", renewal)
 		require.Len(t, tries, 2, "the retry is the invoice's next collection")
 		require.Equal(t, declined[0].ID, tries[0].ID)
 		require.Equal(t, "failed_terminal", tries[0].Status)
 		require.Nil(t, tries[0].PaymentID)
-		require.Equal(t, "card_charge", tries[1].Type)
+		require.Equal(t, "subscription_collection", tries[1].Type)
 		require.Equal(t, "succeeded", tries[1].Status)
 		require.NotNil(t, tries[1].PaymentID)
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "invoice_id = $2", renewal), "one payment, the retry's")
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "id = $2 AND invoice_id = $3", *tries[1].PaymentID, renewal))
 		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "action_id = $2 AND outcome = 'approved' AND transaction_id = (SELECT transaction_id FROM "+
 			pgx.Identifier{a.schema, "payments"}.Sanitize()+" WHERE id = $3)", tries[1].ID, *tries[1].PaymentID), "the approval is the retry's attempt, of its payment")
-		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND collection_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
+		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND collection_action_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
 	})
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {

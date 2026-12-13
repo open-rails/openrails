@@ -849,9 +849,8 @@ func stripeSaleLostPostResends(t *testing.T) {
 	require.Empty(t, p.effects(t), "first POST never reached Stripe")
 
 	var opID uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
-		" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
-		" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND invoice_id = $2 AND intent_type = 'card_sale' AND collection_bound_at IS NOT NULL", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
 
 	// Before the settle delay, verification stays unknown and sends nothing.
 	beforeSettle, err := runner.VerifyByID(ctx, opID)
@@ -901,9 +900,8 @@ func stripeSaleLostPostResends(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	var opID2 uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
-		" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
-		" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice2.ID.UUID()).Scan(&opID2))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND invoice_id = $2 AND intent_type = 'card_sale' AND collection_bound_at IS NOT NULL", a.alpha.MerchantID().UUID(), invoice2.ID.UUID()).Scan(&opID2))
 
 	// Inside the 24h window, --not-executed is refused (automatic resend owns it).
 	p.core.ClearIntercepts()
@@ -1157,9 +1155,8 @@ func concurrentDeclineNotOverwrittenPending(t *testing.T) {
 
 		// E2 verifies the declined PaymentIntent and cancels/completes it.
 		var opID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
-			" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
-			" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND invoice_id = $2 AND intent_type = 'card_sale' AND collection_bound_at IS NOT NULL", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
 		v, err := runner.VerifyByID(ctx, opID)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusFailedRetryable, v.Status)
@@ -1245,9 +1242,8 @@ func concurrentDeclineNotOverwrittenPending(t *testing.T) {
 		p.core.ClearIntercepts()
 
 		var opID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
-			" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
-			" WHERE pc.merchant_id = $1 AND pc.checkout_session_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&opID))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'card_sale' AND collection_bound_at IS NOT NULL", a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&opID))
 		v, err := runner.VerifyByID(ctx, opID)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusFailedRetryable, v.Status)

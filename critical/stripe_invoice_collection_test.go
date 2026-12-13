@@ -289,21 +289,15 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			})
 			require.NoError(t, err)
 			_, err = a.pool.Exec(t.Context(),
-				"INSERT INTO "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+
-					" (id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, action_id, amount, currency, status, bound_at, created_at, updated_at)"+
-					" VALUES ($1,$2,'stripe','card_charge',$3,$4,$5,$1,$6,'USD','processing',$7,$7,$7) ON CONFLICT DO NOTHING",
-				opID, a.alpha.MerchantID().UUID(), pspID, customer.UUID(), inv.ID.UUID(), frozen.Amount, now)
+				"UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+					" SET status='unknown_needs_verify', collection_bound_at=$1, blocked_by=NULL, last_failure_reason=NULL, result_evidence=$2, updated_at=$1 WHERE merchant_id=$3 AND id=$4",
+				now, ev, a.alpha.MerchantID().UUID(), opID)
 			require.NoError(t, err)
 			_, err = a.pool.Exec(t.Context(),
 				"UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
-					" SET payment_status='processing', collection_id=$1, payment_method_id=$2, psp_id=$3, next_collection_attempt_at=NULL, updated_at=$4"+
+					" SET payment_status='processing', collection_id=NULL, collection_action_id=$1, payment_method_id=$2, psp_id=$3, next_collection_attempt_at=NULL, updated_at=$4"+
 					" WHERE merchant_id=$5 AND id=$6",
 				opID, saved.ID.UUID(), pspID, now, a.alpha.MerchantID().UUID(), inv.ID.UUID())
-			require.NoError(t, err)
-			_, err = a.pool.Exec(t.Context(),
-				"UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-					" SET status='unknown_needs_verify', blocked_by=NULL, last_failure_reason=NULL, result_evidence=$1, updated_at=$2 WHERE merchant_id=$3 AND id=$4",
-				ev, now, a.alpha.MerchantID().UUID(), opID)
 			require.NoError(t, err)
 
 			// Serve the legacy Stripe Invoice + captured Charge on readback.

@@ -172,15 +172,6 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 							return serr
 						}
 						if n == 1 {
-							if _, cerr := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-								MerchantID: mid.UUID(),
-								ActionID:   current.ID,
-								Status:     intents.StatusSuperseded,
-								Reason:     &reason,
-								Now:        &admittedAt,
-							}); cerr != nil {
-								return cerr
-							}
 							duplicateSibling = true
 							return nil
 						}

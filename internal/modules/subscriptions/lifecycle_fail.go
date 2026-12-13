@@ -353,15 +353,6 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 			if n == 0 {
 				return nil
 			}
-			if _, cerr := dbb.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-				MerchantID: sub.MerchantID,
-				ActionID:   active.ID,
-				Status:     "superseded",
-				Reason:     &reason,
-				Now:        &now,
-			}); cerr != nil {
-				return cerr
-			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}

@@ -30,8 +30,12 @@ func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, k
 		return err
 	}
 	dedupe := kind + ":" + invoice.ID.String()
-	if invoice.CollectionID != nil && (kind == "invoice.requires_action" || kind == "invoice.payment_failed") {
-		dedupe += ":" + invoice.CollectionID.String()
+	if kind == "invoice.requires_action" || kind == "invoice.payment_failed" {
+		if invoice.CollectionID != nil {
+			dedupe += ":" + invoice.CollectionID.String()
+		} else if invoice.CollectionActionID != nil {
+			dedupe += ":" + invoice.CollectionActionID.String()
+		}
 	}
 	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: invoice.MerchantID, EventType: kind, SubjectType: "invoice", SubjectID: invoice.ID,
 		Amount: &invoice.Total, Currency: &invoice.Currency, OccurredAt: at, Data: raw, DedupeKey: dedupe})

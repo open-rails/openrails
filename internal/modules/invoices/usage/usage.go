@@ -250,7 +250,7 @@ func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice,
 // uncollectible) usage invoice, live until the operation ends.
 func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, operation, psp uuid.UUID, method uuid.UUID, amount int64, now time.Time) error {
 	q := d.Gen(ctx)
-	bound, err := q.BindCollection(ctx, gen.BindCollectionParams{MerchantID: invoice.MerchantID, ID: operation, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
+	bound, err := q.BindActionCollection(ctx, gen.BindActionCollectionParams{MerchantID: invoice.MerchantID, ID: operation, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
 		Amount: amount, Currency: invoice.Currency, Now: now})
 	if err != nil || bound != 1 {
 		return errors.Join(err, fmt.Errorf("usage invoice %s took no collection", invoice.ID))
@@ -264,7 +264,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	}
 	// Collecting an uncollectible invoice reopens it.
 	after := invoice
-	after.Status, after.CollectionID = string(billing.InvoiceOpen), &operation
+	after.Status, after.CollectionID, after.CollectionActionID = string(billing.InvoiceOpen), nil, &operation
 	return changed(ctx, d, invoice, after, now)
 }
 

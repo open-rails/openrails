@@ -346,15 +346,9 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 	})
 
 	// Payment pages and wallets that expired without reaching a provider,
-	// closed unpaid card-charge collection locks, then the expired checkouts
-	// left with no collection.
+	// then the expired checkouts left with no collection.
 	sweep("delete abandoned collections", &result.AbandonedCollections, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteAbandonedCollectionsBefore(ctx, gen.DeleteAbandonedCollectionsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.AbandonedCollections), RowLimit: limit,
-		})
-	})
-	sweep("delete closed card charge collections", &result.AbandonedCollections, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteClosedCardChargeCollectionsBefore(ctx, gen.DeleteClosedCardChargeCollectionsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.AbandonedCollections), RowLimit: limit,
 		})
 	})

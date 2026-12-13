@@ -1228,7 +1228,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	// cancels the challenged payment at Stripe and the renewal's collection
 	// ends unpaid, which returns the invoice to the customer.
 	var awaited uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT collection_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT collection_action_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
 	p.core.SetDecline("4242", "")
 	grace, err := subscriptions.EngineRenewalGrace(sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt))
 	require.NoError(t, err)

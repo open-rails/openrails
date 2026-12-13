@@ -26,21 +26,17 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
           AND NOT COALESCE(pc.rail_state ? 'watch_ends_at', false)
     )
     OR EXISTS (
-        SELECT 1 FROM billing.payment_collections pc
-        WHERE pc.merchant_id = m.id
-          AND pc.collection_type = 'card_charge'
-          AND pc.status IN ('expired', 'failed_terminal')
-          AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
-          AND pc.updated_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
-    )
-    OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
-          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL AND c.collection_action_id IS NULL
           AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
           AND NOT EXISTS (
               SELECT 1 FROM billing.payment_collections pc
               WHERE pc.merchant_id = c.merchant_id AND pc.checkout_session_id = c.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.actions a
+              WHERE a.merchant_id = c.merchant_id AND a.checkout_session_id = c.id
           )
           AND NOT EXISTS (
               SELECT 1 FROM billing.discount_redemptions dr
@@ -185,24 +181,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
       AND NOT COALESCE(pc.rail_state ? 'watch_ends_at', false)
     ORDER BY pc.expires_at
     LIMIT sqlc.arg(row_limit)::int
-);
-
--- A direct card charge collection lock that terminated without settling money.
--- Its backing action and payment attempts carry the permanent record; its
--- invoice or checkout session forgets it via ON DELETE SET NULL.
--- name: DeleteClosedCardChargeCollectionsBefore :execrows
-DELETE FROM billing.payment_collections
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT pc.id FROM billing.payment_collections pc
-    WHERE pc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND pc.collection_type = 'card_charge'
-      AND pc.status IN ('expired', 'failed_terminal')
-      AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
-      AND pc.updated_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY pc.updated_at
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE SKIP LOCKED
 );
 
 -- Finished operational actions that did not move or refuse money, enroll a

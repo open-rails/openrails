@@ -116,7 +116,8 @@ func (s *Collector) destructiveUsageInvoice(ctx context.Context, id uuid.UUID, k
 		if invoice.Total != observed.Total || usage.Due(invoice) != usage.Due(observed) || invoice.Status != observed.Status || invoice.PaymentStatus != observed.PaymentStatus {
 			return false, ErrUsageActionNotAllowed
 		}
-		if (invoice.CollectionID == nil) != (observed.CollectionID == nil) || invoice.CollectionID != nil && *invoice.CollectionID != *observed.CollectionID {
+		if (invoice.CollectionID == nil) != (observed.CollectionID == nil) || invoice.CollectionID != nil && *invoice.CollectionID != *observed.CollectionID ||
+			(invoice.CollectionActionID == nil) != (observed.CollectionActionID == nil) || invoice.CollectionActionID != nil && *invoice.CollectionActionID != *observed.CollectionActionID {
 			return false, ErrUsageActionNotAllowed
 		}
 		if kind == destructive.MarkUncollectible {
@@ -241,6 +242,8 @@ func usageInvoiceDestructiveCommand(ctx context.Context, kind destructive.Kind, 
 	revision := "initial"
 	if invoice.CollectionID != nil {
 		revision = invoice.CollectionID.String()
+	} else if invoice.CollectionActionID != nil {
+		revision = invoice.CollectionActionID.String()
 	}
 	return destructive.CommandFromContext(ctx, kind, invoice.ID.String(), string(kind)+":"+invoice.ID.String()+":"+revision, struct {
 		Revision, Status string

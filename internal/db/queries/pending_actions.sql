@@ -52,13 +52,10 @@ RETURNING *;
 
 -- name: ListPendingActionItems :many
 -- Lists a merchant's live/held billing.actions directly from indexed columns
--- (without decoding JSONB payloads), joined with whether a live processing
--- payment_collections row currently binds the action.
+-- (without decoding JSONB payloads), reporting whether the action currently
+-- holds a live direct-collection lock.
 SELECT sqlc.embed(i),
-       EXISTS (
-           SELECT 1 FROM billing.payment_collections pc
-           WHERE pc.merchant_id = i.merchant_id AND pc.action_id = i.id AND pc.status = 'processing'
-       )::boolean AS has_live_collection
+       (i.collection_bound_at IS NOT NULL)::boolean AS has_live_collection
 FROM billing.actions i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')

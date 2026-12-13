@@ -598,12 +598,16 @@ func seats(quantity *int32) int {
 	return int(*quantity)
 }
 
-// collected records the charge on the collection that took it.
+// collected records the charge on the collection or direct charge action that took it.
 func (s *Service) collected(ctx context.Context, q *gen.Queries, invoice *Invoice, charge *Charge, now time.Time) error {
 	if charge == nil || charge.OperationID == uuid.Nil {
 		return nil
 	}
-	_, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: invoice.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, TransactionID: textOrNil(charge.TransactionID), Now: now})
+	n, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: invoice.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, TransactionID: textOrNil(charge.TransactionID), Now: now})
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = q.SetActionPaymentID(ctx, gen.SetActionPaymentIDParams{MerchantID: invoice.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, Now: &now})
 	return err
 }
 
@@ -634,7 +638,9 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID
 	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: operationID, Status: models.OperationFailed, Reason: textOrNil(string(failure.Reason)), Now: now}); err != nil {
 		return err
 	}
-	if invoice.CollectionID == nil || *invoice.CollectionID != operationID || !invoice.Live() {
+	matchesInteractive := invoice.CollectionID != nil && *invoice.CollectionID == operationID
+	matchesAction := invoice.CollectionActionID != nil && *invoice.CollectionActionID == operationID
+	if (!matchesInteractive && !matchesAction) || !invoice.Live() {
 		return nil
 	}
 	raw, err := json.Marshal(failure)

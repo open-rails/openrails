@@ -1266,7 +1266,11 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return err
 		}
 		if invoice.AwaitsCustomer() {
-			awaiting = invoice.CollectionID
+			if invoice.CollectionID != nil {
+				awaiting = invoice.CollectionID
+			} else if invoice.CollectionActionID != nil {
+				awaiting = invoice.CollectionActionID
+			}
 		}
 		// A page or wallet waiting on the customer closes with the bill; a
 		// challenged card payment is closed by its verifier (Abandon).

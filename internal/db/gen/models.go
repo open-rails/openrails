@@ -26,7 +26,7 @@ type BillingAction struct {
 	PaymentMethodID *uuid.UUID
 	// Optional customer context reference for the action.
 	CustomerID *uuid.UUID
-	// Optional invoice context reference for the action (not live-locked here).
+	// Optional invoice context reference for the action, or the invoice this action collects when collection_bound_at is set.
 	InvoiceID *uuid.UUID
 	// Optional amount context in native units of currency.
 	Amount   *int64
@@ -84,6 +84,10 @@ type BillingAction struct {
 	Irreversible bool
 	// Derived operator-facing category of the action: charge or provider_write.
 	Category string
+	// Checkout session this action collects when collection_bound_at is set.
+	CheckoutSessionID *uuid.UUID
+	// When this action became its invoice's or checkout session's live direct collection, on the application's clock; NULL for non-collection actions or staged charges not yet bound.
+	CollectionBoundAt *time.Time
 }
 
 // A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
@@ -258,11 +262,12 @@ type BillingCheckoutSession struct {
 	// A draft's lines, [{price_id, quantity, amount}] with quantity and amount optional; NULL once frozen into checkout_session_lines.
 	DraftLines []byte
 	// Counts a draft's changes; a freeze names the revision its customer saw, and the session keeps it. 0 on a session created from lines.
-	Revision         int64
-	IdempotencyKey   *string
-	RequestDigest    []byte
-	LinesDigest      []byte
-	InvoiceID        *uuid.UUID
+	Revision       int64
+	IdempotencyKey *string
+	RequestDigest  []byte
+	LinesDigest    []byte
+	InvoiceID      *uuid.UUID
+	// The interactive payment collection last started for the checkout session.
 	CollectionID     *uuid.UUID
 	PaymentID        *uuid.UUID
 	PaymentMethodID  *uuid.UUID
@@ -338,6 +343,8 @@ type BillingCheckoutSession struct {
 	TaxBehavior *string
 	// Frozen sale-time currency valuation snapshot (e.g. SOL to USD via Pyth) used to calculate, commit, and reverse tax.
 	TaxValuation []byte
+	// The direct charge action last started for the checkout session.
+	CollectionActionID *uuid.UUID
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -957,7 +964,7 @@ type BillingInvoice struct {
 	// The card the latest attempt charged; a card the attempt saved from the customer's token stays as evidence after it is removed.
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
-	// The collection last started for the invoice.
+	// The interactive payment collection last started for the invoice.
 	CollectionID *uuid.UUID
 	PaymentID    *uuid.UUID
 	// On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.
@@ -1063,6 +1070,8 @@ type BillingInvoice struct {
 	TaxBehavior *string
 	// Immutable sale-time currency valuation snapshot (e.g. SOL to USD via Pyth) used by Commit and Reverse workers.
 	TaxValuation []byte
+	// The direct charge action last started for the invoice.
+	CollectionActionID *uuid.UUID
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice (a draft usage invoice's grow until it is issued), and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -1555,19 +1564,17 @@ type BillingPaymentAttempt struct {
 	ClientNetwork *string
 }
 
-// Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) and live collection locks for direct card charges paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at, and a closed unpaid direct card charge collection is deleted 90 days after updated_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.
+// Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.
 type BillingPaymentCollection struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	Rail       string
-	// Hosted page, wallet, or direct charge kind: stripe_checkout, ccbill_flexform, solana_pay, or card_charge.
+	// Hosted page or wallet kind: stripe_checkout, ccbill_flexform, or solana_pay.
 	CollectionType    string
 	PspID             uuid.UUID
 	CustomerID        uuid.UUID
 	InvoiceID         *uuid.UUID
 	CheckoutSessionID *uuid.UUID
-	// For direct card charges and action-backed collections, the billing.actions row executing the charge.
-	ActionID *uuid.UUID
 	// The payment that settled this collection.
 	PaymentID *uuid.UUID
 	// What the collection collects, in native units of currency, frozen when written.

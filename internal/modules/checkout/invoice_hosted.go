@@ -335,7 +335,7 @@ func openCollection(ctx context.Context, q *gen.Queries, p gen.CreateCollectionP
 	return startPayable(ctx, q, p.MerchantID, target, p.ID, p.PspID, nil, p.Now)
 }
 
-// startPayable points the payable at its live collection.
+// startPayable points the payable at its live interactive collection.
 func startPayable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, target payable, operation, psp uuid.UUID, charged *uuid.UUID, now time.Time) error {
 	if target.session != nil {
 		n, err := q.StartCheckoutCollection(ctx, gen.StartCheckoutCollectionParams{
@@ -347,6 +347,26 @@ func startPayable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, tar
 		return err
 	}
 	n, err := q.StartInvoiceCollection(ctx, gen.StartInvoiceCollectionParams{
+		MerchantID: merchantID, ID: target.id, OperationID: operation, PspID: psp, PaymentMethodID: charged, Now: now,
+	})
+	if err == nil && n != 1 {
+		return invoices.ErrNotPayable
+	}
+	return err
+}
+
+// startActionPayable points the payable at its live direct charge action.
+func startActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, target payable, operation, psp uuid.UUID, charged *uuid.UUID, now time.Time) error {
+	if target.session != nil {
+		n, err := q.StartCheckoutActionCollection(ctx, gen.StartCheckoutActionCollectionParams{
+			MerchantID: merchantID, ID: target.id, OperationID: operation, PspID: psp, PaymentMethodID: charged, Now: now,
+		})
+		if err == nil && n != 1 {
+			return ErrNotPayable
+		}
+		return err
+	}
+	n, err := q.StartInvoiceActionCollection(ctx, gen.StartInvoiceActionCollectionParams{
 		MerchantID: merchantID, ID: target.id, OperationID: operation, PspID: psp, PaymentMethodID: charged, Now: now,
 	})
 	if err == nil && n != 1 {
@@ -532,15 +552,21 @@ func (s *Collector) stripeCheckoutSession(ctx context.Context, id string, expire
 
 // CheckoutNextAction reads the current collection's customer action.
 func (s *Collector) CheckoutNextAction(ctx context.Context, session *Session, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
-	attempt, err := s.checkoutAttempt(ctx, session)
-	if err != nil || attempt == nil {
-		return nil, err
+	if session.CollectionID != nil {
+		attempt, err := s.checkoutAttempt(ctx, session)
+		if err != nil || attempt == nil {
+			return nil, err
+		}
+		switch {
+		case attempt.Rail == string(models.RailSolana):
+			return s.solanaAction(checkoutPayable(session), *attempt), nil
+		case stripeCheckoutCollection(*attempt), ccbillCollection(*attempt):
+			return invoiceHostedAction(*attempt), nil
+		}
+		return nil, nil
 	}
-	switch {
-	case attempt.Rail == string(models.RailSolana):
-		return s.solanaAction(checkoutPayable(session), *attempt), nil
-	case stripeCheckoutCollection(*attempt), ccbillCollection(*attempt):
-		return invoiceHostedAction(*attempt), nil
+	if session.CollectionActionID == nil {
+		return nil, nil
 	}
 	if railReg == nil && s.deps != nil {
 		railReg = s.deps.railsRegistry
@@ -548,7 +574,7 @@ func (s *Collector) CheckoutNextAction(ctx context.Context, session *Session, pr
 	if railReg == nil {
 		return nil, errors.New("checkout authentication is unavailable")
 	}
-	operation, err := s.InvoiceOperation(ctx, attempt.ID)
+	operation, err := s.checkoutAction(ctx, session)
 	if err != nil {
 		return nil, err
 	}
@@ -560,19 +586,25 @@ func (s *Collector) ConfirmCheckout(ctx context.Context, session *Session, princ
 	if session.PaymentStatus != string(billing.PaymentIntentRequiresAction) && session.PaymentStatus != string(billing.PaymentIntentProcessing) {
 		return InvoiceCharge{}, nil
 	}
-	attempt, err := s.checkoutAttempt(ctx, session)
-	if err != nil || attempt == nil {
-		return InvoiceCharge{}, err
+	if session.CollectionID != nil {
+		attempt, err := s.checkoutAttempt(ctx, session)
+		if err != nil || attempt == nil {
+			return InvoiceCharge{}, err
+		}
+		switch {
+		case attempt.Rail == string(models.RailSolana):
+			return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, *attempt, signature)
+		case stripeCheckoutCollection(*attempt):
+			return s.confirmInvoiceHosted(ctx, *attempt)
+		case ccbillCollection(*attempt):
+			return s.confirmCheckoutCCBill(ctx, *attempt)
+		}
+		return InvoiceCharge{}, nil
 	}
-	switch {
-	case attempt.Rail == string(models.RailSolana):
-		return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, *attempt, signature)
-	case stripeCheckoutCollection(*attempt):
-		return s.confirmInvoiceHosted(ctx, *attempt)
-	case ccbillCollection(*attempt):
-		return s.confirmCheckoutCCBill(ctx, *attempt)
+	if session.CollectionActionID == nil {
+		return InvoiceCharge{}, nil
 	}
-	operation, err := s.InvoiceOperation(ctx, attempt.ID)
+	operation, err := s.checkoutAction(ctx, session)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -589,7 +621,7 @@ func (s *Collector) ConfirmCheckout(ctx context.Context, session *Session, princ
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	return s.afterCardCharge(ctx, checkoutPayable(session), attempt.ID, current)
+	return s.afterCardCharge(ctx, checkoutPayable(session), operation.ID, current)
 }
 
 func (s *Collector) checkoutAttempt(ctx context.Context, session *Session) (*gen.BillingPaymentCollection, error) {
@@ -606,4 +638,15 @@ func (s *Collector) checkoutAttempt(ctx context.Context, session *Session) (*gen
 		return nil, ErrCollectionConflict
 	}
 	return &attempt, nil
+}
+
+func (s *Collector) checkoutAction(ctx context.Context, session *Session) (gen.BillingAction, error) {
+	operation, err := s.InvoiceOperation(ctx, *session.CollectionActionID)
+	if err != nil {
+		return gen.BillingAction{}, err
+	}
+	if operation.CheckoutSessionID == nil || *operation.CheckoutSessionID != session.ID || operation.CustomerID == nil || *operation.CustomerID != sessionCustomerUUID(session.BillingCheckoutSession) {
+		return gen.BillingAction{}, ErrCollectionConflict
+	}
+	return operation, nil
 }

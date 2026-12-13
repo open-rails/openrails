@@ -152,8 +152,14 @@ func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	if charge.TransactionID != "" {
 		transaction = &charge.TransactionID
 	}
-	_, err := q.SettleCollection(ctx, gen.SettleCollectionParams{
+	n, err := q.SettleCollection(ctx, gen.SettleCollectionParams{
 		MerchantID: row.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, TransactionID: transaction, Now: now,
+	})
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = q.SetActionPaymentID(ctx, gen.SetActionPaymentIDParams{
+		MerchantID: row.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, Now: &now,
 	})
 	return err
 }

@@ -321,14 +321,9 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND billing.actions.claim_token = sqlc.arg(claim_token)::int
   AND NOT (billing.actions.intent_type = 'initial_membership' AND coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'initial_submitted')
   AND (billing.actions.intent_type <> 'subscription_collection'
-       OR (billing.actions.sent_attempt IS NULL AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payment_collections pc
-      WHERE billing.actions.intent_type = 'subscription_collection'
-        AND pc.merchant_id = billing.actions.merchant_id
-        AND pc.action_id = billing.actions.id
-        AND pc.status = 'processing'
-  );
+       OR (billing.actions.sent_attempt IS NULL
+           AND billing.actions.collection_bound_at IS NULL
+           AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')));
 
 -- Keeps the answer of a claim the row no longer carries beside the row's own
 -- outcome, never in place of it. No row: the claim still holds.
@@ -375,10 +370,7 @@ WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(id
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
   AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'card_sale', 'initial_membership')
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payment_collections pc
-      WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
-  )
+  AND billing.actions.collection_bound_at IS NULL
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
@@ -967,7 +959,7 @@ WHERE EXISTS (
    OR EXISTS (
     SELECT 1 FROM billing.payment_collections c
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = r.ref
-      AND c.status IN ('requires_action', 'processing'))
+      AND c.status = 'requires_action')
    OR EXISTS (
     SELECT 1 FROM billing.actions i
     WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -1156,8 +1148,8 @@ LIMIT 1;
 
 -- Discards unsubmitted actions permanently: unlike superseded, a discarded
 -- action is never revived by re-enqueuing the same idempotency_key. Unsubmitted
--- staged charges (sent_attempt IS NULL and no active payment_collections lock)
--- can be discarded cleanly while held.
+-- staged charges (sent_attempt IS NULL and collection_bound_at IS NULL) can be
+-- discarded cleanly while held.
 -- name: DiscardActions :many
 UPDATE billing.actions
 SET status = 'discarded',
@@ -1174,10 +1166,7 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
   AND intent_type NOT IN ('card_sale', 'initial_membership')
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payment_collections pc
-      WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
-  )
+  AND billing.actions.collection_bound_at IS NULL
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
@@ -1217,12 +1206,7 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND billing.actions.status = 'pending'
   AND billing.actions.sent_attempt IS NULL
   AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payment_collections pc
-      WHERE pc.merchant_id = billing.actions.merchant_id
-        AND pc.action_id = billing.actions.id
-        AND pc.status = 'processing'
-  );
+  AND billing.actions.collection_bound_at IS NULL;
 
 -- Multi-replica per-PSP concurrency count for the in_flight cap
 -- (actions_in_flight_psp_idx).

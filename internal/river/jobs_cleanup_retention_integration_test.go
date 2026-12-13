@@ -111,17 +111,22 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		insertAction("refund", "nmi", &pspID, oldActionAt),
 	}
 
-	// 2. payment_collections (card_charge) and checkout_sessions (Owner decision
-	// 2026-12-11: abandoned unpaid checkout sessions tightened to 90 days):
-	// old expired/failed_terminal unpaid card_charge collections pruned (invoice.collection_id nulled);
-	// fresh closed, processing, and succeeded collections stay. Abandoned unpaid
-	// checkout sessions >90d with no collection or payment_attempt are pruned,
-	// while <90d stay and >90d sessions referenced by a permanent payment_attempt stay.
+	// 2. payment_collections (abandoned interactive pages) and checkout_sessions
+	// (Owner decision 2026-12-11: abandoned unpaid checkout sessions tightened to 90 days):
+	// old expired unpaid stripe_checkout collections pruned (invoice.collection_id nulled);
+	// fresh expired, waiting (requires_action), failed_terminal, and succeeded collections stay.
+	// Abandoned unpaid checkout sessions >90d with no collection, action, or payment_attempt
+	// are pruned, while <90d stay and >90d sessions referenced by a permanent action/payment_attempt stay.
 	oldCollAt := now.Add(-retention.AbandonedCollections - 24*time.Hour)
 	freshCollAt := now.Add(-10 * 24 * time.Hour)
 	oldCheckoutAt := now.Add(-retention.AbandonedCheckouts - 24*time.Hour)
 	recentCheckoutAt := now.Add(-retention.AbandonedCheckouts + 24*time.Hour)
 	veryOldAt := now.Add(-800 * 24 * time.Hour)
+
+	stripePSPID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("psps")+` (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'stripe-ret', 'stripe', 'test', 'acct_ret1')`,
+		stripePSPID, mid.UUID())
+	require.NoError(t, err)
 
 	invID := uuid.New()
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("invoices")+`
@@ -131,33 +136,32 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		mid.UUID(), invID, custID, oldCollAt)
 	require.NoError(t, err)
 
-	insertCardCharge := func(status string, updatedAt time.Time, txID *string) uuid.UUID {
+	insertHostedCollection := func(status string, expiresAt time.Time, txID *string) uuid.UUID {
 		t.Helper()
 		id := uuid.New()
 		var execAt *time.Time
 		if status == "succeeded" {
-			execAt = &updatedAt
+			execAt = &expiresAt
 		}
 		_, ierr := rawPool.Exec(ctx, `INSERT INTO `+tbl("payment_collections")+`
-			(id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, amount, currency, transaction_id, status, bound_at, executed_at, created_at, updated_at)
-			VALUES ($1, $2, 'nmi', 'card_charge', $3, $4, $5, 1000000, 'USD', $6, $7, $8, $9, $8, $8)`,
-			id, mid.UUID(), pspID, custID, invID, txID, status, updatedAt, execAt)
+			(id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, amount, currency, transaction_id, status, bound_at, expires_at, executed_at, created_at, updated_at)
+			VALUES ($1, $2, 'stripe', 'stripe_checkout', $3, $4, $5, 1000000, 'USD', $6, $7, $8, $8, $9, $8, $8)`,
+			id, mid.UUID(), stripePSPID, custID, invID, txID, status, expiresAt, execAt)
 		require.NoError(t, ierr)
 		return id
 	}
 
-	prunedCardExpired := insertCardCharge("expired", oldCollAt, nil)
-	prunedCardFailed := insertCardCharge("failed_terminal", oldCollAt, nil)
+	prunedHostedExpired := insertHostedCollection("expired", oldCollAt, nil)
 	_, err = rawPool.Exec(ctx, `UPDATE `+tbl("invoices")+` SET collection_id = $3 WHERE merchant_id = $1 AND id = $2`,
-		mid.UUID(), invID, prunedCardFailed)
+		mid.UUID(), invID, prunedHostedExpired)
 	require.NoError(t, err)
 
 	txStr := "tx-settled-1"
-	keptCardFresh := insertCardCharge("failed_terminal", freshCollAt, nil)
-	keptCardProcessing := insertCardCharge("processing", oldCollAt, nil)
-	keptCardSucceeded := insertCardCharge("succeeded", oldCollAt, &txStr)
+	keptHostedFresh := insertHostedCollection("expired", freshCollAt, nil)
+	keptHostedWaiting := insertHostedCollection("requires_action", oldCollAt, nil)
+	keptHostedSucceeded := insertHostedCollection("succeeded", oldCollAt, &txStr)
 
-	// Abandoned unpaid checkout sessions without any collection or attempt:
+	// Abandoned unpaid checkout sessions without any collection, action, or attempt:
 	// >90d is pruned; <90d is kept.
 	prunedCheckoutID := uuid.New()
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("checkout_sessions")+`
@@ -175,7 +179,7 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		mid.UUID(), keptRecentCheckoutID, custID, recentCheckoutAt)
 	require.NoError(t, err)
 
-	// Expired checkout session (>90d) with a declined card_charge collection and a permanent payment_attempt.
+	// Expired checkout session (>90d) with a declined direct card_sale action and a permanent payment_attempt.
 	attemptedCheckoutID := uuid.New()
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("checkout_sessions")+`
 		(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount,
@@ -184,14 +188,14 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		mid.UUID(), attemptedCheckoutID, custID, oldCheckoutAt)
 	require.NoError(t, err)
 
-	prunedCheckoutCardColl := uuid.New()
-	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("payment_collections")+`
-		(id, merchant_id, rail, collection_type, psp_id, customer_id, checkout_session_id, amount, currency, status, bound_at, created_at, updated_at)
-		VALUES ($1, $2, 'nmi', 'card_charge', $3, $4, $5, 1000000, 'USD', 'failed_terminal', $6, $6, $6)`,
-		prunedCheckoutCardColl, mid.UUID(), pspID, custID, attemptedCheckoutID, oldCheckoutAt)
+	keptCheckoutCardAction := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("actions")+`
+		(id, merchant_id, rail, intent_type, psp_id, customer_id, checkout_session_id, amount, currency, idempotency_key, status, next_attempt_at, origin, collection_bound_at, created_at, updated_at)
+		VALUES ($1, $2, 'nmi', 'card_sale', $3, $4, $5, 1000000, 'USD', 'ret-card-sale-1', 'failed_terminal', $6, 'user', $6, $6, $6)`,
+		keptCheckoutCardAction, mid.UUID(), pspID, custID, attemptedCheckoutID, oldCheckoutAt)
 	require.NoError(t, err)
-	_, err = rawPool.Exec(ctx, `UPDATE `+tbl("checkout_sessions")+` SET collection_id = $3 WHERE merchant_id = $1 AND id = $2`,
-		mid.UUID(), attemptedCheckoutID, prunedCheckoutCardColl)
+	_, err = rawPool.Exec(ctx, `UPDATE `+tbl("checkout_sessions")+` SET collection_action_id = $3 WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), attemptedCheckoutID, keptCheckoutCardAction)
 	require.NoError(t, err)
 
 	attemptID := uuid.New()
@@ -427,24 +431,24 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		require.True(t, existsByID("actions", "id", id), "permanent/fresh action %s should be kept", id)
 	}
 
-	// Verify 2: payment_collections (card_charge) and checkout_session with retained payment_attempt
-	require.False(t, existsByID("payment_collections", "id", prunedCardExpired))
-	require.False(t, existsByID("payment_collections", "id", prunedCardFailed))
-	require.False(t, existsByID("payment_collections", "id", prunedCheckoutCardColl))
-	require.True(t, existsByID("payment_collections", "id", keptCardFresh))
-	require.True(t, existsByID("payment_collections", "id", keptCardProcessing))
-	require.True(t, existsByID("payment_collections", "id", keptCardSucceeded))
+	// Verify 2: payment_collections (abandoned interactive) and checkout_session with retained card_sale action / payment_attempt
+	require.False(t, existsByID("payment_collections", "id", prunedHostedExpired))
+	require.True(t, existsByID("payment_collections", "id", keptHostedFresh))
+	require.True(t, existsByID("payment_collections", "id", keptHostedWaiting))
+	require.True(t, existsByID("payment_collections", "id", keptHostedSucceeded))
+	require.True(t, existsByID("actions", "id", keptCheckoutCardAction), "direct card_sale action is permanent")
 
 	var invCollID *uuid.UUID
 	require.NoError(t, rawPool.QueryRow(ctx, `SELECT collection_id FROM `+tbl("invoices")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), invID).Scan(&invCollID))
-	require.Nil(t, invCollID, "invoice collection_id must be nulled via ON DELETE SET NULL when closed card_charge collection is pruned")
+	require.Nil(t, invCollID, "invoice collection_id must be nulled via ON DELETE SET NULL when expired interactive collection is pruned")
 
-	var csCollID *uuid.UUID
-	require.NoError(t, rawPool.QueryRow(ctx, `SELECT collection_id FROM `+tbl("checkout_sessions")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), attemptedCheckoutID).Scan(&csCollID))
-	require.Nil(t, csCollID, "checkout_session collection_id must be nulled when its closed card_charge collection is pruned")
+	var csCollActionID *uuid.UUID
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT collection_action_id FROM `+tbl("checkout_sessions")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), attemptedCheckoutID).Scan(&csCollActionID))
+	require.NotNil(t, csCollActionID)
+	require.Equal(t, keptCheckoutCardAction, *csCollActionID)
 	require.False(t, existsByID("checkout_sessions", "id", prunedCheckoutID), "abandoned unpaid checkout_session older than 90d must be pruned")
 	require.True(t, existsByID("checkout_sessions", "id", keptRecentCheckoutID), "abandoned unpaid checkout_session younger than 90d must be kept")
-	require.True(t, existsByID("checkout_sessions", "id", attemptedCheckoutID), "expired checkout_session referenced by permanent payment_attempt must not be deleted or cause FK failure")
+	require.True(t, existsByID("checkout_sessions", "id", attemptedCheckoutID), "expired checkout_session referenced by permanent action/payment_attempt must not be deleted or cause FK failure")
 
 	// Verify 2b: payment_attempts and subscription_changes are permanent (never pruned)
 	require.True(t, existsByID("payment_attempts", "id", attemptID), "payment_attempt must never be pruned")

@@ -13,9 +13,15 @@ import (
 )
 
 const countCheckoutDeclines = `-- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.payment_collections
-WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
-  AND status = 'failed_terminal'
+SELECT (
+    (SELECT count(*) FROM billing.payment_collections
+     WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+       AND status = 'failed_terminal')
+    +
+    (SELECT count(*) FROM billing.actions
+     WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+       AND collection_bound_at IS NOT NULL AND status = 'failed_terminal')
+)::bigint
 `
 
 type CountCheckoutDeclinesParams struct {
@@ -25,14 +31,20 @@ type CountCheckoutDeclinesParams struct {
 
 func (q *Queries) CountCheckoutDeclines(ctx context.Context, arg CountCheckoutDeclinesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countCheckoutDeclines, arg.MerchantID, arg.CheckoutSessionID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countInvoiceDeclines = `-- name: CountInvoiceDeclines :one
-SELECT count(*) FROM billing.payment_collections
-WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed_terminal'
+SELECT (
+    (SELECT count(*) FROM billing.payment_collections
+     WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed_terminal')
+    +
+    (SELECT count(*) FROM billing.actions
+     WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+       AND collection_bound_at IS NOT NULL AND status = 'failed_terminal')
+)::bigint
 `
 
 type CountInvoiceDeclinesParams struct {
@@ -43,9 +55,9 @@ type CountInvoiceDeclinesParams struct {
 // Collections of an invoice that failed.
 func (q *Queries) CountInvoiceDeclines(ctx context.Context, arg CountInvoiceDeclinesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countInvoiceDeclines, arg.MerchantID, arg.InvoiceID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const getCheckoutPayURL = `-- name: GetCheckoutPayURL :one
@@ -89,7 +101,7 @@ SELECT o.merchant_id
 FROM billing.invoices o
 JOIN billing.merchants m ON m.id = o.merchant_id
 WHERE o.id = $1::uuid
-  AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL)
+  AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.collection_action_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL)
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2
 `

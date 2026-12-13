@@ -145,15 +145,6 @@ func SupersedeUnsubmittedManualRebill(ctx context.Context, q *gen.Queries, merch
 		if n == 0 {
 			return nil
 		}
-		if _, err := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: merchantID,
-			ActionID:   active.ID,
-			Status:     "superseded",
-			Reason:     &reason,
-			Now:        &now,
-		}); err != nil {
-			return err
-		}
 	}
 }
 

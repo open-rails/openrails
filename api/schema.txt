@@ -3,6 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:58202de3f7cb4b8ca2c4d4ac43acb486d338a6cd8aff334de4a59977fb1ca836
 migration 0002_single_owner_dunning_state.up.sql sha256:c0a4f2ab3d2242eae9dc120abfdd74cbb9e60d6e2114aa90ff7e6c8c5f06562f
+migration 0003_fold_card_charge_collections.up.sql sha256:7e36b53c7758fc9068d7b3096c2d74dda0d92a6ea9418d1bdff6e04f0ffe7acc
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -49,6 +50,8 @@ table billing.actions
   column claim_token integer NOT NULL DEFAULT 0
   column irreversible boolean NOT NULL GENERATED ALWAYS AS ((intent_type = ANY (ARRAY['method_delete'::text, 'nmi_vault_discard'::text, 'provider_cancel'::text, 'refund'::text]))) STORED
   column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text ELSE 'provider_write'::text END) STORED
+  column checkout_session_id uuid
+  column collection_bound_at timestamp with time zone
   constraint actions_addressed_check CHECK (((rail <> 'local'::text) AND (intent_type <> ALL (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) AND ((psp_id IS NOT NULL) OR (card_vault_id IS NOT NULL))))
   constraint actions_amount_check CHECK ((amount >= 0))
   constraint actions_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) = (approval_reason IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
@@ -59,6 +62,8 @@ table billing.actions
   constraint actions_cancel_reason_check CHECK (((octet_length(cancel_reason) >= 1) AND (octet_length(cancel_reason) <= 1024)))
   constraint actions_canceled_by_check CHECK ((canceled_by <> ''::text))
   constraint actions_card_vault_id_fkey FOREIGN KEY (merchant_id, card_vault_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
+  constraint actions_checkout_session_id_fkey FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, id) ON DELETE SET NULL (checkout_session_id)
+  constraint actions_collection_bound_check CHECK (((collection_bound_at IS NULL) OR (num_nonnulls(invoice_id, checkout_session_id) = 1)))
   constraint actions_credential_check CHECK ((credential <> ''::text))
   constraint actions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint actions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
@@ -82,10 +87,14 @@ table billing.actions
   index CREATE INDEX actions_blocked_by_idx ON billing.actions USING btree (blocked_by, merchant_id, id) WHERE (blocked_by IS NOT NULL)
   index CREATE INDEX actions_card_vault_method_delete_idx ON billing.actions USING btree (merchant_id, card_vault_id, (((payload -> 'instrument'::text) ->> 'rail_method_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (card_vault_id IS NOT NULL))
   index CREATE INDEX actions_ccbill_refund_target_idx ON billing.actions USING btree (merchant_id, ltrim((payload ->> 'provider_target'::text), '0'::text)) WHERE ((intent_type = 'refund'::text) AND (rail = 'ccbill'::text))
+  index CREATE UNIQUE INDEX actions_checkout_session_collection_live_key ON billing.actions USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (collection_bound_at IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
+  index CREATE INDEX actions_checkout_session_id_idx ON billing.actions USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
+  index CREATE INDEX actions_customer_collection_live_idx ON billing.actions USING btree (merchant_id, customer_id, collection_bound_at) WHERE ((collection_bound_at IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX actions_customer_id_idx ON billing.actions USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
   index CREATE INDEX actions_destructive_action_idx ON billing.actions USING btree (merchant_id, destructive_action_id) WHERE (destructive_action_id IS NOT NULL)
   index CREATE UNIQUE INDEX actions_idempotency_key_key ON billing.actions USING btree (merchant_id, idempotency_key)
   index CREATE INDEX actions_in_flight_psp_idx ON billing.actions USING btree (merchant_id, psp_id) WHERE ((status = 'in_flight'::text) AND (psp_id IS NOT NULL))
+  index CREATE UNIQUE INDEX actions_invoice_collection_live_key ON billing.actions USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (collection_bound_at IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX actions_invoice_id_idx ON billing.actions USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX actions_irreversible_idx ON billing.actions USING btree (updated_at, merchant_id) WHERE ((destructive_action_id IS NULL) AND irreversible)
   index CREATE INDEX actions_live_stuck_idx ON billing.actions USING btree (merchant_id, ( CASE WHEN ((status = 'pending'::text) AND (last_failure_reason IS NULL)) THEN next_attempt_at ELSE created_at END)) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
@@ -442,6 +451,7 @@ table billing.checkout_sessions
   column tax_provider_key text
   column tax_behavior text
   column tax_valuation jsonb
+  column collection_action_id uuid
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -452,17 +462,19 @@ table billing.checkout_sessions
   constraint checkout_sessions_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint checkout_sessions_billing_country_check CHECK ((billing_country ~ '^[A-Z]{2}$'::text))
   constraint checkout_sessions_cancel_url_check CHECK ((cancel_url <> ''::text))
+  constraint checkout_sessions_collection_action_id_fkey FOREIGN KEY (merchant_id, collection_action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE SET NULL (collection_action_id) DEFERRABLE INITIALLY DEFERRED
+  constraint checkout_sessions_collection_check CHECK ((num_nonnulls(collection_id, collection_action_id) <= 1))
   constraint checkout_sessions_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
-  constraint checkout_sessions_customer_id_check CHECK (((customer_id IS NOT NULL) OR ((origin = 'merchant'::text) AND (status = ANY (ARRAY['open'::text, 'expired'::text])) AND (payment_status = 'requires_payment_method'::text) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (payment_method_id IS NULL) AND (invoice_id IS NULL))))
+  constraint checkout_sessions_customer_id_check CHECK (((customer_id IS NOT NULL) OR ((origin = 'merchant'::text) AND (status = ANY (ARRAY['open'::text, 'expired'::text])) AND (payment_status = 'requires_payment_method'::text) AND (collection_id IS NULL) AND (collection_action_id IS NULL) AND (payment_id IS NULL) AND (payment_method_id IS NULL) AND (invoice_id IS NULL))))
   constraint checkout_sessions_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
   constraint checkout_sessions_customer_type_check CHECK ((customer_type = ANY (ARRAY['new'::text, 'returning'::text, 'reactivated'::text])))
   constraint checkout_sessions_discount_amount_check CHECK ((discount_amount >= 0))
   constraint checkout_sessions_discount_check CHECK ((((discount_amount IS NULL) OR (discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL))))
   constraint checkout_sessions_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
   constraint checkout_sessions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
-  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (((subtotal - discount_amount) + shipping_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL) AND (tax_provider_key IS NULL) AND (tax_behavior IS NULL) AND (tax_valuation IS NULL) AND (shipping_amount = 0) AND (shipping_provider = 'none'::text)))))
+  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (((subtotal - discount_amount) + shipping_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (collection_action_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL) AND (tax_provider_key IS NULL) AND (tax_behavior IS NULL) AND (tax_valuation IS NULL) AND (shipping_amount = 0) AND (shipping_provider = 'none'::text)))))
   constraint checkout_sessions_draft_discount_code_check CHECK (((draft_discount_code IS NULL) OR (((octet_length(draft_discount_code) >= 1) AND (octet_length(draft_discount_code) <= 64)) AND (draft_discount_code ~ '^[A-Za-z0-9_-]+$'::text))))
   constraint checkout_sessions_draft_lines_check CHECK (((jsonb_typeof(draft_lines) = 'array'::text) AND (jsonb_array_length(draft_lines) <= 100)))
   constraint checkout_sessions_expired_check CHECK (((status <> 'expired'::text) OR (expired_at IS NOT NULL)))
@@ -505,6 +517,7 @@ table billing.checkout_sessions
   constraint checkout_sessions_tax_provider_key_check CHECK (((tax_provider_key IS NULL) OR (tax_provider_key <> ''::text)))
   constraint checkout_sessions_tax_valuation_check CHECK (((tax_valuation IS NULL) OR (jsonb_typeof(tax_valuation) = 'object'::text)))
   constraint checkout_sessions_total_check CHECK ((total >= 0))
+  index CREATE INDEX checkout_sessions_collection_action_id_idx ON billing.checkout_sessions USING btree (merchant_id, collection_action_id) WHERE (collection_action_id IS NOT NULL)
   index CREATE INDEX checkout_sessions_collection_id_idx ON billing.checkout_sessions USING btree (merchant_id, collection_id) WHERE (collection_id IS NOT NULL)
   index CREATE INDEX checkout_sessions_completed_idx ON billing.checkout_sessions USING btree (merchant_id, completed_at) WHERE ((purchase_number IS NOT NULL) AND (completed_at IS NOT NULL))
   index CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions USING btree (merchant_id, created_at DESC, id DESC)
@@ -512,7 +525,7 @@ table billing.checkout_sessions
   index CREATE INDEX checkout_sessions_draft_expiry_idx ON billing.checkout_sessions USING btree (expires_at) WHERE (status = 'draft'::text)
   index CREATE UNIQUE INDEX checkout_sessions_draft_key ON billing.checkout_sessions USING btree (merchant_id, customer_id) WHERE (status = 'draft'::text)
   index CREATE INDEX checkout_sessions_due_idx ON billing.checkout_sessions USING btree (merchant_id, expires_at) WHERE ((status = 'open'::text) AND (payment_status <> 'processing'::text))
-  index CREATE INDEX checkout_sessions_expired_idx ON billing.checkout_sessions USING btree (merchant_id, expired_at) WHERE ((status = 'expired'::text) AND (payment_id IS NULL) AND (collection_id IS NULL))
+  index CREATE INDEX checkout_sessions_expired_idx ON billing.checkout_sessions USING btree (merchant_id, expired_at) WHERE ((status = 'expired'::text) AND (payment_id IS NULL) AND (collection_id IS NULL) AND (collection_action_id IS NULL))
   index CREATE INDEX checkout_sessions_id_idx ON billing.checkout_sessions USING btree (id)
   index CREATE UNIQUE INDEX checkout_sessions_idempotency_key ON billing.checkout_sessions USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
   index CREATE UNIQUE INDEX checkout_sessions_invoice_key ON billing.checkout_sessions USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
@@ -1585,12 +1598,15 @@ table billing.invoices
   column tax_provider_key text
   column tax_behavior text
   column tax_valuation jsonb
+  column collection_action_id uuid
   constraint invoices_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
   constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (((subtotal - discount_amount) + shipping_amount) + tax_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint invoices_checkout_session_check CHECK (((checkout_session_id IS NULL) OR (origin = ANY (ARRAY['checkout'::text, 'subscription'::text]))))
   constraint invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
+  constraint invoices_collection_action_id_fkey FOREIGN KEY (merchant_id, collection_action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE SET NULL (collection_action_id) DEFERRABLE INITIALLY DEFERRED
+  constraint invoices_collection_check CHECK ((num_nonnulls(collection_id, collection_action_id) <= 1))
   constraint invoices_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_collection_method_check CHECK ((collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
   constraint invoices_collection_owner_check CHECK ((collection_owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text, 'provider'::text])))
@@ -1650,6 +1666,7 @@ table billing.invoices
   constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR ((amount_paid + credited_amount) <= total)) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR ((amount_paid + credited_amount) = total)) AND ((status <> 'draft'::text) OR ((origin = ANY (ARRAY['usage'::text, 'merchant'::text])) AND (number IS NULL) AND (finalized_at IS NULL) AND (next_collection_attempt_at IS NULL) AND (pay_url_secret_hash IS NULL) AND (credited_amount = 0))) AND ((status = 'draft'::text) OR (finalized_at IS NOT NULL))))
   constraint invoices_void_check CHECK (((status = 'void'::text) = (voided_at IS NOT NULL)))
   index CREATE UNIQUE INDEX invoices_checkout_session_purchase_key ON billing.invoices USING btree (merchant_id, checkout_session_id) WHERE ((origin = 'checkout'::text) AND (checkout_session_id IS NOT NULL))
+  index CREATE INDEX invoices_collection_action_id_idx ON billing.invoices USING btree (merchant_id, collection_action_id) WHERE (collection_action_id IS NOT NULL)
   index CREATE INDEX invoices_collection_due_idx ON billing.invoices USING btree (next_collection_attempt_at, merchant_id, id) WHERE ((status = 'open'::text) AND (payment_status <> 'processing'::text) AND (next_collection_attempt_at IS NOT NULL))
   index CREATE INDEX invoices_collection_id_idx ON billing.invoices USING btree (merchant_id, collection_id) WHERE (collection_id IS NOT NULL)
   index CREATE INDEX invoices_created_at_id_idx ON billing.invoices USING btree (merchant_id, created_at DESC, id DESC)
@@ -1657,7 +1674,7 @@ table billing.invoices
   index CREATE UNIQUE INDEX invoices_customer_id_id_key ON billing.invoices USING btree (merchant_id, customer_id, id)
   index CREATE INDEX invoices_due_at_open_idx ON billing.invoices USING btree (merchant_id, due_at) WHERE ((status = 'open'::text) AND (payment_status <> 'processing'::text) AND (due_at IS NOT NULL))
   index CREATE INDEX invoices_dunning_ends_idx ON billing.invoices USING btree (dunning_ends_at, merchant_id, id) WHERE ((status = 'open'::text) AND (dunning_ends_at IS NOT NULL))
-  index CREATE INDEX invoices_id_idx ON billing.invoices USING btree (id) WHERE ((embedded IS TRUE) OR (pay_url_secret_hash IS NOT NULL) OR (collection_id IS NOT NULL) OR (status = 'open'::text))
+  index CREATE INDEX invoices_id_idx ON billing.invoices USING btree (id) WHERE ((embedded IS TRUE) OR (pay_url_secret_hash IS NOT NULL) OR (collection_id IS NOT NULL) OR (collection_action_id IS NOT NULL) OR (status = 'open'::text))
   index CREATE UNIQUE INDEX invoices_idempotency_key_key ON billing.invoices USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
   index CREATE UNIQUE INDEX invoices_number_key ON billing.invoices USING btree (merchant_id, number) WHERE (number IS NOT NULL)
   index CREATE UNIQUE INDEX invoices_pay_url_secret_hash_key ON billing.invoices USING btree (pay_url_secret_hash) WHERE (pay_url_secret_hash IS NOT NULL)
@@ -2174,7 +2191,6 @@ table billing.payment_collections
   column customer_id uuid NOT NULL
   column invoice_id uuid
   column checkout_session_id uuid
-  column action_id uuid
   column payment_id uuid
   column amount bigint NOT NULL
   column currency text NOT NULL
@@ -2190,11 +2206,9 @@ table billing.payment_collections
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
   column lease_expires_at timestamp with time zone
-  constraint payment_collections_action_id_fkey FOREIGN KEY (merchant_id, action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE RESTRICT
   constraint payment_collections_amount_check CHECK ((amount >= 0))
-  constraint payment_collections_card_charge_check CHECK (((action_id IS NULL) OR (collection_type = 'card_charge'::text)))
   constraint payment_collections_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id)
-  constraint payment_collections_collection_type_check CHECK ((collection_type = ANY (ARRAY['stripe_checkout'::text, 'ccbill_flexform'::text, 'solana_pay'::text, 'card_charge'::text])))
+  constraint payment_collections_collection_type_check CHECK ((collection_type = ANY (ARRAY['stripe_checkout'::text, 'ccbill_flexform'::text, 'solana_pay'::text])))
   constraint payment_collections_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint payment_collections_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payment_collections_executed_check CHECK (((status <> 'succeeded'::text) OR (executed_at IS NOT NULL)))
@@ -2205,17 +2219,15 @@ table billing.payment_collections
   constraint payment_collections_pkey PRIMARY KEY (merchant_id, id)
   constraint payment_collections_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint payment_collections_reference_check CHECK ((reference <> ''::text))
-  constraint payment_collections_status_check CHECK ((status = ANY (ARRAY['requires_action'::text, 'processing'::text, 'succeeded'::text, 'failed_terminal'::text, 'expired'::text])))
+  constraint payment_collections_status_check CHECK ((status = ANY (ARRAY['requires_action'::text, 'succeeded'::text, 'failed_terminal'::text, 'expired'::text])))
   constraint payment_collections_transaction_id_check CHECK ((transaction_id <> ''::text))
   constraint payment_collections_waiting_check CHECK (((status <> 'requires_action'::text) OR (expires_at IS NOT NULL)))
   index CREATE INDEX payment_collections_abandoned_idx ON billing.payment_collections USING btree (merchant_id, expires_at) WHERE ((status = 'expired'::text) AND (collection_type = ANY (ARRAY['stripe_checkout'::text, 'solana_pay'::text])) AND (payment_id IS NULL) AND (transaction_id IS NULL))
-  index CREATE INDEX payment_collections_action_id_idx ON billing.payment_collections USING btree (merchant_id, action_id) WHERE (action_id IS NOT NULL)
   index CREATE INDEX payment_collections_checkout_session_id_idx ON billing.payment_collections USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
-  index CREATE UNIQUE INDEX payment_collections_checkout_session_live_key ON billing.payment_collections USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = ANY (ARRAY['requires_action'::text, 'processing'::text])))
-  index CREATE INDEX payment_collections_closed_card_charge_idx ON billing.payment_collections USING btree (merchant_id, updated_at) WHERE ((collection_type = 'card_charge'::text) AND (status = ANY (ARRAY['expired'::text, 'failed_terminal'::text])) AND (payment_id IS NULL) AND (transaction_id IS NULL))
-  index CREATE INDEX payment_collections_customer_unsettled_idx ON billing.payment_collections USING btree (merchant_id, customer_id, bound_at) WHERE (status = ANY (ARRAY['requires_action'::text, 'processing'::text]))
+  index CREATE UNIQUE INDEX payment_collections_checkout_session_live_key ON billing.payment_collections USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = 'requires_action'::text))
+  index CREATE INDEX payment_collections_customer_unsettled_idx ON billing.payment_collections USING btree (merchant_id, customer_id, bound_at) WHERE (status = 'requires_action'::text)
   index CREATE INDEX payment_collections_invoice_id_idx ON billing.payment_collections USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
-  index CREATE UNIQUE INDEX payment_collections_invoice_live_key ON billing.payment_collections USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = ANY (ARRAY['requires_action'::text, 'processing'::text])))
+  index CREATE UNIQUE INDEX payment_collections_invoice_live_key ON billing.payment_collections USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = 'requires_action'::text))
   index CREATE INDEX payment_collections_merchant_updated_at_idx ON billing.payment_collections USING btree (merchant_id, updated_at DESC)
   index CREATE INDEX payment_collections_payment_id_idx ON billing.payment_collections USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_collections_pkey ON billing.payment_collections USING btree (merchant_id, id)

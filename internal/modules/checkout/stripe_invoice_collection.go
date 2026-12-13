@@ -152,7 +152,7 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
 					return werr
 				}
-				if werr == nil && (waiting.Status == models.OperationRequiresAction || waiting.Status == string(billing.PaymentIntentProcessing)) {
+				if werr == nil && waiting.Status == models.OperationRequiresAction {
 					return nil
 				}
 			}

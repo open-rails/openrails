@@ -455,7 +455,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		{
 			name:        "discount_redemptions retention NOT EXISTS",
 			wantIndexes: []string{"discount_redemptions_checkout_session_idx"},
-			sql:         `SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id = $1 AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL AND c.expired_at < $2 AND NOT EXISTS (SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id) LIMIT 1`,
+			sql:         `SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id = $1 AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL AND c.collection_action_id IS NULL AND c.expired_at < $2 AND NOT EXISTS (SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id) LIMIT 1`,
 			args:        []any{m1, now.Add(-30 * 24 * time.Hour)},
 		},
 		{
@@ -523,7 +523,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		{
 			name:        "invoices GetInvoiceMerchant",
 			wantIndexes: []string{"invoices_id_idx"},
-			sql:         `SELECT o.merchant_id FROM billing.invoices o JOIN billing.merchants m ON m.id = o.merchant_id WHERE o.id = $1 AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL) AND m.deleted_at IS NULL AND m.status = 'active' LIMIT 2`,
+			sql:         `SELECT o.merchant_id FROM billing.invoices o JOIN billing.merchants m ON m.id = o.merchant_id WHERE o.id = $1 AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.collection_action_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL) AND m.deleted_at IS NULL AND m.status = 'active' LIMIT 2`,
 			args:        []any{sampleInv},
 		},
 		{

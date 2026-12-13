@@ -49,7 +49,7 @@ type DiscardedAction struct {
 // tier change. Unsubmitted staged charges (subscription_collection,
 // invoice_collection, manual_rebill, solana_pull) CAN be discarded cleanly
 // while held; DiscardActions also enforces NOT EXISTS on live processing
-// payment_collections rows in SQL.
+// collection_bound_at IS NULL in SQL.
 func Discardable(in gen.BillingAction) bool {
 	if in.SentAttempt != nil {
 		return false
@@ -179,11 +179,6 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID,
 			discardedIDs = append(discardedIDs, row.ID)
 			if row.DestructiveActionID != nil {
 				actions[*row.DestructiveActionID] = true
-			}
-			if _, err := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-				MerchantID: mid, ActionID: row.ID, Status: StatusExpired, Reason: &note, Now: &row.UpdatedAt,
-			}); err != nil {
-				return fmt.Errorf("intents: close discarded collection: %w", err)
 			}
 		}
 		if len(discardedIDs) > 0 {

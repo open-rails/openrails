@@ -25,7 +25,7 @@ FROM (
     FOR UPDATE SKIP LOCKED
 ) due
 WHERE r.merchant_id = due.merchant_id AND r.id = due.id
-RETURNING r.id, r.merchant_id, r.rail, r.collection_type, r.psp_id, r.customer_id, r.invoice_id, r.checkout_session_id, r.action_id, r.payment_id, r.amount, r.currency, r.reference, r.transaction_id, r.status, r.rail_state, r.last_failure_reason, r.next_attempt_at, r.expires_at, r.bound_at, r.executed_at, r.created_at, r.updated_at, r.lease_expires_at
+RETURNING r.id, r.merchant_id, r.rail, r.collection_type, r.psp_id, r.customer_id, r.invoice_id, r.checkout_session_id, r.payment_id, r.amount, r.currency, r.reference, r.transaction_id, r.status, r.rail_state, r.last_failure_reason, r.next_attempt_at, r.expires_at, r.bound_at, r.executed_at, r.created_at, r.updated_at, r.lease_expires_at
 `
 
 type ClaimDueSolanaPayWatchesParams struct {
@@ -55,7 +55,6 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 			&i.CustomerID,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
-			&i.ActionID,
 			&i.PaymentID,
 			&i.Amount,
 			&i.Currency,
@@ -115,7 +114,7 @@ func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchPa
 }
 
 const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND collection_type = 'solana_pay'
 FOR UPDATE
 `
@@ -138,7 +137,6 @@ func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPay
 		&i.CustomerID,
 		&i.InvoiceID,
 		&i.CheckoutSessionID,
-		&i.ActionID,
 		&i.PaymentID,
 		&i.Amount,
 		&i.Currency,

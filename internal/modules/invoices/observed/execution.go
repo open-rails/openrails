@@ -91,7 +91,7 @@ func recordExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill,
 		return errors.New("verified execution has no recorded payment")
 	}
 	// The pull is the bill's collection: it names the invoice and payment.
-	bound, err := q.BindCollection(ctx, gen.BindCollectionParams{MerchantID: mid, ID: e.IntentID, CustomerID: b.CustomerID, InvoiceID: &result.Invoice.ID,
+	bound, err := q.BindActionCollection(ctx, gen.BindActionCollectionParams{MerchantID: mid, ID: e.IntentID, CustomerID: b.CustomerID, InvoiceID: &result.Invoice.ID,
 		Amount: b.Total, Currency: b.Currency, Now: now})
 	if err != nil {
 		return err
@@ -99,21 +99,21 @@ func recordExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill,
 	if bound != 1 {
 		return ErrConflict
 	}
-	in, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid, ID: e.IntentID})
+	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid, ID: e.IntentID})
 	if err != nil {
 		return err
 	}
-	if in.PaymentID != nil {
-		if *in.PaymentID != result.Payment.ID || in.TransactionID == nil || *in.TransactionID != e.Signature {
+	if act.PaymentID != nil {
+		if *act.PaymentID != result.Payment.ID {
 			return ErrConflict
 		}
 		return nil
 	}
-	if changed, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: mid, ID: e.IntentID, PaymentID: result.Payment.ID, TransactionID: &e.Signature, Now: now}); err != nil || changed != 1 {
+	if changed, err := q.SetActionPaymentID(ctx, gen.SetActionPaymentIDParams{MerchantID: mid, ID: e.IntentID, PaymentID: result.Payment.ID, Now: &now}); err != nil || changed != 1 {
 		return errors.Join(err, ErrConflict)
 	}
 	if result.Invoice.Status == "open" {
-		changed, err := q.StartInvoiceCollection(ctx, gen.StartInvoiceCollectionParams{MerchantID: mid, ID: result.Invoice.ID, OperationID: e.IntentID, PspID: b.PSPID, Now: now})
+		changed, err := q.StartInvoiceActionCollection(ctx, gen.StartInvoiceActionCollectionParams{MerchantID: mid, ID: result.Invoice.ID, OperationID: e.IntentID, PspID: b.PSPID, Now: now})
 		if err != nil {
 			return err
 		}

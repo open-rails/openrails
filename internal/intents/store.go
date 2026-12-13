@@ -1052,10 +1052,7 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingAction, re
 				return err
 			}
 		}
-		_, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusFailedTerminal, Reason: textOrNil(reason),
-		})
-		return err
+		return nil
 	}, outcome)
 	if errors.Is(err, errTerminalNotCommitted) {
 		return s.fenced(ctx, in, StatusFailedTerminal, reason, evidence, err)
@@ -1197,11 +1194,6 @@ func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingAction, reason
 			return err
 		}
 		superseded = true
-		if _, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusExpired, Reason: textOrNil(reason),
-		}); err != nil {
-			return err
-		}
 		if in.IntentType == TypeMethodDelete {
 			if _, err := local.db.Gen(ctx).ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
 				MerchantID:   scopeMerchantID.UUID(),

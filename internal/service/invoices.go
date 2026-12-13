@@ -281,7 +281,11 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	case invoice.Origin == string(billing.InvoiceOriginUsage):
 		charged, replayed, err = s.payUsage(work, actor, invoice, pay, key)
 	default:
-		_, attemptErr := rt.DB.Gen(work).GetCollection(work, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
+		attemptID := checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)
+		_, attemptErr := rt.DB.Gen(work).GetCollection(work, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID})
+		if db.IsNotFound(attemptErr) {
+			_, attemptErr = rt.DB.Gen(work).GetAction(work, gen.GetActionParams{MerchantID: mid.UUID(), ID: attemptID})
+		}
 		replayed = attemptErr == nil
 		charged, err = s.payInvoice(work, rt, actor, invoice, pay, "pay:"+key)
 	}

@@ -81,7 +81,7 @@ var preflightChecks = []rowCheck{
 	// A Solana pull scheduled ahead and never attempted moves with its
 	// subscription; restore queues its wake.
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
-	{"payment_collections", "status IN ('requires_action','processing')"},
+	{"payment_collections", "status = 'requires_action'"},
 	{"payments", "status='pending'"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
@@ -103,7 +103,7 @@ var orphanTypes = func() string {
 var restoredStateChecks = []rowCheck{
 	{"payments", "status='pending'"},
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
-	{"payment_collections", "status IN ('requires_action','processing')"},
+	{"payment_collections", "status = 'requires_action'"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
 }
 
@@ -272,16 +272,15 @@ var referenceChecks = []rowCheck{
  SELECT 1 FROM billing.actions i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
  AND NOT EXISTS (
  SELECT 1 FROM billing.actions i
- JOIN billing.payment_collections pc ON pc.merchant_id=i.merchant_id AND pc.action_id=i.id
  WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.intent_type='solana_pull' AND i.psp_id=invoices.psp_id
- AND pc.invoice_id=invoices.id AND pc.transaction_id=i.result_evidence->'execution'->>'signature')`},
+ AND i.invoice_id=invoices.id AND i.collection_bound_at IS NOT NULL AND i.payment_id IS NOT NULL)`},
 	{"actions", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=actions.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=actions.payment_id))
 	 OR (payment_method_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payment_methods pm WHERE pm.merchant_id=$1 AND pm.id=actions.payment_method_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=actions.price_id))
-	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=actions.invoice_id))`},
+	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=actions.invoice_id))
+	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=actions.checkout_session_id))`},
 	{"payment_collections", `(payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payment_collections.payment_id))
-	 OR (action_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.actions a WHERE a.merchant_id=$1 AND a.id=payment_collections.action_id))
 	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payment_collections.invoice_id))
 	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=payment_collections.checkout_session_id))`},
 	// Credit notes reference a finalized invoice in the same currency, and any

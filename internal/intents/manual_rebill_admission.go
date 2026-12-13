@@ -143,15 +143,6 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 						return serr
 					}
 					if n == 1 {
-						if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-							MerchantID: mid.UUID(),
-							ActionID:   active.ID,
-							Status:     StatusSuperseded,
-							Reason:     &reason,
-							Now:        &now,
-						}); cerr != nil {
-							return cerr
-						}
 						duplicateSibling = true
 						return nil
 					}
@@ -178,15 +169,6 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 								return serr
 							}
 							if n == 1 {
-								if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-									MerchantID: mid.UUID(),
-									ActionID:   active.ID,
-									Status:     StatusSuperseded,
-									Reason:     &reason,
-									Now:        &now,
-								}); cerr != nil {
-									return cerr
-								}
 								nearNextBill = true
 								return nil
 							}
@@ -220,15 +202,6 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 						return serr
 					}
 					if n == 1 {
-						if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
-							MerchantID: mid.UUID(),
-							ActionID:   active.ID,
-							Status:     StatusSuperseded,
-							Reason:     &staleReason,
-							Now:        &now,
-						}); cerr != nil {
-							return cerr
-						}
 						notRetryable = true
 						return nil
 					}

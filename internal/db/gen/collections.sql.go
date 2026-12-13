@@ -12,28 +12,48 @@ import (
 	"github.com/google/uuid"
 )
 
-const bindCollection = `-- name: BindCollection :execrows
-INSERT INTO billing.payment_collections (
-    id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id,
-    action_id, amount, currency, status, bound_at, created_at, updated_at
-)
-SELECT a.id, a.merchant_id, a.rail, 'card_charge', a.psp_id,
-       $1::uuid, $2::uuid, $3::uuid,
-       a.id, $4::bigint, $5::text, 'processing',
-       $6::timestamptz, $6::timestamptz, $6::timestamptz
-FROM billing.actions a
-WHERE a.merchant_id = $7::uuid AND a.id = $8::uuid
-  AND a.psp_id IS NOT NULL
-ON CONFLICT (merchant_id, id) DO UPDATE SET
-    updated_at = billing.payment_collections.updated_at
-WHERE billing.payment_collections.customer_id = $1::uuid
-  AND billing.payment_collections.invoice_id IS NOT DISTINCT FROM $2::uuid
-  AND billing.payment_collections.checkout_session_id IS NOT DISTINCT FROM $3::uuid
-  AND billing.payment_collections.amount = $4::bigint
-  AND billing.payment_collections.currency = $5::text
+const bindActionCollection = `-- name: BindActionCollection :execrows
+UPDATE billing.actions
+SET customer_id = COALESCE(customer_id, $1::uuid),
+    invoice_id = COALESCE(invoice_id, $2::uuid),
+    checkout_session_id = COALESCE(checkout_session_id, $3::uuid),
+    amount = COALESCE(amount, $4::bigint),
+    currency = COALESCE(currency, $5::text),
+    collection_bound_at = COALESCE(collection_bound_at, $6::timestamptz),
+    updated_at = CASE WHEN collection_bound_at IS NULL THEN $6::timestamptz ELSE updated_at END
+WHERE merchant_id = $7::uuid
+  AND id = $8::uuid
+  AND psp_id IS NOT NULL
+  AND (
+      (
+          collection_bound_at IS NULL
+          AND (customer_id IS NULL OR customer_id = $1::uuid)
+          AND (invoice_id IS NULL OR invoice_id IS NOT DISTINCT FROM $2::uuid)
+          AND (checkout_session_id IS NULL OR checkout_session_id IS NOT DISTINCT FROM $3::uuid)
+          AND (amount IS NULL OR amount = $4::bigint)
+          AND (currency IS NULL OR currency = $5::text)
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.payment_collections pc
+              WHERE pc.merchant_id = billing.actions.merchant_id
+                AND pc.status = 'requires_action'
+                AND (
+                    ($2::uuid IS NOT NULL AND pc.invoice_id = $2::uuid)
+                    OR ($3::uuid IS NOT NULL AND pc.checkout_session_id = $3::uuid)
+                )
+          )
+      )
+      OR (
+          collection_bound_at IS NOT NULL
+          AND customer_id = $1::uuid
+          AND invoice_id IS NOT DISTINCT FROM $2::uuid
+          AND checkout_session_id IS NOT DISTINCT FROM $3::uuid
+          AND amount = $4::bigint
+          AND currency = $5::text
+      )
+  )
 `
 
-type BindCollectionParams struct {
+type BindActionCollectionParams struct {
 	CustomerID        uuid.UUID
 	InvoiceID         *uuid.UUID
 	CheckoutSessionID *uuid.UUID
@@ -44,11 +64,14 @@ type BindCollectionParams struct {
 	ID                uuid.UUID
 }
 
-// Makes an action written in this transaction the collection of an invoice or
-// checkout session, from now; the live-collection index refuses a second live
-// one. Binding it again to the same payable changes nothing.
-func (q *Queries) BindCollection(ctx context.Context, arg BindCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, bindCollection,
+// Makes an action written in this transaction the direct collection of an
+// invoice or checkout session, from now; the partial live-collection index on
+// billing.actions refuses a second live action on the same payable, and the
+// NOT EXISTS guard refuses binding while a live interactive collection holds
+// the same payable. Binding it again to the same payable with the same terms
+// changes nothing.
+func (q *Queries) BindActionCollection(ctx context.Context, arg BindActionCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bindActionCollection,
 		arg.CustomerID,
 		arg.InvoiceID,
 		arg.CheckoutSessionID,
@@ -125,39 +148,6 @@ func (q *Queries) ClaimSolanaCollectionSignature(ctx context.Context, arg ClaimS
 	return result.RowsAffected(), nil
 }
 
-const closeActionCollection = `-- name: CloseActionCollection :execrows
-UPDATE billing.payment_collections
-SET status = CASE WHEN $1::text = 'failed_terminal' THEN 'failed_terminal' ELSE 'expired' END,
-    last_failure_reason = $2::text,
-    updated_at = COALESCE($3::timestamptz, NOW())
-WHERE merchant_id = $4::uuid AND action_id = $5::uuid
-  AND status = 'processing'
-`
-
-type CloseActionCollectionParams struct {
-	Status     string
-	Reason     *string
-	Now        *time.Time
-	MerchantID uuid.UUID
-	ActionID   uuid.UUID
-}
-
-// Ends a direct card-charge collection whose backing action terminated without
-// settling money, releasing the live-collection lock on its payable.
-func (q *Queries) CloseActionCollection(ctx context.Context, arg CloseActionCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, closeActionCollection,
-		arg.Status,
-		arg.Reason,
-		arg.Now,
-		arg.MerchantID,
-		arg.ActionID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const closeCollection = `-- name: CloseCollection :execrows
 UPDATE billing.payment_collections
 SET status = $1::text, last_failure_reason = $2::text, updated_at = $3::timestamptz
@@ -173,9 +163,8 @@ type CloseCollectionParams struct {
 	ID         uuid.UUID
 }
 
-// Ends a collection waiting on its customer without money: failed_terminal
-// (declined, or its page lapsed) or expired. Direct card charges close when
-// their action terminates (CloseActionCollection).
+// Ends an interactive collection waiting on its customer without money:
+// failed_terminal (declined, or its page lapsed) or expired.
 func (q *Queries) CloseCollection(ctx context.Context, arg CloseCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, closeCollection,
 		arg.Status,
@@ -191,9 +180,15 @@ func (q *Queries) CloseCollection(ctx context.Context, arg CloseCollectionParams
 }
 
 const countCheckoutSessionFailedCollectionsByPSP = `-- name: CountCheckoutSessionFailedCollectionsByPSP :many
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
-WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
-  AND status = 'failed_terminal'
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM (
+    SELECT psp_id FROM billing.payment_collections
+    WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+      AND status = 'failed_terminal'
+    UNION ALL
+    SELECT psp_id FROM billing.actions
+    WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+      AND collection_bound_at IS NOT NULL AND status = 'failed_terminal' AND psp_id IS NOT NULL
+) failed
 GROUP BY psp_id
 `
 
@@ -229,9 +224,15 @@ func (q *Queries) CountCheckoutSessionFailedCollectionsByPSP(ctx context.Context
 }
 
 const countInvoiceFailedCollectionsByPSP = `-- name: CountInvoiceFailedCollectionsByPSP :many
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
-WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
-  AND status = 'failed_terminal'
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM (
+    SELECT psp_id FROM billing.payment_collections
+    WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+      AND status = 'failed_terminal'
+    UNION ALL
+    SELECT psp_id FROM billing.actions
+    WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+      AND collection_bound_at IS NOT NULL AND status = 'failed_terminal' AND psp_id IS NOT NULL
+) failed
 GROUP BY psp_id
 `
 
@@ -433,7 +434,7 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 
 const getCollection = `-- name: GetCollection :one
 
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -442,9 +443,10 @@ type GetCollectionParams struct {
 	ID         uuid.UUID
 }
 
-// billing.payment_collections: interactive payment pages, wallets, and direct
-// card-charge locks that pay one invoice or checkout session. Settlement writes
-// the money facts on any collection; the action runner never touches this table.
+// billing.payment_collections: interactive payment pages and wallets that pay
+// one invoice or checkout session. Direct card-charge collections live on
+// billing.actions (collection_bound_at). Settlement writes the money facts on
+// interactive collections; the action runner never touches this table.
 func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (BillingPaymentCollection, error) {
 	row := q.db.QueryRow(ctx, getCollection, arg.MerchantID, arg.ID)
 	var i BillingPaymentCollection
@@ -457,7 +459,6 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 		&i.CustomerID,
 		&i.InvoiceID,
 		&i.CheckoutSessionID,
-		&i.ActionID,
 		&i.PaymentID,
 		&i.Amount,
 		&i.Currency,
@@ -478,7 +479,7 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 }
 
 const listLapsedStripePages = `-- name: ListLapsedStripePages :many
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND status = 'requires_action' AND collection_type = 'stripe_checkout'
   AND expires_at < $2::timestamptz AND checkout_session_id IS NULL
 ORDER BY expires_at, id
@@ -511,7 +512,6 @@ func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStrip
 			&i.CustomerID,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
-			&i.ActionID,
 			&i.PaymentID,
 			&i.Amount,
 			&i.Currency,
@@ -601,6 +601,36 @@ func (q *Queries) SaveSolanaSubscriptionPDA(ctx context.Context, arg SaveSolanaS
 	return result.RowsAffected(), nil
 }
 
+const setActionPaymentID = `-- name: SetActionPaymentID :execrows
+UPDATE billing.actions
+SET payment_id = $1::uuid,
+    updated_at = COALESCE($2::timestamptz, now())
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND payment_id IS NULL
+`
+
+type SetActionPaymentIDParams struct {
+	PaymentID  uuid.UUID
+	Now        *time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records the settled payment on a direct charge action (write-once).
+func (q *Queries) SetActionPaymentID(ctx context.Context, arg SetActionPaymentIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setActionPaymentID,
+		arg.PaymentID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const settleCollection = `-- name: SettleCollection :execrows
 UPDATE billing.payment_collections
 SET payment_id = $1::uuid,
@@ -611,8 +641,7 @@ SET payment_id = $1::uuid,
     updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
   AND status <> 'succeeded' AND payment_id IS NULL
-  AND (status IN ('requires_action', 'processing')
-       OR (status IN ('failed_terminal', 'expired') AND collection_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')))
+  AND status IN ('requires_action', 'failed_terminal', 'expired')
 `
 
 type SettleCollectionParams struct {
@@ -623,8 +652,8 @@ type SettleCollectionParams struct {
 	ID            uuid.UUID
 }
 
-// Money moved for a collection: it names its payment and transaction. A
-// waiting page or processing card charge succeeds, as does a closed hosted page
+// Money moved for an interactive collection: it names its payment and
+// transaction. A waiting page or wallet succeeds, as does a closed hosted page
 // or wallet collection money proves paid late. A settled collection keeps its
 // first payment.
 func (q *Queries) SettleCollection(ctx context.Context, arg SettleCollectionParams) (int64, error) {
