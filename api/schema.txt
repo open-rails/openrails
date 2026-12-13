@@ -7,6 +7,7 @@ migration 0003_fold_card_charge_collections.up.sql sha256:7e36b53c7758fc9068d7b3
 migration 0004_drop_derived_product_access.up.sql sha256:7a2fbc2087788d4c07f7b45134a7101342af79432b3dfcc6adc59051a3dcc959
 migration 0005_collapse_mrr_projection.up.sql sha256:ef7d7fcb7f0eef14c12c39f7bcb05775c9357ef2543026b1a2f842a38a6a5601
 migration 0006_duplicate_resolutions.up.sql sha256:5128f60e154111d47c5db4a40e87aa07f43866da88b4b9a9ca0b9a45bb9bbf45
+migration 0007_import_first_active_as_of.up.sql sha256:42100033102a86551a2bf232a2749d76d5ac33819cd65aee7c59f9f2f33d8c05
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1281,10 +1282,12 @@ table billing.import_records
   column applied_as_of timestamp with time zone
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column first_active_as_of timestamp with time zone
   constraint import_records_customer_ref_check CHECK ((customer_ref <> ''::text))
   constraint import_records_data_check CHECK ((jsonb_typeof(data) = 'object'::text))
   constraint import_records_ended_check CHECK (((state <> 'ended'::text) OR (kind = 'grant'::text)))
   constraint import_records_facts_check CHECK ((jsonb_typeof(facts) = 'object'::text))
+  constraint import_records_first_active_as_of_check CHECK (((first_active_as_of IS NULL) OR (kind = 'subscription'::text)))
   constraint import_records_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports(merchant_id, id) ON DELETE CASCADE
   constraint import_records_kind_check CHECK ((kind = ANY (ARRAY['customer'::text, 'subscription'::text, 'transaction'::text, 'payment_method'::text, 'grant'::text, 'purchase'::text])))
   constraint import_records_linked_via_check CHECK ((linked_via <> ''::text))

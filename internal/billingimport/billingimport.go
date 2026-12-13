@@ -214,8 +214,9 @@ type outcome struct {
 	kind, source, providerRef, state, reason, pendingEnd string
 	psp, customer, object                                uuid.UUID
 	// recordSource is the account-scoped provider identity of an exact subscription.
-	recordSource string
-	observedAt   *time.Time
+	recordSource    string
+	observedAt      *time.Time
+	firstActiveAsOf *time.Time
 }
 
 // reason is a result reason: its stable code, then what happened.
@@ -472,6 +473,11 @@ func (l *landing) writeRecords(ctx context.Context) error {
 				observed = o.observedAt.UTC().Format(time.RFC3339Nano)
 			}
 			p.ObservedAts = append(p.ObservedAts, observed)
+			var firstActive string
+			if o.firstActiveAsOf != nil {
+				firstActive = o.firstActiveAsOf.UTC().Format(time.RFC3339Nano)
+			}
+			p.FirstActiveAsOfs = append(p.FirstActiveAsOfs, firstActive)
 		}
 		if err := l.q.UpsertImportOutcomes(ctx, p); err != nil {
 			return fmt.Errorf("record the import's outcomes: %w", err)

@@ -23,15 +23,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = sqlc.arg(kind)::text 
 -- name: UpsertImportOutcomes :exec
 -- A refused row keeps its landed object. A host book leaves a roster record
 -- with the run that staged it. An unresolved row waits for its provider read.
-INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, applied_as_of)
+INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, applied_as_of, first_active_as_of)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, o.kind, o.source_id, NULLIF(o.psp_id, '00000000-0000-0000-0000-000000000000'::uuid),
     NULLIF(o.provider_ref, ''), NULLIF(o.customer_id, '00000000-0000-0000-0000-000000000000'::uuid),
     NULLIF(o.object_id, '00000000-0000-0000-0000-000000000000'::uuid), o.state, NULLIF(o.reason, ''), NULLIF(o.pending_end, '')::jsonb,
-    NULLIF(o.observed_at, '')::timestamptz
+    NULLIF(o.observed_at, '')::timestamptz, NULLIF(o.first_active_as_of, '')::timestamptz
 FROM unnest(sqlc.arg(kinds)::text[], sqlc.arg(source_ids)::text[], sqlc.arg(psp_ids)::uuid[], sqlc.arg(provider_refs)::text[],
     sqlc.arg(customer_ids)::uuid[], sqlc.arg(object_ids)::uuid[], sqlc.arg(states)::text[], sqlc.arg(reasons)::text[],
-    sqlc.arg(pending_ends)::text[], sqlc.arg(observed_ats)::text[])
-    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, observed_at)
+    sqlc.arg(pending_ends)::text[], sqlc.arg(observed_ats)::text[], sqlc.arg(first_active_as_ofs)::text[])
+    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, observed_at, first_active_as_of)
 ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET
     import_id = CASE WHEN sqlc.arg(book)::boolean AND r.kind = 'subscription' AND r.data IS NOT NULL THEN r.import_id ELSE EXCLUDED.import_id END,
     psp_id = COALESCE(EXCLUDED.psp_id, r.psp_id), provider_ref = COALESCE(EXCLUDED.provider_ref, r.provider_ref),
@@ -40,9 +40,11 @@ ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET
     state = CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
         WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
     reason = CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
-    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), applied_as_of = GREATEST(EXCLUDED.applied_as_of, r.applied_as_of), updated_at = now()
+    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), applied_as_of = GREATEST(EXCLUDED.applied_as_of, r.applied_as_of),
+    first_active_as_of = COALESCE(LEAST(r.first_active_as_of, EXCLUDED.first_active_as_of), EXCLUDED.first_active_as_of, r.first_active_as_of),
+    updated_at = now()
 WHERE NOT (sqlc.arg(book)::boolean AND EXCLUDED.state = 'blocked' AND r.data IS NOT NULL)
-    AND ROW(r.import_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.pending_end, r.applied_as_of)
+    AND ROW(r.import_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.pending_end, r.applied_as_of, r.first_active_as_of)
     IS DISTINCT FROM ROW(
         CASE WHEN sqlc.arg(book)::boolean AND r.kind = 'subscription' AND r.data IS NOT NULL THEN r.import_id ELSE EXCLUDED.import_id END,
         COALESCE(EXCLUDED.psp_id, r.psp_id), COALESCE(EXCLUDED.provider_ref, r.provider_ref), COALESCE(EXCLUDED.customer_id, r.customer_id),
@@ -50,7 +52,8 @@ WHERE NOT (sqlc.arg(book)::boolean AND EXCLUDED.state = 'blocked' AND r.data IS 
         CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
             WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
         CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
-        COALESCE(EXCLUDED.pending_end, r.pending_end), GREATEST(EXCLUDED.applied_as_of, r.applied_as_of));
+        COALESCE(EXCLUDED.pending_end, r.pending_end), GREATEST(EXCLUDED.applied_as_of, r.applied_as_of),
+        COALESCE(LEAST(r.first_active_as_of, EXCLUDED.first_active_as_of), EXCLUDED.first_active_as_of, r.first_active_as_of));
 
 -- name: CreatePSPImport :one
 INSERT INTO billing.imports (merchant_id, kind, psp_id, rail, status, history_since, rules, imported, updated, skipped, blocked)

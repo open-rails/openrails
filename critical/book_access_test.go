@@ -350,6 +350,156 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, entitled(t, c.a.alpha, current.customer, "nmi:member"), "current member keeps access while awaiting provider read")
 	})
 
+	t.Run("OR-J61-S45/a-redeclared-unread-import-keeps-its-open-grace", func(t *testing.T) {
+		// Fay's active unread NMI schedule is re-sent unchanged in a later book;
+		// provisional access holds in both A->B and B->A arrival orders with no
+		// materialized grace rows.
+		c := newClaimWorld(t)
+		asOf1 := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		asOf2 := c.now.Add(-claimDay).Truncate(time.Second)
+		histStart := asOf1.Add(-60 * claimDay)
+
+		fay := c.schedule(t, histStart, asOf1.Add(5*claimDay))
+		decl := c.subscription(fay, "sub-fay", nil)
+		decl.StartedAt = &histStart
+		decl.History = []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf1}}
+
+		fayRev := c.schedule(t, histStart, asOf1.Add(5*claimDay))
+		declRev := c.subscription(fayRev, "sub-fay-rev", nil)
+		declRev.StartedAt = &histStart
+		declRev.History = []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf1}}
+
+		require.NoError(t, c.p.persist(t.Context()))
+
+		// Order A -> B: asOf1 lands first, then asOf2 re-declares unchanged.
+		res1, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf1,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{decl},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"sub-fay"}, res1.Imported, "%v", res1.Reasons)
+
+		sub := onlySubscription(t, c.a.alpha, fay.customer).ID.UUID()
+		grace1 := graceGrantsFor(t, c.a.world, fay.customer, sub)
+		require.Len(t, grace1, 1)
+		require.Nil(t, grace1[0].EndsAt)
+		require.True(t, grace1[0].StartsAt.Equal(asOf1))
+		require.True(t, entitled(t, c.a.alpha, fay.customer, "nmi:member"))
+
+		res2, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf2,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{decl},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res2.Blocked, "%v", res2.Reasons)
+
+		grace2 := graceGrantsFor(t, c.a.world, fay.customer, sub)
+		require.Len(t, grace2, 1, "re-declared unread import keeps derived open-ended grace")
+		require.Equal(t, grace1[0].ID, grace2[0].ID)
+		require.Nil(t, grace2[0].EndsAt)
+		require.True(t, grace2[0].StartsAt.Equal(asOf1))
+		require.True(t, entitled(t, c.a.alpha, fay.customer, "nmi:member"))
+		midCheck, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+			CustomerID: fay.customer, Entitlements: []string{"nmi:member"}, At: asOf1.Add(12 * time.Hour),
+		})
+		require.NoError(t, err)
+		require.True(t, midCheck.Entitlements["nmi:member"], "no gap between book_history and derived grace")
+
+		// Order B -> A: asOf2 arrives first, then older active asOf1 arrives second.
+		resRev1, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf2,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{declRev},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"sub-fay-rev"}, resRev1.Imported, "%v", resRev1.Reasons)
+
+		resRev2, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf1,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{declRev},
+		})
+		require.NoError(t, err)
+		require.Empty(t, resRev2.Blocked, "%v", resRev2.Reasons)
+
+		subRev := onlySubscription(t, c.a.alpha, fayRev.customer).ID.UUID()
+		graceRev := graceGrantsFor(t, c.a.world, fayRev.customer, subRev)
+		require.Len(t, graceRev, 1, "older active book anchors first_active_as_of via LEAST")
+		require.Nil(t, graceRev[0].EndsAt)
+		require.True(t, graceRev[0].StartsAt.Equal(asOf1))
+		require.True(t, entitled(t, c.a.alpha, fayRev.customer, "nmi:member"))
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace'"), "derived grace never materializes rows")
+	})
+
+	t.Run("OR-J61-S46/a-moved-schedule-keeps-the-new-subscriptions-grace", func(t *testing.T) {
+		// Gus moves to a new NMI schedule; a later book ends the old one and re-sends the new one unchanged.
+		c := newClaimWorld(t)
+		asOf1 := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		movedAt := asOf1.Add(12 * time.Hour)
+		asOf2 := c.now.Add(-claimDay).Truncate(time.Second)
+		asOf3 := c.now.Add(-12 * time.Hour).Truncate(time.Second)
+		histStart := asOf1.Add(-60 * claimDay)
+
+		oldSch := c.schedule(t, histStart, asOf1.Add(5*claimDay))
+		newSch := c.schedule(t, movedAt, asOf2.Add(5*claimDay))
+		newSch.customer = oldSch.customer
+		require.NoError(t, c.p.persist(t.Context()))
+
+		oldDecl := c.subscription(oldSch, "sub-old", nil)
+		oldDecl.StartedAt = &histStart
+		oldDecl.History = []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf1}}
+
+		res1, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf1,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{oldDecl},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"sub-old"}, res1.Imported, "%v", res1.Reasons)
+
+		newDecl := c.subscription(newSch, "sub-new", nil)
+		newDecl.StartedAt = &movedAt
+		newDecl.History = []billing.DeclaredAccessWindow{{StartsAt: movedAt, EndsAt: asOf2}}
+
+		res2, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf2,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{oldDecl, newDecl},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res2.Blocked, "%v", res2.Reasons)
+		require.Contains(t, res2.Imported, "sub-new", "%v", res2.Reasons)
+
+		var newSub uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), newSch.schedule).Scan(&newSub))
+		graceBefore := graceGrantsFor(t, c.a.world, oldSch.customer, newSub)
+		require.Len(t, graceBefore, 1)
+		require.Nil(t, graceBefore[0].EndsAt)
+		require.True(t, graceBefore[0].StartsAt.Equal(asOf2))
+
+		oldEnded := oldDecl
+		oldEnded.End = &billing.DeclaredEnd{At: movedAt, EndReason: billing.EndReasonUser}
+		res3, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf3,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{oldEnded, newDecl},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res3.Blocked, "%v", res3.Reasons)
+
+		graceAfter := graceGrantsFor(t, c.a.world, oldSch.customer, newSub)
+		require.Len(t, graceAfter, 1, "re-sent new schedule keeps its derived open-ended grace")
+		require.Equal(t, graceBefore[0].ID, graceAfter[0].ID)
+		require.Nil(t, graceAfter[0].EndsAt)
+		require.True(t, graceAfter[0].StartsAt.Equal(asOf2))
+		require.True(t, entitled(t, c.a.alpha, oldSch.customer, "nmi:member"))
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace'"), "derived grace never materializes rows")
+	})
+
 	t.Run("OR-J61-S42/a-verified-past-due-import-settles-provisional-grace-by-dunning-policy", func(t *testing.T) {
 		suspendDunning := func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")

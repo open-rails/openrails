@@ -469,7 +469,7 @@ func (q *Queries) FillImportedPrices(ctx context.Context, arg FillImportedPrices
 }
 
 const getImportRecordOf = `-- name: GetImportRecordOf :one
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of FROM billing.import_records
 WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
 FOR UPDATE
 `
@@ -507,6 +507,7 @@ func (q *Queries) GetImportRecordOf(ctx context.Context, arg GetImportRecordOfPa
 		&i.AppliedAsOf,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FirstActiveAsOf,
 	)
 	return i, err
 }

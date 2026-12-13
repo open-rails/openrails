@@ -25,28 +25,30 @@ import (
 )
 
 type importedSubSnap struct {
-	status              string
-	dunningState        string
-	cancelAtPeriodEnd   bool
-	endedAtMicro        int64
-	hasEndedAt          bool
-	canceledAtMicro     int64
-	hasCanceledAt       bool
-	endReason           string
-	periodEndsAtMicro   int64
-	hasPeriodEndsAt     bool
-	startedAtMicro      int64
-	hasStartedAt        bool
-	hasPriceID          bool
-	recordState         string
-	appliedAsOfMicro    int64
-	hasAppliedAsOf      bool
-	pendingEndEndReason string
-	pendingEndAtMicro   int64
-	hasPendingEndAt     bool
-	queuedReads         int
-	activeAccessAtNow   bool
-	conflictIncidents   int
+	status               string
+	dunningState         string
+	cancelAtPeriodEnd    bool
+	endedAtMicro         int64
+	hasEndedAt           bool
+	canceledAtMicro      int64
+	hasCanceledAt        bool
+	endReason            string
+	periodEndsAtMicro    int64
+	hasPeriodEndsAt      bool
+	startedAtMicro       int64
+	hasStartedAt         bool
+	hasPriceID           bool
+	recordState          string
+	appliedAsOfMicro     int64
+	hasAppliedAsOf       bool
+	firstActiveAsOfMicro int64
+	hasFirstActiveAsOf   bool
+	pendingEndEndReason  string
+	pendingEndAtMicro    int64
+	hasPendingEndAt      bool
+	queuedReads          int
+	activeAccessAtNow    bool
+	conflictIncidents    int
 }
 
 func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, schema string, mid uuid.UUID, railSubID string, now time.Time) importedSubSnap {
@@ -100,16 +102,20 @@ func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, sch
 	}
 	s.hasPriceID = priceID != nil
 
-	var appliedAsOf *time.Time
+	var appliedAsOf, firstActiveAsOf *time.Time
 	var pendingEndRaw []byte
 	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT state, applied_as_of, pending_end
+		SELECT state, applied_as_of, first_active_as_of, pending_end
 		FROM `+schema+`.import_records
 		WHERE merchant_id = $1 AND kind = 'subscription' AND object_id = $2`,
-		mid, subID).Scan(&s.recordState, &appliedAsOf, &pendingEndRaw))
+		mid, subID).Scan(&s.recordState, &appliedAsOf, &firstActiveAsOf, &pendingEndRaw))
 	if appliedAsOf != nil {
 		s.hasAppliedAsOf = true
 		s.appliedAsOfMicro = appliedAsOf.UTC().UnixMicro()
+	}
+	if firstActiveAsOf != nil {
+		s.hasFirstActiveAsOf = true
+		s.firstActiveAsOfMicro = firstActiveAsOf.UTC().UnixMicro()
 	}
 	if len(pendingEndRaw) > 0 {
 		var pe struct {
@@ -299,160 +305,123 @@ func TestOrderPermutationTwoBooksDifferentAsOf(t *testing.T) {
 		require.Equal(t, "user", snapLiveFirst.pendingEndEndReason)
 		require.Equal(t, snapLiveFirst, snapEndedFirst)
 	})
-}
 
-// TestOrderPermutationBookEndVsProviderPull proves that a newer book declaring
-// an explicit past terminal end (user/merchant/chargeback, End.At <= now) and
-// an earlier active provider pull converge identically in both orders, while
-// an older or concurrent book (book.AsOf <= provider_read_at) continues to
-// raise live_at_provider conflict and preserve the active subscription.
-func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
-	now := time.Date(2026, 3, 15, 12, 0, 0, 0, time.UTC)
-	jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	feb20 := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
-	mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	apr1 := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	t.Run("redeclared active unread book keeps provisional access in both arrival orders", func(t *testing.T) {
+		asOf1 := time.Date(2026, 4, 13, 0, 0, 0, 0, time.UTC)
+		asOf2 := time.Date(2026, 4, 14, 0, 0, 0, 0, time.UTC)
 
-	t.Run("newer book terminal cancel vs earlier provider pull active converge symmetrically", func(t *testing.T) {
-		type subState struct {
-			status            string
-			dunningState      string
-			cancelAtPeriodEnd bool
-			endReason         string
-			endedAtMicro      int64
-			canceledAtMicro   int64
-			activeAccessAtNow bool
-		}
-
-		run := func(bookFirst bool) subState {
-			database, schema := testImportPostgres(t, "perm_pull")
+		run := func(olderFirst bool) importedSubSnap {
+			database, schema := testImportPostgres(t, "perm_redecl")
 			mid := billing.MerchantID(uuid.New())
-			pspID, prodA, _, priceA1, _, _, priceA1Pub, _, _ := testImportCatalog(t, database, schema, mid, now)
+			_, _, _, _, _, _, priceA1Pub, _, _ := testImportCatalog(t, database, schema, mid, now)
 			reg := rails.NewRegistry(nmi.New(nmi.Deps{DB: database}))
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			clock := clockwork.NewFakeClockAt(now)
 			cust := billing.CustomerID(uuid.New())
-			mctx := merchant.WithID(t.Context(), mid)
 
-			runBook := func() {
+			decl := billing.DeclaredSubscription{
+				SourceID:           "sub-redecl",
+				Customer:           cust,
+				Price:              priceA1Pub,
+				Rail:               billing.RailNMI,
+				RailSubscriptionID: "sched_perm_redecl",
+				StartedAt:          &jan1,
+				History:            []billing.DeclaredAccessWindow{{StartsAt: jan1, EndsAt: asOf1}},
+			}
+			book1 := billingimport.DeclaredBilling{
+				AsOf:          asOf1,
+				DefaultPSP:    billing.PSPRef{Key: "nmi-main"},
+				Customers:     []billing.DeclaredCustomer{{Customer: cust}},
+				Subscriptions: []billing.DeclaredSubscription{decl},
+			}
+			book2 := billingimport.DeclaredBilling{
+				AsOf:          asOf2,
+				DefaultPSP:    billing.PSPRef{Key: "nmi-main"},
+				Customers:     []billing.DeclaredCustomer{{Customer: cust}},
+				Subscriptions: []billing.DeclaredSubscription{decl},
+			}
+
+			books := []billingimport.DeclaredBilling{book2, book1}
+			if olderFirst {
+				books = []billingimport.DeclaredBilling{book1, book2}
+			}
+			for _, b := range books {
 				res, err := billingimport.Import(t.Context(), logger, billingimport.Options{
 					DB:         database,
 					Rails:      reg,
 					MerchantID: mid,
 					Clock:      clock,
-					Book: billingimport.DeclaredBilling{
-						AsOf:       mar1,
-						DefaultPSP: billing.PSPRef{Key: "nmi-main"},
-						Customers:  []billing.DeclaredCustomer{{Customer: cust}},
-						Subscriptions: []billing.DeclaredSubscription{{
-							SourceID:           "sub-term",
-							Customer:           cust,
-							Price:              priceA1Pub,
-							Rail:               billing.RailNMI,
-							RailSubscriptionID: "sched_term_1",
-							StartedAt:          &jan1,
-							End:                &billing.DeclaredEnd{At: feb1, CanceledAt: &feb1, EndReason: billing.EndReasonUser},
-						}},
-					},
+					Book:       b,
 				})
 				require.NoError(t, err)
 				require.Empty(t, res.Blocked, "%+v", res.Reasons)
 			}
 
-			runProviderPull := func() {
-				require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-					var existingID uuid.UUID
-					err := tx.QueryRow(ctx, `SELECT id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_term_1'`, mid.UUID()).Scan(&existingID)
-					if err == pgx.ErrNoRows {
-						// Provider pull lands an active schedule observed at feb20.
-						subID := uuid.New()
-						if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, mid.UUID(), cust.UUID()); err != nil {
-							return err
-						}
-						if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
-							merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-							rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at,
-							access_duration_hours_snapshot, created_at, updated_at
-						) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched_term_1', 'active', $7, $8, $9, $10, 720, $7, $10)`,
-							mid.UUID(), subID, cust.UUID(), prodA, priceA1, pspID, jan1, feb1, apr1, feb20); err != nil {
-							return err
-						}
-						_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (
-							merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id,
-							access_duration_hours_snapshot, created_at, updated_at
-						) VALUES ($1, $2, $3, $4, 0, true, $5, $6, 720, $7, $8)`,
-							mid.UUID(), uuid.New(), subID, cust.UUID(), prodA, priceA1, jan1, feb20)
-						return err
-					}
-					if err != nil {
-						return err
-					}
-					// Subscription already ended locally by book: provider pull stamps provider_read_at
-					// without reviving the locally canceled subscription.
-					_, err = tx.Exec(ctx, `UPDATE `+schema+`.subscriptions SET provider_read_at = $3 WHERE merchant_id = $1 AND id = $2`,
-						mid.UUID(), existingID, feb20)
-					return err
-				}))
-			}
-
-			if bookFirst {
-				runBook()
-				runProviderPull()
-			} else {
-				runProviderPull()
-				runBook()
-			}
-
-			var st subState
-			var subID uuid.UUID
-			var endReason *string
-			var endedAt, canceledAt *time.Time
-			require.NoError(t, database.DataPool().QueryRow(t.Context(), `
-				SELECT id, status, cancel_at_period_end, end_reason, ended_at, canceled_at
-				FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_term_1'`,
-				mid.UUID()).Scan(&subID, &st.status, &st.cancelAtPeriodEnd, &endReason, &endedAt, &canceledAt))
-			require.NotNil(t, endReason)
-			require.NotNil(t, endedAt)
-			require.NotNil(t, canceledAt)
-			st.endReason = *endReason
-			st.endedAtMicro = endedAt.UTC().UnixMicro()
-			st.canceledAtMicro = canceledAt.UTC().UnixMicro()
-
-			ent := entitlements.NewEntitlementService(database, clock)
-			rows, _, err := ent.ListProductAccessPage(mctx, entitlements.ProductAccessFilter{
-				Customers: []uuid.UUID{cust.UUID()},
-				Products:  []uuid.UUID{prodA},
-				LiveOnly:  true,
-			}, nil, 50)
-			require.NoError(t, err)
-			for _, r := range rows {
-				if r.SourceID == subID.String() {
-					st.activeAccessAtNow = true
-					break
-				}
-			}
-			return st
+			return readImportedSubSnap(t, t.Context(), database, schema, mid.UUID(), "sched_perm_redecl", now)
 		}
 
-		stBookFirst := run(true)
-		stPullFirst := run(false)
+		snapOlderFirst := run(true)
+		snapNewerFirst := run(false)
 
-		require.Equal(t, "ended", stBookFirst.status)
-		require.Empty(t, stBookFirst.dunningState)
-		require.Equal(t, "user", stBookFirst.endReason)
-		require.Equal(t, feb1.UnixMicro(), stBookFirst.endedAtMicro)
-		require.False(t, stBookFirst.activeAccessAtNow)
-		require.Equal(t, stBookFirst, stPullFirst, "Book(End)->ProviderPull and ProviderPull->Book(End) must converge identically")
+		require.Equal(t, "active", snapOlderFirst.status)
+		require.Equal(t, "awaiting_read", snapOlderFirst.recordState)
+		require.Equal(t, asOf2.UnixMicro(), snapOlderFirst.appliedAsOfMicro)
+		require.True(t, snapOlderFirst.hasFirstActiveAsOf)
+		require.Equal(t, asOf1.UnixMicro(), snapOlderFirst.firstActiveAsOfMicro)
+		require.True(t, snapOlderFirst.activeAccessAtNow)
+		require.Equal(t, snapOlderFirst, snapNewerFirst, "Book(asOf1)->Book(asOf2) and Book(asOf2)->Book(asOf1) must converge identically")
 	})
+}
 
-	t.Run("older or equal book against newer provider pull preserves live_at_provider conflict", func(t *testing.T) {
+// TestOrderPermutationBookEndVsProviderPull proves that provider truth always
+// wins over host book imports: any book end on a subscription held live by a
+// provider read (whether book.AsOf is older than, equal to, or strictly newer
+// than provider_read_at) preserves live access, records pending_end, raises
+// import.review / conflict:live_at_provider, and queues a provider re-read,
+// converging identically regardless of book arrival order.
+func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
+	now := time.Date(2026, 3, 15, 12, 0, 0, 0, time.UTC)
+	jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	feb15 := time.Date(2026, 2, 15, 0, 0, 0, 0, time.UTC)
+	feb20 := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
+	mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	mar10 := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	apr1 := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+	seedLiveProviderRead := func(t *testing.T, database *db.DB, schema string, mid billing.MerchantID, cust billing.CustomerID, pspID, prodA, priceA1 uuid.UUID, railSubID string, readAt time.Time) {
+		t.Helper()
+		mctx := merchant.WithID(t.Context(), mid)
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			subID := uuid.New()
+			if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), cust.UUID()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at,
+				access_duration_hours_snapshot, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'active', $8, $9, $10, $11, 720, $8, $11)`,
+				mid.UUID(), subID, cust.UUID(), prodA, priceA1, pspID, railSubID, jan1, feb1, apr1, readAt); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (
+				merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id,
+				access_duration_hours_snapshot, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, 0, true, $5, $6, 720, $7, $8)`,
+				mid.UUID(), uuid.New(), subID, cust.UUID(), prodA, priceA1, jan1, readAt)
+			return err
+		}))
+	}
+
+	t.Run("any book end against provider-read live subscription preserves live_at_provider conflict", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			bookAsOf time.Time
 		}{
 			{name: "book strictly older than provider read", bookAsOf: feb20},
 			{name: "book equal to provider read", bookAsOf: mar1},
+			{name: "book strictly newer than provider read with past terminal end", bookAsOf: mar10},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				database, schema := testImportPostgres(t, "perm_conflict")
@@ -462,22 +431,8 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 				logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 				clock := clockwork.NewFakeClockAt(now)
 				cust := billing.CustomerID(uuid.New())
-				mctx := merchant.WithID(t.Context(), mid)
 
-				// Provider read settled the subscription live at mar1.
-				require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-					subID := uuid.New()
-					if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), cust.UUID()); err != nil {
-						return err
-					}
-					_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
-						merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-						rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at,
-						access_duration_hours_snapshot, created_at, updated_at
-					) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched_live_1', 'active', $7, $8, $9, $10, 720, $7, $10)`,
-						mid.UUID(), subID, cust.UUID(), prodA, priceA1, pspID, jan1, feb1, apr1, mar1)
-					return err
-				}))
+				seedLiveProviderRead(t, database, schema, mid, cust, pspID, prodA, priceA1, "sched_live_1", mar1)
 
 				res, err := billingimport.Import(t.Context(), logger, billingimport.Options{
 					DB:         database,
@@ -495,7 +450,7 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 							Rail:               billing.RailNMI,
 							RailSubscriptionID: "sched_live_1",
 							StartedAt:          &jan1,
-							End:                &billing.DeclaredEnd{At: feb1, EndReason: billing.EndReasonUser},
+							End:                &billing.DeclaredEnd{At: feb1, CanceledAt: &feb1, EndReason: billing.EndReasonUser},
 						}},
 					},
 				})
@@ -504,11 +459,86 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 				require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-live"]))
 
 				snap := readImportedSubSnap(t, t.Context(), database, schema, mid.UUID(), "sched_live_1", now)
-				require.Equal(t, "active", snap.status, "older/concurrent book must never end a provider-read live subscription")
+				require.Equal(t, "active", snap.status, "book must never end a provider-read live subscription")
+				require.True(t, snap.activeAccessAtNow, "provider-confirmed live access must be preserved")
 				require.Equal(t, "conflict", snap.recordState)
 				require.Equal(t, "user", snap.pendingEndEndReason)
+				require.Equal(t, 1, snap.queuedReads)
 				require.Equal(t, 1, snap.conflictIncidents)
 			})
 		}
+	})
+
+	t.Run("active book and newer ended book on provider-read live subscription converge identically", func(t *testing.T) {
+		run := func(activeFirst bool) importedSubSnap {
+			database, schema := testImportPostgres(t, "perm_pull")
+			mid := billing.MerchantID(uuid.New())
+			pspID, prodA, _, priceA1, _, _, priceA1Pub, _, _ := testImportCatalog(t, database, schema, mid, now)
+			reg := rails.NewRegistry(nmi.New(nmi.Deps{DB: database}))
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			clock := clockwork.NewFakeClockAt(now)
+			cust := billing.CustomerID(uuid.New())
+
+			seedLiveProviderRead(t, database, schema, mid, cust, pspID, prodA, priceA1, "sched_term_1", feb20)
+
+			bookActive := billingimport.DeclaredBilling{
+				AsOf:       feb15,
+				DefaultPSP: billing.PSPRef{Key: "nmi-main"},
+				Customers:  []billing.DeclaredCustomer{{Customer: cust}},
+				Subscriptions: []billing.DeclaredSubscription{{
+					SourceID:           "sub-term",
+					Customer:           cust,
+					Price:              priceA1Pub,
+					Rail:               billing.RailNMI,
+					RailSubscriptionID: "sched_term_1",
+					StartedAt:          &jan1,
+				}},
+			}
+			bookEnd := billingimport.DeclaredBilling{
+				AsOf:       mar10,
+				DefaultPSP: billing.PSPRef{Key: "nmi-main"},
+				Customers:  []billing.DeclaredCustomer{{Customer: cust}},
+				Subscriptions: []billing.DeclaredSubscription{{
+					SourceID:           "sub-term",
+					Customer:           cust,
+					Price:              priceA1Pub,
+					Rail:               billing.RailNMI,
+					RailSubscriptionID: "sched_term_1",
+					StartedAt:          &jan1,
+					End:                &billing.DeclaredEnd{At: feb1, CanceledAt: &feb1, EndReason: billing.EndReasonUser},
+				}},
+			}
+
+			books := []billingimport.DeclaredBilling{bookEnd, bookActive}
+			if activeFirst {
+				books = []billingimport.DeclaredBilling{bookActive, bookEnd}
+			}
+			for _, b := range books {
+				res, err := billingimport.Import(t.Context(), logger, billingimport.Options{
+					DB:         database,
+					Rails:      reg,
+					MerchantID: mid,
+					Clock:      clock,
+					Book:       b,
+				})
+				require.NoError(t, err)
+				require.Empty(t, res.Blocked, "%+v", res.Reasons)
+			}
+
+			return readImportedSubSnap(t, t.Context(), database, schema, mid.UUID(), "sched_term_1", now)
+		}
+
+		snapActiveFirst := run(true)
+		snapEndFirst := run(false)
+
+		require.Equal(t, "active", snapActiveFirst.status)
+		require.True(t, snapActiveFirst.activeAccessAtNow)
+		require.Equal(t, "conflict", snapActiveFirst.recordState)
+		require.Equal(t, "user", snapActiveFirst.pendingEndEndReason)
+		require.Equal(t, mar10.UnixMicro(), snapActiveFirst.appliedAsOfMicro)
+		require.Equal(t, feb15.UnixMicro(), snapActiveFirst.firstActiveAsOfMicro)
+		require.Equal(t, 1, snapActiveFirst.queuedReads)
+		require.Equal(t, 1, snapActiveFirst.conflictIncidents)
+		require.Equal(t, snapActiveFirst, snapEndFirst, "both arrival orders must converge on live + live_at_provider conflict")
 	})
 }

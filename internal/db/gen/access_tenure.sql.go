@@ -37,13 +37,11 @@ WITH windows AS (
      AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL))
     LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
     LEFT JOIN LATERAL (
-        SELECT ir.applied_as_of AS as_of
+        SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
         FROM billing.import_records ir
         WHERE s.collection_policy <> 'engine'
           AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
           AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-        ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
-        LIMIT 1
     ) book ON true
     CROSS JOIN LATERAL (
         SELECT

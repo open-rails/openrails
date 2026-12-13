@@ -369,13 +369,11 @@ SELECT (
          AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
-            SELECT ir.applied_as_of AS as_of
+            SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
             FROM billing.import_records ir
             WHERE s.collection_policy <> 'engine'
               AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
               AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-            ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
-            LIMIT 1
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT
@@ -581,13 +579,12 @@ JOIN billing.products p
   ON p.merchant_id = si.merchant_id AND p.id = si.product_id
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 LEFT JOIN LATERAL (
-    SELECT ir.applied_as_of AS as_of
+    SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) AS as_of
     FROM billing.import_records ir
     WHERE s.collection_policy <> 'engine'
       AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.cancel_at_period_end OR s.status = 'ended')
       AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-    ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
-    LIMIT 1
+    HAVING count(*) > 0
 ) book ON true
 WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
   AND si.removed_at IS NULL
@@ -695,13 +692,11 @@ SELECT candidate.product_id::uuid AS product_id, (
          AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at)::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
-            SELECT ir.applied_as_of AS as_of
+            SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
             FROM billing.import_records ir
             WHERE s.collection_policy <> 'engine'
               AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
               AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-            ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
-            LIMIT 1
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT

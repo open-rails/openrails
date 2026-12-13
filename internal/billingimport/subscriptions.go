@@ -128,7 +128,6 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	var retry []uuid.UUID
 	var ends, fills []endRow
 	var reopens []reopenRow
-	var terminalEnds []terminalEndRow
 	endFacts := map[uuid.UUID]subFact{}
 	var prices []priceRow
 	var starts []startRow
@@ -196,14 +195,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 		default:
-			if sub.ProviderReadAt != nil && l.book.AsOf.After(*sub.ProviderReadAt) && isExplicitPastTerminalEnd(f.d.End, l.now) {
-				terminalEnds = append(terminalEnds, terminalEndRow{f: f, sub: sub, end: newEndRow(sub.ID, f.d.End)})
-				queuePrice(sub, f.price)
-				if canBackfillImportedStart(sub, f.d.StartedAt) {
-					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
-				}
-				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
-			} else if err := l.liveAtProvider(ctx, f, sub); err != nil {
+			if err := l.liveAtProvider(ctx, f, sub); err != nil {
 				return err
 			}
 		}
@@ -270,9 +262,14 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			l.refuseSubscription(f, billing.ImportReasonSourceMoved, fmt.Sprintf("it landed as subscription %s; it now names another provider subscription", billing.SubscriptionID(*rec.ObjectID)))
 		case exists && sub.CustomerID != f.d.Customer.UUID():
 			l.refuseSubscription(f, billing.ImportReasonForeignCustomer, "another customer holds the provider subscription")
-		case older && (!exists || f.d.End == nil):
+		case older && !exists:
 			// A newer declaration landed first; this one adds nothing.
 			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
+		case older && f.d.End == nil:
+			// A newer declaration landed first; still anchor first_active_as_of
+			// via LEAST and land any missing history so book arrival order converges.
+			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
+			l.keepOlderActive(f, sub, rec)
 		case older && isCanceledRow(sub):
 			e := newEndRow(sub.ID, f.d.End)
 			e.Older = true
@@ -310,9 +307,6 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		return err
 	}
 	if err := l.reopenUnread(ctx, reopens, byID); err != nil {
-		return err
-	}
-	if err := l.endLiveByNewerBook(ctx, terminalEnds, byID); err != nil {
 		return err
 	}
 	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
@@ -621,8 +615,12 @@ func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note strin
 	case !unresolved && !needsImportRead(sub.Status, sub.EndedAt, sub.StartedAt, sub.PriceID, l.now):
 		state = stateLanded
 	}
+	var firstActive *time.Time
+	if f.d.End == nil {
+		firstActive = &l.book.AsOf
+	}
 	return outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: ref,
-		customer: sub.CustomerID, object: sub.ID, state: state, reason: note, observedAt: &l.book.AsOf}
+		customer: sub.CustomerID, object: sub.ID, state: state, reason: note, observedAt: &l.book.AsOf, firstActiveAsOf: firstActive}
 }
 
 // liveAtProvider is a book's end of a subscription OpenRails holds live: it
@@ -643,6 +641,16 @@ func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.Billing
 }
 
 const liveAtProviderDetail = "the book ends it, but a read of its provider holds it live; its provider is read again"
+
+// keepOlderActive records an older book's active declaration without
+// overwriting newer state or applied_as_of so first_active_as_of converges
+// via LEAST regardless of book arrival order.
+func (l *landing) keepOlderActive(f subFact, sub gen.BillingSubscription, rec gen.BillingImportRecord) {
+	o := l.heldOutcome(f, sub, "")
+	o.state, o.reason, o.observedAt = rec.State, models.DerefStr(rec.Reason), nil
+	l.records = append(l.records, o)
+	l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
+}
 
 // keepOlderEnd keeps an older book's end of a subscription its newer
 // declaration holds live: it ends nothing. Why it ended waits on its record
@@ -718,20 +726,6 @@ type historyRow struct {
 
 func isCanceledRow(sub gen.BillingSubscription) bool {
 	return sub.Status == string(models.StatusEnded) || sub.CancelAtPeriodEnd
-}
-
-// isExplicitPastTerminalEnd reports whether e declares an explicit user,
-// merchant, or chargeback cancel whose end timestamp is already at or before now.
-func isExplicitPastTerminalEnd(e *billing.DeclaredEnd, now time.Time) bool {
-	if e == nil || e.At.IsZero() || e.At.After(now) {
-		return false
-	}
-	switch e.EndReason {
-	case billing.EndReasonUser, billing.EndReasonMerchant, billing.EndReasonChargeback, billing.EndReasonRefund:
-		return true
-	default:
-		return false
-	}
 }
 
 func utcTimePtr(t *time.Time) *time.Time {
@@ -923,12 +917,16 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 				EndsAt:         w.EndsAt.UTC(),
 			})
 		}
+		var firstActive *time.Time
+		if f.d.End == nil {
+			firstActive = &l.book.AsOf
+		}
 		if r.RailSubscriptionID == nil {
 			// Named by a charge: it holds its access while a read finds its
 			// schedule.
 			pending = append(pending, r.ID)
 			l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailTransactionID,
-				customer: r.CustomerID, object: r.ID, state: stateAwaitingSchedule, observedAt: &l.book.AsOf})
+				customer: r.CustomerID, object: r.ID, state: stateAwaitingSchedule, observedAt: &l.book.AsOf, firstActiveAsOf: firstActive})
 			continue
 		}
 		if r.Rail == string(models.RailCCBill) && !slices.Contains(ccbill, r.PspID) {
@@ -940,7 +938,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			state = stateAwaitingRead
 		}
 		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailSubscriptionID,
-			customer: r.CustomerID, object: r.ID, state: state, observedAt: &l.book.AsOf})
+			customer: r.CustomerID, object: r.ID, state: state, observedAt: &l.book.AsOf, firstActiveAsOf: firstActive})
 	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
 	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
@@ -998,12 +996,6 @@ type reopenRow struct {
 	f   subFact
 	sub gen.BillingSubscription
 	rec gen.BillingImportRecord
-}
-
-type terminalEndRow struct {
-	f   subFact
-	sub gen.BillingSubscription
-	end endRow
 }
 
 // reopenUnread restores unread subscriptions that an older book had ended when
@@ -1067,54 +1059,6 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		o := l.heldOutcome(r.f, updated, "")
 		o.pendingEnd = pendingJSON
 		l.updated(o)
-	}
-	return nil
-}
-
-// endLiveByNewerBook applies an explicit past terminal end declared by a book
-// strictly newer than the last provider observation, converging symmetrically
-// with Book(End) -> ProviderPull(active) while queuing a provider re-read.
-func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow, held map[uuid.UUID]gen.BillingSubscription) error {
-	for _, r := range rows {
-		full, err := l.q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
-			MerchantID: l.merchant,
-			ID:         r.sub.ID,
-		})
-		if err != nil {
-			return fmt.Errorf("lock subscription %s for terminal end: %w", r.sub.ID, err)
-		}
-		if isCanceledRow(full) || full.ProviderReadAt == nil || !l.book.AsOf.After(*full.ProviderReadAt) {
-			if err := l.liveAtProvider(ctx, r.f, full); err != nil {
-				return err
-			}
-			continue
-		}
-		er := r.end.EndReason
-		params := updateParamsFromSub(full, l.now)
-		params.Status = string(models.StatusEnded)
-		params.CancelAtPeriodEnd = false
-		params.EndedAt = r.end.EndedAt
-		params.CanceledAt = r.end.CanceledAt
-		params.EndReason = &er
-		updatedRows, err := subscriptionlog.UpdateAt(ctx, l.q, subscriptionlog.By(ctx, ""), params)
-		if err != nil {
-			return fmt.Errorf("apply newer book terminal end to subscription %s: %w", full.ID, err)
-		}
-		if len(updatedRows) == 0 {
-			if err := l.liveAtProvider(ctx, r.f, full); err != nil {
-				return err
-			}
-			continue
-		}
-		updated := updatedRows[0]
-		held[updated.ID] = updated
-		if updated.PriceID != nil && updated.StartedAt != nil {
-			l.mrrNowIDs = append(l.mrrNowIDs, updated.ID)
-		}
-		if updated.RailSubscriptionID != nil {
-			l.reads = append(l.reads, updated.ID)
-		}
-		l.updated(l.heldOutcome(r.f, updated, ""))
 	}
 	return nil
 }

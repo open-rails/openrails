@@ -292,9 +292,8 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
         ON pr.merchant_id = s.merchant_id AND pr.id = COALESCE(si.price_id, s.price_id)
       LEFT JOIN LATERAL (
         SELECT COALESCE(
-                 (SELECT ir.applied_as_of FROM billing.import_records ir
-                  WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-                  ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC LIMIT 1),
+                 (SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
+                  WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id),
                  (SELECT MAX(bh.ends_at) FROM billing.product_access bh
                   WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                     AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
@@ -307,9 +306,8 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                              WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
                                AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(
-                                 COALESCE((SELECT ir.applied_as_of FROM billing.import_records ir
-                                           WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-                                           ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC LIMIT 1), bh.ends_at),
+                                 COALESCE((SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
+                                           WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id), bh.ends_at),
                                  ` + asOf + `::timestamptz))))
                ELSE true END AS keeps_book_access
       ) bk ON s.collection_policy <> 'engine' AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
