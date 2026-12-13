@@ -1,6 +1,7 @@
 package usagestreams
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/retention"
 )
@@ -194,4 +196,14 @@ func TestResolveRawEventCurrency(t *testing.T) {
 		_, err := resolveRawEventCurrency("unpriced", nil, false, nil, "USD")
 		require.Error(t, err)
 	})
+}
+
+func TestClearResolvedIncidentsPropagatesError(t *testing.T) {
+	// Missing merchant scope in context forces incidents.ClearOn to fail;
+	// clearResolvedIncidents must propagate the error instead of swallowing it.
+	err := (Syncer{}).clearResolvedIncidents(context.Background(), []gen.ResolveUsageRatingFailuresRow{
+		{EventID: uuid.New(), EventType: "tokens"},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "clear usage.rating_failed incident")
 }

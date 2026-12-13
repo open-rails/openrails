@@ -913,4 +913,87 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.NotNil(t, dunningState)
 		require.Equal(t, "resumed_backlog", *dunningState, "stale pre-payment 222 decline must not block resumed_backlog")
 	})
+
+	t.Run("ending_nmi_sub_voids_open_renewal_invoices_and_expiring_window_anchors_now", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "stuck_void_win", now)
+
+		// 1. Unpaid past 6mo cutoff with an open nmi_schedule renewal invoice ->
+		// ending via unpaid_cutoff must VOID the open renewal invoice and emit invoice.voided.
+		dueCutoff := now.Add(-15 * 24 * time.Hour).Truncate(24 * time.Hour)
+		_, subCutoff, invCutoff := seedImportedStuckActive(t, env, "nmi_void_cutoff",
+			now.AddDate(-1, 0, 0), dueCutoff, dueCutoff.Add(30*24*time.Hour), dueCutoff.Add(9*time.Hour),
+			"200", "Insufficient funds", true)
+
+		// 2. Non-recoverable decline with an open nmi_schedule renewal invoice ->
+		// ending via FailMembership must VOID the open renewal invoice and emit invoice.voided.
+		dueNonRec := now.Add(-3 * 24 * time.Hour).Truncate(24 * time.Hour)
+		_, subNonRec, invNonRec := seedImportedStuckActive(t, env, "nmi_void_nonrec",
+			now.AddDate(0, -2, 0), dueNonRec, dueNonRec.Add(30*24*time.Hour), dueNonRec.Add(9*time.Hour),
+			"253", "Fraud suspected", true)
+
+		// 3. Decline 9.9 days old (only ~2h left before original 10d caseEnd, next retry 8d overdue):
+		// ensureActiveDunningCaseWindow must anchor dunning_resumed_at and next_collection_attempt_at onto now.
+		dueExpiring := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		declinedExpiring := now.Add(-10*24*time.Hour + 2*time.Hour)
+		_, subExpiring, invExpiring := seedImportedStuckActive(t, env, "nmi_expiring_window",
+			now.AddDate(0, -2, 0), dueExpiring, dueExpiring.Add(30*24*time.Hour), declinedExpiring,
+			"202", "Insufficient funds", true)
+
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			return env.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: env.mid.UUID(), PspID: env.pspID, EventDomain: HistoryCursor, WatermarkAt: now.AddDate(0, -7, 0),
+			})
+		}))
+
+		v := newVerifier(env)
+		settled, _, err := v.settleHotWindowSubscriptions(env.mctx, env.mid, env.pspID, now)
+		require.NoError(t, err)
+		require.Equal(t, 3, settled)
+
+		// Both ended subscriptions must have their open nmi_schedule renewal invoices VOIDED.
+		for _, tc := range []struct {
+			name  string
+			subID uuid.UUID
+			invID uuid.UUID
+		}{
+			{"unpaid_cutoff", subCutoff, invCutoff},
+			{"non_recoverable", subNonRec, invNonRec},
+		} {
+			var subStatus, invStatus string
+			var voidedAt, nextAttempt, dunningEndsAt *time.Time
+			var dunningWait *string
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT status FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), tc.subID).Scan(&subStatus), tc.name)
+			require.Equal(t, "ended", subStatus, tc.name)
+
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT status, voided_at, next_collection_attempt_at, dunning_wait, dunning_ends_at
+				 FROM `+env.schema+`.invoices WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), tc.invID).Scan(&invStatus, &voidedAt, &nextAttempt, &dunningWait, &dunningEndsAt), tc.name)
+			require.Equal(t, "void", invStatus, "%s: ended sub must void its open renewal invoice", tc.name)
+			require.NotNil(t, voidedAt, tc.name)
+			require.Nil(t, nextAttempt, tc.name)
+			require.Nil(t, dunningWait, tc.name)
+			require.Nil(t, dunningEndsAt, tc.name)
+
+			var voidedEvents int
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT count(*) FROM `+env.schema+`.eventlog_events
+				 WHERE merchant_id = $1 AND subject_id = $2 AND event_type = 'invoice.voided'`,
+				env.mid.UUID(), "in_"+tc.invID.String()).Scan(&voidedEvents), tc.name)
+			require.Equal(t, 1, voidedEvents, "%s: voiding open renewal invoice must emit invoice.voided", tc.name)
+		}
+
+		// The 9.9-day-old decline must have dunning_resumed_at and next_collection_attempt_at anchored at now.
+		var resumedAt, nextAttempt *time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT dunning_resumed_at, next_collection_attempt_at FROM `+env.schema+`.invoices WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), invExpiring).Scan(&resumedAt, &nextAttempt))
+		require.NotNil(t, resumedAt, "9.9d-old decline with <24h left must anchor dunning_resumed_at onto now")
+		require.True(t, resumedAt.Equal(now))
+		require.NotNil(t, nextAttempt)
+		require.True(t, nextAttempt.Equal(now), "overdue retry on expiring window must anchor next_collection_attempt_at onto now")
+		_ = subExpiring
+	})
 }

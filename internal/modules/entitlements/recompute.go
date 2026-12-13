@@ -774,7 +774,7 @@ func RecomputeCustomerAccessWithPolicy(ctx context.Context, tx pgx.Tx, merchantI
 	}
 	desired := ComputeCustomerAccess(in)
 	diff := PlanAccessDiff(in.Existing, desired, now.UTC())
-	return applyCustomerAccessDiff(ctx, q, merchantID, customerID, diff, now.UTC())
+	return applyCustomerAccessDiff(ctx, tx, q, merchantID, customerID, diff, now.UTC())
 }
 
 func loadDunningAccessPolicy(ctx context.Context, d *db.DB) (DunningAccessPolicy, error) {
@@ -913,7 +913,7 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 	}, nil
 }
 
-func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, diff AccessDiff, now time.Time) error {
+func applyCustomerAccessDiff(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, customerID uuid.UUID, diff AccessDiff, now time.Time) error {
 	for _, id := range diff.HardDeleteGrace {
 		if err := q.HardDeleteUnreferencedGraceAccess(ctx, gen.HardDeleteUnreferencedGraceAccessParams{
 			MerchantID: merchantID, ID: id,
@@ -978,7 +978,54 @@ func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, cu
 			EndsAt:     utcTimePtr(ins.EndsAt),
 			Quantity:   qty,
 		})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) && ins.SourceType != models.AccessSourceGrace {
+			// product_access_once_key includes soft-deleted rows. When a
+			// previously soft-deleted projection window collides with a newly
+			// projected window at the same natural key, revive it in place so
+			// recompute never silently drops live access.
+			existingAt, lerr := q.ListProductAccessAt(ctx, gen.ListProductAccessAtParams{
+				MerchantID: merchantID,
+				CustomerID: customerID,
+				ProductID:  ins.ProductID,
+				SourceType: string(ins.SourceType),
+				SourceID:   ins.SourceID,
+				StartsAt:   ins.StartsAt.UTC(),
+			})
+			if lerr != nil {
+				return fmt.Errorf("recompute access: lookup collided %s/%s: %w", ins.SourceType, ins.SourceID, lerr)
+			}
+			for _, row := range existingAt {
+				if row.DeletedAt == nil {
+					continue
+				}
+				var reason *string
+				if ins.RevokeReason != nil {
+					r := string(*ins.RevokeReason)
+					reason = &r
+				}
+				grantedEnd := utcTimePtr(ins.GrantedEndsAt)
+				if grantedEnd == nil {
+					grantedEnd = utcTimePtr(ins.EndsAt)
+				}
+				if _, rerr := tx.Exec(ctx, `
+					UPDATE billing.product_access
+					SET deleted_at = NULL,
+					    payment_id = COALESCE(payment_id, $3),
+					    ends_at = $4,
+					    granted_ends_at = $5,
+					    revoked_at = $6,
+					    revoke_reason = $7,
+					    quantity = $8,
+					    updated_at = $9
+					WHERE merchant_id = $1 AND id = $2 AND deleted_at IS NOT NULL
+				`, merchantID, row.ID, ins.PaymentID, utcTimePtr(ins.EndsAt), grantedEnd, utcTimePtr(ins.RevokedAt), reason, qty, now); rerr != nil {
+					return fmt.Errorf("recompute access: revive soft-deleted %s/%s: %w", ins.SourceType, ins.SourceID, rerr)
+				}
+				break
+			}
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("recompute access: insert %s/%s: %w", ins.SourceType, ins.SourceID, err)
 		}
 	}

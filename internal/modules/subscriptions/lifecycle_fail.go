@@ -61,6 +61,11 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 		if _, err := s.ApplyEffects(ctx, dbb, sub, applied, now, EffectOptions{}); err != nil {
 			return fmt.Errorf("apply local unknown effects %s: %w", sub.ID, err)
 		}
+		if sub.Status == models.StatusPastDue && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			if err := waitForProviderNextBill(ctx, dbb, sub, now); err != nil {
+				return fmt.Errorf("apply local unknown: wait for provider %s: %w", sub.ID, err)
+			}
+		}
 		if sub.LifecycleChanged() {
 			if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 				return fmt.Errorf("apply local unknown: update subscription %s: %w", sub.ID, err)
@@ -68,6 +73,35 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 		}
 		return nil
 	})
+}
+
+const nmiProviderWaitGrace = 48 * time.Hour
+
+// waitForProviderNextBill moves a past_due nmi_schedule case whose OpenRails
+// recovery window closed into WaitProvider with dunning_ends_at anchored past
+// NMI's next scheduled rebill, so the open case never sits stranded with NULL
+// next_collection_attempt_at and NULL dunning_ends_at.
+func waitForProviderNextBill(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
+	c, ok, err := LockCase(ctx, d, sub)
+	if err != nil || !ok {
+		return err
+	}
+	periodStart := time.Time{}
+	if sub.CurrentPeriodEndsAt != nil {
+		periodStart = sub.CurrentPeriodEndsAt.UTC()
+	}
+	nextBillingAt, err := NMINextBillingAt(ctx, d, sub, periodStart, c.PeriodEnd)
+	if err != nil {
+		return err
+	}
+	waitEnd := now.UTC().Add(nmiProviderWaitGrace)
+	if !nextBillingAt.IsZero() && nextBillingAt.After(now.UTC()) {
+		waitEnd = nextBillingAt.UTC().Add(nmiProviderWaitGrace)
+	}
+	c.Close()
+	c.Wait = collection.WaitProvider
+	c.EndsAt = &waitEnd
+	return SaveCase(ctx, d, sub.MerchantID, c, now)
 }
 
 // CollectSkippedRenewal hands OpenRails a period NMI's schedule skipped: the
@@ -278,6 +312,23 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 			return err
 		}
 		next := nextBillingAt.UTC()
+		canActivate, err := canPassOverToActive(ctx, dbb, sub, c)
+		if err != nil {
+			return err
+		}
+		if !canActivate {
+			// Never return a subscription that has never paid its prior cycle
+			// or has multi-cycle unpaid declines back to status = active with
+			// unearned access; wait for NMI's next scheduled rebill instead.
+			waitEnd := next.Add(nmiProviderWaitGrace)
+			c.Close()
+			c.Wait = collection.WaitProvider
+			c.EndsAt = &waitEnd
+			if err := SaveCase(ctx, dbb, sub.MerchantID, c, now); err != nil {
+				return err
+			}
+			return s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID)
+		}
 		sub.Status = models.StatusActive
 		sub.DunningState = nil
 		sub.CurrentPeriodEndsAt = &next
@@ -300,6 +351,65 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 		return nil
 	})
 	return passedOver, err
+}
+
+// canPassOverToActive reports whether an nmi_schedule past_due subscription
+// within 72h of NMI's next scheduled rebill may safely return to status=active.
+// Subscriptions that never paid the cycle preceding due (e.g. delayed-start
+// declines or current_period_starts_at IS NULL without a covering payment) or
+// have multi-cycle unpaid decline streaks must remain past_due waiting on NMI's
+// next rebill rather than regaining active status and unearned access.
+func canPassOverToActive(ctx context.Context, d *db.DB, sub *models.Subscription, c collection.Case) (bool, error) {
+	if sub == nil || sub.CurrentPeriodEndsAt == nil {
+		return false, nil
+	}
+	due := sub.CurrentPeriodEndsAt.UTC()
+	cycle := time.Duration(c.CycleHours()) * time.Hour
+	if cycle <= 0 {
+		return false, nil
+	}
+	// Allow 3d slack for month-end clamping (e.g. Feb 28 -> Mar 31).
+	priorFloor := due.Add(-cycle - 3*24*time.Hour)
+	q := d.Gen(ctx)
+
+	var latestPaid time.Time
+	pay, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+	})
+	switch {
+	case err == nil:
+		latestPaid = pay.OccurredAt.UTC()
+		if latestPaid.Before(priorFloor) {
+			return false, nil
+		}
+	case errors.Is(err, pgx.ErrNoRows):
+		if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.UTC().Before(priorFloor) {
+			return false, nil
+		}
+	default:
+		return false, err
+	}
+
+	attempts, err := q.ListPaymentAttempts(ctx, gen.ListPaymentAttemptsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return false, err
+	}
+	earlierCutoff := due.Add(-24 * time.Hour)
+	for _, a := range attempts {
+		if a.Kind == "verify" || a.Outcome == "approved" {
+			continue
+		}
+		at := a.AttemptedAt.UTC()
+		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // TerminalHeld is the renewal.stalled subject of terminal declines whose

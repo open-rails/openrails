@@ -700,17 +700,18 @@ func (w *DunningWorker) processSubscription(
 		}
 		return dunningOutcomeRefused, nil
 	case DueStale:
-		return w.parkStaleSubscription(ctx, logEntry, sub, lifecycle, step.PeriodEnd, step.Window), nil
+		return w.parkStaleSubscription(ctx, logEntry, sub, lifecycle, step.PeriodEnd, step.Window)
 	case DueUnusableMethod:
+		methodErr := fmt.Errorf("local payment method unusable for rebill (payment_method_present=%t, rail=%s)", sub.PaymentMethod != nil, sub.Rail)
 		if readOnly {
-			return dunningOutcomeRefused, nil
+			return dunningOutcomeRefused, methodErr
 		}
 		if err := lifecycle.ApplyLocalUnknown(ctx, w.DB, sub); err != nil {
 			logEntry.ErrorContext(ctx, "Dunning: failed to park subscription with unusable payment method", logx.Err(err))
-			return dunningOutcomeFailed, nil
+			return dunningOutcomeFailed, fmt.Errorf("park subscription with unusable payment method: %w", err)
 		}
 		logEntry.ErrorContext(ctx, "Dunning: local payment-method data unusable for rebill (OUR row, not a provider decline); subscription PARKED as unknown — no attempt counted, no cancellation, no provider delete. Operator: reconcile the vault refs", "payment_method_present", sub.PaymentMethod != nil, "rail", sub.Rail)
-		return dunningOutcomeFailed, nil
+		return dunningOutcomeFailed, methodErr
 	}
 	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, materialize)
 }
@@ -863,7 +864,12 @@ func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.
 		// Never pause a working provider-owned NMI schedule or start
 		// awaiting_method termination solely because a local mandate row has
 		// not been hydrated yet (e.g. history backfill still catching up).
+		// Once the PSP is caught up, surface renewal.stalled instead of
+		// silently looping forever.
 		w.noteOnce(ctx, dunningKey{sub.ID, "mandate_missing"}, "missing", slog.LevelWarn, "Dunning: local recurring mandate not yet hydrated for NMI schedule; skipping rebill without pausing schedule", logx.Err(err), "subscription_id", sub.ID)
+		if w.pspCaughtUp(ctx, sub.MerchantID, sub.PspID) {
+			return dunningOutcomeRefused, err
+		}
 		return dunningOutcomeRefused, nil
 	}
 	if errors.Is(err, payments.ErrAgreementRequired) {
@@ -877,14 +883,36 @@ func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.
 		}
 		return dunningOutcomeFailed, nil
 	}
-	if err != nil {
+	if errors.Is(err, intents.ErrRebillNotRetryable) || errors.Is(err, intents.ErrRebillInProgress) {
 		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, apperr.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)
 		return dunningOutcomeRefused, nil
+	}
+	if err != nil {
+		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, apperr.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)
+		return dunningOutcomeRefused, err
 	}
 	if materialize {
 		logEntry.DebugContext(ctx, "Dunning: accepted intent is parked until provider writes are enabled", "intent_id", intent.ID)
 	}
 	return dunningOutcomeMaterialized, nil
+}
+
+// pspCaughtUp reports whether pspID has completed initial catch-up and is not
+// currently stale.
+func (w *DunningWorker) pspCaughtUp(ctx context.Context, merchantID, pspID uuid.UUID) bool {
+	rows, err := w.DB.Gen(ctx).ListPSPFreshness(ctx, gen.ListPSPFreshnessParams{
+		MerchantID: merchantID,
+		PspID:      &pspID,
+	})
+	if err != nil {
+		return false
+	}
+	for _, f := range rows {
+		if f.PspID == pspID {
+			return f.StaleSince == nil && f.CaughtUpAt != nil
+		}
+	}
+	return false
 }
 
 // parkStaleSubscription skips the charge of a past_due subscription whose
@@ -898,13 +926,13 @@ func (w *DunningWorker) parkStaleSubscription(
 	lifecycle *subscriptions.SubscriptionLifecycleService,
 	periodEnd time.Time,
 	window time.Duration,
-) dunningOutcome {
+) (dunningOutcome, error) {
 	if err := lifecycle.ApplyLocalUnknown(ctx, w.DB, sub); err != nil {
 		logEntry.ErrorContext(ctx, "Dunning: failed to park stale subscription as unknown", logx.Err(err))
-		return dunningOutcomeFailed
+		return dunningOutcomeFailed, err
 	}
 	logEntry.WarnContext(ctx, "Dunning: rebill is older than the staleness window; charge skipped and subscription PARKED as unknown (access intact) for provider verification", "period_end", periodEnd, "window", cadence.FormatDuration(window))
-	return dunningOutcomeWindowExpired
+	return dunningOutcomeWindowExpired, nil
 }
 
 // subscriptionProviderAutoBilled reports whether the provider bills this

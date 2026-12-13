@@ -21,12 +21,6 @@ const TOGGLE_BY_MEASURE: Record<string, TileToggleSpec> = {
     countMeasure: "subscribers",
     countTitle: "Paying subscribers",
   },
-  cash: {
-    moneyLabel: "$",
-    countLabel: "#",
-    countMeasure: "payments",
-    countTitle: "Settled payments",
-  },
   mrr_at_risk: {
     moneyLabel: "$",
     countLabel: "Users",
@@ -72,8 +66,6 @@ export function applyTileToggle(widget: Widget, mode: TileUnitMode): Widget {
   const spec = primary ? TOGGLE_BY_MEASURE[primary] : undefined
   if (!spec) return widget
 
-  const filters = widget.query.filters ? { ...widget.query.filters } : undefined
-
   switch (primary) {
     case "mrr":
       return {
@@ -85,23 +77,6 @@ export function applyTileToggle(widget: Widget, mode: TileUnitMode): Widget {
         },
         chart: undefined,
       }
-    case "cash": {
-      const nextFilters: Record<string, string[]> = { ...(filters ?? {}) }
-      delete nextFilters.cash_kind
-      if (!nextFilters.payment_kind) {
-        nextFilters.payment_kind = ["sale"]
-      }
-      return {
-        ...widget,
-        title: spec.countTitle,
-        query: {
-          ...widget.query,
-          measures: ["payments"],
-          filters: nextFilters,
-        },
-        chart: undefined,
-      }
-    }
     case "mrr_at_risk":
       return {
         ...widget,

@@ -771,7 +771,8 @@ describe("Dashboard Pass-4 fixes", () => {
     }
 
     assert.equal(tileToggleMod.tileToggleSpec(mrrWidget, reg)?.countLabel, "Users")
-    assert.equal(tileToggleMod.tileToggleSpec(cashWidget, reg)?.countLabel, "#")
+    // Owner decision (2026-12-13): Cash collected does not expose the Settled payments (#) toggle.
+    assert.equal(tileToggleMod.tileToggleSpec(cashWidget, reg), null)
     assert.equal(tileToggleMod.tileToggleSpec(atRiskWidget, reg)?.countLabel, "Users")
     assert.equal(tileToggleMod.tileToggleSpec(renewWidget, reg)?.countLabel, "#")
     assert.equal(tileToggleMod.tileToggleSpec(newSalesWidget, reg)?.countLabel, "#")
@@ -786,8 +787,7 @@ describe("Dashboard Pass-4 fixes", () => {
     assert.equal(mrrUsers.title, "Paying subscribers")
 
     const cashCount = tileToggleMod.applyTileToggle(cashWidget, "count")
-    assert.deepEqual(cashCount.query.measures, ["payments"])
-    assert.deepEqual(cashCount.query.filters, { payment_kind: ["sale"] })
+    assert.equal(cashCount, cashWidget)
 
     const atRiskUsers = tileToggleMod.applyTileToggle(atRiskWidget, "count")
     assert.deepEqual(atRiskUsers.query.measures, ["subscribers_at_risk"])

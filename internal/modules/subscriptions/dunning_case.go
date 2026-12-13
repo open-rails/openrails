@@ -75,13 +75,13 @@ func CasesOf(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs ...*model
 
 // closeLeftCase stops scheduling on the case of the due sub was read at
 // once a lifecycle decision moved sub out of dunning or past that due:
-// counts stay as evidence on the invoice.
+// counts stay as evidence on the invoice. When sub ends or schedules a
+// period-end cancellation, any open renewal invoices left unowed (including
+// nmi_schedule / provider cycle bills that VoidEndedRenewalInvoices skips) are
+// voided in the same transaction.
 func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) error {
 	due := sub.LoadedPeriodEnd()
-	if due.IsZero() {
-		return nil
-	}
-	moved := sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due)
+	moved := !due.IsZero() && (sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due))
 	inDunning := func(s models.SubscriptionStatus) bool {
 		return s == models.StatusPastDue
 	}
@@ -90,8 +90,20 @@ func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) erro
 	if !moved && !left {
 		return nil
 	}
-	if err := d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due, Now: sub.UpdatedAt}); err != nil {
-		return err
+	if !due.IsZero() {
+		if err := d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due, Now: sub.UpdatedAt}); err != nil {
+			return err
+		}
+	}
+	if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
+		if err := subscriptionlog.VoidPassedOverRenewals(ctx, d.Gen(ctx), gen.VoidPassedOverRenewalsParams{
+			Now:            sub.UpdatedAt,
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			Due:            time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		}); err != nil {
+			return err
+		}
 	}
 	return subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, nil, uuid.Nil, "subscription moved past missed renewal or left dunning", sub.UpdatedAt)
 }

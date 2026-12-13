@@ -426,12 +426,14 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	if e.Disputes != nil && len(snap.Disputes) > 0 {
 		if err := e.Disputes.RecordPulledDisputes(ctx, binding.ID, provider, snap.Disputes); err != nil {
 			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", provider)
+			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("record pulled disputes: %v", err))
 		}
 	}
 	if e.Disputes != nil && params.Mode != ModeAdvisory {
 		reader, _ := UnwrapFetcher(fetcher).(DisputeByIDReader)
 		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, binding.ID, provider, reader, snap); err != nil {
 			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", provider)
+			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("verify unverified disputes: %v", err))
 		}
 	}
 	// Strip the absence proof when the pass did not read every active PSP on
@@ -504,6 +506,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			}
 			if _, tripped, mErr := MirrorProviderSnapshot(ctx, mirrorDB, mid.UUID(), binding.ID, snap, passStartedAt, src, localLive, e.rosterBreaker()); mErr != nil {
 				e.Log.WarnContext(ctx, "reconcile: mirroring provider schedules failed; the next pass refreshes them", logx.Err(mErr), "provider", provider, "psp_id", binding.ID)
+				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("mirror provider schedules: %v", mErr))
 			} else if tripped {
 				e.Log.WarnContext(ctx, "reconcile: provider schedule absence sweep skipped by roster breaker", "provider", provider, "psp_id", binding.ID, "local_live", localLive)
 			}
@@ -512,14 +515,15 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 
 	// A live schedule imported without proven terms takes them from this
 	// read of the provider's recurring record, before the window's receipts
-	// are placed. A failure leaves its finding open for the next pass; the
-	// window's own receipts do not wait on it.
+	// are placed. A failure leaves its finding open for the next pass and holds
+	// applied watermark advancement; the window's own receipts do not wait on it.
 	if params.Mode == ModeEnforce && params.Mutations.allowsInsert() && snap.Capabilities.Subscriptions {
 		reader, _ := unwrapped.(TransactionByIDReader)
 		exhaustive := snap.Coverage.SubscriptionsExhaustive && traits.AbsenceMeansCanceled
 		res, err := e.Writer.AcceptProviderSchedules(ctx, binding.ID, snap, exhaustive, reader)
 		if err != nil {
 			e.Log.WarnContext(ctx, "reconcile: accepting provider schedules failed; their findings stay open", logx.Err(err), "provider", provider)
+			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("accept provider schedules: %v", err))
 		}
 		if res.Accepted+res.Unresolved > 0 {
 			e.Log.InfoContext(ctx, "reconcile: imported schedules evaluated against the provider's recurring records", "provider", provider, "accepted", res.Accepted, "unresolved", res.Unresolved, "receipts_placed", res.Replayed)

@@ -1183,3 +1183,390 @@ func TestDunningWorkerPureOutboxReadOnlyStagingAndPaidSupersede(t *testing.T) {
 		}
 	}
 }
+
+func TestDunningWorkerErrorsRaiseRenewalStalledAndWaitProviderOnStale(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "river_dun_err_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema + "_river", Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema + "_river"}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+	database.SetMerchantConfig(stubDunningMerchantConfig{})
+	rc, err := river.NewClient(riverpgxv5.New(rawPool), &river.Config{Schema: schema + "_river"})
+	require.NoError(t, err)
+	database.SetRiverJobInserter(rc)
+
+	now := time.Date(2026, time.December, 13, 10, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	pspID := uuid.New()
+	vaultID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`,
+		mid, "dun-err-"+mid.String()[:8])
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-main', 'nmi', 'test', '579145')`,
+		pspID, mid)
+	require.NoError(t, err)
+	// Mark PSP as caught up (stale_since IS NULL, caught_up_at IS NOT NULL).
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psp_sync_state (merchant_id, psp_id, read_at, caught_up_at, catch_up) VALUES ($1, $2, $3, $3, '{}'::jsonb)`,
+		mid, pspID, now.Add(-time.Hour))
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.card_vaults (id, merchant_id, psp_id, kind) VALUES ($1, $2, $3, 'nmi')`,
+		vaultID, mid, pspID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+		prodID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.prices (
+			id, merchant_id, product_id, key, public_id, kind, amount, currency,
+			billing_interval_hours, access_duration_hours, archived, revision, edits
+		) VALUES ($1, $2, $3, 'monthly', 'pro:monthly', 'fixed', 23000000, 'USD', 720, 720, false, 1, 0)
+	`, priceID, mid, prodID)
+	require.NoError(t, err)
+
+	// 1. Sub with missing payment method (DueUnusableMethod): must park into WaitProvider AND raise renewal.stalled.
+	custNoPM, subNoPM, invNoPM := uuid.New(), uuid.New(), uuid.New()
+	dueNoPM := now.Add(-5 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextNoPM := dueNoPM.Add(30 * 24 * time.Hour)
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-nopm')`, custNoPM, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, psp_id,
+			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-nopm', 720, $7, $7, $8, $9)
+	`, subNoPM, mid, custNoPM, prodID, priceID, pspID, dueNoPM.Add(-30*24*time.Hour), dueNoPM, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, collection_method,
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at,
+			dunning_declines, dunning_transient_declines
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 101, $6, 'charge_automatically', $6, $7, $6, $8, 1, 0)
+	`, invNoPM, mid, custNoPM, subNoPM, pspID, dueNoPM, nextNoPM, now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	// 2. Sub with missing mandate on a caught-up PSP: must raise renewal.stalled without pausing NMI schedule.
+	custNoMand, pmNoMand, subNoMand, invNoMand := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	dueNoMand := now.Add(-5 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextNoMand := dueNoMand.Add(30 * 24 * time.Hour)
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-nomand')`, custNoMand, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payment_methods (
+			id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id,
+			rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, charge_via, status
+		) VALUES ($1, $2, $3, 'nmi', $4, 'nmi', $5, 'vault-nomand', '1', 'visa', '4242', 12, 2030, 'pan_proxy', 'active')
+	`, pmNoMand, mid, custNoMand, pspID, vaultID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
+			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-nomand', 720, $8, $8, $9, $10)
+	`, subNoMand, mid, custNoMand, prodID, priceID, pmNoMand, pspID, dueNoMand.Add(-30*24*time.Hour), dueNoMand, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, collection_method,
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at,
+			dunning_declines, dunning_transient_declines
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 102, $6, 'charge_automatically', $6, $7, $6, $8, 1, 0)
+	`, invNoMand, mid, custNoMand, subNoMand, pspID, dueNoMand, nextNoMand, now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	// 3. Stale past_due retrying sub (due 10d ago, window elapsed, next_billing_at 20d in future):
+	// parkStaleSubscription must set dunning_wait='provider' and dunning_ends_at = nextBillingAt + 48h (never NULL/NULL).
+	custStale, pmStale, subStale, invStale := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	dueStale := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	nextStale := time.Date(2027, time.January, 2, 0, 0, 0, 0, time.UTC)
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-stale-dec3')`, custStale, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payment_methods (
+			id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id,
+			rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, charge_via, status
+		) VALUES ($1, $2, $3, 'nmi', $4, 'nmi', $5, 'vault-stale', '1', 'visa', '4242', 12, 2030, 'pan_proxy', 'active')
+	`, pmStale, mid, custStale, pspID, vaultID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
+			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-stale-dec3', 720, $8, $9, $10)
+	`, subStale, mid, custStale, prodID, priceID, pmStale, pspID, dueStale.Add(-30*24*time.Hour), dueStale, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, collection_method,
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at,
+			dunning_declines, dunning_transient_declines, dunning_declined_at
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 103, $6, 'charge_automatically', $6, $7, $6, $8, 1, 0, $9)
+	`, invStale, mid, custStale, subStale, pspID, dueStale, nextStale, dueStale.Add(48*time.Hour+9*time.Hour), dueStale.Add(9*time.Hour))
+	require.NoError(t, err)
+
+	clk := clockwork.NewFakeClockAt(now)
+	w := &DunningWorker{
+		DB:          database,
+		Clock:       clk,
+		Rails:       newArmedNMIRegistry(),
+		DeferDelete: intents.NewProviderCancelScheduler(database, intents.OriginSystem, "dunning ended"),
+		Log:         logger,
+	}
+
+	require.NoError(t, w.DueMerchant(ctx, mid))
+
+	// Verify renewal.stalled raised for BOTH subNoPM (DueUnusableMethod) AND subNoMand (caught-up PSP ErrMandateMissing).
+	for _, tc := range []struct {
+		name  string
+		subID uuid.UUID
+	}{
+		{"DueUnusableMethod", subNoPM},
+		{"caught-up PSP ErrMandateMissing", subNoMand},
+	} {
+		var itemCnt int
+		require.NoError(t, database.DataPool().QueryRow(ctx, `
+			SELECT count(*) FROM billing.incident_items ii
+			JOIN billing.incidents inc ON inc.merchant_id = ii.merchant_id AND inc.id = ii.incident_id
+			WHERE ii.merchant_id = $1 AND ii.type = 'renewal.stalled' AND ii.key = $2 AND inc.state = 'open'
+		`, mid, tc.subID.String()).Scan(&itemCnt), tc.name)
+		require.Equal(t, 1, itemCnt, "%s must raise an open renewal.stalled item", tc.name)
+	}
+
+	// Verify subNoMand did NOT pause the NMI schedule or switch to awaiting_method.
+	var nomandState *string
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT dunning_state FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		mid, subNoMand).Scan(&nomandState))
+	require.NotNil(t, nomandState)
+	require.Equal(t, "retrying", *nomandState)
+
+	// Verify subStale moved to WaitProvider with dunning_ends_at = nextStale + 48h (NOT NULL/NULL limbo).
+	var staleWait *string
+	var staleEndsAt, staleNextAttempt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT dunning_wait, dunning_ends_at, next_collection_attempt_at FROM billing.invoices WHERE merchant_id = $1 AND id = $2`,
+		mid, invStale).Scan(&staleWait, &staleEndsAt, &staleNextAttempt))
+	require.NotNil(t, staleWait, "stale NMI past_due case must enter WaitProvider instead of NULL wait")
+	require.Equal(t, string(collection.WaitProvider), *staleWait)
+	require.Nil(t, staleNextAttempt)
+	require.NotNil(t, staleEndsAt, "stale NMI past_due case must set dunning_ends_at")
+	require.True(t, staleEndsAt.Equal(nextStale.Add(48*time.Hour)), "got dunning_ends_at=%v want %v", staleEndsAt, nextStale.Add(48*time.Hour))
+
+	// Verify psp_reads was queued for subStale.
+	var probeCnt int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM billing.psp_reads WHERE merchant_id = $1 AND subscription_id = $2`,
+		mid, subStale).Scan(&probeCnt))
+	require.Equal(t, 1, probeCnt)
+}
+
+func TestPassOverNMIDunningNearNextBillBlocksUnpaidMultiMonthSub(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "river_passover_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema + "_river", Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema + "_river"}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+	database.SetMerchantConfig(stubDunningMerchantConfig{})
+	rc, err := river.NewClient(riverpgxv5.New(rawPool), &river.Config{Schema: schema + "_river"})
+	require.NoError(t, err)
+	database.SetRiverJobInserter(rc)
+
+	// Reproduces sub last paid Aug 17 with declines Sep 16, Oct 16, Nov 15,
+	// settled to past_due (due Nov 15) on Dec 13 (40h before NMI's Dec 15 next_billing_at).
+	now := time.Date(2026, time.December, 13, 8, 0, 0, 0, time.UTC)
+	augPaid := time.Date(2026, time.August, 17, 18, 38, 42, 0, time.UTC)
+	sepDecl := time.Date(2026, time.September, 16, 9, 20, 6, 0, time.UTC)
+	octDecl := time.Date(2026, time.October, 16, 9, 39, 23, 0, time.UTC)
+	novDue := time.Date(2026, time.November, 15, 0, 0, 0, 0, time.UTC)
+	novDecl := time.Date(2026, time.November, 15, 11, 9, 42, 0, time.UTC)
+	decNext := time.Date(2026, time.December, 15, 0, 0, 0, 0, time.UTC)
+
+	mid, pspID, vaultID, prodID, priceID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`,
+		mid, "passover-blk-"+mid.String()[:8])
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-main', 'nmi', 'test', '579145')`,
+		pspID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.card_vaults (id, merchant_id, psp_id, kind) VALUES ($1, $2, $3, 'nmi')`,
+		vaultID, mid, pspID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+		prodID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.prices (
+			id, merchant_id, product_id, key, public_id, kind, amount, currency,
+			billing_interval_hours, access_duration_hours, archived, revision, edits
+		) VALUES ($1, $2, $3, 'monthly', 'pro:monthly', 'fixed', 23000000, 'USD', 720, 720, false, 1, 0)
+	`, priceID, mid, prodID)
+	require.NoError(t, err)
+
+	custID, pmID, subID, openInvID, paidInvID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-3mo-unpaid')`, custID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payment_methods (
+			id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id,
+			rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, charge_via, status
+		) VALUES ($1, $2, $3, 'nmi', $4, 'nmi', $5, 'vault-3mo', '1', 'visa', '4242', 12, 2030, 'pan_proxy', 'active')
+	`, pmID, mid, custID, pspID, vaultID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
+			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-3mo-unpaid', 720, $8, NULL, $9, $10)
+	`, subID, mid, custID, prodID, priceID, pmID, pspID, augPaid, novDue, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.provider_schedules (
+			merchant_id, psp_id, rail, rail_subscription_id, status, next_billing_at, observed_at, observation_source
+		) VALUES ($1, $2, 'nmi', 'nmi-3mo-unpaid', 'active', $3, $4, 'roster')
+	`, mid, pspID, decNext, now)
+	require.NoError(t, err)
+	// Paid August invoice + payment.
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, completed_at, collection_method,
+			period_starts_at, period_ends_at, due_at
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'initial', 'nmi_schedule', 'paid', 'succeeded', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 1, $6, $6, 'charge_automatically', $6, $7, $6)
+	`, paidInvID, mid, custID, subID, pspID, augPaid, augPaid.Add(30*24*time.Hour))
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payments (
+			id, merchant_id, customer_id, subscription_id, invoice_id, payment_method_id, psp_id,
+			channel, rail, transaction_id, amount, currency, occurred_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'rail', 'nmi', 'nmi-aug-paid', 23000000, 'USD', $8, $8)
+	`, uuid.New(), mid, custID, subID, paidInvID, pmID, pspID, augPaid)
+	require.NoError(t, err)
+	// Three consecutive monthly declines: Sep 16, Oct 16, Nov 15.
+	for i, at := range []time.Time{sepDecl, octDecl, novDecl} {
+		_, err = database.DataPool().Exec(ctx, `
+			INSERT INTO billing.payment_attempts (
+				id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+				outcome, decline_cause, reason, action, response_code, response_text, transaction_id,
+				amount, currency, attempted_at, renewal_due_at, subscription_id, step
+			) VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'issuer', 'insufficient_funds', 'retry', '202', 'Insufficient funds', $5, 23000000, 'USD', $6, $7, $8, '')
+		`, uuid.New(), mid, custID, pspID, fmt.Sprintf("tx-decl-%d", i), at, at.Truncate(24*time.Hour), subID)
+		require.NoError(t, err)
+	}
+	// Open Nov 15 renewal invoice in dunning.
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, collection_method,
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at,
+			dunning_declines, dunning_transient_declines, dunning_resumed_at, dunning_declined_at
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 2, $6, 'charge_automatically', $6, $7, $6, $8, 1, 0, $8, $9)
+	`, openInvID, mid, custID, subID, pspID, novDue, decNext, now.Add(-time.Hour), novDecl)
+	require.NoError(t, err)
+
+	clk := clockwork.NewFakeClockAt(now)
+	w := &DunningWorker{
+		DB:          database,
+		Clock:       clk,
+		Rails:       newArmedNMIRegistry(),
+		DeferDelete: intents.NewProviderCancelScheduler(database, intents.OriginSystem, "dunning ended"),
+		Log:         logger,
+	}
+
+	require.NoError(t, w.DueMerchant(ctx, mid))
+
+	// Subscription MUST stay past_due on Nov 15 (NEVER returned to active with current_period_ends_at = Dec 15).
+	var status string
+	var periodEnd *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT status, current_period_ends_at FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		mid, subID).Scan(&status, &periodEnd))
+	require.Equal(t, "past_due", status, "multi-month unpaid sub must NOT pass over back to active")
+	require.NotNil(t, periodEnd)
+	require.True(t, periodEnd.Equal(novDue), "current_period_ends_at must stay Nov 15, got %v", periodEnd)
+
+	// Open renewal invoice stays open in WaitProvider through Dec 15 + 48h (no manual_rebill inside 72h cutoff).
+	var invStatus string
+	var wait *string
+	var endsAt, nextAttempt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT status, dunning_wait, dunning_ends_at, next_collection_attempt_at FROM billing.invoices WHERE merchant_id = $1 AND id = $2`,
+		mid, openInvID).Scan(&invStatus, &wait, &endsAt, &nextAttempt))
+	require.Equal(t, "open", invStatus)
+	require.NotNil(t, wait)
+	require.Equal(t, string(collection.WaitProvider), *wait)
+	require.Nil(t, nextAttempt)
+	require.NotNil(t, endsAt)
+	require.True(t, endsAt.Equal(decNext.Add(48*time.Hour)))
+
+	// Zero manual_rebill actions queued, and zero unearned active subscription product_access through Dec 15.
+	var actCnt int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM billing.actions WHERE merchant_id = $1 AND subscription_id = $2`,
+		mid, subID).Scan(&actCnt))
+	require.Zero(t, actCnt)
+
+	var unearnedSubAccess int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `
+		SELECT count(*) FROM billing.product_access
+		WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3
+		  AND deleted_at IS NULL AND revoked_at IS NULL AND ends_at > $4
+	`, mid, custID, subID.String(), novDue).Scan(&unearnedSubAccess))
+	require.Zero(t, unearnedSubAccess, "multi-month unpaid sub must not gain unearned active access through Dec 15")
+}

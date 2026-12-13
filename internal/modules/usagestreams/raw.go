@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -428,8 +429,7 @@ func (s Syncer) ResolveAlreadyRatedFailures(ctx context.Context, merchantID uuid
 	}); err != nil {
 		return err
 	}
-	s.clearResolvedIncidents(ctx, resolved)
-	return nil
+	return s.clearResolvedIncidents(ctx, resolved)
 }
 
 // ExpireUnrateableFailures marks dead-lettered failure rows whose raw usage
@@ -460,8 +460,7 @@ func (s Syncer) ExpireUnrateableFailures(ctx context.Context, merchantID uuid.UU
 	for i, r := range expired {
 		resolved[i] = gen.ResolveUsageRatingFailuresRow{EventID: r.EventID, EventType: r.EventType}
 	}
-	s.clearResolvedIncidents(ctx, resolved)
-	return nil
+	return s.clearResolvedIncidents(ctx, resolved)
 }
 
 func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []eventstore.RawUsageEvent) (RateWindowResult, error) {
@@ -904,34 +903,49 @@ func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []
 			Body: body,
 		})
 	}
+	var incidentErr error
 	for eventType, incItems := range byType {
 		evidence, _ := json.Marshal(map[string]any{
 			"event_type":    eventType,
 			"failed_events": len(incItems),
 		})
-		_ = incidents.RaiseOn(ctx, s.DB, incidents.Incident{
+		if err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{
 			Type:     incidents.UsageRatingFailed,
 			Subject:  eventType,
 			Action:   fmt.Sprintf("Inspect GET /v1/usage/rating-failures for %d unrated %q raw usage event(s) and resolve the underlying customer, catalog, or period issue.", len(incItems), eventType),
 			Evidence: evidence,
-		}, incItems...)
+		}, incItems...); err != nil {
+			if s.DB != nil && s.DB.Log != nil {
+				s.DB.Log.WarnContext(ctx, "usage rating: failed to raise usage.rating_failed incident", "event_type", eventType, "failed_events", len(incItems), logx.Err(err))
+			}
+			incidentErr = errors.Join(incidentErr, fmt.Errorf("raise usage.rating_failed incident for %q: %w", eventType, err))
+		}
 	}
-	s.clearResolvedIncidents(ctx, resolvedRows)
+	if err := s.clearResolvedIncidents(ctx, resolvedRows); err != nil {
+		incidentErr = errors.Join(incidentErr, err)
+	}
 
-	return res, nil
+	return res, incidentErr
 }
 
-func (s Syncer) clearResolvedIncidents(ctx context.Context, resolved []gen.ResolveUsageRatingFailuresRow) {
+func (s Syncer) clearResolvedIncidents(ctx context.Context, resolved []gen.ResolveUsageRatingFailuresRow) error {
 	if len(resolved) == 0 {
-		return
+		return nil
 	}
 	byType := map[string][]string{}
 	for _, r := range resolved {
 		byType[r.EventType] = append(byType[r.EventType], r.EventID.String())
 	}
+	var clearErr error
 	for eventType, keys := range byType {
-		_ = incidents.ClearOn(ctx, s.DB, incidents.UsageRatingFailed, eventType, keys...)
+		if err := incidents.ClearOn(ctx, s.DB, incidents.UsageRatingFailed, eventType, keys...); err != nil {
+			if s.DB != nil && s.DB.Log != nil {
+				s.DB.Log.WarnContext(ctx, "usage rating: failed to clear usage.rating_failed incident", "event_type", eventType, "resolved_events", len(keys), logx.Err(err))
+			}
+			clearErr = errors.Join(clearErr, fmt.Errorf("clear usage.rating_failed incident for %q: %w", eventType, err))
+		}
 	}
+	return clearErr
 }
 
 func (s Syncer) inferAllowanceFallbackCurrency(ctx context.Context) string {

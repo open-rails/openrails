@@ -587,3 +587,125 @@ func TestEntitlementsProjection_OrderIndependencePG18(t *testing.T) {
 		}
 	})
 }
+
+func TestEntitlementsRecomputeRevivesSoftDeletedOnceKeyCollisionPG18(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "ent_revive_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	periodStart := now.Add(-5 * 24 * time.Hour)
+	periodEnd := periodStart.Add(30 * 24 * time.Hour)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custID := uuid.New()
+	subID := uuid.New()
+	invID := uuid.New()
+	payID := uuid.New()
+	softDeletedAccessID := uuid.New()
+
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`,
+		mid.UUID(), "ent-revive-"+mid.UUID().String()[:8])
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-1', 'nmi', 'test', '579145')`,
+		pspID, mid.UUID())
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+		prodID, mid.UUID())
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.prices (
+			id, merchant_id, product_id, key, public_id, kind, amount, currency,
+			billing_interval_hours, access_duration_hours, archived, revision, edits
+		) VALUES ($1, $2, $3, 'monthly', 'pro:monthly', 'fixed', 23000000, 'USD', 720, 720, false, 1, 0)
+	`, priceID, mid.UUID(), prodID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-revive')`,
+		custID, mid.UUID())
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, psp_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, 'active', 'nmi', 'nmi_schedule', true, 'nmi-revive', 720, $7, $7, $8, $9)
+	`, subID, mid.UUID(), custID, prodID, priceID, pspID, periodStart, periodEnd, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, completed_at, collection_method,
+			period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines
+		) VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'nmi_schedule', 'paid', 'succeeded', 'USD', 23000000, 0, 0, 'none', 0, 0, 'none', 'none', 23000000, 1, $6, $6, 'charge_automatically', $6, $7, $6, 0, 0)
+	`, invID, mid.UUID(), custID, subID, pspID, periodStart, periodEnd)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payments (
+			id, merchant_id, customer_id, subscription_id, invoice_id, psp_id,
+			channel, rail, transaction_id, amount, currency, occurred_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, 'rail', 'nmi', 'tx-revive-1', 23000000, 'USD', $7, $7)
+	`, payID, mid.UUID(), custID, subID, invID, pspID, periodStart)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		UPDATE billing.invoices SET payment_id = $3 WHERE merchant_id = $1 AND id = $2
+	`, mid.UUID(), invID, payID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoice_lines (
+			id, merchant_id, invoice_id, customer_id, position, price_id, product_id, ownership, claim_key, description,
+			unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount,
+			billing_interval_hours, access_duration_hours, service_starts_at, service_ends_at
+		) VALUES ($1, $2, $3, $4, 0, $5, $6, 'unique', 'pro', 'Pro', 23000000, 23000000, 0, 0, 0, 720, 720, $7, $8)
+	`, uuid.New(), mid.UUID(), invID, custID, priceID, prodID, periodStart, periodEnd)
+	require.NoError(t, err)
+	// Seed a previously soft-deleted product_access row at the exact product_access_once_key natural key.
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.product_access (
+			id, merchant_id, customer_id, product_id, source_type, source_id,
+			starts_at, ends_at, granted_ends_at, deleted_at
+		) VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7, $8)
+	`, softDeletedAccessID, mid.UUID(), custID, prodID, subID.String(), periodStart, periodStart.Add(24*time.Hour), now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	svc := NewEntitlementService(database, clockwork.NewFakeClockAt(now))
+	require.NoError(t, svc.RecomputeCustomerAccessAt(mctx, custID, now))
+
+	var deletedAt *time.Time
+	var endsAt *time.Time
+	var gotPayID *uuid.UUID
+	require.NoError(t, database.DataPool().QueryRow(ctx, `
+		SELECT deleted_at, ends_at, payment_id
+		FROM billing.product_access
+		WHERE merchant_id = $1 AND id = $2
+	`, mid.UUID(), softDeletedAccessID).Scan(&deletedAt, &endsAt, &gotPayID))
+	require.Nil(t, deletedAt, "recompute must revive soft-deleted row on product_access_once_key collision")
+	require.NotNil(t, endsAt)
+	require.True(t, endsAt.Equal(periodEnd), "revived row must carry current paid period end, got %v want %v", endsAt, periodEnd)
+	require.NotNil(t, gotPayID)
+	require.Equal(t, payID, *gotPayID)
+}

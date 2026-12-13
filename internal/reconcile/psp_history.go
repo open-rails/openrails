@@ -1136,7 +1136,14 @@ func ensureActiveDunningCaseWindow(ctx context.Context, database *db.DB, subID u
 			return subscriptions.SaveCase(ctx, txdb, sub.MerchantID, c, nowUTC)
 		case c.Wait == collection.WaitNone && c.NextAttemptAt != nil && c.PeriodEnd.After(nowUTC):
 			caseEnd, cerr := c.End(policy)
-			if cerr != nil || caseEnd.After(nowUTC) {
+			if cerr != nil {
+				return nil
+			}
+			// Anchor onto now when the original window already elapsed or has
+			// less than 24h left while the next retry is already overdue
+			// (e.g. a 9-10d old historical decline settled hours before its
+			// original window expires).
+			if caseEnd.After(nowUTC.Add(24*time.Hour)) || (caseEnd.After(nowUTC) && !c.NextAttemptAt.Before(nowUTC)) {
 				return nil
 			}
 			c.ResumedAt = &nowUTC
