@@ -22,7 +22,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 )
@@ -100,7 +102,7 @@ func newDiscardStagePG(t *testing.T) *discardStagePG {
 	custID := uuid.New()
 	prodID := uuid.New()
 
-	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid, "disc-"+mid.String()[:8])
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`, mid, "disc-"+mid.String()[:8])
 	require.NoError(t, err)
 	for _, p := range []struct {
 		id   uuid.UUID
@@ -403,4 +405,146 @@ func TestStageTimeDisarmedDoesNotParkCustomerCancelOrChargebackStop(t *testing.T
 	require.Equal(t, disarmedID, *sysCancel.BlockedBy)
 	require.NotNil(t, sysCancel.LastFailureReason)
 	require.Len(t, pg.river.jobs, 2, "parked system cancel must not enqueue a River job")
+}
+
+func TestStageTimeOpensAndBlocksOnMerchantControlsWithoutPreexistingIncident(t *testing.T) {
+	pg := newDiscardStagePG(t)
+	now := time.Date(2026, time.December, 13, 0, 37, 7, 0, time.UTC)
+	providerOpJobs := func() []river.InsertManyParams {
+		var out []river.InsertManyParams
+		for _, j := range pg.river.jobs {
+			if _, ok := j.Args.(jobargs.ProviderOperationArgs); ok {
+				out = append(out, j)
+			}
+		}
+		return out
+	}
+
+	seedNMISub := func(railSubID string) *models.Subscription {
+		t.Helper()
+		subID := uuid.New()
+		_, err := pg.db.DataPool().Exec(t.Context(), `
+			INSERT INTO billing.subscriptions (
+				id, merchant_id, customer_id, product_id, psp_id, rail,
+				collection_policy, card_subscription, rail_subscription_id, status, ended_at, end_reason
+			) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, $6, 'ended', $7, 'dunning_exhausted')
+		`, subID, pg.mid, pg.custID, pg.prodID, pg.pspNMI, railSubID, now)
+		require.NoError(t, err)
+		due := now.Add(24 * time.Hour)
+		return &models.Subscription{
+			ID:                  subID,
+			MerchantID:          pg.mid,
+			CustomerID:          pg.custID,
+			ProductID:           pg.prodID,
+			PspID:               pg.pspNMI,
+			Rail:                models.RailNMI,
+			CollectionPolicy:    models.CollectionPolicyNMISchedule,
+			RailSubscriptionID:  railSubID,
+			Status:              models.StatusEnded,
+			DeletionScheduledAt: &due,
+		}
+	}
+
+	// 1. Merchant starts readonly with ZERO pre-existing hold.controls incidents.
+	// The very first future-scheduled provider_cancel MUST open hold.controls/readonly
+	// and stamp blocked_by immediately instead of leaving blocked_by NULL.
+	_, err := pg.db.DataPool().Exec(t.Context(),
+		`UPDATE billing.merchants SET writes = 'readonly', destructive_armed = false WHERE id = $1`, pg.mid)
+	require.NoError(t, err)
+
+	sub1 := seedNMISub("11341831539")
+	sched := NewProviderCancelScheduler(pg.db, OriginSystem, "terminal lifecycle outcome; the provider schedule must stop billing")
+	require.NoError(t, sched.ScheduleProviderCancel(pg.ctx, sub1, now))
+
+	act1, err := pg.store.GetByIdempotencyKey(pg.ctx, NMIDeleteIdempotencyKey(sub1.ID, pg.pspNMI, sub1.RailSubscriptionID))
+	require.NoError(t, err)
+	require.Equal(t, StatusPending, act1.Status)
+	require.NotNil(t, act1.BlockedBy, "first provider_cancel under writes=readonly must be stamped with blocked_by even when no hold incident existed yet")
+	require.NotNil(t, act1.LastFailureReason)
+	require.Contains(t, *act1.LastFailureReason, "write posture readonly")
+	require.Empty(t, providerOpJobs(), "stage-time readonly-blocked provider_cancel must not queue a River wakeup")
+
+	var incType, incSubject, incState string
+	require.NoError(t, pg.db.DataPool().QueryRow(t.Context(),
+		`SELECT type, subject, state FROM billing.incidents WHERE id = $1`, *act1.BlockedBy,
+	).Scan(&incType, &incSubject, &incState))
+	require.Equal(t, incidents.HoldControls, incType)
+	require.Equal(t, incidents.ControlReadonly, incSubject)
+	require.Equal(t, incidents.StateOpen, incState)
+
+	// A second provider_cancel reuses the exact same hold.controls/readonly incident.
+	sub2 := seedNMISub("11341831540")
+	require.NoError(t, sched.ScheduleProviderCancel(pg.ctx, sub2, now.Add(time.Second)))
+	act2, err := pg.store.GetByIdempotencyKey(pg.ctx, NMIDeleteIdempotencyKey(sub2.ID, pg.pspNMI, sub2.RailSubscriptionID))
+	require.NoError(t, err)
+	require.NotNil(t, act2.BlockedBy)
+	require.Equal(t, *act1.BlockedBy, *act2.BlockedBy)
+	require.Empty(t, providerOpJobs())
+
+	// 2. Under writes=limited with no open hold incident, system provider_cancel opens
+	// hold.controls/limited while user non-destructive writes stay unblocked.
+	pg.resolveAllHolds(t)
+	_, err = pg.db.DataPool().Exec(t.Context(),
+		`UPDATE billing.merchants SET writes = 'limited', destructive_armed = true WHERE id = $1`, pg.mid)
+	require.NoError(t, err)
+
+	sub3 := seedNMISub("11341831541")
+	require.NoError(t, sched.ScheduleProviderCancel(pg.ctx, sub3, now.Add(2*time.Second)))
+	act3, err := pg.store.GetByIdempotencyKey(pg.ctx, NMIDeleteIdempotencyKey(sub3.ID, pg.pspNMI, sub3.RailSubscriptionID))
+	require.NoError(t, err)
+	require.NotNil(t, act3.BlockedBy)
+	require.NoError(t, pg.db.DataPool().QueryRow(t.Context(),
+		`SELECT subject FROM billing.incidents WHERE id = $1`, *act3.BlockedBy,
+	).Scan(&incSubject))
+	require.Equal(t, incidents.ControlLimited, incSubject)
+	require.Empty(t, providerOpJobs())
+
+	userResume, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
+		MerchantID:     pg.mid,
+		Provider:       "stripe",
+		IntentType:     TypeStripeResumeSubscription,
+		PspID:          pg.pspStr,
+		IdempotencyKey: "user-resume-limited-1",
+		NextAttemptAt:  now,
+		Origin:         OriginUser,
+	})
+	require.NoError(t, err)
+	require.Nil(t, userResume.BlockedBy)
+	require.Len(t, providerOpJobs(), 1)
+
+	// 3. Under writes=full + destructive_armed=false with no open hold incident,
+	// system provider_cancel opens hold.controls/disarmed while customer self-service
+	// cancel stays unblocked.
+	pg.resolveAllHolds(t)
+	_, err = pg.db.DataPool().Exec(t.Context(),
+		`UPDATE billing.merchants SET writes = 'full', destructive_armed = false WHERE id = $1`, pg.mid)
+	require.NoError(t, err)
+
+	sub4 := seedNMISub("11341831542")
+	require.NoError(t, sched.ScheduleProviderCancel(pg.ctx, sub4, now.Add(3*time.Second)))
+	act4, err := pg.store.GetByIdempotencyKey(pg.ctx, NMIDeleteIdempotencyKey(sub4.ID, pg.pspNMI, sub4.RailSubscriptionID))
+	require.NoError(t, err)
+	require.NotNil(t, act4.BlockedBy)
+	require.NoError(t, pg.db.DataPool().QueryRow(t.Context(),
+		`SELECT subject FROM billing.incidents WHERE id = $1`, *act4.BlockedBy,
+	).Scan(&incSubject))
+	require.Equal(t, incidents.ControlDisarmed, incSubject)
+	require.Len(t, providerOpJobs(), 1)
+
+	custSub := pg.seedSubscription(t, pg.pspNMI, "nmi")
+	custCancel, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
+		MerchantID:     pg.mid,
+		Provider:       "nmi",
+		IntentType:     TypeProviderCancel,
+		SubscriptionID: &custSub,
+		PspID:          pg.pspNMI,
+		Actor:          uuid.New().String(),
+		IdempotencyKey: "cust-cancel-disarmed-1",
+		NextAttemptAt:  now,
+		Origin:         OriginUser,
+		OriginReason:   "customer requested cancellation",
+	})
+	require.NoError(t, err)
+	require.Nil(t, custCancel.BlockedBy)
+	require.Len(t, providerOpJobs(), 2)
 }

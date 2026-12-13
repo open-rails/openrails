@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -447,38 +448,49 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 				return fmt.Errorf("intents: allocate action id: %w", idErr)
 			}
 		}
-		// Stage-time blocked_by: when a matching open hold.controls incident
-		// already exists for this merchant and work, stamp blocked_by and its
-		// hold reason at insert time (share-locking the hold so a concurrent
-		// release sees this row) and skip enqueuing an immediate River wakeup.
+		// Stage-time blocked_by: when the merchant's controls (or an already-open
+		// hold.controls incident) hold this work, ensure the holding incident is
+		// open, share-lock it so a concurrent release sees this row, stamp
+		// blocked_by and its hold reason at insert time, and skip enqueuing an
+		// immediate River wakeup.
 		var blockedBy *uuid.UUID
 		var blockedReason *string
-		if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
+		candidate := gen.BillingAction{
+			ID:             id,
+			MerchantID:     p.MerchantID,
+			Rail:           p.Provider,
+			IntentType:     p.IntentType,
+			SubscriptionID: p.SubscriptionID,
+			Payload:        payload,
+			Origin:         string(p.Origin),
+			PspID:          uuidPtrOrNil(p.PspID),
+			CardVaultID:    uuidPtrOrNil(p.CustodianID),
+			Actor:          actorPtr,
+		}
+		work := Work(ctx, candidate)
+		c, cerr := controls.Load(ctx, q, p.MerchantID)
+		if cerr != nil {
+			return cerr
+		}
+		if ctrlHolds := holds.Controls(c, work); len(ctrlHolds) > 0 && ctrlHolds[0].Type == incidents.HoldControls {
+			h := ctrlHolds[0]
+			if lockedID, lerr := holds.Park(ctx, q, h); lerr == nil {
+				blockedBy = &lockedID
+				blockedReason = textOrNil(h.Reason)
+			} else if !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
+			}
+		} else if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
 			MerchantID:    p.MerchantID,
 			MerchantTypes: []string{incidents.HoldControls},
 		}); herr != nil {
 			return herr
-		} else if len(openHolds) > 0 {
-			candidate := gen.BillingAction{
-				ID:             id,
-				MerchantID:     p.MerchantID,
-				Rail:           p.Provider,
-				IntentType:     p.IntentType,
-				SubscriptionID: p.SubscriptionID,
-				Payload:        payload,
-				Origin:         string(p.Origin),
-				PspID:          uuidPtrOrNil(p.PspID),
-				CardVaultID:    uuidPtrOrNil(p.CustodianID),
-				Actor:          actorPtr,
-			}
-			work := Work(ctx, candidate)
-			if matched, ok := matchOpenControlHold(openHolds, work); ok {
-				if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
-					blockedBy = &lockedID
-					blockedReason = textOrNil(holds.Of(matched).Reason)
-				} else if !errors.Is(lerr, pgx.ErrNoRows) {
-					return lerr
-				}
+		} else if matched, ok := matchOpenControlHold(openHolds, work); ok {
+			if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
+				blockedBy = &lockedID
+				blockedReason = textOrNil(holds.Of(matched).Reason)
+			} else if !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
 			}
 		}
 		var err error

@@ -197,7 +197,7 @@ func newMigrationReleaseHarness(t *testing.T, writeMode controls.Mode) *migratio
 
 	// Seed real Postgres rows.
 	pool := database.DataPool()
-	_, err = pool.Exec(rawCtx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid, "pmr-"+mid.String()[:8])
+	_, err = pool.Exec(rawCtx, `INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', $3, true)`, mid, "pmr-"+mid.String()[:8], writeMode.String())
 	require.NoError(t, err)
 	_, err = pool.Exec(rawCtx, `
 		INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id)
@@ -327,7 +327,7 @@ func (h *migrationReleaseHarness) claimReleaseAction(t *testing.T) gen.BillingAc
 	row, ok := h.getReleaseAction(t)
 	require.True(t, ok, "expected queued price_migration_release action")
 	_, err := h.db.DataPool().Exec(t.Context(), `
-		UPDATE billing.actions SET status = 'in_flight', claim_token = 1, lease_expires_at = now() + interval '5 minutes'
+		UPDATE billing.actions SET status = 'in_flight', claim_token = 1, blocked_by = NULL, lease_expires_at = now() + interval '5 minutes'
 		WHERE merchant_id = $1 AND id = $2
 	`, h.merchantID, row.ID)
 	require.NoError(t, err)

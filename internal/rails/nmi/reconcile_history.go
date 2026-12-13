@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -1014,6 +1015,7 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		}
 	}
 	var id uuid.UUID
+	var createErr error
 	if live {
 		status := models.StatusActive
 		if terms.Status == reconcile.SubscriptionStatusPastDue {
@@ -1023,9 +1025,14 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
 			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: startStated})
 		if err != nil {
-			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+			if isRailSubscriptionUniqueViolation(err) {
+				createErr = err
+			} else {
+				return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+			}
+		} else {
+			id = res.SubscriptionID
 		}
-		id = res.SubscriptionID
 	} else {
 		// NMI states no end of a deleted schedule: it ends at its last
 		// approved charge, else its start, why unknown.
@@ -1040,12 +1047,37 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
 		}); err != nil {
-			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+			if isRailSubscriptionUniqueViolation(err) {
+				createErr = err
+			} else {
+				return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+			}
+		} else {
+			id = sub.ID
 		}
-		id = sub.ID
 	}
+	alreadyLanded := false
 	if id == uuid.Nil {
-		return uuid.Nil, "it is already landed", nil
+		// Another reader or import landed this schedule between placeNMICharges
+		// and MaterializeSubscription/Create; resolve its subscription id so
+		// recordNMIHistory still records every payment in charges.
+		existing, err := d.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+			MerchantID:         merchantID,
+			PspID:              psp,
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: schedule,
+		})
+		if err != nil {
+			if db.IsNotFound(err) {
+				if createErr != nil {
+					return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, createErr)
+				}
+				return uuid.Nil, "it is already landed", nil
+			}
+			return uuid.Nil, "", fmt.Errorf("lookup NMI schedule %s: %w", schedule, err)
+		}
+		id = existing.ID
+		alreadyLanded = true
 	}
 	if live {
 		// Its terms are NMI's, accepted as the read accepts them.
@@ -1053,8 +1085,10 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		if err != nil {
 			return uuid.Nil, "", fmt.Errorf("load NMI schedule %s: %w", schedule, err)
 		}
-		if err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).AcceptReadSchedule(ctx, landed, terms); err != nil {
-			return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
+		if !alreadyLanded || landed.ProviderReadAt == nil {
+			if err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).AcceptReadSchedule(ctx, landed, terms); err != nil {
+				return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
+			}
 		}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return reconcile.ReadRecurringAgreement(ctx, d.NewWithPgxTx(tx), id, charges, now)
@@ -1063,6 +1097,11 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		}
 	}
 	return id, "", nil
+}
+
+func isRailSubscriptionUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "subscriptions_psp_id_rail_subscription_key_key"
 }
 
 // delayedStartOrigin derives a past-or-present started_at for an active NMI

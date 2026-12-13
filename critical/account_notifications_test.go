@@ -848,8 +848,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// access-ended pass tells it.
 		a.clock.advanceTo(graceEnds.Add(time.Minute))
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
-		database, err := producerDB(a.pool, a.schema)
-		require.NoError(t, err)
+		database := configuredDB(t, a.world)
 		id := sub.CustomerID.UUID()
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
 		require.NoError(t, err)
