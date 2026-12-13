@@ -332,7 +332,7 @@ func SyncProviderItemsTx(
 		if oldRailID != newRailID || seatsChanged || primaryProductChanged || !sameOptionalStr(primaryRow.TierGroup, primary.Product.TierGroup) ||
 			primaryRow.PriceID == nil || *primaryRow.PriceID != primary.Price.ID {
 			pid := primary.Price.ID
-			updated, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
+			if _, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
 				MerchantID:                    sub.MerchantID,
 				SubscriptionID:                sub.ID,
 				ID:                            primaryRow.ID,
@@ -344,11 +344,9 @@ func SyncProviderItemsTx(
 				ProviderAccessDefaultSnapshot: primary.Price.ProviderAccessDefault,
 				RailItemID:                    primaryRailID,
 				UpdatedAt:                     now,
-			})
-			if err != nil {
+			}); err != nil {
 				return fmt.Errorf("sync provider items: update primary item: %w", mapSubscriptionItemConstraintError(err))
 			}
-			primaryRow = &updated
 			changed = true
 			if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil && primaryProductChanged && !incomingProducts[oldPrimaryProductID] && promotedAddon {
 				if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, oldPrimaryProductID, midCycleAccessStart(sub, now)); err != nil {
