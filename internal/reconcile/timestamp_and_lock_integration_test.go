@@ -308,7 +308,7 @@ func TestReadAgreement_HydratesAcceptedAt(t *testing.T) {
 	require.True(t, acceptedAt.Equal(earlierSaleAt), "ReplaceMandate accepted_at = %s, want %s", acceptedAt, earlierSaleAt)
 }
 
-func TestSettleHotWindow_ForRestatePreventsSyncDayMRRLog(t *testing.T) {
+func TestSettleHotWindow_PreventsSyncDayMRRLine(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	pspID := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-mrr-hw", "nmi", "live", "gw-mrr-hw")
 	tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
@@ -374,9 +374,9 @@ func TestSettleHotWindow_ForRestatePreventsSyncDayMRRLog(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, settledCount)
 
-	var nonImportedCount int
+	var syncDayCount int
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM `+tbl("mrr_log")+` WHERE merchant_id = $1 AND subscription_id = $2 AND imported = false`,
-		mid.UUID(), subID).Scan(&nonImportedCount))
-	require.Zero(t, nonImportedCount, "reconcile hot-window settle must not stamp imported=false sync-day mrr_log rows")
+		`SELECT count(*) FROM `+tbl("mrr_movement_lines")+` WHERE merchant_id = $1 AND subscription_id = $2 AND occurred_at >= '2026-12-13T00:00:00Z'`,
+		mid.UUID(), subID).Scan(&syncDayCount))
+	require.Zero(t, syncDayCount, "reconcile hot-window settle must not stamp sync-day MRR movement lines")
 }

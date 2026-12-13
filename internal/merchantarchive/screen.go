@@ -113,6 +113,7 @@ var valueTypes = map[string]func(string) bool{
 	"numeric":                  numericPattern.MatchString,
 	"boolean":                  func(v string) bool { return v == "t" || v == "f" },
 	"bytea":                    byteaPattern.MatchString,
+	"xid8":                     validUint64,
 }
 
 var (
@@ -137,6 +138,11 @@ func validInt(bits int) func(string) bool {
 		n, err := strconv.ParseInt(v, 10, bits)
 		return err == nil && strconv.FormatInt(n, 10) == v
 	}
+}
+
+func validUint64(v string) bool {
+	n, err := strconv.ParseUint(v, 10, 64)
+	return err == nil && strconv.FormatUint(n, 10) == v
 }
 
 func validUUIDArray(v string) bool {

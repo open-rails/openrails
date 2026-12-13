@@ -506,7 +506,7 @@ func TestImportBook(t *testing.T) {
 		// it was found.
 		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "it keeps its access")
 		require.Zero(t, c.derivedCount(t, "mrr_mv", "customer_id = $2 AND occurred_at >= $3", live.customer.UUID(), resolveStart), "no movement on the day it was found")
-		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", l.ID), "no live line")
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND occurred_at >= $3", l.ID, resolveStart), "no line dated at the read")
 		kinds := c.movementKinds(t, live.customer)
 		require.Equal(t, []string{"new"}, kindsOf(kinds))
 		require.WithinDuration(t, live.start, kinds["new"], time.Second, "new at the schedule's start")

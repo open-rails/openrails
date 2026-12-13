@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -127,14 +128,11 @@ func TestRecordDunningPhaseChangeEmitsChangeLogMRRAndHostEvent(t *testing.T) {
 	require.NotNil(t, toDS)
 	require.Equal(t, "awaiting_method", *toDS)
 
-	// Verify mrr_log recorded risk_reason = 'needs_payment_method'.
+	// Verify derived MRR risk reason reflects 'needs_payment_method' from subscription_changes.
 	var riskReason *string
-	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT risk_reason
-		FROM billing.mrr_log
-		WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'risk'
-		ORDER BY id DESC LIMIT 1`,
-		mid.UUID(), subID).Scan(&riskReason))
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT n.risk_reason FROM `+mrrhistory.NowSQL("$1::uuid", "", "$2::timestamptz")+` n WHERE n.subscription_id = $3`,
+		mid.UUID(), t1.Add(time.Minute), subID).Scan(&riskReason))
 	require.NotNil(t, riskReason)
 	require.Equal(t, "needs_payment_method", *riskReason)
 
@@ -162,12 +160,9 @@ func TestRecordDunningPhaseChangeEmitsChangeLogMRRAndHostEvent(t *testing.T) {
 			t2, subscriptionlog.By(ctx, "method_replaced"))
 	})
 	require.NoError(t, err)
-	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT risk_reason
-		FROM billing.mrr_log
-		WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'risk'
-		ORDER BY id DESC LIMIT 1`,
-		mid.UUID(), subID).Scan(&riskReason))
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT n.risk_reason FROM `+mrrhistory.NowSQL("$1::uuid", "", "$2::timestamptz")+` n WHERE n.subscription_id = $3`,
+		mid.UUID(), t2.Add(time.Minute), subID).Scan(&riskReason))
 	require.NotNil(t, riskReason)
 	require.Equal(t, "past_due", *riskReason)
 }

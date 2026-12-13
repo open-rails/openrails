@@ -647,7 +647,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	}
 	// The charges it recorded are paid periods: their MRR history is written.
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
 }
 
@@ -660,7 +660,7 @@ func isDiscoveryEndedSubscription(sub *models.Subscription) bool {
 
 // settleDiscoveryEndedSubscriptions backdates ended_at (and discovery-stamped
 // canceled_at) on provider_ended/unpaid_cutoff subscriptions once historical
-// charges are recorded, amending their mrr_log cancel row and restating MRR.
+// charges are recorded, amending their cancel change row and rebuilding MRR.
 func settleDiscoveryEndedSubscriptions(ctx context.Context, d *db.DB, subIDs map[uuid.UUID]struct{}, now time.Time) error {
 	ids := slices.Collect(maps.Keys(subIDs))
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
@@ -1628,7 +1628,7 @@ func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscr
 		if locked.StartedAt != nil && !earliest.Before(*locked.StartedAt) {
 			return nil
 		}
-		if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+		if _, err := subscriptionlog.RecoverStart(ctx, txdb.Gen(ctx), subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
 			MerchantID: locked.MerchantID,
 			ID:         locked.ID,
 			StartedAt:  earliest,
@@ -1760,7 +1760,7 @@ func attachStandaloneDay0Sale(ctx context.Context, txdb *db.DB, locked *models.S
 	}
 	day0At := day0.occurredAt.UTC().Truncate(time.Microsecond)
 	if day0At.Before(newStart) {
-		if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+		if _, err := subscriptionlog.RecoverStart(ctx, txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
 			MerchantID: locked.MerchantID,
 			ID:         locked.ID,
 			StartedAt:  day0At,

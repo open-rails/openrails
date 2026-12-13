@@ -258,14 +258,13 @@ func pspUnitLines(sc productScope, merchant, hi, asOf string) string {
              l.currency` + sc.unit("l") + `, l.occurred_at,
              sum(l.delta)::bigint AS delta,
              (array_agg(l.cause ORDER BY l.cause = 'upgrade' DESC, abs(l.delta) DESC, l.subscription_id, l.subscription_item_id))[1] AS cause,
-             s.psp_id
+             l.psp_id
       FROM (
-        SELECT l.merchant_id, l.id, l.subscription_id, l.subscription_item_id, l.customer_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
+        SELECT l.merchant_id, l.id, l.subscription_id, l.subscription_item_id, l.customer_id, l.psp_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
         FROM mrr_ln l` + products + `
         WHERE l.merchant_id = ` + merchant + ` AND l.occurred_at < ` + hi + ` AND l.occurred_at <= ` + asOf + in + `
       ) l
-      JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id
-      GROUP BY l.merchant_id, l.customer_id, l.currency` + sc.unit("l") + `, l.occurred_at, s.psp_id
+      GROUP BY l.merchant_id, l.customer_id, l.currency` + sc.unit("l") + `, l.occurred_at, l.psp_id
       HAVING sum(l.delta) <> 0
     ) g
   ) x`

@@ -247,14 +247,14 @@ const insertSubscriptionItemChange = `-- name: InsertSubscriptionItemChange :exe
 INSERT INTO billing.subscription_changes (
     merchant_id, subscription_id, subscription_item_id, kind, occurred_at,
     decision, origin, actor, executor, operation_id,
-    from_price_id, to_price_id, to_quantity, to_due_at, reason
+    from_price_id, to_price_id, from_quantity, to_quantity, to_due_at, reason
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::text, $5::timestamptz,
     $6::text, $7::text, $8::text,
     $9::text, $10::uuid,
     $11::uuid, $12::uuid,
-    $13::int, $14::timestamptz, $15::text
+    $13::int, $14::int, $15::timestamptz, $16::text
 )
 `
 
@@ -271,6 +271,7 @@ type InsertSubscriptionItemChangeParams struct {
 	OperationID        *uuid.UUID
 	FromPriceID        *uuid.UUID
 	ToPriceID          *uuid.UUID
+	FromQuantity       *int32
 	ToQuantity         *int32
 	ToDueAt            *time.Time
 	Reason             *string
@@ -290,6 +291,7 @@ func (q *Queries) InsertSubscriptionItemChange(ctx context.Context, arg InsertSu
 		arg.OperationID,
 		arg.FromPriceID,
 		arg.ToPriceID,
+		arg.FromQuantity,
 		arg.ToQuantity,
 		arg.ToDueAt,
 		arg.Reason,

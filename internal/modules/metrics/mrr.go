@@ -457,7 +457,7 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 		sc := bindProducts(plan, b)
 		ahead = `SELECT l.occurred_at AS at, l.currency, 'churn' AS kind, l.delta AS amount` + sc.keyCol("l") + `
   FROM mrr_ln l
-  WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + sc.in("l")
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + ` AND l.scheduled` + sc.in("l")
 		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("c") + `
   FROM ` + mrrhistory.ScheduledItemChangesSQL("mrr_now_items", m) + ` c
   WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("c")

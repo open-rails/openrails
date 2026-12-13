@@ -1,8 +1,7 @@
-// Package mrrhistory is the one writer of MRR facts, billing.mrr_log: each
-// subscription's level, cancel decisions and risk reason as they change.
-// Every writer of a subscription calls Record in its transaction; a read of a
-// provider that settles subscriptions calls Restate. Movements, churn,
-// cancellations and at-risk MRR are computed when read (read.go).
+// Package mrrhistory derives MRR deterministically from primary billing truth
+// (subscriptions, subscription_items, subscription_changes, paid invoices, and
+// prices) into 2 discardable/rebuildable projection tables:
+// billing.mrr_movements and billing.mrr_movement_lines.
 package mrrhistory
 
 import (

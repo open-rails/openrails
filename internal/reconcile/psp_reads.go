@@ -1435,7 +1435,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			if from := ccbillSchedulePeriodStart(cur, cycle, latestCharge(snap.Transactions), remote.LastBilledAt, to, now); !from.IsZero() {
 				fromPtr = &from
 			}
-			applied, aerr := ApplyDecision(mrrhistory.ForRestate(ctx), v.DB, lc, cur, Decision{
+			applied, aerr := ApplyDecision(ctx, v.DB, lc, cur, Decision{
 				Kind:             TransitionFirstPeriod,
 				NewPeriodStart:   fromPtr,
 				NewPeriodEnd:     &to,
@@ -1779,7 +1779,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		return mrrhistory.Restate(ctx, q, merchantID, ids, now)
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, q, merchantID, ids, now)
 	})
 }
 

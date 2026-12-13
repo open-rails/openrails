@@ -925,6 +925,7 @@ func applyNonPrimaryRenewalItemChanges(ctx context.Context, d *db.DB, sub *model
 			OperationID:        by.OperationID,
 			FromPriceID:        &fromPriceID,
 			ToPriceID:          &priceID,
+			FromQuantity:       existing.Quantity,
 			ToQuantity:         models.IntPtrTo32(item.Quantity),
 		}); err != nil {
 			return fmt.Errorf("record renewal item update %s: %w", item.SubscriptionItemID, err)

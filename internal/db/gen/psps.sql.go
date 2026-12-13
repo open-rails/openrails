@@ -351,8 +351,6 @@ SELECT psp.id AS psp_id,
     AND NOT EXISTS (SELECT 1 FROM billing.retired_credentials rc WHERE rc.merchant_id = psp.merchant_id AND (rc.psp_id = psp.id OR rc.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
     AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs mr WHERE mr.merchant_id = psp.merchant_id AND mr.psp_id = psp.id)
     AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines ml WHERE ml.merchant_id = psp.merchant_id AND ml.psp_id = psp.id)
-    AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily mc WHERE mc.merchant_id = psp.merchant_id AND mc.psp_id = psp.id)
-    AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly mh WHERE mh.merchant_id = psp.merchant_id AND mh.psp_id = psp.id)
        )::bool AS deletable
 FROM billing.psps psp
 WHERE psp.merchant_id = $1::uuid AND psp.id = ANY($2::uuid[])

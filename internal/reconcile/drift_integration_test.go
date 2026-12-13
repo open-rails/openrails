@@ -333,10 +333,10 @@ func TestConvergeSubscriptionAbsentFromRosterUsesHistoricalPaidEnd(t *testing.T)
 
 	var logEndsAt time.Time
 	err = pool.QueryRow(ctx,
-		`SELECT ends_at FROM `+tbl("mrr_log")+` WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'cancel' ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+		`SELECT to_ended_at FROM `+tbl("subscription_changes")+` WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL ORDER BY occurred_at DESC, id DESC LIMIT 1`,
 		mid.UUID(), subID).Scan(&logEndsAt)
 	require.NoError(t, err)
-	require.True(t, logEndsAt.UTC().Equal(wantEndedAt), "expected mrr_log cancel ends_at %s, got %s", wantEndedAt, logEndsAt.UTC())
+	require.True(t, logEndsAt.UTC().Equal(wantEndedAt), "expected subscription_changes cancel to_ended_at %s, got %s", wantEndedAt, logEndsAt.UTC())
 }
 
 func TestDriftObserveMerchantsSkipsResumedPeriodEndCancel(t *testing.T) {

@@ -54,10 +54,6 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 	if err != nil {
 		return "", err
 	}
-	// Its writes leave its level to the history restated after them.
-	if sub.PriceID != uuid.Nil || price != nil {
-		ctx = mrrhistory.ForRestate(ctx)
-	}
 	q := d.Gen(ctx)
 	changed := false
 	if price != nil && sub.PriceID == uuid.Nil {
@@ -83,7 +79,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		changed = changed || len(n) > 0
 	}
 	if changed && (sub.PriceID != uuid.Nil || price != nil) {
-		return "", mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now)
+		return "", mrrhistory.RebuildSubscriptionsMRR(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now)
 	}
 	return "", nil
 }

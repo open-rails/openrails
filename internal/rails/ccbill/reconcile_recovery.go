@@ -138,7 +138,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 		if cberr != nil {
 			errs = errors.Join(errs, fmt.Errorf("reconcile pending DataLink chargebacks for %s: %w", billing.SubscriptionID(subID), cberr))
 		}
-		bounded, berr := boundCCBillSchedulePeriod(mrrhistory.ForRestate(ctx), database, lc, subID, key, latestPaidAt, now)
+		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, subID, key, latestPaidAt, now)
 		if berr != nil {
 			errs = errors.Join(errs, fmt.Errorf("bound CCBill schedule period for %s: %w", billing.SubscriptionID(subID), berr))
 		}
@@ -153,7 +153,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 		}
 		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 		if rerr := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return mrrhistory.Restate(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, ids, now)
+			return mrrhistory.RebuildSubscriptionsMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, ids, now)
 		}); rerr != nil {
 			errs = errors.Join(errs, fmt.Errorf("restate CCBill MRR history: %w", rerr))
 		}
@@ -1479,7 +1479,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			continue
 		}
 
-		bounded, berr := boundCCBillSchedulePeriod(mrrhistory.ForRestate(ctx), database, lc, sub.ID, key, nil, now)
+		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, sub.ID, key, nil, now)
 		if berr != nil {
 			errs = errors.Join(errs, fmt.Errorf("bound CCBill ACTIVEMEMBERS period for %s: %w", billing.SubscriptionID(subID), berr))
 			continue
@@ -1529,8 +1529,8 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 				}
 			}
 			if len(restateIDs) > 0 {
-				if err := mrrhistory.Restate(ctx, txq, merchantID, restateIDs, now); err != nil {
-					return fmt.Errorf("restate CCBill ACTIVEMEMBERS MRR history: %w", err)
+				if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, merchantID, restateIDs, now); err != nil {
+					return fmt.Errorf("rebuild CCBill ACTIVEMEMBERS MRR history: %w", err)
 				}
 			}
 			return nil

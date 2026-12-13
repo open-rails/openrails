@@ -220,7 +220,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			); err != nil {
 				return err
 			}
-			if err := subscriptionlog.Changed(mrrhistory.ForRestate(ctx), txq, nil, &row, subscriptionlog.By(ctx, "")); err != nil {
+			if err := subscriptionlog.Changed(ctx, txq, nil, &row, subscriptionlog.By(ctx, "")); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx,
@@ -230,7 +230,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 				return err
 			}
 			if withMRR {
-				return mrrhistory.Restate(ctx, txq, mid.UUID(), []uuid.UUID{subID}, now)
+				return mrrhistory.RebuildSubscriptionsMRR(ctx, txq, mid.UUID(), []uuid.UUID{subID}, now)
 			}
 			return nil
 		}))
@@ -290,13 +290,6 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 		require.Nil(t, tombRead, "advisory mode must not stamp provider_read_at on tombstone")
 		require.Nil(t, liveRead, "advisory mode must not stamp provider_read_at on live schedule")
 
-		// Clear any prior recompute queue entries from seeding so we prove
-		// soft-delete itself enqueues Layer 2/3 recomputation!
-		_, err = database.DataPool().Exec(ctx,
-			`DELETE FROM `+schema+`.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`,
-			mid.UUID(), bogusCust)
-		require.NoError(t, err)
-
 		// Enforcing pass: soft-deletes bogus-404, stamps tombstone, stamps & queues live!
 		res, wait, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, false)
 		require.NoError(t, err)
@@ -308,15 +301,14 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 		require.Equal(t, 1, res.FoundLive)
 		require.Zero(t, res.ProbeErrors)
 
-		// Verify bogus stub soft-deleted & MRR cleared & customer enqueued for recompute!
+		// Verify bogus stub soft-deleted & MRR projection cleared synchronously!
 		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT deleted_at FROM `+schema+`.subscriptions WHERE id = $1`, bogusID).Scan(&bogusDel))
 		require.NotNil(t, bogusDel)
-		var bogusMRRLevels int
-		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.mrr_log WHERE subscription_id = $1 AND kind = 'level'`, bogusID).Scan(&bogusMRRLevels))
-		require.Zero(t, bogusMRRLevels)
-		var recomputeQueued int
-		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`, mid.UUID(), bogusCust).Scan(&recomputeQueued))
-		require.Equal(t, 1, recomputeQueued)
+		var bogusMRRLines, bogusMRRMoves int
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.mrr_movement_lines WHERE subscription_id = $1`, bogusID).Scan(&bogusMRRLines))
+		require.Zero(t, bogusMRRLines)
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.mrr_movements WHERE merchant_id = $1 AND customer_id = $2`, mid.UUID(), bogusCust).Scan(&bogusMRRMoves))
+		require.Zero(t, bogusMRRMoves)
 
 		// Verify tombstone preserved with provider_read_at stamped and import_records marked read!
 		var tombDel *time.Time

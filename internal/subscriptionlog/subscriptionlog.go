@@ -110,12 +110,22 @@ func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids 
 		if rows, err = write(q); err != nil {
 			return err
 		}
+		loopCtx := ctx
+		var flushMRR func(context.Context, *gen.Queries, uuid.UUID) error
+		if len(rows) > 1 {
+			loopCtx, flushMRR = mrrhistory.WithDeferredRebuild(ctx)
+		}
 		for i := range rows {
 			var old *gen.BillingSubscription
 			if s, ok := before[rows[i].ID]; ok {
 				old = &s
 			}
-			if err := Changed(ctx, q, old, &rows[i], by); err != nil {
+			if err := Changed(loopCtx, q, old, &rows[i], by); err != nil {
+				return err
+			}
+		}
+		if flushMRR != nil {
+			if err := flushMRR(ctx, q, merchantID); err != nil {
 				return err
 			}
 		}
@@ -153,10 +163,26 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err != nil {
 		return err
 	}
-	if err := statusTransition(ctx, q, old, s, fromDunning, toDunning, by); err != nil {
+	occurredAt := s.UpdatedAt.UTC().Truncate(time.Microsecond)
+	if old != nil {
+		lastAt, err := q.LatestSubscriptionChangeTime(ctx, gen.LatestSubscriptionChangeTimeParams{
+			MerchantID:     s.MerchantID,
+			SubscriptionID: s.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read latest change time of %s: %w", s.ID, err)
+		}
+		if err == nil && occurredAt.Before(lastAt.UTC().Truncate(time.Microsecond)) {
+			occurredAt = lastAt.UTC().Truncate(time.Microsecond)
+		}
+	}
+	if err := statusTransition(ctx, q, old, s, fromDunning, toDunning, occurredAt, by); err != nil {
 		return err
 	}
-	if err := billingChanges(ctx, q, old, s, by); err != nil {
+	if err := billingChanges(ctx, q, old, s, occurredAt, by); err != nil {
+		return err
+	}
+	if err := clearUnverifiedRiskIfOpen(ctx, q, old, s, occurredAt, by); err != nil {
 		return err
 	}
 	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
@@ -176,13 +202,10 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{
-		Origin:         by.Origin,
-		Actor:          by.Actor,
-		Reason:         by.CancelReason,
-		DunningChanged: !sameText(fromDunning, toDunning),
-	}); err != nil {
-		return err
+	if old == nil || mrrFactsDiffer(old, s) {
+		if err := mrrhistory.RebuildCustomerMRR(ctx, q, s.MerchantID, s.CustomerID); err != nil {
+			return err
+		}
 	}
 	if err := recordHostEvents(ctx, q, old, s, fromDunning, toDunning, by.Decision); err != nil {
 		return err
@@ -210,8 +233,8 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 // past_due subscription whose case changed on billing.invoices without a
 // billing.subscriptions row write (for example retrying <-> awaiting_method,
 // retrying <-> issuer_deferred, or resumed_backlog -> retrying). Call inside
-// the same transaction as SaveDunningCase so subscription_changes, mrr_log,
-// and host_events stay synchronized.
+// the same transaction as SaveDunningCase so subscription_changes and
+// host_events stay synchronized.
 func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, fromDunning, toDunning models.DunningState, at time.Time, by Attribution) error {
 	if s == nil || s.DeletedAt != nil || s.Status != string(models.StatusPastDue) || fromDunning == toDunning {
 		return nil
@@ -227,9 +250,6 @@ func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.Billin
 	p.FromCurrentPeriodEndsAt, p.ToCurrentPeriodEndsAt = s.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record dunning phase change of %s: %w", s.ID, err)
-	}
-	if err := mrrhistory.RecordDunningRisk(ctx, q, s, string(toDunning), at); err != nil {
-		return err
 	}
 	dedupeKey := fmt.Sprintf("subscription.updated:%s:%d:dunning:%s:%s:%s", s.ID, s.RowVersion, fromDunning, toDunning, at.UTC().Format(time.RFC3339Nano))
 	return record(ctx, q, s, s, text(string(toDunning)), billing.HostEventSubscriptionUpdated, dedupeKey, at.UTC(), s.EndedAt)
@@ -270,16 +290,30 @@ func deriveDunningState(ctx context.Context, q *gen.Queries, s *gen.BillingSubsc
 }
 
 // statusTransition records a status, dunning_state, period-end cancel, end_reason,
-// or paid-period change, an insert, or a held provider cancel notice.
-func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, fromDunning, toDunning *string, by Attribution) error {
+// cancel episode decision/amendment/reversal, paid-period change, insert, or
+// held provider cancel notice.
+func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, fromDunning, toDunning *string, occurredAt time.Time, by Attribution) error {
+	cancelAction, cancelEndReason, toCanceledAt, toEndedAt, cancelReason, err := cancelTransition(ctx, q, old, s, by)
+	if err != nil {
+		return err
+	}
 	p := change(s, "status", by)
+	p.OccurredAt = occurredAt
 	p.ToStatus, p.ToDunningState, p.EndReason, p.ToCurrentPeriodEndsAt = &s.Status, toDunning, s.EndReason, s.CurrentPeriodEndsAt
+	p.CancelAction, p.ToCanceledAt, p.ToEndedAt = cancelAction, toCanceledAt, toEndedAt
+	if cancelAction != nil {
+		p.EndReason = cancelEndReason
+		if cancelReason != nil {
+			p.Reason = cancelReason
+		}
+	}
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || !sameText(fromDunning, toDunning) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+	case old.Status != s.Status || !sameText(fromDunning, toDunning) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd ||
+		!sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) || cancelAction != nil:
 		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, fromDunning, old.CurrentPeriodEndsAt
-		if by.Held != nil && by.Held.EndReason != "" {
+		if by.Held != nil && by.Held.EndReason != "" && cancelAction == nil {
 			p.EndReason, p.Reason = text(by.Held.EndReason), text(by.Held.Reason)
 		}
 	case by.Held != nil && by.Held.EndReason != "":
@@ -294,21 +328,146 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	return nil
 }
 
-// billingChanges records a change of the subscription's price and of its own
-// card.
-func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+func cancelTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) (action, endReason *string, decidedAt, endsAt *time.Time, reason *string, err error) {
+	canceled := (s.Status == "ended" || s.CancelAtPeriodEnd) && s.DeletedAt == nil
+	wasCanceled := old != nil && (old.Status == "ended" || old.CancelAtPeriodEnd)
+	if !canceled && !wasCanceled {
+		return nil, nil, nil, nil, nil, nil
+	}
+	var prev *gen.LatestCancelChangeRow
+	if old != nil {
+		row, lerr := q.LatestCancelChange(ctx, gen.LatestCancelChangeParams{
+			MerchantID:     s.MerchantID,
+			SubscriptionID: s.ID,
+		})
+		if lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+			return nil, nil, nil, nil, nil, fmt.Errorf("read latest cancel of %s: %w", s.ID, lerr)
+		}
+		if lerr == nil {
+			prev = &row
+		}
+	}
+	open := prev != nil && prev.CancelAction != nil && *prev.CancelAction != "reversed"
+	switch {
+	case canceled && !open:
+		a := "decided"
+		er, dec, end, rsn := cancelDecisionFields(s, s.UpdatedAt, by.CancelReason, nil)
+		return &a, er, dec, end, rsn, nil
+	case canceled:
+		base := s.UpdatedAt
+		if prev.ToCanceledAt != nil {
+			base = *prev.ToCanceledAt
+		}
+		er, dec, end, rsn := cancelDecisionFields(s, base, by.CancelReason, prev.Reason)
+		if sameText(er, prev.EndReason) && sameTime(dec, prev.ToCanceledAt) && sameTime(end, prev.ToEndedAt) && sameText(rsn, prev.Reason) {
+			return nil, nil, nil, nil, nil, nil
+		}
+		a := "amended"
+		return &a, er, dec, end, rsn, nil
+	case open && s.DeletedAt == nil:
+		a := "reversed"
+		return &a, nil, nil, nil, nil, nil
+	}
+	return nil, nil, nil, nil, nil, nil
+}
+
+func cancelDecisionFields(s *gen.BillingSubscription, base time.Time, cancelReason string, prevReason *string) (endReason *string, decidedAt, endsAt *time.Time, reason *string) {
+	er := "unknown"
+	if s.EndReason != nil {
+		er = *s.EndReason
+	}
+	end := s.EndedAt
+	if end == nil && s.CancelAtPeriodEnd {
+		end = s.CurrentPeriodEndsAt
+	}
+	at := base
+	if s.CanceledAt != nil {
+		at = *s.CanceledAt
+	}
+	if end != nil && end.Before(at) {
+		at = *end
+	}
+	atTrunc := at.UTC().Truncate(time.Microsecond)
+	var endTrunc *time.Time
+	if end != nil {
+		t := end.UTC().Truncate(time.Microsecond)
+		endTrunc = &t
+	}
+	rsn := text(cancelReason)
+	if rsn == nil {
+		rsn = prevReason
+	}
+	return &er, &atTrunc, endTrunc, rsn
+}
+
+// clearUnverifiedRiskIfOpen records a risk=NULL row in subscription_changes
+// when a conclusive lifecycle write settles an active subscription whose latest
+// risk state was 'unverified'.
+func clearUnverifiedRiskIfOpen(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if old == nil || s.DeletedAt != nil || s.Status != string(models.StatusActive) || s.CancelAtPeriodEnd {
+		return nil
+	}
+	switch by.Decision {
+	case "renewal_overdue", "dunning_stale", "notice_disputed", "terminal_held":
+		return nil
+	}
+	latest, err := q.LatestSubscriptionRiskState(ctx, gen.LatestSubscriptionRiskStateParams{
+		MerchantID:     s.MerchantID,
+		SubscriptionID: s.ID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read latest risk state of %s: %w", s.ID, err)
+	}
+	if latest.Kind == "risk" && latest.RiskReason != nil && *latest.RiskReason == "unverified" {
+		p := change(s, "risk", by)
+		p.OccurredAt = occurredAt
+		p.RiskReason = nil
+		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
+			return fmt.Errorf("clear unverified risk of %s: %w", s.ID, err)
+		}
+	}
+	return nil
+}
+
+func mrrFactsDiffer(o, n *gen.BillingSubscription) bool {
+	return o.Status != n.Status || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd ||
+		!sameID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt(o.Quantity, n.Quantity) ||
+		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) ||
+		!sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) || !sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) ||
+		!sameTime(o.DeletedAt, n.DeletedAt) || !sameText(o.EndReason, n.EndReason) || !sameTime(o.CanceledAt, n.CanceledAt) ||
+		(o.ProviderReadAt == nil && n.ProviderReadAt != nil && n.Status == string(models.StatusEnded))
+}
+
+// billingChanges records a change of the subscription's price or primary seat
+// count, and of its own card.
+func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
 	if old == nil {
 		return nil
 	}
-	if s.PriceID != nil && !sameID(old.PriceID, s.PriceID) {
+	oldQty, newQty := int32(1), int32(1)
+	if old.Quantity != nil && *old.Quantity > 0 {
+		oldQty = *old.Quantity
+	}
+	if s.Quantity != nil && *s.Quantity > 0 {
+		newQty = *s.Quantity
+	}
+	if s.PriceID != nil && (!sameID(old.PriceID, s.PriceID) || oldQty != newQty) {
 		p := change(s, "price", by)
+		p.OccurredAt = occurredAt
 		p.FromPriceID, p.ToPriceID, p.PriceMigrationID = old.PriceID, s.PriceID, by.PriceMigrationID
+		if oldQty != newQty || old.Quantity != nil || s.Quantity != nil {
+			p.FromQuantity, p.ToQuantity = &oldQty, &newQty
+		}
 		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 			return fmt.Errorf("record price change of %s: %w", s.ID, err)
 		}
 	}
 	if !sameID(old.PaymentMethodID, s.PaymentMethodID) {
 		p := change(s, "card_selection", by)
+		p.OccurredAt = occurredAt
 		p.FromPaymentMethodID, p.ToPaymentMethodID = old.PaymentMethodID, s.PaymentMethodID
 		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 			return fmt.Errorf("record card selection of %s: %w", s.ID, err)

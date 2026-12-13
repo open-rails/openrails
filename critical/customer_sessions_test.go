@@ -392,7 +392,7 @@ func TestCustomerSessions(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(rawPAN))
 		require.Contains(t, string(rawPAN), `"param":"reason"`)
 
-		// Valid cancel reason via csess_ persists in cancel decision (mrr_log).
+		// Valid cancel reason via csess_ persists in cancel decision (subscription_changes).
 		status, rawCanceled := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", sess.ClientSecret, map[string]any{
 			"reason": "  switching to annual plan  ",
 		})

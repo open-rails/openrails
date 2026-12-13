@@ -764,7 +764,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		var bookIDs []uuid.UUID
 		bookCharged := map[uuid.UUID]*time.Time{}
 		bookCustomer := map[uuid.UUID]uuid.UUID{}
-		applyCtx := mrrhistory.ForRestate(subscriptions.WithProviderRead(ctx, psp, now))
+		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
 		for _, p := range decisions {
 			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
@@ -784,7 +784,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			settledCount += len(settledIDs)
 			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
-				if err := mrrhistory.Restate(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
+				if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
 					return err
 				}
 				return txq.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: settledIDs, FullRead: false})
@@ -1032,7 +1032,7 @@ func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid
 		}
 
 		var settledIDs []uuid.UUID
-		applyCtx := mrrhistory.ForRestate(subscriptions.WithProviderRead(ctx, psp, now))
+		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
 		for _, p := range decisions {
 			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
@@ -1052,7 +1052,7 @@ func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid
 			settledCount += len(settledIDs)
 			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
-				if err := mrrhistory.Restate(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
+				if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
 					return err
 				}
 				return txq.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: settledIDs, FullRead: false})

@@ -192,7 +192,7 @@ type Subscription struct {
 	decision           string
 	historyDecision    string
 	// cancelReason is a staff member's or the system's reason for the cancel
-	// being saved: its cancel decision keeps it (mrr_log).
+	// being saved: its cancel decision keeps it (subscription_changes.reason).
 	cancelReason string
 
 	// Relationships

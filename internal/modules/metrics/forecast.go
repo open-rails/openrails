@@ -53,16 +53,13 @@ func (s *Service) runForecastInSession(ctx context.Context, sess *mrrSession, pl
 	}
 	st.unknownNull = true
 	if sess.matches(mid.UUID(), plan.AsOf) {
-		st, err = sess.wrap(ctx, st)
-		if err != nil {
-			return fmt.Errorf("metrics %s: %w", st.family, err)
-		}
+		st = sess.wrap(st)
 		if err := scanStmt(ctx, sess.tx, plan, st, groups); err != nil {
 			return fmt.Errorf("metrics %s: %w", st.family, err)
 		}
 		return nil
 	}
-	st = onLog(st, mid.UUID(), plan.AsOf)
+	st = withMRRProjection(st, mid.UUID(), plan.AsOf)
 	return s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 			return fmt.Errorf("metrics %s: %w", st.family, err)

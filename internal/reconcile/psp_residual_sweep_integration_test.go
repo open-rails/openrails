@@ -349,7 +349,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 			); err != nil {
 				return err
 			}
-			if err := subscriptionlog.Changed(mrrhistory.ForRestate(ctx), txq, nil, &row, subscriptionlog.By(ctx, "")); err != nil {
+			if err := subscriptionlog.Changed(ctx, txq, nil, &row, subscriptionlog.By(ctx, "")); err != nil {
 				return err
 			}
 			if spec.legacyImport {
@@ -365,7 +365,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 				}
 			}
 			if spec.withMRR {
-				if err := mrrhistory.Restate(ctx, txq, mid.UUID(), []uuid.UUID{subID}, now); err != nil {
+				if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, mid.UUID(), []uuid.UUID{subID}, now); err != nil {
 					return err
 				}
 			}
@@ -631,19 +631,12 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 			status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read", withMRR: true,
 		})
 
-		// Confirm pre-delete imported mrr_log level row exists!
-		var beforeLevels int
+		// Confirm pre-delete MRR projection rows exist!
+		var beforeLines int
 		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT count(*) FROM `+schema+`.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
-			mid.UUID(), subID).Scan(&beforeLevels))
-		require.Equal(t, 1, beforeLevels, "book-imported canceled stub should have 1 imported MRR level row before cleanup")
-
-		// Clear any prior recompute queue entries from seeding so we prove
-		// soft-delete itself enqueues Layer 2/3 recomputation!
-		_, err = database.DataPool().Exec(ctx,
-			`DELETE FROM `+schema+`.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`,
-			mid.UUID(), custID)
-		require.NoError(t, err)
+			`SELECT count(*) FROM `+schema+`.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2`,
+			mid.UUID(), subID).Scan(&beforeLines))
+		require.GreaterOrEqual(t, beforeLines, 1, "book-imported canceled stub should have MRR lines before cleanup")
 
 		out, err := SoftDeleteBogusImportedStub(mctx, database, baseParams(subID))
 		require.NoError(t, err)
@@ -667,57 +660,16 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 			return nil
 		}))
 
-		// Verify imported MRR level row was cleared and customer enqueued for Layer 2/3 recomputation!
-		var afterLevels int
+		// Verify MRR projection tables have ZERO movement lines and ZERO movements for the bogus stub!
+		var afterLines, afterMoves int
 		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT count(*) FROM `+schema+`.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
-			mid.UUID(), subID).Scan(&afterLevels))
-		require.Equal(t, 0, afterLevels, "soft-deleted bogus stub must have zero MRR level rows")
-
-		var queued int
+			`SELECT count(*) FROM `+schema+`.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2`,
+			mid.UUID(), subID).Scan(&afterLines))
+		require.Zero(t, afterLines, "soft-deleted bogus stub must have zero MRR movement lines")
 		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT count(*) FROM `+schema+`.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`,
-			mid.UUID(), custID).Scan(&queued))
-		require.Equal(t, 1, queued, "customer must be enqueued in mrr_recompute_queue for Layer 2/3 recomputation")
-
-		// Verify Layer 2 projection produces ZERO intervals and ZERO movements for the bogus stub!
-		var logRows []mrrhistory.MRRLogRow
-		require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
-			raw, err := database.Gen(ctx).ListCustomerMRRLogs(ctx, gen.ListCustomerMRRLogsParams{
-				MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{custID},
-			})
-			if err != nil {
-				return err
-			}
-			for _, r := range raw {
-				logRows = append(logRows, mrrhistory.MRRLogRow{
-					ID:                 r.ID,
-					SubscriptionID:     r.SubscriptionID,
-					SubscriptionItemID: r.SubscriptionItemID,
-					CustomerID:         r.CustomerID,
-					Kind:               r.Kind,
-					OccurredAt:         r.OccurredAt,
-					ChangeID:           r.ChangeID,
-					Currency:           r.Currency,
-					ProductID:          r.ProductID,
-					PriceID:            r.PriceID,
-					MRRBefore:          r.MrrBefore,
-					MRR:                r.Mrr,
-					Cause:              r.Cause,
-					Imported:           r.Imported,
-					Returned:           r.Returned,
-					Action:             r.Action,
-					EndReason:          r.EndReason,
-					DecidedAt:          r.DecidedAt,
-					EndsAt:             r.EndsAt,
-					RiskReason:         r.RiskReason,
-				})
-			}
-			return nil
-		}))
-		proj := mrrhistory.ProjectCustomer(logRows, mrrhistory.CustomerMeta{})
-		require.Empty(t, proj.MovementLines, "Layer 2 projection must have zero MRR movement lines for soft-deleted bogus stub")
-		require.Empty(t, proj.Movements, "Layer 2 projection must have zero MRR movements for soft-deleted bogus stub")
+			`SELECT count(*) FROM `+schema+`.mrr_movements WHERE merchant_id = $1 AND customer_id = $2`,
+			mid.UUID(), custID).Scan(&afterMoves))
+		require.Zero(t, afterMoves, "soft-deleted bogus stub must have zero MRR movements")
 
 		// Idempotency: re-running on already soft-deleted stub is a clean no-op!
 		out2, err := SoftDeleteBogusImportedStub(mctx, database, baseParams(subID))

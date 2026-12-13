@@ -86,7 +86,7 @@ SELECT (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
       AND s.id = sqlc.arg(subscription_id)::uuid
       AND s.deleted_at IS NULL
-      AND (s.current_period_ends_at IS NOT NULL OR s.status IN ('active', 'past_due'))
+      AND s.status IN ('active', 'past_due')
   )
 )::boolean AS has_grant;
 

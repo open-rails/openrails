@@ -263,7 +263,7 @@ func (s *Service) adoptUnlinkedSchedule(ctx context.Context, row gen.BillingInci
 			if err := reconcile.MirrorProviderSchedule(ctx, tq, mid.UUID(), pspID, provider, *remote, now, reconcile.ObservationSourceProbe, nil); err != nil {
 				return err
 			}
-			if err := mrrhistory.Restate(ctx, tq, mid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, mid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
 				return err
 			}
 			return incidents.Applied(ctx, tq, mid.UUID())
@@ -415,7 +415,7 @@ func (s *Service) adoptProviderEnded(ctx context.Context, _ gen.BillingIncident,
 			if err := repo.UpdateAt(ctx, cur, now); err != nil {
 				return err
 			}
-			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 				return err
 			}
 			return incidents.Applied(ctx, tq, cur.MerchantID)
@@ -475,7 +475,7 @@ func (s *Service) adoptTermsMismatch(ctx context.Context, row gen.BillingInciden
 			if err := observed.AcceptTerms(ctx, txdb, source, terms, now); err != nil {
 				return err
 			}
-			if err := mrrhistory.Restate(ctx, tq, mid.UUID(), []uuid.UUID{sub.ID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, mid.UUID(), []uuid.UUID{sub.ID}, now); err != nil {
 				return err
 			}
 			return incidents.Applied(ctx, tq, mid.UUID())

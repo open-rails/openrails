@@ -10,108 +10,61 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-func TestItemCauseSelection(t *testing.T) {
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	priceA := uuid.New()
-	priceB := uuid.New()
-	prodA := uuid.New()
-	prodB := uuid.New()
-	deleted := now
-
-	activeSub := &gen.BillingSubscription{ID: uuid.New(), Status: "active", StartedAt: &now, ProductID: prodA, PriceID: &priceA}
-	unstartedSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", ProductID: prodA, PriceID: &priceA}
-	canceledSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "ended", StartedAt: &now, ProductID: prodA, PriceID: &priceA}
-	prunedSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", StartedAt: &now, DeletedAt: &deleted, ProductID: prodA, PriceID: &priceA}
-
-	addon := &gen.BillingSubscriptionItem{ID: uuid.New(), IsPrimary: false, ProductID: prodB, PriceID: &priceB}
-	primary := &gen.BillingSubscriptionItem{ID: uuid.New(), IsPrimary: true, ProductID: prodA, PriceID: &priceA}
-
-	t.Run("non-primary item added on active subscription", func(t *testing.T) {
-		c := itemCause(activeSub, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
-		require.Equal(t, CauseItemAdded, c)
-	})
-
-	t.Run("non-primary item activating with unstarted subscription", func(t *testing.T) {
-		c := itemCause(unstartedSub, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
-		require.Equal(t, CauseSubscribed, c)
-	})
-
-	t.Run("non-primary item resuming with canceled subscription", func(t *testing.T) {
-		c := itemCause(canceledSub, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
-		require.Equal(t, CauseResumed, c)
-	})
-
-	t.Run("non-primary item removed", func(t *testing.T) {
-		c := itemCause(activeSub, activeSub, addon, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000}, level{})
-		require.Equal(t, CauseItemRemoved, c)
-	})
-
-	t.Run("non-primary item price change", func(t *testing.T) {
-		c := itemCause(activeSub, activeSub, addon,
-			level{currency: "USD", product: prodB, price: priceA, mrr: 10_000_000},
-			level{currency: "USD", product: prodB, price: priceB, mrr: 20_000_000})
-		require.Equal(t, CausePriceChange, c)
-	})
-
-	t.Run("non-primary item seat change", func(t *testing.T) {
-		c := itemCause(activeSub, activeSub, addon,
-			level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000},
-			level{currency: "USD", product: prodB, price: priceB, mrr: 30_000_000})
-		require.Equal(t, CauseSeatChange, c)
-	})
-
-	t.Run("pruned subscription overrides item cause", func(t *testing.T) {
-		c := itemCause(activeSub, prunedSub, addon, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000}, level{})
-		require.Equal(t, CausePrune, c)
-	})
-
-	t.Run("non-primary item added while cancel_at_period_end stays true is item_added not resumed", func(t *testing.T) {
-		cancelAtEnd := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", CancelAtPeriodEnd: true, StartedAt: &now, ProductID: prodA, PriceID: &priceA}
-		c := itemCause(cancelAtEnd, cancelAtEnd, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
-		require.Equal(t, CauseItemAdded, c)
-	})
-
-	t.Run("non-primary item resuming when cancel_at_period_end clears", func(t *testing.T) {
-		cancelAtEnd := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", CancelAtPeriodEnd: true, StartedAt: &now, ProductID: prodA, PriceID: &priceA}
-		c := itemCause(cancelAtEnd, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
-		require.Equal(t, CauseResumed, c)
-	})
-
-	t.Run("changedAt uses explicit item mutation instant rather than stale subscription updated_at", func(t *testing.T) {
-		staleUpdated := now.Add(-24 * time.Hour)
-		explicitAt := now.Add(2 * time.Hour)
-		sub := &gen.BillingSubscription{ID: activeSub.ID, StartedAt: &staleUpdated, UpdatedAt: staleUpdated}
-		require.True(t, changedAt(sub, CauseItemAdded, explicitAt).Equal(explicitAt))
-		require.True(t, changedAt(sub, CauseSubscribed, explicitAt).Equal(staleUpdated))
-	})
-
-	t.Run("primary item preserves legacy causeOf behavior", func(t *testing.T) {
-		c := itemCause(unstartedSub, activeSub, primary, level{}, level{currency: "USD", product: prodA, price: priceA, mrr: 30_000_000})
-		require.Equal(t, CauseSubscribed, c)
-	})
-}
-
-func TestLevelRowsCarrySubscriptionItemID(t *testing.T) {
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	sub := &gen.BillingSubscription{ID: uuid.New(), CustomerID: uuid.New()}
-	itemID := uuid.New()
+func TestDeriveCustomerMRR_ItemCauses(t *testing.T) {
+	mid, cid, pspA := uuid.New(), uuid.New(), uuid.New()
 	prodA, prodB := uuid.New(), uuid.New()
-	priceA, priceB := uuid.New(), uuid.New()
+	priceA, priceB, priceB2 := uuid.New(), uuid.New(), uuid.New()
+	subID, primaryID, addonID := uuid.New(), uuid.New(), uuid.New()
 
-	rows := levelRows(sub, itemID,
-		level{currency: "USD", product: prodA, price: priceA, mrr: 20_000_000},
-		level{currency: "USD", product: prodB, price: priceB, mrr: 35_000_000},
-		now, CausePriceChange, false)
-	require.Len(t, rows, 2)
-	for _, r := range rows {
-		require.NotNil(t, r.SubscriptionItemID)
-		require.Equal(t, itemID, *r.SubscriptionItemID)
-		require.Equal(t, "level", r.Kind)
-	}
-	require.Equal(t, int64(20_000_000), *rows[0].MRRBefore)
-	require.Equal(t, int64(0), *rows[0].MRR)
-	require.Equal(t, int64(0), *rows[1].MRRBefore)
-	require.Equal(t, int64(35_000_000), *rows[1].MRR)
+	ts := func(v time.Time) *time.Time { return &v }
+	i32 := func(v int32) *int32 { return &v }
+
+	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	t4 := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	t5 := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	proj := DeriveCustomerMRR(CustomerMRRInput{
+		MerchantID:         mid,
+		CustomerID:         cid,
+		PSPLive:            map[uuid.UUID]bool{pspA: true},
+		MerchantHasLivePSP: true,
+		Prices: map[uuid.UUID]*gen.BillingPrice{
+			priceA:  testFixedPrice(priceA, prodA, "USD", 20_000_000, 1),
+			priceB:  testFixedPrice(priceB, prodB, "USD", 10_000_000, 1),
+			priceB2: testFixedPrice(priceB2, prodB, "USD", 15_000_000, 1),
+		},
+		Subscriptions: []gen.BillingSubscription{
+			{MerchantID: mid, ID: subID, CustomerID: cid, PspID: pspA, ProductID: prodA, PriceID: &priceA, Status: "active", StartedAt: ts(t1), CreatedAt: t1, UpdatedAt: t5},
+		},
+		ItemsBySub: map[uuid.UUID][]gen.BillingSubscriptionItem{
+			subID: {
+				{MerchantID: mid, ID: primaryID, SubscriptionID: subID, CustomerID: cid, ProductID: prodA, PriceID: &priceA, IsPrimary: true, Quantity: i32(1), CreatedAt: t1, UpdatedAt: t1},
+				{MerchantID: mid, ID: addonID, SubscriptionID: subID, CustomerID: cid, ProductID: prodB, PriceID: &priceB2, IsPrimary: false, Quantity: i32(3), CreatedAt: t2, UpdatedAt: t5, RemovedAt: ts(t5)},
+			},
+		},
+		ChangesBySub: map[uuid.UUID][]SubChange{
+			subID: {
+				{ID: uuid.Must(uuid.NewV7()), SubscriptionID: subID, Kind: "item_added", SubscriptionItemID: &addonID, ToPriceID: &priceB, ToQuantity: i32(1), OccurredAt: t2, TxXid: 10},
+				{ID: uuid.Must(uuid.NewV7()), SubscriptionID: subID, Kind: "item_updated", SubscriptionItemID: &addonID, FromPriceID: &priceB, ToPriceID: &priceB2, FromQuantity: i32(1), ToQuantity: i32(1), OccurredAt: t3, TxXid: 11},
+				{ID: uuid.Must(uuid.NewV7()), SubscriptionID: subID, Kind: "item_updated", SubscriptionItemID: &addonID, FromPriceID: &priceB2, ToPriceID: &priceB2, FromQuantity: i32(1), ToQuantity: i32(3), OccurredAt: t4, TxXid: 12},
+				{ID: uuid.Must(uuid.NewV7()), SubscriptionID: subID, Kind: "item_removed", SubscriptionItemID: &addonID, FromPriceID: &priceB2, FromQuantity: i32(3), OccurredAt: t5, TxXid: 13},
+			},
+		},
+	})
+
+	require.Len(t, proj.Movements, 5)
+	require.Equal(t, CauseSubscribed, proj.Movements[0].Cause)
+	require.Equal(t, int64(20_000_000), proj.Movements[0].MRRAfter)
+	require.Equal(t, CauseItemAdded, proj.Movements[1].Cause)
+	require.Equal(t, int64(30_000_000), proj.Movements[1].MRRAfter)
+	require.Equal(t, CausePriceChange, proj.Movements[2].Cause)
+	require.Equal(t, int64(35_000_000), proj.Movements[2].MRRAfter)
+	require.Equal(t, CauseSeatChange, proj.Movements[3].Cause)
+	require.Equal(t, int64(65_000_000), proj.Movements[3].MRRAfter)
+	require.Equal(t, CauseItemRemoved, proj.Movements[4].Cause)
+	require.Equal(t, int64(20_000_000), proj.Movements[4].MRRAfter)
 }
 
 func TestItemTermsMRRSeats(t *testing.T) {
@@ -129,12 +82,12 @@ func TestItemTermsMRRSeats(t *testing.T) {
 	require.Equal(t, int64(30_000_000), ItemTermsMRR(&seats3, p, nil))
 }
 
-func TestDerivedSQLIncludesItemScoping(t *testing.T) {
-	sql := With("SELECT * FROM mrr_now", "$1::uuid", "$2::timestamptz")
-	require.Contains(t, sql, "mrr_items AS (")
-	require.Contains(t, sql, "PARTITION BY v.subscription_id, v.subscription_item_id")
-	require.Contains(t, sql, "sub_mrr_before")
-	require.Contains(t, sql, "mrr_now_items AS")
+func TestProjectionSQLIncludesItemScoping(t *testing.T) {
+	sql := WithProjection("SELECT * FROM mrr_now", "$1::uuid", "$2::timestamptz")
+	require.Contains(t, sql, "mrr_now AS (")
+	require.Contains(t, sql, "billing.mrr_movement_lines")
+	require.Contains(t, sql, "DISTINCT ON (l.subscription_id, l.subscription_item_id)")
+
 	unscoped := ScheduledItemChangesSQL("mrr_now_items", "$1")
 	require.Contains(t, unscoped, "i.pending_remove")
 	require.NotContains(t, unscoped, "s.id = ANY(")

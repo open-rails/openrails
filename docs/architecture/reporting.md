@@ -110,7 +110,7 @@ The widget kinds are general, so adding a tile or chart is adding a widget to `D
 6. `Schema()` renders the registry for `GET /v1/metrics/schema`: measures with formulas, groups, directions, thresholds, dimensions and their values, grains, examples, `Caveats`, `Deferred` names and the limits.
 
 The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
-`prices`, `subscriptions`, `mrr_log`, `price_migrations`, `provider_intents` (a migration push a provider refused), `receivables`, `customers`, `payment_methods`, `credit_grants`,
+`prices`, `subscriptions`, `mrr_movements`, `mrr_movement_lines`, `price_migrations`, `actions` (a migration push a provider refused), `receivables`, `customers`, `payment_methods`, `credit_grants`,
 `product_access`, `products`,
 `invoice_lines`, `credit_grants`, `credit_transactions`, `signal_counts`,
 `psps`, `card_vaults`, `payment_attempts`,

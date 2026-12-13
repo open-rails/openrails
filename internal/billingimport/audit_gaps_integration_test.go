@@ -588,13 +588,13 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NotNil(t, futEndReason)
 	require.Equal(t, "user", *futEndReason)
 
-	// Verify MRR log records active level + scheduled churn at futureEnd.
+	// Verify MRR projection records active level + scheduled churn at futureEnd.
 	var mrrLevelCount int
 	var mrrCancelEndsAt *time.Time
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT count(*) FILTER (WHERE kind = 'level' AND mrr > 0),
-		        max(ends_at) FILTER (WHERE kind = 'cancel')
-		 FROM `+schema+`.mrr_log
+		`SELECT count(*) FILTER (WHERE mrr_after > 0),
+		        max(occurred_at) FILTER (WHERE scheduled AND mrr_after = 0)
+		 FROM `+schema+`.mrr_movement_lines
 		 WHERE merchant_id = $1 AND customer_id = $2`,
 		mid.UUID(), custFutureCancel.UUID()).Scan(&mrrLevelCount, &mrrCancelEndsAt))
 	require.GreaterOrEqual(t, mrrLevelCount, 1)

@@ -36,7 +36,7 @@ func TestRemainingQueryPlanShapes(t *testing.T) {
 		require.Equal(t, 2, strings.Count(q, "LEFT JOIN LATERAL"))
 	})
 
-	t.Run("FleetMRRByCurrency avoids per-subscription LATERAL over mrr_log", func(t *testing.T) {
+	t.Run("FleetMRRByCurrency avoids per-subscription LATERAL over mrr_movement_lines", func(t *testing.T) {
 		q := readQuerySection(t, "fleet_analytics.sql", "FleetMRRByCurrency")
 		require.NotContains(t, q, "LATERAL")
 		require.Contains(t, q, "WITH active_subs AS (")

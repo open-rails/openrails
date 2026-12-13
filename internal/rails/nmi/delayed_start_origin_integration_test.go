@@ -98,15 +98,15 @@ func TestLandNMIRecordClampsFutureDelayedStartDateAndMRR(t *testing.T) {
 	require.True(t, startedAt.Equal(wantOrigin), "expected started_at=%s, got %s", wantOrigin, startedAt)
 	require.True(t, periodEnd.Equal(futureStart))
 
-	// Restating MRR must not emit any future-dated mrr_log rows.
+	// Rebuilding MRR must not emit any future-dated mrr_movement_lines rows.
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		return mrrhistory.Restate(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), []uuid.UUID{subID}, now)
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), []uuid.UUID{subID}, now)
 	}))
 	var futureMRR int
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT count(*) FROM `+schema+`.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND occurred_at > $3`,
+		`SELECT count(*) FROM `+schema+`.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2 AND occurred_at > $3`,
 		mid.UUID(), subID, now).Scan(&futureMRR))
-	require.Zero(t, futureMRR, "mrr_log must not contain future-dated rows for delayed-start subscriptions")
+	require.Zero(t, futureMRR, "mrr_movement_lines must not contain future-dated rows for delayed-start subscriptions")
 
 	// Defense-in-depth: MaterializeSubscription directly clamps any future StartedAt <= now.
 	farFuture := now.Add(45 * 24 * time.Hour)

@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
@@ -98,12 +99,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 			VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemLive, subLive, custLive, prodID, priceID)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-			merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-			change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, true, false)`,
-			mid.UUID(), subLive, itemLive, custLive, prodID, priceID, uuid.New(), now.AddDate(0, -6, 0))
-		require.NoError(t, err)
+		require.NoError(t, mrrhistory.RebuildCustomerMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), custLive))
 
 		// Live subscription on stripe-fresh (current PSP) plus a recent payment on nmi-main.
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
@@ -116,12 +112,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 			VALUES ($1, $2, $3, $4, $5, $6, 1, true)`, mid.UUID(), itemFresh, subFresh, custFresh, prodID, priceID)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-			merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-			change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, false, false)`,
-			mid.UUID(), subFresh, itemFresh, custFresh, prodID, priceID, uuid.New(), now.AddDate(0, -4, 0))
-		require.NoError(t, err)
+		require.NoError(t, mrrhistory.RebuildCustomerMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), custFresh))
 
 		invID := uuid.New()
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.invoices (
@@ -543,13 +534,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 				VALUES ($1, $2, $3, $4, $5, $6, NULL, true), ($1, $7, $8, $9, $5, $6, NULL, true)`,
 				mid.UUID(), itemA, subA, custA, prodID, priceID, itemB, subB, custB)
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, true, false),
-				       ($1, $9, $10, $11, $5, $6, $12, 'USD', 'level', 'subscribed', 0, 2000, $8, true, false)`,
-				mid.UUID(), subA, itemA, custA, prodID, priceID, uuid.New(), dec1.AddDate(0, -1, 0), subB, itemB, custB, uuid.New())
-			require.NoError(t, err)
+			require.NoError(t, mrrhistory.RebuildCustomersMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), []uuid.UUID{custA, custB}))
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.import_records (
 				merchant_id, id, import_id, kind, source_id, psp_id, customer_id, object_id, state, applied_as_of)
 				VALUES ($1, $2, $3, 'subscription', 'src-a', $4, $5, $6, 'awaiting_read', $7),
@@ -639,12 +624,7 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 			VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemLive, subLive, custLive, prodID, priceID)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-			merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-			change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, false, false)`,
-			mid.UUID(), subLive, itemLive, custLive, prodID, priceID, uuid.New(), now.AddDate(0, -3, 0))
-		require.NoError(t, err)
+		require.NoError(t, mrrhistory.RebuildCustomerMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), custLive))
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.invoices (
 			merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number,
 			payment_status, collection_method, collection_owner, finalized_at, completed_at)
@@ -838,12 +818,6 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 				VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemHealthy, subHealthy, custHealthy, prodID, priceHealthy)
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, false, false)`,
-				mid.UUID(), subHealthy, itemHealthy, custHealthy, prodID, priceHealthy, uuid.New(), cohortStart)
-			require.NoError(t, err)
 
 			// Past-due live NMI subscription whose risk row landed after bookAsOf (as during post-book catch-up/live dunning).
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
@@ -856,17 +830,12 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 				VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemPastDue, subPastDue, custPastDue, prodID, pricePastDue)
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 3000, $8, false, false)`,
-				mid.UUID(), subPastDue, itemPastDue, custPastDue, prodID, pricePastDue, uuid.New(), cohortStart)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_changes (
+				merchant_id, id, subscription_id, kind, from_status, to_status, origin, occurred_at)
+				VALUES ($1, $2, $3, 'status', 'active', 'past_due', 'sync', $4)`,
+				mid.UUID(), uuid.Must(uuid.NewV7()), subPastDue, riskRecordedAt)
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
-				merchant_id, subscription_id, customer_id, change_id, kind, risk_reason, occurred_at)
-				VALUES ($1, $2, $3, $4, 'risk', 'past_due', $5)`,
-				mid.UUID(), subPastDue, custPastDue, uuid.New(), riskRecordedAt)
-			require.NoError(t, err)
+			require.NoError(t, mrrhistory.RebuildCustomersMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), []uuid.UUID{custHealthy, custPastDue}))
 
 			// Unconfigured live CCBill subscription with price_id = NULL and zero MRR rows.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (

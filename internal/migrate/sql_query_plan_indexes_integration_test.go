@@ -89,8 +89,16 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"payments_dispute_reversal_receivable_change_at_idx",
 		"invoices_usage_voided_at_idx",
 		"invoices_id_idx",
-		"mrr_log_subscription_id_idx",
-		"mrr_log_customer_projector_idx",
+		"mrr_movements_occurred_idx",
+		"mrr_movements_cohort_idx",
+		"mrr_movements_customer_idx",
+		"mrr_movement_lines_occurred_idx",
+		"mrr_movement_lines_product_idx",
+		"mrr_movement_lines_sub_idx",
+		"mrr_movement_lines_psp_idx",
+		"mrr_movement_lines_customer_idx",
+		"subscription_changes_cancel_episodes_idx",
+		"subscription_changes_risk_idx",
 		"product_access_customer_windows_idx",
 		"eventlog_merchant_subject",
 		"eventlog_merchant_retention",
@@ -261,9 +269,10 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	must(`INSERT INTO billing.subscription_items (id, merchant_id, subscription_id, customer_id, product_id, price_id, quantity, is_primary, position)
 		SELECT uuidv7(), merchant_id, id, customer_id, product_id, price_id, 1, true, 0
 		FROM billing.subscriptions WHERE merchant_id = $1`, m1)
-	must(`INSERT INTO billing.mrr_log (id, merchant_id, subscription_id, subscription_item_id, customer_id, change_id, kind, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, occurred_at)
-		SELECT uuidv7(), $1, si.subscription_id, si.id, si.customer_id, uuidv7(), 'level', 'USD', si.product_id, si.price_id, 0, 1000, 'subscribed', (rn <= 1500), false, $2::timestamptz - (rn * interval '1 hour')
-		FROM (SELECT si.*, row_number() OVER () AS rn FROM billing.subscription_items si WHERE si.merchant_id = $1) si`, m1, now)
+	must(`INSERT INTO billing.mrr_movement_lines (id, merchant_id, subscription_id, subscription_item_id, customer_id, psp_id, currency, product_id, price_id, occurred_at, mrr_before, mrr_after, delta, subscriber_delta, cause, scheduled, stated_at, seq)
+		SELECT uuidv7(), $1, si.subscription_id, si.id, si.customer_id, s.psp_id, 'USD', si.product_id, si.price_id, $2::timestamptz - (rn * interval '1 hour'), 0, 1000, 1000, 1, 'subscribed', false, $2::timestamptz - (rn * interval '1 hour'), 1
+		FROM (SELECT si.*, row_number() OVER () AS rn FROM billing.subscription_items si WHERE si.merchant_id = $1) si
+		JOIN billing.subscriptions s ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id`, m1, now)
 
 	// Seed 6,000 import_records across two imports (imp1, imp2) and two PSPs:
 	// - g <= 20: unmatched (customer_id IS NULL, manual_customer_id IS NULL)
@@ -324,7 +333,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			CASE WHEN rn <= 20 THEN NULL ELSE $5::uuid END
 		FROM (SELECT id, row_number() OVER () AS rn FROM billing.subscriptions WHERE merchant_id = $1) s`, m1, psp1, psp2, now, inc1)
 
-	must(`VACUUM ANALYZE billing.customers, billing.customer_contacts, billing.subscriptions, billing.payment_attempts, billing.subscription_changes, billing.invoices, billing.payments, billing.mrr_log, billing.import_records, billing.actions, billing.discount_redemptions, billing.checkout_sessions, billing.psp_reads, billing.eventlog_streams, billing.eventlog_events`)
+	must(`VACUUM ANALYZE billing.customers, billing.customer_contacts, billing.subscriptions, billing.payment_attempts, billing.subscription_changes, billing.invoices, billing.payments, billing.mrr_movements, billing.mrr_movement_lines, billing.import_records, billing.actions, billing.discount_redemptions, billing.checkout_sessions, billing.psp_reads, billing.eventlog_streams, billing.eventlog_events`)
 
 	explainPlan := func(query string, args ...any) string {
 		t.Helper()
@@ -398,9 +407,9 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			args:        []any{m1, now.Add(-7 * 24 * time.Hour), now},
 		},
 		{
-			name:        "mrr_log bookThroughSQL",
-			wantIndexes: []string{"mrr_log_subscription_id_idx"},
-			sql:         `SELECT 1 FROM billing.mrr_log ml JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id WHERE ml.merchant_id = $1 AND ml.kind = 'level' AND ml.imported IS TRUE AND s.psp_id = $2 AND s.deleted_at IS NULL LIMIT 1`,
+			name:        "mrr_movement_lines bookThroughSQL",
+			wantIndexes: []string{"mrr_movement_lines_psp_idx"},
+			sql:         `SELECT 1 FROM billing.mrr_movement_lines l WHERE l.merchant_id = $1 AND l.psp_id = $2 LIMIT 1`,
 			args:        []any{m1, psp2},
 		},
 		{

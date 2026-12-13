@@ -69,7 +69,6 @@ func SyncProviderItemsTx(
 	now = now.UTC()
 	q := txDB.Gen(ctx)
 	by := history.FromContext(ctx)
-	who := mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: "provider_sync"}
 	decision := "provider_sync"
 
 	liveItems, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
@@ -435,6 +434,7 @@ func SyncProviderItemsTx(
 					OperationID:        by.OperationID,
 					FromPriceID:        ex.PriceID,
 					ToPriceID:          &priceID,
+					FromQuantity:       ex.Quantity,
 					ToQuantity:         models.IntPtrTo32(inc.Quantity),
 					Reason:             optional("updated at stripe"),
 				}); err != nil {
@@ -494,17 +494,10 @@ func SyncProviderItemsTx(
 		changed = true
 	}
 
-	// 5. Record item-level MRR so combined and per-product MRR reflect all items.
+	// 5. Rebuild customer MRR projection so combined and per-product MRR reflect all items.
 	if changed {
-		subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
-			MerchantID: sub.MerchantID,
-			ID:         sub.ID,
-		})
-		if err != nil {
-			return fmt.Errorf("sync provider items: reload subscription for MRR: %w", err)
-		}
-		if err := mrrhistory.RecordItems(ctx, q, &subRow, now, who); err != nil {
-			return fmt.Errorf("sync provider items: record item MRR: %w", err)
+		if err := mrrhistory.RebuildCustomerMRR(ctx, q, sub.MerchantID, sub.CustomerID); err != nil {
+			return fmt.Errorf("sync provider items: rebuild item MRR: %w", err)
 		}
 	}
 
@@ -531,13 +524,14 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 	now = now.UTC()
 	q := txDB.Gen(ctx)
 	by := history.FromContext(ctx)
-	who := mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: strings.TrimSpace(mut.Reason)}
+	actor := by.Actor
+	reason := strings.TrimSpace(mut.Reason)
 	if mut.Staff != nil {
 		if mut.Staff.Invoker != "" {
-			who.Actor = mut.Staff.Invoker
+			actor = mut.Staff.Invoker
 		}
 		if mut.Staff.Reason != "" {
-			who.Reason = mut.Staff.Reason
+			reason = mut.Staff.Reason
 		}
 	}
 	railID := normalizeOptionalRef(mut.RailItemID)
@@ -603,12 +597,12 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 			OccurredAt:         now,
 			Decision:           &decision,
 			Origin:             optional(by.Origin),
-			Actor:              optional(who.Actor),
+			Actor:              optional(actor),
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			ToPriceID:          &priceID,
 			ToQuantity:         models.IntPtrTo32(mut.Quantity),
-			Reason:             optional(who.Reason),
+			Reason:             optional(reason),
 		}); err != nil {
 			return zero, fmt.Errorf("record provider item_added change %s: %w", saved.ID, err)
 		}
@@ -668,13 +662,14 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 			OccurredAt:         now,
 			Decision:           &decision,
 			Origin:             optional(by.Origin),
-			Actor:              optional(who.Actor),
+			Actor:              optional(actor),
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			FromPriceID:        oldPriceID,
 			ToPriceID:          &priceID,
+			FromQuantity:       existing.Quantity,
 			ToQuantity:         models.IntPtrTo32(mut.Quantity),
-			Reason:             optional(who.Reason),
+			Reason:             optional(reason),
 		}); err != nil {
 			return zero, fmt.Errorf("record provider item_updated change %s: %w", saved.ID, err)
 		}
@@ -720,11 +715,11 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 			OccurredAt:         now,
 			Decision:           &decision,
 			Origin:             optional(by.Origin),
-			Actor:              optional(who.Actor),
+			Actor:              optional(actor),
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			FromPriceID:        existing.PriceID,
-			Reason:             optional(who.Reason),
+			Reason:             optional(reason),
 		}); err != nil {
 			return zero, fmt.Errorf("record provider item_removed change %s: %w", existing.ID, err)
 		}
@@ -733,15 +728,8 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 		return zero, fmt.Errorf("unsupported provider item mutation action %q", mut.Action)
 	}
 
-	subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
-		MerchantID: sub.MerchantID,
-		ID:         sub.ID,
-	})
-	if err != nil {
-		return zero, err
-	}
-	if err := mrrhistory.RecordItems(ctx, q, &subRow, now, who); err != nil {
-		return zero, fmt.Errorf("record provider item mutation MRR %s: %w", saved.ID, err)
+	if err := mrrhistory.RebuildCustomerMRR(ctx, q, sub.MerchantID, sub.CustomerID); err != nil {
+		return zero, fmt.Errorf("rebuild provider item mutation MRR %s: %w", saved.ID, err)
 	}
 	return saved, nil
 }

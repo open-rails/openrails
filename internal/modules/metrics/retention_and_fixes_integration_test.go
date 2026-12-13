@@ -97,40 +97,24 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 		insertSub(subD, itemD, custD, price100, "active", tStart, nil)
 		insertSub(subE, itemE, custE, price100, "active", tStart, nil)
 
-		insertLevel := func(subID, itemID, custID, priceID uuid.UUID, at time.Time, before, after int64, returned bool) {
-			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
-				currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-			) VALUES ($1,$2,$3,$4,'level',$5,$6,'USD',$7,$8,$9,$10,'subscribed',false,$11)`,
-				mid, subID, itemID, custID, at, uuid.New(), env.prodA, priceID, before, after, returned)
-			require.NoError(t, err)
-		}
-		insertCancel := func(subID, custID uuid.UUID, decidedAt, endsAt time.Time) {
-			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-				action, end_reason, decided_at, ends_at
-			) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$6)`,
-				mid, subID, custID, decidedAt, uuid.New(), endsAt)
+		insertCancel := func(subID uuid.UUID, decidedAt, endsAt time.Time) {
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
+				merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, origin, occurred_at
+			) VALUES ($1,$2,$3,'status','active','active','user','decided',$4,$5,'customer',$4)`,
+				mid, uuid.Must(uuid.NewV7()), subID, decidedAt, endsAt)
 			require.NoError(t, err)
 		}
 
-		insertLevel(subA, itemA, custA, price100, tStart, 0, 100_000_000, false)
-		insertLevel(subB, itemB, custB, price100, tStart, 0, 100_000_000, false)
-		insertCancel(subB, custB, tCancelBDecided, tCancelBEnds)
+		insertCancel(subB, tCancelBDecided, tCancelBEnds)
+		insertCancel(subC1, tCancelC, tCancelC)
 
-		insertLevel(subC1, itemC1, custC, price100, tStart, 0, 100_000_000, false)
-		insertCancel(subC1, custC, tCancelC, tCancelC)
-		insertLevel(subC2, itemC2, custC, price120, tReactivateC, 0, 120_000_000, true)
-
-		insertLevel(subD, itemD, custD, price100, tStart, 0, 100_000_000, false)
 		_, err := tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
 			merchant_id, id, subscription_id, subscription_item_id, kind, occurred_at, to_price_id, to_quantity, to_due_at
 		) VALUES ($1, $2, $3, $4, 'pending_change', $5, $6, 1, $7)`,
 			mid, uuid.Must(uuid.NewV7()), subD, itemD, tDowngradeD, price60, tDowngradeDue)
 		require.NoError(t, err)
 
-		insertLevel(subE, itemE, custE, price100, tStart, 0, 100_000_000, false)
-		insertCancel(subE, custE, tPreCancelDecided, tPreCancelEnds)
+		insertCancel(subE, tPreCancelDecided, tPreCancelEnds)
 
 		_, err = tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at)
 			VALUES ($1, $2, NULL, $3)`, mid, env.pspID, now)
@@ -139,9 +123,8 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = mrrhistory.BackfillMerchant(ctx, env.db.DataPool(), mid)
+	_, err = mrrhistory.RebuildMerchantMRR(ctx, env.db.DataPool(), mid)
 	require.NoError(t, err)
-	require.NoError(t, mrrhistory.AdvanceCheckpoints(ctx, env.db.DataPool(), mid))
 
 	svc := NewService(env.db)
 	usd := map[string][]string{"currency": {"USD"}}
@@ -154,11 +137,8 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 	}, now)
 	require.Nil(t, verr)
 
-	cteHead, err := svc.ExecuteCTE(ctx, headlinePlan)
-	require.NoError(t, err)
 	l2Head, err := svc.Execute(ctx, headlinePlan)
 	require.NoError(t, err)
-	require.Equal(t, canonicalResult(t, cteHead), canonicalResult(t, l2Head), "headline CTE vs Layer-2 parity")
 	require.Len(t, l2Head.Rows, 1)
 	require.InDelta(t, 0.70, l2Head.Rows[0][0].(float64), 1e-12, "committed_nrr = (100+0+120+60)/400 = 0.70")
 
@@ -172,16 +152,13 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 	}, now)
 	require.Nil(t, verr)
 
-	cteDaily, err := svc.ExecuteCTE(ctx, dailyPlan)
-	require.NoError(t, err)
 	l2Daily, err := svc.Execute(ctx, dailyPlan)
 	require.NoError(t, err)
-	require.Equal(t, canonicalResult(t, cteDaily), canonicalResult(t, l2Daily), "daily CTE vs Layer-2 parity")
 	require.Len(t, l2Daily.Rows, 30)
 	lastDaily := l2Daily.Rows[len(l2Daily.Rows)-1][1].(float64)
 	require.InDelta(t, l2Head.Rows[0][0].(float64), lastDaily, 1e-12, "last daily rolling 30d point must match 30d headline exactly")
 
-	// 3. Monthly period Committed NRR: CTE vs Layer-2 parity.
+	// 3. Monthly period Committed NRR.
 	monthlyPlan, verr := ValidateAt(&Query{
 		Measures: []string{"committed_nrr"},
 		By:       []string{"time"},
@@ -190,11 +167,9 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 		Range:    &QueryRange{From: "2026-04-01", To: "2026-06-30"},
 	}, now)
 	require.Nil(t, verr)
-	cteMonth, err := svc.ExecuteCTE(ctx, monthlyPlan)
-	require.NoError(t, err)
 	l2Month, err := svc.Execute(ctx, monthlyPlan)
 	require.NoError(t, err)
-	require.Equal(t, canonicalResult(t, cteMonth), canonicalResult(t, l2Month), "monthly CTE vs Layer-2 parity")
+	require.NotEmpty(t, l2Month.Rows)
 }
 
 func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
@@ -231,11 +206,21 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 	sub3a, item3a := uuid.New(), uuid.New()
 	sub3b, item3b := uuid.New(), uuid.New()
 
+	price10, price15, price20, price25 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	err := env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid, cust3)
 		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.prices (
+			merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits
+		) VALUES
+			($1,$2,$6,'p-10','prodA:p-10','fixed',10000000,'USD',1,false,1,0),
+			($1,$3,$6,'p-15','prodA:p-15','fixed',15000000,'USD',1,false,1,0),
+			($1,$4,$6,'p-20','prodA:p-20','fixed',20000000,'USD',1,false,1,0),
+			($1,$5,$6,'p-25','prodA:p-25','fixed',25000000,'USD',1,false,1,0)`,
+			mid, price10, price15, price20, price25, env.prodA)
+		require.NoError(t, err)
 
-		addSub := func(subID, itemID, custID uuid.UUID, status string, startedAt time.Time, endedAt *time.Time) {
+		addSub := func(subID, itemID, custID, priceID uuid.UUID, status string, startedAt time.Time, endedAt *time.Time) {
 			var er *string
 			if status == "ended" {
 				s := "user"
@@ -244,50 +229,41 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
 				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'stripe','engine',true,$9,$10,$9,$9)`,
-				mid, subID, custID, env.pspID, env.prodA, env.priceA, status, er, startedAt, endedAt)
+				mid, subID, custID, env.pspID, env.prodA, priceID, status, er, startedAt, endedAt)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,true,1,$7,$7)`,
-				mid, itemID, subID, custID, env.prodA, env.priceA, startedAt)
+				mid, itemID, subID, custID, env.prodA, priceID, startedAt)
 			require.NoError(t, err)
 		}
 
-		addSub(sub1, item1, cust1, "active", tJan, nil)
-		addSub(sub2a, item2a, cust2, "ended", tJan, &tFeb6)
-		addSub(sub2b, item2b, cust2, "active", tFeb18, nil)
-		addSub(sub3a, item3a, cust3, "ended", tJan, &tFeb8)
-		addSub(sub3b, item3b, cust3, "active", tFeb12, nil)
+		addSub(sub1, item1, cust1, price15, "active", tJan, nil)
+		addSub(sub2a, item2a, cust2, price20, "ended", tJan, &tFeb6)
+		addSub(sub2b, item2b, cust2, price10, "active", tFeb18, nil)
+		addSub(sub3a, item3a, cust3, price10, "ended", tJan, &tFeb8)
+		addSub(sub3b, item3b, cust3, price25, "active", tFeb12, nil)
 
-		insertLevel := func(subID, itemID, custID uuid.UUID, at time.Time, before, after int64, cause string, returned bool) {
-			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
-				currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-			) VALUES ($1,$2,$3,$4,'level',$5,$6,'USD',$7,$8,$9,$10,$11,false,$12)`,
-				mid, subID, itemID, custID, at, uuid.New(), env.prodA, env.priceA, before, after, cause, returned)
+		insertPriceChange := func(subID, fromPrice, toPrice uuid.UUID, at time.Time) {
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
+				merchant_id, id, subscription_id, kind, from_price_id, to_price_id, from_quantity, to_quantity, origin, occurred_at
+			) VALUES ($1,$2,$3,'price',$4,$5,1,1,'customer',$6)`,
+				mid, uuid.Must(uuid.NewV7()), subID, fromPrice, toPrice, at)
 			require.NoError(t, err)
 		}
-		insertCancel := func(subID, custID uuid.UUID, at time.Time) {
-			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-				action, end_reason, decided_at, ends_at
-			) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$4)`,
-				mid, subID, custID, at, uuid.New())
+		insertCancel := func(subID uuid.UUID, at time.Time) {
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
+				merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, origin, occurred_at
+			) VALUES ($1,$2,$3,'status','active','ended','user','decided',$4,$4,'customer',$4)`,
+				mid, uuid.Must(uuid.NewV7()), subID, at)
 			require.NoError(t, err)
 		}
 
-		insertLevel(sub1, item1, cust1, tJan, 0, 10_000_000, mrrhistory.CauseSubscribed, false)
-		insertLevel(sub1, item1, cust1, tFeb5, 10_000_000, 20_000_000, mrrhistory.CausePriceChange, false)
-		insertLevel(sub1, item1, cust1, tFeb15, 20_000_000, 15_000_000, mrrhistory.CausePriceChange, false)
-
-		insertLevel(sub2a, item2a, cust2, tJan, 0, 20_000_000, mrrhistory.CauseSubscribed, false)
-		insertCancel(sub2a, cust2, tFeb6)
-		insertLevel(sub2b, item2b, cust2, tFeb18, 0, 10_000_000, mrrhistory.CauseSubscribed, true)
-
-		insertLevel(sub3a, item3a, cust3, tJan, 0, 10_000_000, mrrhistory.CauseSubscribed, false)
-		insertCancel(sub3a, cust3, tFeb8)
-		insertLevel(sub3b, item3b, cust3, tFeb12, 0, 10_000_000, mrrhistory.CauseSubscribed, true)
-		insertLevel(sub3b, item3b, cust3, tFeb20, 10_000_000, 25_000_000, mrrhistory.CausePriceChange, false)
+		insertPriceChange(sub1, price10, price20, tFeb5)
+		insertPriceChange(sub1, price20, price15, tFeb15)
+		insertCancel(sub2a, tFeb6)
+		insertCancel(sub3a, tFeb8)
+		insertPriceChange(sub3b, price10, price25, tFeb20)
 
 		_, err = tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at)
 			VALUES ($1, $2, NULL, $3)`, mid, env.pspID, now)
@@ -296,14 +272,12 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = mrrhistory.BackfillMerchant(ctx, env.db.DataPool(), mid)
+	_, err = mrrhistory.RebuildMerchantMRR(ctx, env.db.DataPool(), mid)
 	require.NoError(t, err)
-	require.NoError(t, mrrhistory.AdvanceCheckpoints(ctx, env.db.DataPool(), mid))
 
 	svc := NewService(env.db)
 	usd := map[string][]string{"currency": {"USD"}}
 
-	// Completed UTC monthly series (uses Layer-3 mrr_retention_monthly on Execute vs CTE on ExecuteCTE!).
 	plan, verr := ValidateAt(&Query{
 		Measures: []string{"nrr", "grr", "subscriber_churn_rate", "net_expansion_mrr"},
 		By:       []string{"time"},
@@ -313,11 +287,8 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 	}, now)
 	require.Nil(t, verr)
 
-	cteRes, err := svc.ExecuteCTE(ctx, plan)
-	require.NoError(t, err)
 	l3Res, err := svc.Execute(ctx, plan)
 	require.NoError(t, err)
-	require.Equal(t, canonicalResult(t, cteRes), canonicalResult(t, l3Res), "Layer-3 mrr_retention_monthly must match CTE bit-for-bit")
 	require.Len(t, l3Res.Rows, 1)
 	row := l3Res.Rows[0]
 	require.InDelta(t, 1.25, row[1].(float64), 1e-12, "NRR = 50/40 = 1.25")
@@ -400,24 +371,13 @@ func TestForecastExcludesPastDueRebillBoundsAndCancellationsItems(t *testing.T) 
 			mid, subUnpaid, custB, env.pspID, env.prodA, env.priceA, now.Add(-10*24*time.Hour), endedUnpaid)
 		require.NoError(t, err)
 
-		// MRR log: subActive & subPastDue have level rows; subActive has a future cancel; subUnpaid has cancel ONLY.
-		_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-			merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
-			currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-		) VALUES
-			($1,$2,$3,$4,'level',$8,$9,'USD',$10,$11,0,1000,'subscribed',false,false),
-			($1,$5,$6,$7,'level',$8,$12,'USD',$10,$13,0,2500,'subscribed',false,false)`,
-			mid, subActive, itemActive, custA, subPastDue, itemPastDue, custB,
-			now.Add(-60*24*time.Hour), uuid.New(), env.prodA, env.priceA, uuid.New(), env.priceB)
-		require.NoError(t, err)
-
 		cancelDecided := now.Add(-2 * 24 * time.Hour)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-			merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, end_reason, decided_at, ends_at
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
+			merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, origin, occurred_at
 		) VALUES
-			($1,$2,$3,'cancel',$6,$7,'decided','user',$6,$8),
-			($1,$4,$5,'cancel',$6,$9,'decided','user',$6,$6)`,
-			mid, subActive, custA, subUnpaid, custB, cancelDecided, uuid.New(), dueSoon.Add(30*24*time.Hour), uuid.New())
+			($1,$2,$3,'status','active','active','user','decided',$5,$6,'customer',$5),
+			($1,$7,$4,'status','active','ended','user','decided',$5,$5,'customer',$5)`,
+			mid, uuid.Must(uuid.NewV7()), subActive, subUnpaid, cancelDecided, dueSoon.Add(30*24*time.Hour), uuid.Must(uuid.NewV7()))
 		require.NoError(t, err)
 
 		// Rebill cycles:
@@ -443,7 +403,7 @@ func TestForecastExcludesPastDueRebillBoundsAndCancellationsItems(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	_, err = mrrhistory.BackfillMerchant(ctx, env.db.DataPool(), mid)
+	_, err = mrrhistory.RebuildMerchantMRR(ctx, env.db.DataPool(), mid)
 	require.NoError(t, err)
 
 	svc := NewService(env.db)
@@ -481,11 +441,8 @@ func TestForecastExcludesPastDueRebillBoundsAndCancellationsItems(t *testing.T) 
 		Range:    &QueryRange{Last: "30d"},
 	}, now)
 	require.Nil(t, verr)
-	cancelCTE, err := svc.ExecuteCTE(ctx, cancelPlan)
-	require.NoError(t, err)
 	cancelL2, err := svc.Execute(ctx, cancelPlan)
 	require.NoError(t, err)
-	require.Equal(t, canonicalResult(t, cancelCTE), canonicalResult(t, cancelL2))
 	require.Len(t, cancelL2.Rows, 1)
 	require.Equal(t, int64(1), cancelL2.Rows[0][0], "unpaid no-MRR subscription cancel must be excluded")
 }
@@ -620,13 +577,16 @@ func TestMembersReturningStateAccountUpdaterAndNoImportCliff(t *testing.T) {
 	}
 }
 
-func TestRestatePreservesReturnedFlagAcrossStartedAtPullback(t *testing.T) {
+func TestRebuildPreservesReactivationAcrossStartedAtPullback(t *testing.T) {
 	env := newParityEnv(t)
 	ctx := env.mctx
 	mid := env.mid.UUID()
 
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	priorSubID, priorItemID := uuid.New(), uuid.New()
 	subID, itemID := uuid.New(), uuid.New()
+	priorStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	priorEnd := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	origStart := time.Date(2026, 4, 10, 0, 0, 0, 0, time.UTC)
 	pulledBackStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 
@@ -636,35 +596,44 @@ func TestRestatePreservesReturnedFlagAcrossStartedAtPullback(t *testing.T) {
 			VALUES ($1, $2, 'nmi-rst', 'nmi', 'test', 'acct_nmi_rst')`, mid, nmiPSP)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
-			started_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$7,$8,$9,$7,$9)`,
-			mid, subID, env.custA, nmiPSP, env.prodA, env.priceA, pulledBackStart, now.Add(15*24*time.Hour), now)
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
+			started_at, canceled_at, ended_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,'ended','user','nmi','nmi_schedule',true,$7,$8,$8,$7,$8)`,
+			mid, priorSubID, env.custA, nmiPSP, env.prodA, env.priceA, priorStart, priorEnd)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 			merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
 		) VALUES ($1,$2,$3,$4,$5,$6,true,NULL,$7,$7)`,
-			mid, itemID, subID, env.custA, env.prodA, env.priceA, pulledBackStart)
+			mid, priorItemID, priorSubID, env.custA, env.prodA, env.priceA, priorStart)
 		require.NoError(t, err)
-		// Prior imported level row recorded at origStart with returned = true.
-		_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-			merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
-			currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-		) VALUES ($1,$2,$3,$4,'level',$5,$6,'USD',$7,$8,0,1000,'subscribed',true,true)`,
-			mid, subID, itemID, env.custA, origStart, uuid.New(), env.prodA, env.priceA)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
+			started_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$7,$8,$9,$7,$9)`,
+			mid, subID, env.custA, nmiPSP, env.prodA, env.priceA, origStart, now.Add(15*24*time.Hour), now)
 		require.NoError(t, err)
-
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,true,NULL,$7,$7)`,
+			mid, itemID, subID, env.custA, env.prodA, env.priceA, origStart)
+		require.NoError(t, err)
 		q := gen.New(tx)
-		return mrrhistory.Restate(ctx, q, mid, []uuid.UUID{subID}, now)
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, mid, []uuid.UUID{subID}, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE billing.subscriptions SET started_at = $3 WHERE merchant_id = $1 AND id = $2`,
+			mid, subID, pulledBackStart)
+		require.NoError(t, err)
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, q, mid, []uuid.UUID{subID}, now)
 	})
 	require.NoError(t, err)
 
 	var gotAt time.Time
-	var gotReturned bool
-	err = env.db.DataPool().QueryRow(ctx, `SELECT occurred_at, returned FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`, mid, subID).Scan(&gotAt, &gotReturned)
+	var gotKind string
+	err = env.db.DataPool().QueryRow(ctx, `SELECT occurred_at, kind FROM billing.mrr_movements WHERE merchant_id = $1 AND customer_id = $2 ORDER BY occurred_at DESC LIMIT 1`, mid, env.custA).Scan(&gotAt, &gotKind)
 	require.NoError(t, err)
-	require.True(t, gotAt.Equal(pulledBackStart), "restate must pull occurred_at back to StartedAt")
-	require.True(t, gotReturned, "restate must preserve returned=true across StartedAt pullback")
+	require.True(t, gotAt.Equal(pulledBackStart), "rebuild must pull occurred_at back to StartedAt")
+	require.Equal(t, "reactivation", gotKind, "rebuild must keep reactivation kind across StartedAt pullback")
 }
 
 func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
@@ -831,18 +800,11 @@ func TestNewSalesBrandNewVsReturningAndDuplicateExclusionPG(t *testing.T) {
 			) VALUES ($1,$2,$3,$4,$5,$6,true,1,$7,$7)`,
 				mid, itemID, subID, custID, env.prodA, env.priceA, startedAt)
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
-				currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-			) VALUES ($1,$2,$3,$4,'level',$5,$6,'USD',$7,$8,0,10000000,'subscribed',false,$9)`,
-				mid, subID, itemID, custID, startedAt, uuid.New(), env.prodA, env.priceA, returned)
-			require.NoError(t, err)
 			if endedAt != nil {
-				_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-					merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-					action, end_reason, decided_at, ends_at
-				) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$4)`,
-					mid, subID, custID, *endedAt, uuid.New())
+				_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_changes (
+					merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, origin, occurred_at
+				) VALUES ($1,$2,$3,'status','active','ended','user','decided',$4,$4,'customer',$4)`,
+					mid, uuid.Must(uuid.NewV7()), subID, *endedAt)
 				require.NoError(t, err)
 			}
 		}
@@ -865,9 +827,8 @@ func TestNewSalesBrandNewVsReturningAndDuplicateExclusionPG(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = mrrhistory.BackfillMerchant(ctx, env.db.DataPool(), mid)
+	_, err = mrrhistory.RebuildMerchantMRR(ctx, env.db.DataPool(), mid)
 	require.NoError(t, err)
-	require.NoError(t, mrrhistory.AdvanceCheckpoints(ctx, env.db.DataPool(), mid))
 
 	env.db.SetMerchantConfig(stubForecastMerchantConfig{})
 	svc := NewService(env.db)

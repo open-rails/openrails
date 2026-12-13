@@ -8,11 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 )
 
-func TestMRRProjectorAndConvergeQueueConstants(t *testing.T) {
+func TestQueueConstants(t *testing.T) {
 	require.Equal(t, jobargs.Queue, QueueBilling)
 	require.Equal(t, jobargs.QueueConverge, QueueConverge)
-
-	opts := (MRRProjectorArgs{}).InsertOpts()
-	require.Equal(t, QueueBilling, opts.Queue)
-	require.Equal(t, 1, opts.Priority)
 }

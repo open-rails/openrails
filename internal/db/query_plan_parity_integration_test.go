@@ -368,7 +368,7 @@ func TestListPSPAwaitingAndPruneAndAccessAndProfileAndSchedulesParity(t *testing
 		subStaleActive, f.mid, custID, prodID, priceID, f.pspNMI, now.Add(-31*24*time.Hour), now.Add(-time.Hour))
 	require.NoError(t, err)
 
-	// Insert primary subscription_items and mrr_log level entries (newer supersedes older).
+	// Insert primary subscription_items and mrr_movement_lines entries (newer supersedes older).
 	for _, subID := range []uuid.UUID{subUnv, subStaleActive} {
 		_, err = f.pool.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s (id, merchant_id, subscription_id, customer_id, position, is_primary, product_id, price_id)
@@ -376,7 +376,7 @@ func TestListPSPAwaitingAndPruneAndAccessAndProfileAndSchedulesParity(t *testing
 			subID, f.mid, custID, prodID, priceID)
 		require.NoError(t, err)
 	}
-	for _, entry := range []struct {
+	for idx, entry := range []struct {
 		subID uuid.UUID
 		at    time.Time
 		mrr   int64
@@ -386,9 +386,9 @@ func TestListPSPAwaitingAndPruneAndAccessAndProfileAndSchedulesParity(t *testing
 		{subStaleActive, now.Add(-1 * time.Hour), 20_000_000},
 	} {
 		_, err = f.pool.Exec(t.Context(),
-			fmt.Sprintf(`INSERT INTO %s (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)
-				VALUES ($1, $2, $2, $3, 'level', $4, $5, 'USD', $6, $7, 0, $8, 'subscribed', false, false)`, f.tbl("mrr_log")),
-			f.mid, entry.subID, custID, entry.at, uuid.New(), prodID, priceID, entry.mrr)
+			fmt.Sprintf(`INSERT INTO %s (merchant_id, id, subscription_id, subscription_item_id, customer_id, psp_id, currency, product_id, price_id, occurred_at, mrr_before, mrr_after, delta, subscriber_delta, cause, scheduled, stated_at, seq)
+				VALUES ($1, $2, $3, $3, $4, $5, 'USD', $6, $7, $8, 0, $9, $9, 1, 'subscribed', false, $8, $10)`, f.tbl("mrr_movement_lines")),
+			f.mid, uuid.Must(uuid.NewV7()), entry.subID, custID, f.pspNMI, prodID, priceID, entry.at, entry.mrr, idx+1)
 		require.NoError(t, err)
 	}
 

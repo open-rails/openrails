@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 func TestSubscriptionItemsSchemaAndMRR(t *testing.T) {
@@ -289,10 +290,10 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return mrrhistory.Record(ctx, q, nil, &rows[0], mrrhistory.Who{})
+		return subscriptionlog.Changed(ctx, q, nil, &rows[0], subscriptionlog.By(ctx, ""))
 	}))
 
-	// Step 2 (t1): Add an add-on item ($10/mo x 2 seats = $20/mo) and record MRR.
+	// Step 2 (t1): Add an add-on item ($10/mo x 2 seats = $20/mo) and rebuild MRR.
 	var addonItemID uuid.UUID
 	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -314,11 +315,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 			return err
 		}
 		addonItemID = item.ID
-		rows, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: []uuid.UUID{subID}})
-		if err != nil {
-			return err
-		}
-		return mrrhistory.RecordItems(ctx, q, &rows[0], t1, mrrhistory.Who{})
+		return mrrhistory.RebuildCustomerMRR(ctx, q, mid, custID)
 	}))
 
 	// Verify aggregated MRR = $50/mo, per-product attribution = ($30 base, $20 addon),
@@ -411,11 +408,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		rows, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: []uuid.UUID{subID}})
-		if err != nil {
-			return err
-		}
-		return mrrhistory.RecordItems(ctx, q, &rows[0], t3, mrrhistory.Who{})
+		return mrrhistory.RebuildCustomerMRR(ctx, q, mid, custID)
 	}))
 
 	// Re-add add-on (1 seat = $10/mo) at t3+30m so unified cancel churns both items together ($40/mo).
@@ -436,11 +429,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		rows, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: []uuid.UUID{subID}})
-		if err != nil {
-			return err
-		}
-		return mrrhistory.RecordItems(ctx, q, &rows[0], t3b, mrrhistory.Who{})
+		return mrrhistory.RebuildCustomerMRR(ctx, q, mid, custID)
 	}))
 
 	// Step 5 (t4): Cancel the entire subscription immediately -> ONE unified churn movement
@@ -460,7 +449,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return mrrhistory.Record(ctx, q, &old[0], &written[0], mrrhistory.Who{})
+		return subscriptionlog.Changed(ctx, q, &old[0], &written[0], subscriptionlog.By(ctx, ""))
 	}))
 
 	{
@@ -537,7 +526,6 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
-	pspID := psps.Items[0].ID.UUID()
 	rail := string(psps.Items[0].Rail)
 
 	t0 := a.clock.Now().Truncate(time.Second)
@@ -571,7 +559,7 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := mrrhistory.Record(ctx, q, nil, &rows[0], mrrhistory.Who{}); err != nil {
+		if err := subscriptionlog.Changed(ctx, q, nil, &rows[0], subscriptionlog.By(ctx, "")); err != nil {
 			return err
 		}
 		item, err := q.CreateSubscriptionItem(ctx, gen.CreateSubscriptionItemParams{
@@ -590,7 +578,7 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 			return err
 		}
 		addonItemID = item.ID
-		return mrrhistory.RecordItems(ctx, q, &rows[0], t1, mrrhistory.Who{})
+		return mrrhistory.RebuildCustomerMRR(ctx, q, mid, custID)
 	}))
 
 	// B1: FleetMRRByCurrency & GetCheckoutCustomer aggregate all items.
@@ -627,7 +615,7 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 		if err := tx.QueryRow(ctx,
 			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
 				" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'provider', false, 'sub_prov_multi_1', $5, $6, $6, $7, $6, $6) RETURNING id",
-			mid, cust2, baseProdID, basePriceID, pspID, t0, periodEnd).Scan(&provSubID); err != nil {
+			mid, cust2, baseProdID, basePriceID, livePSPID, t0, periodEnd).Scan(&provSubID); err != nil {
 			return err
 		}
 		q := gen.New(tx)
@@ -635,7 +623,7 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := mrrhistory.Record(ctx, q, nil, &rows[0], mrrhistory.Who{}); err != nil {
+		if err := subscriptionlog.Changed(ctx, q, nil, &rows[0], subscriptionlog.By(ctx, "")); err != nil {
 			return err
 		}
 		railItem := "si_prov_addon_1"
@@ -656,13 +644,7 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 			return err
 		}
 		provAddonID = item.ID
-		// Insert an imported level row for the add-on item so H1 verifies Restate does not wipe it.
-		if _, err := tx.Exec(ctx,
-			"INSERT INTO billing.mrr_log (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)"+
-				" VALUES ($1, $2, $3, $4, 'level', $5, uuidv7(), 'USD', $6, $7, 0, 20000000, 'item_added', true, false)",
-			mid, provSubID, provAddonID, cust2, t1, addonProdID, addonPriceID); err != nil {
-			return err
-		}
+		require.NoError(t, mrrhistory.RebuildSubscriptionsMRR(ctx, q, mid, []uuid.UUID{provSubID}, t1.Add(time.Minute)))
 
 		awaiting, err := q.ListPSPAwaiting(ctx, gen.ListPSPAwaitingParams{MerchantID: mid, Now: t1.Add(time.Minute)})
 		require.NoError(t, err)
@@ -670,14 +652,13 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 		require.Equal(t, int64(1), awaiting[0].Subscriptions)
 		require.Equal(t, int64(50_000_000), awaiting[0].Mrr)
 
-		// Restate the provider subscription: primary history restates cleanly while
-		// the add-on item's imported level row remains intact.
-		require.NoError(t, mrrhistory.Restate(ctx, q, mid, []uuid.UUID{provSubID}, t1.Add(time.Minute)))
+		// Rebuilding the provider subscription again preserves both primary and add-on MRR lines.
+		require.NoError(t, mrrhistory.RebuildSubscriptionsMRR(ctx, q, mid, []uuid.UUID{provSubID}, t1.Add(time.Minute)))
 		var addonRows int
 		require.NoError(t, tx.QueryRow(ctx,
-			"SELECT count(*) FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND subscription_item_id = $3 AND kind = 'level' AND imported",
+			"SELECT count(*) FROM billing.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2 AND subscription_item_id = $3 AND mrr_after = 20000000",
 			mid, provSubID, provAddonID).Scan(&addonRows))
-		require.Equal(t, 1, addonRows, "Restate must not delete imported level rows of non-primary add-on items")
+		require.Equal(t, 1, addonRows, "RebuildSubscriptionsMRR must preserve non-primary add-on item MRR lines")
 		return nil
 	}))
 
@@ -813,7 +794,7 @@ func testMultiItemMetricsPSPCommittedAndScheduled(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := mrrhistory.Record(ctx, q, nil, &rows[0], mrrhistory.Who{}); err != nil {
+		if err := subscriptionlog.Changed(ctx, q, nil, &rows[0], subscriptionlog.By(ctx, "")); err != nil {
 			return err
 		}
 		item, err := q.CreateSubscriptionItem(ctx, gen.CreateSubscriptionItemParams{
@@ -832,7 +813,7 @@ func testMultiItemMetricsPSPCommittedAndScheduled(t *testing.T) {
 			return err
 		}
 		addonItemID = item.ID
-		return mrrhistory.RecordItems(ctx, q, &rows[0], t1, mrrhistory.Who{})
+		return mrrhistory.RebuildCustomerMRR(ctx, q, mid, custID)
 	}))
 
 	// B3: Primary upgrade ($30 -> $45, while total MRR is $50) must yield 0 committed_loss,
@@ -963,7 +944,7 @@ func testMultiItemMetricsPSPCommittedAndScheduled(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return mrrhistory.Record(ctx, q, &old[0], &written[0], mrrhistory.Who{})
+		return subscriptionlog.Changed(ctx, q, &old[0], &written[0], subscriptionlog.By(ctx, ""))
 	}))
 	a.clock.advanceTo(cancelAt.Add(48 * time.Hour))
 

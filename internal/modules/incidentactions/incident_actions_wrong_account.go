@@ -113,7 +113,7 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 			if err := subscriptions.StampProviderRead(ctx, tq, cur.MerchantID, cur.ID, now); err != nil {
 				return err
 			}
-			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 				return err
 			}
 			if err := tq.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: cur.MerchantID, Ids: []uuid.UUID{cur.ID}}); err != nil {
@@ -180,17 +180,6 @@ func (s *Service) softDeleteSubscription(ctx context.Context, row gen.BillingInc
 			if err := refuseSoftDeleteWithPayments(ctx, tq, cur.MerchantID, cur.ID); err != nil {
 				return err
 			}
-			liveLevels, err := tq.FirstLiveMRRLevels(ctx, gen.FirstLiveMRRLevelsParams{
-				MerchantID:      cur.MerchantID,
-				SubscriptionIds: []uuid.UUID{cur.ID},
-			})
-			if err != nil {
-				return fmt.Errorf("inspect live mrr levels for %s: %w", cur.ID, err)
-			}
-			writeCtx := ctx
-			if len(liveLevels) == 0 {
-				writeCtx = mrrhistory.ForRestate(ctx)
-			}
 			ent, err := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{
 				MerchantID:     cur.MerchantID,
 				SubscriptionID: cur.ID,
@@ -202,7 +191,7 @@ func (s *Service) softDeleteSubscription(ctx context.Context, row gen.BillingInc
 			if err := servicelog.EndAccess(ctx, tq, cur.MerchantID, ent); err != nil {
 				return fmt.Errorf("log access end for subscription %s: %w", billing.SubscriptionID(cur.ID), err)
 			}
-			updated, err := subscriptionlog.PruneSoftDelete(writeCtx, tq, subscriptionlog.By(ctx, "wrong_account_soft_delete"), gen.PruneSoftDeleteSubscriptionByIDParams{
+			updated, err := subscriptionlog.PruneSoftDelete(ctx, tq, subscriptionlog.By(ctx, "wrong_account_soft_delete"), gen.PruneSoftDeleteSubscriptionByIDParams{
 				MerchantID: cur.MerchantID,
 				ID:         cur.ID,
 				Now:        now,
@@ -213,7 +202,7 @@ func (s *Service) softDeleteSubscription(ctx context.Context, row gen.BillingInc
 			if len(updated) == 0 {
 				return factsMovedf("subscription %s was already deleted", billing.SubscriptionID(cur.ID))
 			}
-			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 				return err
 			}
 			if err := tq.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: cur.MerchantID, Ids: []uuid.UUID{cur.ID}}); err != nil {

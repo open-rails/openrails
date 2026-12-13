@@ -1042,7 +1042,7 @@ func ReviveStillBillingSubscription(
 		if err := lc.EnsureRenewalGrace(ctx, txdb, cur); err != nil {
 			return fmt.Errorf("recompute access for reinstated subscription %s: %w", cur.ID, err)
 		}
-		if err := mrrhistory.Restate(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for reinstated subscription %s: %w", cur.ID, err)
 		}
 		if queueRead && strings.TrimSpace(cur.RailSubscriptionID) != "" {
@@ -1184,7 +1184,7 @@ func ReviveDriftSubscription(
 				return fmt.Errorf("mirror revived schedule %s: %w", cur.ID, err)
 			}
 		}
-		if err := mrrhistory.Restate(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for revived subscription %s: %w", cur.ID, err)
 		}
 		if strings.TrimSpace(cur.RailSubscriptionID) != "" {

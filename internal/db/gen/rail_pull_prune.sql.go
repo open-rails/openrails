@@ -555,7 +555,7 @@ SELECT (
     WHERE s.merchant_id = $1::uuid
       AND s.id = $2::uuid
       AND s.deleted_at IS NULL
-      AND (s.current_period_ends_at IS NOT NULL OR s.status IN ('active', 'past_due'))
+      AND s.status IN ('active', 'past_due')
   )
 )::boolean AS has_grant
 `

@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-func TestCohortLTVCompileAndLayer3Fallback(t *testing.T) {
+func TestCohortLTVCompile(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	mid := uuid.New()
 
@@ -22,11 +22,6 @@ func TestCohortLTVCompileAndLayer3Fallback(t *testing.T) {
 		Range:    &QueryRange{Last: "12m"},
 	}, now, time.UTC)
 	require.Nil(t, verr)
-
-	// Layer-3 rollup must decline cohort_ltv and fall back to compileCohortLTV.
-	_, ok, err := compileCohortRollup(plan, mid, measureByName["cohort_ltv"].components())
-	require.NoError(t, err)
-	require.False(t, ok, "compileCohortRollup must fall back for cohort_ltv")
 
 	stmts, err := compileRaw(plan, mid, nil, delinquentSet{})
 	require.NoError(t, err)

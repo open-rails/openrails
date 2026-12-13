@@ -13,18 +13,55 @@ FOR NO KEY UPDATE;
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status,
      from_dunning_state, to_dunning_state, end_reason,
+     cancel_action, to_canceled_at, to_ended_at,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
-     from_price_id, to_price_id, price_migration_id, reason)
+     from_price_id, to_price_id, from_quantity, to_quantity, price_migration_id, reason, risk_reason)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
         sqlc.narg(decision)::text, sqlc.narg(from_status)::text, sqlc.narg(to_status)::text,
         sqlc.narg(from_dunning_state)::text, sqlc.narg(to_dunning_state)::text,
         sqlc.narg(end_reason)::text,
+        sqlc.narg(cancel_action)::text, sqlc.narg(to_canceled_at)::timestamptz, sqlc.narg(to_ended_at)::timestamptz,
         sqlc.narg(from_current_period_ends_at)::timestamptz, sqlc.narg(to_current_period_ends_at)::timestamptz,
         sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid,
         sqlc.narg(from_grace_ends_at)::timestamptz, sqlc.narg(to_grace_ends_at)::timestamptz,
         sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid,
-        sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid, sqlc.narg(price_migration_id)::uuid, sqlc.narg(reason)::text);
+        sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid,
+        sqlc.narg(from_quantity)::int, sqlc.narg(to_quantity)::int,
+        sqlc.narg(price_migration_id)::uuid, sqlc.narg(reason)::text, sqlc.narg(risk_reason)::text);
+
+-- name: LatestCancelChange :one
+-- The subscription's latest cancel episode action, dates, and reason.
+SELECT id, occurred_at, cancel_action, end_reason, to_canceled_at, to_ended_at, reason
+FROM billing.subscription_changes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND kind = 'status'
+  AND cancel_action IS NOT NULL
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1;
+
+-- name: LatestSubscriptionChangeTime :one
+-- The latest timestamp of any lifecycle/billing/risk change on the subscription,
+-- used to keep late-stamped writes monotonically ordered under the row lock.
+SELECT occurred_at
+FROM billing.subscription_changes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND kind IN ('status', 'price', 'risk', 'item_added', 'item_updated', 'item_removed')
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1;
+
+-- name: LatestSubscriptionRiskState :one
+-- The subscription's latest non-ended risk event from subscription_changes_risk_idx.
+SELECT kind, to_status, to_dunning_state, risk_reason, occurred_at
+FROM billing.subscription_changes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND (kind = 'risk' OR (kind = 'status' AND (from_status = 'past_due' OR to_status = 'past_due')))
+  AND NOT (kind = 'status' AND to_status = 'ended')
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1;
 
 -- name: LatestStatusChange :one
 -- The subscription's latest status change: its decision, and the end reason

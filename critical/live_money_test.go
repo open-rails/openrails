@@ -41,21 +41,11 @@ func liveMoneyOnly(t *testing.T) {
 	testPSP := pspIDs(t, a.alpha)["stripe"]
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	project := func() {
-		for range 20 {
-			n, err := mrrhistory.RunProjectorPass(t.Context(), database.DataPool(), 100, mrrhistory.DefaultProjectorBatchSize)
-			require.NoError(t, err)
-			if n == 0 {
-				return
-			}
-		}
-		t.Fatal("the projector never caught up")
-	}
-	// rolled is the test PSP's MRR in the hourly rollups, all products.
-	rolled := func() int64 {
+	// projected is the test PSP's MRR in the projected movement lines.
+	projected := func() int64 {
 		var n int64
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(mrr_delta), 0)::bigint FROM "+pgx.Identifier{a.schema, "mrr_rollup_hourly"}.Sanitize()+
-			" WHERE merchant_id = $1 AND psp_id = $2 AND product_id = $3", a.alpha.MerchantID().UUID(), testPSP, uuid.Nil).Scan(&n)) // uuid.Nil: all products
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(delta), 0)::bigint FROM "+pgx.Identifier{a.schema, "mrr_movement_lines"}.Sanitize()+
+			" WHERE merchant_id = $1 AND psp_id = $2", a.alpha.MerchantID().UUID(), testPSP).Scan(&n))
 		return n
 	}
 	fleetUSD := func() int64 {
@@ -123,7 +113,6 @@ func liveMoneyOnly(t *testing.T) {
 	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" SET psp_id = $2 WHERE merchant_id = $1 AND origin = 'usage' AND currency = 'USD'",
 		a.alpha.MerchantID().UUID(), testPSP)
 	require.NoError(t, err)
-	project()
 
 	// Before launch the test account's money is the test book's own metrics,
 	// while live fleet tiles exclude test books completely.
@@ -131,7 +120,7 @@ func liveMoneyOnly(t *testing.T) {
 	before := revenueIn(t, a.alpha, span(), "USD")
 	assert.EqualValues(t, 5_000_000, before["one_time_revenue"], "the transfer")
 	assert.Positive(t, before["usage_revenue"], "the credit spent: %v", before)
-	assert.EqualValues(t, 20_000_000, rolled(), "the plan's MRR is projected")
+	assert.EqualValues(t, 20_000_000, projected(), "the plan's MRR is projected")
 	assert.Zero(t, fleetUSD(), "a fleet tile counts no test-environment money")
 	assert.Empty(t, railHealth(), "nor rail health its attempts")
 	assert.EqualValues(t, 3_000_000, held("usage_receivable", "USD", "1d"), "the usage owed")
@@ -144,19 +133,17 @@ func liveMoneyOnly(t *testing.T) {
 	require.NoError(t, err)
 	livePSPID := uuid.New()
 	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
-		row, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+		if _, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
 			ID: livePSPID, MerchantID: a.alpha.MerchantID().UUID(), Key: "ccbill-live", Rail: "ccbill", Environment: "live", AccountID: "999999",
-		})
-		if err != nil {
+		}); err != nil {
 			return err
 		}
-		return q.EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: a.alpha.MerchantID().UUID(), PspID: row.ID})
+		return mrrhistory.RebuildTestPSPCustomersMRR(ctx, q, a.alpha.MerchantID().UUID())
 	}))
 	var live int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND live", a.alpha.MerchantID().UUID()).Scan(&live))
 	require.Equal(t, 1, live, "the live account is recorded")
-	project()
-	assert.Zero(t, rolled(), "the first live PSP projects the plan's MRR out of the rollups")
+	assert.Zero(t, projected(), "the first live PSP projects the plan's MRR out of mrr_movement_lines")
 
 	// After launch: a refund of the pack and a credit it bought spent.
 	_, err = a.alpha.Payments().Refund(t.Context(), pack, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part of the pack"}, openrails.WithIdempotencyKey("live-pack-refund"))

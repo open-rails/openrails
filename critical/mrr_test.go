@@ -215,15 +215,13 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			w.alpha.MerchantID().UUID(), customer.UUID(), product, price, ref, psp, start, paid, canceled, w.clock.Now()).Scan(&id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, "INSERT INTO billing.subscription_items (merchant_id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, $5, true, NULL, $6, $6)",
+			w.alpha.MerchantID().UUID(), id, customer.UUID(), product, price, start); err != nil {
+			return err
+		}
 		q := gen.New(tx)
-		written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: w.alpha.MerchantID().UUID(), Ids: []uuid.UUID{id}})
-		if err != nil {
-			return err
-		}
-		if err := mrrhistory.Record(ctx, q, nil, &written[0], mrrhistory.Who{}); err != nil {
-			return err
-		}
-		return mrrhistory.Restate(ctx, q, w.alpha.MerchantID().UUID(), []uuid.UUID{id}, w.clock.Now())
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, q, w.alpha.MerchantID().UUID(), []uuid.UUID{id}, w.clock.Now())
 	}))
 }
 

@@ -74,10 +74,12 @@ WITH active_subs AS (
       AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 ), latest_items AS (
     SELECT DISTINCT ON (l.merchant_id, l.subscription_id, l.subscription_item_id)
-           l.merchant_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+           l.merchant_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr_after AS mrr
     FROM active_subs a
-    JOIN billing.mrr_log l ON l.merchant_id = a.merchant_id AND l.subscription_id = a.subscription_id AND l.kind = 'level'
-    ORDER BY l.merchant_id, l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC
+    JOIN billing.mrr_movement_lines l
+      ON l.merchant_id = a.merchant_id AND l.subscription_id = a.subscription_id
+     AND NOT l.scheduled
+    ORDER BY l.merchant_id, l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.seq DESC, l.id DESC
 ), per_sub AS (
     SELECT x.merchant_id, x.subscription_id,
            (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,

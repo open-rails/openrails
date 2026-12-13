@@ -570,19 +570,22 @@ func testMidCycleItemMutationsProrationAndIdempotency(t *testing.T) {
 	lastCharge := effects[len(effects)-1]
 	require.EqualValues(t, 7000, lastCharge.Amount, "renewal must bill $50 base + 2*$10 seated = $70")
 
-	// Verify MRR log recorded item_added, seat_change, and item_removed item-level entries with zero cancel/logo churn.
+	// Verify MRR projection recorded item_added, seat_change, and item_removed item-level entries with zero cancel/logo churn.
 	var itemAddedCount, itemRemovedCount, seatChangeCount, cancelCount int
 	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT count(*) FILTER (WHERE kind = 'level' AND cause = 'item_added' AND subscription_item_id IS NOT NULL), "+
-			"count(*) FILTER (WHERE kind = 'level' AND cause = 'item_removed' AND subscription_item_id IS NOT NULL), "+
-			"count(*) FILTER (WHERE kind = 'level' AND cause = 'seat_change' AND subscription_item_id IS NOT NULL), "+
-			"count(*) FILTER (WHERE kind = 'cancel') "+
-			"FROM "+pgx.Identifier{a.world.schema, "mrr_log"}.Sanitize()+
+		"SELECT count(*) FILTER (WHERE cause = 'item_added' AND subscription_item_id IS NOT NULL), "+
+			"count(*) FILTER (WHERE cause = 'item_removed' AND subscription_item_id IS NOT NULL), "+
+			"count(*) FILTER (WHERE cause = 'seat_change' AND subscription_item_id IS NOT NULL) "+
+			"FROM "+pgx.Identifier{a.world.schema, "mrr_movement_lines"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2",
-		a.alpha.MerchantID().UUID(), subID.UUID()).Scan(&itemAddedCount, &itemRemovedCount, &seatChangeCount, &cancelCount))
-	require.GreaterOrEqual(t, itemAddedCount, 3, "expected item_added MRR log rows")
-	require.GreaterOrEqual(t, itemRemovedCount, 2, "expected item_removed MRR log rows (C immediate + A at renewal)")
-	require.GreaterOrEqual(t, seatChangeCount, 2, "expected seat_change MRR log rows (B 2->4 and 4->2)")
+		a.alpha.MerchantID().UUID(), subID.UUID()).Scan(&itemAddedCount, &itemRemovedCount, &seatChangeCount))
+	require.NoError(t, a.world.pool.QueryRow(t.Context(),
+		"SELECT count(*) FROM "+pgx.Identifier{a.world.schema, "subscription_changes"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL",
+		a.alpha.MerchantID().UUID(), subID.UUID()).Scan(&cancelCount))
+	require.GreaterOrEqual(t, itemAddedCount, 3, "expected item_added MRR lines")
+	require.GreaterOrEqual(t, itemRemovedCount, 2, "expected item_removed MRR lines (C immediate + A at renewal)")
+	require.GreaterOrEqual(t, seatChangeCount, 2, "expected seat_change MRR lines (B 2->4 and 4->2)")
 	require.Equal(t, 0, cancelCount, "item mutations must never log subscription cancel/logo churn")
 }
 
@@ -640,11 +643,11 @@ func testUnifiedCancelAllAndResume(t *testing.T) {
 	require.False(t, ent.Entitlements["membership:paid"])
 	require.False(t, ent.Entitlements["cancel:addon"])
 
-	// Verify unified cancel wrote one subscription-scoped cancel row (subscription_item_id IS NULL) and churned combined MRR to 0.
+	// Verify unified cancel wrote one subscription-scoped cancel change row (subscription_item_id IS NULL) and churned combined MRR to 0.
 	var cancelRowCount int
 	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT count(*) FROM "+pgx.Identifier{a.world.schema, "mrr_log"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'cancel' AND action = 'decided' AND subscription_item_id IS NULL",
+		"SELECT count(*) FROM "+pgx.Identifier{a.world.schema, "subscription_changes"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' AND cancel_action = 'decided' AND subscription_item_id IS NULL",
 		a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&cancelRowCount))
 	require.GreaterOrEqual(t, cancelRowCount, 1)
 	require.EqualValues(t, int64(0), mrrThrough(t, a, "mrr", a.clock.Now().Add(time.Minute)), "combined MRR must be 0 after immediate unified cancel")

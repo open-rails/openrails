@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -170,13 +171,7 @@ func TestImportedNMIExpectedRenewalRevenueNotZero(t *testing.T) {
 			 VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`,
 			mid.UUID(), itemGood, subGood, custGood, prodID, priceID)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.mrr_log (
-				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
-				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 10000000, $8, true, false)`,
-			mid.UUID(), subGood, itemGood, custGood, prodID, priceID, uuid.New(), started)
-		return err
+		return mrrhistory.RebuildCustomerMRR(ctx, database.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), custGood)
 	}))
 	runBatch(subGood, []reconcile.RemoteTransaction{
 		{TransactionID: "good_c3", SubscriptionID: "s_imp_good", Type: reconcile.TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle3},

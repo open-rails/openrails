@@ -824,7 +824,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 
 		// The destination's schema moves on; the same archive still replays.
-		_, err = target.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{target.schema, "mrr_log"}.Sanitize()+" ADD COLUMN critical_added text")
+		_, err = target.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{target.schema, "subscription_changes"}.Sanitize()+" ADD COLUMN critical_added text")
 		require.NoError(t, err)
 		replay, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)

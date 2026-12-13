@@ -158,14 +158,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 INSERT INTO billing.subscription_changes (
     merchant_id, subscription_id, subscription_item_id, kind, occurred_at,
     decision, origin, actor, executor, operation_id,
-    from_price_id, to_price_id, to_quantity, to_due_at, reason
+    from_price_id, to_price_id, from_quantity, to_quantity, to_due_at, reason
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(subscription_item_id)::uuid,
     sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
     sqlc.narg(decision)::text, sqlc.narg(origin)::text, sqlc.narg(actor)::text,
     sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid,
     sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid,
-    sqlc.narg(to_quantity)::int, sqlc.narg(to_due_at)::timestamptz, sqlc.narg(reason)::text
+    sqlc.narg(from_quantity)::int, sqlc.narg(to_quantity)::int, sqlc.narg(to_due_at)::timestamptz, sqlc.narg(reason)::text
 );
 
 -- name: HasCustomerLiveSubscriptionItemConflict :one

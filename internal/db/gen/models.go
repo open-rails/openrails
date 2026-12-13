@@ -1262,95 +1262,7 @@ type BillingMerchantDocumentSequence struct {
 	NextNumber int64
 }
 
-// Persisted subscription cancel episodes projected deterministically from billing.mrr_log.
-type BillingMrrCancelEpisode struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	DecidedAt      time.Time
-	EndsAt         time.Time
-	StatedAt       time.Time
-	ReversedAt     *time.Time
-	HasItems       bool
-	EndReason      string
-}
-
-// Cumulative MRR and subscriber snapshots at 00:00 UTC of day_utc (sum of mrr_rollup_hourly strictly before day_utc 00:00 UTC).
-type BillingMrrCheckpointDaily struct {
-	MerchantID    uuid.UUID
-	Currency      string
-	ProductID     uuid.UUID
-	PspID         uuid.UUID
-	DayUtc        pgtype.Date
-	Mrr           int64
-	Logos         int64
-	CustomerLogos int64
-}
-
-// Per-merchant MRR projector watermark tracking backfill status, dirty checkpoint start date, queue progress, and max projected mrr_log occurred_at.
-type BillingMrrCheckpointWatermark struct {
-	MerchantID         uuid.UUID
-	DirtyFrom          pgtype.Date
-	ProjectedThroughID int64
-	MaxLogOccurredAt   *time.Time
-	BackfillCursor     *uuid.UUID
-	BackfilledAt       *time.Time
-	UpdatedAt          time.Time
-}
-
-// UTC monthly cohort retention deltas keyed by (merchant_id, currency, product_id, cohort_month, activity_month); all-zero UUID product_id denotes all products.
-type BillingMrrCohortMonthly struct {
-	MerchantID    uuid.UUID
-	Currency      string
-	ProductID     uuid.UUID
-	CohortMonth   pgtype.Date
-	ActivityMonth pgtype.Date
-	CohortMembers int64
-	MrrDelta      int64
-	LogoDelta     int64
-}
-
-// Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
-type BillingMrrLog struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	// level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.
-	Kind string
-	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
-	OccurredAt time.Time
-	// One per writing transaction: a customer's rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.
-	ChangeID  uuid.UUID
-	Currency  *string
-	ProductID *uuid.UUID
-	PriceID   *uuid.UUID
-	MrrBefore *int64
-	// What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.
-	Mrr   *int64
-	Cause *string
-	// History a read of its provider wrote: its next restate replaces it.
-	Imported *bool
-	// Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.
-	Returned *bool
-	Action   *string
-	// When the cancel was decided: as its source dates it, else the earliest evidence (its end, or when it was recorded).
-	DecidedAt *time.Time
-	// When the canceled subscription's MRR ends; NULL when no source dated it, which ends it at decided_at. An upgrade ends it at decided_at. Nothing is written then.
-	EndsAt *time.Time
-	// A staff member's or the system's reason for the cancel.
-	Reason *string
-	Actor  *string
-	Origin *string
-	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
-	RiskReason *string
-	// The subscription item whose MRR level changed (NOT NULL when kind = level; NULL for subscription-scoped cancel and risk facts).
-	SubscriptionItemID *uuid.UUID
-	EndReason          *string
-}
-
-// Persisted customer-level MRR movements projected deterministically from billing.mrr_log.
+// Rebuildable customer-level MRR movements derived deterministically from primary billing truth.
 type BillingMrrMovement struct {
 	MerchantID        uuid.UUID
 	ID                uuid.UUID
@@ -1367,9 +1279,11 @@ type BillingMrrMovement struct {
 	Kind              string
 	Voluntary         *bool
 	Scheduled         bool
+	// When the movement was known/decided (<= occurred_at); enables exact as-of filtering on future scheduled movements.
+	StatedAt time.Time
 }
 
-// Persisted subscription-item MRR movement lines projected deterministically from billing.mrr_log.
+// Rebuildable subscription-item MRR movement lines derived deterministically from primary billing truth.
 type BillingMrrMovementLine struct {
 	MerchantID         uuid.UUID
 	ID                 uuid.UUID
@@ -1387,54 +1301,11 @@ type BillingMrrMovementLine struct {
 	Delta              int64
 	SubscriberDelta    int32
 	Cause              string
-	Imported           bool
-	Returned           bool
 	Scheduled          bool
-}
-
-// Append-only queue of customers whose mrr_log rows changed and need Layer-2/Layer-3 MRR recomputation.
-type BillingMrrRecomputeQueue struct {
-	ID         int64
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-}
-
-// UTC monthly opening-base retention and churn deltas (NRR/GRR/subscriber churn) keyed by (merchant_id, currency, product_id, month_utc); all-zero UUID product_id denotes all products.
-type BillingMrrRetentionMonthly struct {
-	MerchantID         uuid.UUID
-	Currency           string
-	ProductID          uuid.UUID
-	MonthUtc           pgtype.Date
-	BaseMrrDrop        int64
-	BaseMrrLost        int64
-	BaseMrrCorrected   int64
-	BasePruned         int64
-	ChurnedVoluntary   int64
-	ChurnedInvoluntary int64
-	ChurnedChargeback  int64
-	ChurnedUnknown     int64
-}
-
-// UTC 1-hour additive MRR deltas keyed by (merchant_id, currency, product_id, psp_id, bucket_at); all-zero UUID sentinel denotes all products or all PSPs.
-type BillingMrrRollupHourly struct {
-	MerchantID        uuid.UUID
-	Currency          string
-	ProductID         uuid.UUID
-	PspID             uuid.UUID
-	BucketAt          time.Time
-	MrrDelta          int64
-	LogoDelta         int64
-	CustomerLogoDelta int64
-	NewMrr            int64
-	ExpansionMrr      int64
-	ContractionMrr    int64
-	ChurnMrr          int64
-	ReactivationMrr   int64
-	CorrectionMrr     int64
-	NewLogos          int64
-	ReactivationLogos int64
-	ChurnLogos        int64
-	CorrectionLogos   int64
+	// When the line was known/decided (<= occurred_at); enables exact as-of filtering on future scheduled ends.
+	StatedAt time.Time
+	// Same-instant tie-breaker (0 = leave/normal, 1 = enter) for in-place product or currency swaps.
+	Seq int16
 }
 
 // A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.
@@ -2233,6 +2104,18 @@ type BillingSubscriptionChange struct {
 	ToDunningState     *string
 	// The subscription's end_reason at transition time; on a held provider cancel notice (decision notice_disputed), the reason that notice stated, with its detail in reason, kept for the end the provider's read confirms.
 	EndReason *string
+	// Cancel episode action on a status change: decided, amended or reversed; NULL when the cancel decision did not change.
+	CancelAction *string
+	// When the cancel was decided (decided_at); NULL on reversals and non-cancel changes.
+	ToCanceledAt *time.Time
+	// When the canceled subscription's MRR ends; NULL when undated or on reversals.
+	ToEndedAt *time.Time
+	// Seat quantity before a price or item_updated change; NULL when unchanged or unknown.
+	FromQuantity *int32
+	// Non-status MRR risk reason entered on kind = risk (unverified); NULL when cleared or on other kinds.
+	RiskReason *string
+	// PostgreSQL transaction id (pg_current_xact_id()) grouping same-transaction subscription changes without session GUCs.
+	TxXid pgtype.Uint64
 }
 
 // Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.

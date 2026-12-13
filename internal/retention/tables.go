@@ -46,7 +46,6 @@ var Tables = map[string]Table{
 	// definitions and grants in force at each use.
 	"catalog_allowance_versions": {Permanent, permanent},
 	"catalog_grants":             {Permanent, permanent},
-	"mrr_log":                    {Permanent, permanent},
 
 	"subscription_changes":       {Permanent, permanent},
 	"actions":                    {Rows, "finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed; all other actions are permanent."},
@@ -112,19 +111,10 @@ var Tables = map[string]Table{
 	"psp_sync_state":               {Class: State},
 	"psp_reads":                    {Class: State},
 	"provider_schedules":           {Rows, "canceled or absent tombstones older than 90 days whose local subscription is ended (or absent) are pruned; active, past_due, paused, and recent tombstones are kept."},
-	// Derived MRR projections, rollups, watermarks, and recompute queue
-	// materialized from permanent mrr_log; rebuilt in place on recompute or
-	// backfill and removed on merchant purge. Kept as State (no Retention:
-	// table comment) until a schema migration introduces a distinct class.
-	"mrr_recompute_queue":      {Class: State},
-	"mrr_movements":            {Class: State},
-	"mrr_movement_lines":       {Class: State},
-	"mrr_cancel_episodes":      {Class: State},
-	"mrr_rollup_hourly":        {Class: State},
-	"mrr_checkpoint_daily":     {Class: State},
-	"mrr_checkpoint_watermark": {Class: State},
-	"mrr_cohort_monthly":       {Class: State},
-	"mrr_retention_monthly":    {Class: State},
+	// Rebuildable MRR projection tables derived deterministically from primary
+	// billing truth; rebuilt on write/restore and removed on merchant purge.
+	"mrr_movements":      {Class: State},
+	"mrr_movement_lines": {Class: State},
 }
 
 // EventStoreTTLs are how long the event store keeps each usage table, as its

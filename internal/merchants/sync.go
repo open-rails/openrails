@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/providerkit"
 	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
@@ -520,7 +521,7 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 			return err
 		}
 		if row.Live {
-			if err := q.EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: id.UUID(), PspID: row.ID}); err != nil {
+			if err := mrrhistory.RebuildTestPSPCustomersMRR(ctx, q, id.UUID()); err != nil {
 				return err
 			}
 		}

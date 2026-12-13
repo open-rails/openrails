@@ -510,7 +510,7 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 			if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, &oldEnd, *newEnd, now.UTC(), by); err != nil {
 				return through, err
 			}
-			if err := mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
+			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
 				return through, err
 			}
 		}

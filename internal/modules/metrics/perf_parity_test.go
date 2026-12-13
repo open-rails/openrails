@@ -675,20 +675,26 @@ func TestPerfParityCohortAndRenewalsAndCheckout(t *testing.T) {
 			env.mid.UUID(), env.priceA, env.priceB, now.Add(40*24*time.Hour), now.Add(-5*24*time.Hour))
 		require.NoError(t, err)
 
-		// MRR log events for cohort & mrr_now.
-		logMove := func(sub, item, cust, prod, price uuid.UUID, cur string, at time.Time, before, after int64, cause string) {
-			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.mrr_log
-				(merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)
-				VALUES ($1, $2, $3, $4, 'level', $5, $6, $7, $8, $9, $10, $11, $12, false, false)`,
-				env.mid.UUID(), sub, item, cust, at, uuid.New(), cur, prod, price, before, after, cause)
-			require.NoError(t, err)
-		}
-		// Jan cohort: custA starts 2000 USD in Jan, no movement in Feb (gap!), expands to 3500 in Mar, stays active.
-		logMove(subA, itemA, env.custA, env.prodA, env.priceA, "USD", time.Date(2026, 1, 15, 5, 0, 0, 0, time.UTC), 0, 2000, "subscribed")
-		logMove(subA, itemA, env.custA, env.prodA, env.priceB, "USD", time.Date(2026, 3, 20, 5, 0, 0, 0, time.UTC), 2000, 3500, "price_change")
+		// Seed subscription changes and rebuild MRR projection for cohort & mrr_now:
+		// Jan cohort: custA starts 2000 USD in Jan, no movement in Feb (gap!), expands seats 1->2 in Mar (4000 USD), stays active on priceA (for price_migrations).
+		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.subscription_changes
+			(merchant_id, id, subscription_id, kind, from_price_id, to_price_id, from_quantity, to_quantity, origin, occurred_at)
+			VALUES ($1, $2, $3, 'price', $4, $4, 1, 2, 'customer', $5)`,
+			env.mid.UUID(), uuid.Must(uuid.NewV7()), subA, env.priceA, time.Date(2026, 3, 20, 5, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
 		// Feb cohort: custB starts 1500 EUR in Feb, churns in Apr.
-		logMove(subB, itemB, env.custB, env.prodB, env.priceC, "EUR", time.Date(2026, 2, 10, 5, 0, 0, 0, time.UTC), 0, 1500, "subscribed")
-		logMove(subB, itemB, env.custB, env.prodB, env.priceC, "EUR", time.Date(2026, 4, 10, 5, 0, 0, 0, time.UTC), 1500, 0, "item_removed")
+		_, err = tx.Exec(ctx, `UPDATE `+env.schema+`.subscriptions
+			SET started_at = $3, status = 'ended', end_reason = 'user', canceled_at = $4, ended_at = $4, updated_at = $4
+			WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subB, time.Date(2026, 2, 10, 5, 0, 0, 0, time.UTC), time.Date(2026, 4, 10, 5, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.subscription_changes
+			(merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, origin, occurred_at)
+			VALUES ($1, $2, $3, 'status', 'active', 'ended', 'user', 'decided', $4, $4, 'customer', $4)`,
+			env.mid.UUID(), uuid.Must(uuid.NewV7()), subB, time.Date(2026, 4, 10, 5, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		_, err = mrrhistory.RebuildMerchantMRRInTx(ctx, env.db.NewWithPgxTx(tx).Gen(ctx), env.mid.UUID())
+		require.NoError(t, err)
 
 		// Seed payment_attempts for cardAttempts (valid UUID purchase_target,
 		// non-UUID purchase_target, uppercase UUID purchase_target, subscription_id,
@@ -798,7 +804,7 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 		if len(filters) > 0 {
 			legSQL += "\nWHERE " + strings.Join(filters, " AND ")
 		}
-		legStmt := onLog(stmt{sql: legSQL, args: b.args}, env.mid.UUID(), plan.AsOf)
+		legStmt := withMRRProjection(stmt{sql: legSQL, args: b.args}, env.mid.UUID(), plan.AsOf)
 		require.Equal(t,
 			env.queryCanonicalRows(t, legStmt.sql, legStmt.args...),
 			env.queryCanonicalRows(t, newStmts[0].SQL, newStmts[0].Args...),
@@ -825,7 +831,7 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 		"LEFT JOIN LATERAL "+mrrhistory.MigrationMoveOfS+" mv ON si.is_primary AND mv.effective_at <= d.due_at", 1)
 	legRenSt, err := compileFlow(renPlan, env.mid.UUID(), FamRenewalsDue, legacyRenSpec, []*Measure{measureByName["renewals_due"]})
 	require.NoError(t, err)
-	legRenSt = onLog(legRenSt, env.mid.UUID(), renPlan.AsOf)
+	legRenSt = withMRRProjection(legRenSt, env.mid.UUID(), renPlan.AsOf)
 	require.Equal(t,
 		env.queryCanonicalRows(t, legRenSt.sql, legRenSt.args...),
 		env.queryCanonicalRows(t, newRen[0].SQL, newRen[0].Args...),
@@ -933,22 +939,22 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			FROM numbered n`, env.mid.UUID(), env.pspID, env.prodA, env.priceA, base, now)
 		require.NoError(t, err)
 
-		// Add subscription_items + mrr_log for 200 active subscriptions (renewalsFrom & cohort).
+		// Add subscription_items + rebuild MRR projection for 200 active subscriptions (renewalsFrom & cohort).
 		_, err = tx.Exec(ctx, `WITH live AS (
 			SELECT id, customer_id, row_number() OVER (ORDER BY id) AS rn
 			FROM `+env.schema+`.subscriptions
 			WHERE merchant_id = $1 AND status = 'active'
 			LIMIT 200
-		), items AS (
-			INSERT INTO `+env.schema+`.subscription_items (merchant_id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
-			SELECT $1, l.id, l.customer_id, $2, $3, 1, true FROM live l
-			RETURNING id, subscription_id, customer_id
+		), upd AS (
+			UPDATE `+env.schema+`.subscriptions s
+			SET started_at = $4::timestamptz - make_interval(months => (l.rn % 12)::int)
+			FROM live l
+			WHERE s.merchant_id = $1 AND s.id = l.id
 		)
-		INSERT INTO `+env.schema+`.mrr_log (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)
-		SELECT $1, i.subscription_id, i.id, i.customer_id, 'level',
-		       $4::timestamptz - make_interval(months => (row_number() OVER (ORDER BY i.id) % 12)::int),
-		       uuidv7(), 'USD', $2, $3, 0, 2000, 'subscribed', false, false
-		FROM items i`, env.mid.UUID(), env.prodA, env.priceA, base)
+		INSERT INTO `+env.schema+`.subscription_items (merchant_id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
+		SELECT $1, l.id, l.customer_id, $2, $3, 1, true FROM live l`, env.mid.UUID(), env.prodA, env.priceA, base)
+		require.NoError(t, err)
+		_, err = mrrhistory.RebuildMerchantMRRInTx(ctx, env.db.NewWithPgxTx(tx).Gen(ctx), env.mid.UUID())
 		require.NoError(t, err)
 
 		// Add 2,000 payment_attempts for cardAttempts benchmark.
@@ -973,7 +979,7 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			FROM generate_series(1, 5000) AS g`, env.mid.UUID(), env.custA, env.pspID, invID, base)
 		require.NoError(t, err)
 
-		_, err = tx.Exec(ctx, `ANALYZE `+env.schema+`.credit_transactions, `+env.schema+`.credit_balances, `+env.schema+`.incidents, `+env.schema+`.subscriptions, `+env.schema+`.subscription_items, `+env.schema+`.mrr_log, `+env.schema+`.payment_attempts, `+env.schema+`.payments`)
+		_, err = tx.Exec(ctx, `ANALYZE `+env.schema+`.credit_transactions, `+env.schema+`.credit_balances, `+env.schema+`.incidents, `+env.schema+`.subscriptions, `+env.schema+`.subscription_items, `+env.schema+`.mrr_movements, `+env.schema+`.mrr_movement_lines, `+env.schema+`.payment_attempts, `+env.schema+`.payments`)
 		return err
 	})
 	require.NoError(t, err)
@@ -1106,7 +1112,7 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount FROM billing.credit_tr
 	// 3. Cohort
 	cohPlan, _ := ValidateAt(&Query{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"}, Range: &QueryRange{From: base.AddDate(-1, 0, 0).Format("2006-01-02"), To: now.Format("2006-01-02")}}, now)
 	newCoh, _ := Statements(cohPlan, env.mid.UUID())
-	oldCohSQL := mrrhistory.With(`WITH f AS (
+	oldCohSQL := mrrhistory.WithProjection(`WITH f AS (
 	SELECT m.currency, date_trunc('month', m.cohort_at, $1) AS cohort, date_trunc('month', m.occurred_at, $1) AS month,
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
 	FROM mrr_mv m WHERE m.merchant_id = $2 AND m.cohort_at >= $3 AND m.cohort_at < $4 AND m.occurred_at < $4 AND m.occurred_at <= $5 GROUP BY 1, 2, 3
@@ -1139,7 +1145,7 @@ FROM g CROSS JOIN (VALUES ('subscribers'), ('mrr')) b(basis)`, "$2::uuid", "$5::
 		"LEFT JOIN renewal_migration_moves mv ON si.is_primary AND mv.subscription_id = s.id AND mv.effective_at <= d.due_at",
 		"LEFT JOIN LATERAL "+mrrhistory.MigrationMoveOfS+" mv ON si.is_primary AND mv.effective_at <= d.due_at", 1)
 	legRenSt, _ := compileFlow(renPlan, env.mid.UUID(), FamRenewalsDue, legRenSpec, []*Measure{measureByName["renewals_due"]})
-	legRenSt = onLog(legRenSt, env.mid.UUID(), renPlan.AsOf)
+	legRenSt = withMRRProjection(legRenSt, env.mid.UUID(), renPlan.AsOf)
 	oMs, oBuf, _ = measure("old_renewals", legRenSt.sql, legRenSt.args...)
 	nMs, nBuf, _ = measure("new_renewals", newRen[0].SQL, newRen[0].Args...)
 	t.Logf("EXPLAIN renewalsFrom: OLD=%.2fms buf=%d | NEW=%.2fms buf=%d", oMs, oBuf, nMs, nBuf)

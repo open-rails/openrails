@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -272,7 +271,7 @@ func (w *PGLocalWriter) hydrateMissingPeriodStart(ctx context.Context, sub *mode
 			return err
 		}
 		q := txdb.Gen(ctx)
-		rows, err := subscriptionlog.HydratePeriodStart(mrrhistory.ForRestate(ctx), q, subscriptionlog.By(ctx, ""), gen.HydrateSubscriptionPeriodStartParams{
+		rows, err := subscriptionlog.HydratePeriodStart(ctx, q, subscriptionlog.By(ctx, ""), gen.HydrateSubscriptionPeriodStartParams{
 			PeriodStartsAt: start.UTC(),
 			Now:            now.UTC(),
 			MerchantID:     locked.MerchantID,

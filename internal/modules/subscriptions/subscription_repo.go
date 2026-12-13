@@ -721,15 +721,15 @@ func (r *SubscriptionRepo) listPage(ctx context.Context, f SubscriptionFilters, 
 
 // atRiskSQL is the merchant's ($1) subscriptions at risk at $2, for reason $6
 // when set ($3-$5 the delinquent customers, currencies and onsets).
-var atRiskSQL = `SELECT r.subscription_id FROM ` + mrrhistory.RiskNowSQL(mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz"),
+var atRiskSQL = `SELECT r.subscription_id FROM ` + mrrhistory.RiskNowSQL(mrrhistory.NowSQL("$1::uuid", "", "$2::timestamptz"),
 	"$3", "$4", "$5") + ` r
 WHERE $6::text IS NULL OR $6::text = ANY(r.reasons)`
 
 // scheduledSQL is the merchant's ($1) subscriptions whose MRR is scheduled
 // to change after $2 and by $3: a cancellation at period end ending then, or
 // a scheduled change a renewal bills by then.
-var scheduledSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `,
-ni AS MATERIALIZED ` + mrrhistory.NowItemsSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `
+var scheduledSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("$1::uuid", "", "$2::timestamptz") + `,
+ni AS MATERIALIZED ` + mrrhistory.NowItemsSQL("$1::uuid", "", "$2::timestamptz") + `
 SELECT n.subscription_id FROM n WHERE n.mrr > 0 AND n.ends_at > $2::timestamptz AND n.ends_at <= $3::timestamptz
 UNION
 SELECT x.subscription_id FROM ` + mrrhistory.ScheduledChangesSQL("ni", "$1") + ` x WHERE x.effective_at <= $3::timestamptz`

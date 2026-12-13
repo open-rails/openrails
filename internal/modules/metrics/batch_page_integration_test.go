@@ -207,11 +207,6 @@ func TestBatchCachingProjectedParallelAndPSPFreshness(t *testing.T) {
 			 VALUES ($1, $2, $3, $4, $5, $6, true, 1, $7, $7)`,
 			mid.UUID(), itemID, subID, custID, prodID, priceID, now.Add(-48*time.Hour))
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.mrr_log (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)
-			 VALUES ($1, $2, $3, $4, 'level', $5, $6, 'USD', $7, $8, 0, 2000, 'subscribed', false, false)`,
-			mid.UUID(), subID, itemID, custID, now.Add(-48*time.Hour), uuid.New(), prodID, priceID)
-		require.NoError(t, err)
 		invID := uuid.New()
 		_, err = tx.Exec(ctx,
 			`INSERT INTO `+schema+`.invoices (merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, finalized_at, completed_at)
@@ -246,8 +241,8 @@ func TestBatchCachingProjectedParallelAndPSPFreshness(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// 2. Backfill Layer-2/Layer-3 projection so projected MRR queries decouple onto the parallel worker pool.
-	_, err = mrrhistory.BackfillMerchant(ctx, database.DataPool(), mid.UUID())
+	// 2. Rebuild MRR projection tables for the seeded merchant.
+	_, err = mrrhistory.RebuildMerchantMRR(ctx, database.DataPool(), mid.UUID())
 	require.NoError(t, err)
 
 	clockNow := now

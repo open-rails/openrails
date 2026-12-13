@@ -36,15 +36,8 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.usage_backfill_jobs x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
   AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_watermarks x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
   AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_failures x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_recompute_queue x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
   AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
   AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cancel_episodes x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cohort_monthly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_retention_monthly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_watermark x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]) AND (x.max_log_occurred_at IS NOT NULL OR x.projected_through_id > 0))
 ORDER BY m.created_at, m.id LIMIT sqlc.arg(page_limit)::bigint;
 
 -- name: LockMerchantDeletionState :one

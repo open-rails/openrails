@@ -422,7 +422,7 @@ func TestImportThroughput(t *testing.T) {
 
 // bookTables are the tables a book fills in bulk.
 var bookTables = []string{"customers", "psp_customers", "payment_methods", "subscriptions",
-	"subscription_changes", "mrr_log", "psp_reads", "product_access", "import_records"}
+	"subscription_changes", "mrr_movements", "mrr_movement_lines", "psp_reads", "product_access", "import_records"}
 
 // analyzes is how many times an ANALYZE command (not autovacuum) analyzed
 // each of the world's tables.

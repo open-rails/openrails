@@ -168,10 +168,8 @@ SELECT b.id,
 FROM base b
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
-    FROM billing.mrr_log ml
-    JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id
-    WHERE ml.merchant_id = b.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
-      AND s.psp_id = b.id AND s.deleted_at IS NULL
+    FROM billing.mrr_movement_lines ml
+    WHERE ml.merchant_id = b.merchant_id AND ml.psp_id = b.id
     LIMIT 1
 ) imp ON true
 LEFT JOIN LATERAL (
@@ -1316,7 +1314,7 @@ func fromLiveRisk(m *Measure) bool {
 }
 
 // fromBookMRR reports a PSP-gated measure whose facts are reconstructed from
-// imported MRR history (mrr_log) when a PSP has no provider evidence yet.
+// imported MRR history when a PSP has no provider evidence yet.
 // Non-MRR PSP measures (cash, payments, attempts, authorization_rate,
 // vamp_ratio, rebill_rate, etc.) are never eligible.
 func fromBookMRR(m *Measure) bool {

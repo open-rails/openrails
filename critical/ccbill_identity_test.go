@@ -870,8 +870,8 @@ func TestCCBillIdentity(t *testing.T) {
 			sub := onlySubscription(t, a.alpha, customer)
 			require.Equal(t, billing.SubscriptionEnded, sub.Status)
 			require.Equal(t, kind, string(*sub.EndReason), "the end keeps the kind the held notice stated where CCBill's read states none")
-			require.Positive(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason = $3", sub.ID.UUID(), reason), "the notice's reason is kept")
-			require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason LIKE 'provider_confirmed:%'", sub.ID.UUID()), "not the read's own")
+			require.Positive(t, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL AND reason = $3", sub.ID.UUID(), reason), "the notice's reason is kept")
+			require.Zero(t, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL AND reason LIKE 'provider_confirmed:%'", sub.ID.UUID()), "not the read's own")
 			return sub
 		}
 

@@ -101,18 +101,16 @@ func TestMaterializeSubscriptionUsesInjectedClock(t *testing.T) {
 	require.True(t, createdAt.Equal(injectedNow), "created_at = %s, want injected clock %s", createdAt, injectedNow)
 	require.True(t, updatedAt.Equal(injectedNow), "updated_at = %s, want injected clock %s", updatedAt, injectedNow)
 
-	// Materialized provider subscriptions must record their opening MRR level
-	// as imported=true so subsequent Restate calls can replace provisional dates
-	// without leaving permanent live rows on the import day.
-	var liveLevels, importedLevels int
+	// Materialized provider subscriptions must project their opening MRR line
+	// cleanly so subsequent rebuilds replace provisional dates without leaving
+	// stale rows on the import day.
+	var lineCount int
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
-			`SELECT count(*) FILTER (WHERE imported = false), count(*) FILTER (WHERE imported = true)
-			 FROM `+schema+`.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
-			mid.UUID(), res.SubscriptionID).Scan(&liveLevels, &importedLevels)
+			`SELECT count(*) FROM `+schema+`.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2`,
+			mid.UUID(), res.SubscriptionID).Scan(&lineCount)
 	}))
-	require.Zero(t, liveLevels, "MaterializeSubscription must not write live (imported=false) MRR level rows")
-	require.Equal(t, 1, importedLevels, "MaterializeSubscription must write an imported opening MRR level")
+	require.Equal(t, 1, lineCount, "MaterializeSubscription must project an opening MRR line")
 }
 
 func TestMaterializeImportedMRRRestatesCleanlyAndSettleRepairsFutureStart(t *testing.T) {
@@ -190,24 +188,22 @@ func TestMaterializeImportedMRRRestatesCleanlyAndSettleRepairsFutureStart(t *tes
 		}); err != nil {
 			return err
 		}
-		return mrrhistory.Restate(ctx, q, mid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
+		return mrrhistory.RebuildSubscriptionsMRR(ctx, q, mid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
 	}))
 
-	var levelCount, dec13Count, liveCount int
+	var levelCount, dec13Count int
 	var onlyOccurredAt time.Time
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT count(*),
 			        count(*) FILTER (WHERE occurred_at >= '2026-12-13T00:00:00Z'),
-			        count(*) FILTER (WHERE imported = false),
 			        min(occurred_at)
-			 FROM `+schema+`.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
-			mid.UUID(), res.SubscriptionID).Scan(&levelCount, &dec13Count, &liveCount, &onlyOccurredAt)
+			 FROM `+schema+`.mrr_movement_lines WHERE merchant_id = $1 AND subscription_id = $2`,
+			mid.UUID(), res.SubscriptionID).Scan(&levelCount, &dec13Count, &onlyOccurredAt)
 	}))
 	require.Equal(t, 1, levelCount)
-	require.Zero(t, dec13Count, "provisional Dec 13 level must be completely replaced when realStart arrives")
-	require.Zero(t, liveCount, "materialized subscription must have zero live (imported=false) levels")
-	require.True(t, onlyOccurredAt.Equal(realStart), "MRR level must be dated at realStart=%s, got %s", realStart, onlyOccurredAt)
+	require.Zero(t, dec13Count, "provisional Dec 13 line must be completely replaced when realStart arrives")
+	require.True(t, onlyOccurredAt.Equal(realStart), "MRR line must be dated at realStart=%s, got %s", realStart, onlyOccurredAt)
 
 	// 2. Existing subscription stuck with future started_at (e.g. pre-#1764 row):
 	// settlePSPRead must repair started_at back to next_billing_at - 1 cycle (Dec 12).

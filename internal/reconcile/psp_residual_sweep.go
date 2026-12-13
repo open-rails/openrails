@@ -356,7 +356,7 @@ type SoftDeleteBogusStubOutcome struct {
 // SoftDeleteBogusImportedStub atomically locks the subscription row FOR UPDATE
 // inside MerchantTx, verifies ALL 6 certainty guards, and only when every
 // guard holds soft-deletes the bogus stub (deleted_at = now) while keeping
-// subscriptionlog, mrr_log, and Layer 2/3 MRR recomputation consistent.
+// subscriptionlog and derived MRR projection consistent.
 //
 // In Advisory mode (params.Advisory == true), it evaluates Guards 1-5 on a
 // read-only check without executing any DB writes and reports WouldDelete=true
@@ -423,22 +423,6 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 			return nil
 		}
 
-		// Check whether any non-imported (live) MRR level rows exist. For
-		// legacy book-imported stubs (imported=true only), use ForRestate so
-		// subscriptionlog does not append a phantom CausePrune row at
-		// now before mrrhistory.Restate wipes the imported levels and enqueues
-		// Layer 2/3 recomputation.
-		liveLevels, err := txq.FirstLiveMRRLevels(ctx, gen.FirstLiveMRRLevelsParams{
-			MerchantID:      params.MerchantID,
-			SubscriptionIds: []uuid.UUID{sub.ID},
-		})
-		if err != nil {
-			return fmt.Errorf("inspect live mrr levels for %s: %w", sub.ID, err)
-		}
-		writeCtx := ctx
-		if len(liveLevels) == 0 {
-			writeCtx = mrrhistory.ForRestate(ctx)
-		}
 		by := subscriptionlog.Attribution{
 			Attribution: history.Attribution{
 				Origin: "system",
@@ -446,7 +430,7 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 			},
 			Decision: "bogus_import_soft_delete",
 		}
-		updated, err := subscriptionlog.SoftDeleteBogusImported(writeCtx, txq, by, gen.SoftDeleteBogusImportedSubscriptionParams{
+		updated, err := subscriptionlog.SoftDeleteBogusImported(ctx, txq, by, gen.SoftDeleteBogusImportedSubscriptionParams{
 			MerchantID: params.MerchantID,
 			ID:         sub.ID,
 			PspID:      params.PSPID,
@@ -466,7 +450,7 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 		}); err != nil {
 			return fmt.Errorf("mark soft-deleted import record read %s: %w", sub.ID, err)
 		}
-		if err := mrrhistory.Restate(ctx, txq, params.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, params.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr after bogus stub soft-delete %s: %w", sub.ID, err)
 		}
 		if err := txq.DeletePSPReads(ctx, gen.DeletePSPReadsParams{
@@ -572,7 +556,7 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 		if params.StartedAt != nil && !params.StartedAt.IsZero() {
 			start := params.StartedAt.UTC()
 			if now.IsZero() || !start.After(now) {
-				if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+				if _, err := subscriptionlog.RecoverStart(ctx, txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
 					MerchantID: params.MerchantID,
 					ID:         params.SubscriptionID,
 					StartedAt:  start,
@@ -582,7 +566,7 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 				}
 			}
 		}
-		stamped, err := subscriptionlog.StampProviderRead(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{
+		stamped, err := subscriptionlog.StampProviderRead(ctx, txq, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{
 			MerchantID: params.MerchantID,
 			ID:         params.SubscriptionID,
 			ReadAt:     now,
@@ -601,7 +585,7 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 		}); err != nil {
 			return fmt.Errorf("mark residual import record read %s: %w", params.SubscriptionID, err)
 		}
-		if err := mrrhistory.Restate(ctx, txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, now); err != nil {
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, now); err != nil {
 			return fmt.Errorf("restate mrr for residual subscription %s: %w", params.SubscriptionID, err)
 		}
 		if params.Live {

@@ -799,12 +799,12 @@ func TestPerPSPSubscriberChurnUsesCustomerUnit(t *testing.T) {
 			if !strings.Contains(st.sql, "(l.customer_id, l.psp_id) AS unit") {
 				t.Errorf("FamMRRBase by PSP must use customer+psp unit, not subscription_id:\n%s", st.sql)
 			}
-			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, s.psp_id") {
+			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, l.psp_id") {
 				t.Errorf("pspUnitLines must collapse at customer+psp grain:\n%s", st.sql)
 			}
 		case FamMRR:
 			sawSnap = true
-			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, s.psp_id") {
+			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, l.psp_id") {
 				t.Errorf("FamMRR by PSP must count opening customers per PSP:\n%s", st.sql)
 			}
 		}

@@ -22,28 +22,20 @@ type MRRView struct {
 
 // mrrNamed is the named subscriptions' MRR facts at $3 ($1 the merchant, $2
 // their ids).
-var mrrNamed = mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz")
+var mrrNamed = mrrhistory.NowSQL("$1::uuid", "$2::uuid[]", "$3::timestamptz")
 
 // mrrViewsSQL is each named subscription with a price: what it adds at $3
-// and its end ahead from its facts (none before its first: its price's
-// currency), a scheduled change of its MRR, and its open at-risk case.
-// mrr_rows materializes the named subscriptions' mrr_log slice once so n, ni
-// and c reuse it instead of scanning billing.mrr_log repeatedly.
-var mrrViewsSQL = `WITH mrr_rows AS MATERIALIZED (
-	SELECT r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.id,
-	       r.currency, r.product_id, r.price_id, r.mrr, r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
-	FROM billing.mrr_log r
-	WHERE r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[]) AND r.occurred_at <= $3::timestamptz
-),
-n AS MATERIALIZED ` + mrrhistory.NowSQL("mrr_rows", "true", "$3::timestamptz") + `,
-ni AS MATERIALIZED ` + mrrhistory.NowItemsSQL("mrr_rows", "true", "$3::timestamptz") + `
+// and its end ahead from its projection lines (none before its first: its
+// price's currency), a scheduled change of its MRR, and its open at-risk case.
+var mrrViewsSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("$1::uuid", "$2::uuid[]", "$3::timestamptz") + `,
+ni AS MATERIALIZED ` + mrrhistory.NowItemsSQL("$1::uuid", "$2::uuid[]", "$3::timestamptz") + `
 SELECT s.id, s.customer_id, COALESCE(n.currency, p.currency, '')::text, COALESCE(n.mrr, 0)::bigint, n.ends_at, x.amount::bigint, x.effective_at::timestamptz,
        c.entry_reason, c.since
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 LEFT JOIN n ON n.subscription_id = s.id
 LEFT JOIN ` + mrrhistory.ScheduledChangesForSQL("ni", "$1", "$2::uuid[]") + ` x ON x.subscription_id = s.id
-LEFT JOIN ` + mrrhistory.CaseSQL("mrr_rows", "true", "$3::timestamptz") + ` c ON c.subscription_id = s.id
+LEFT JOIN ` + mrrhistory.CaseSQL("$1::uuid", "$2::uuid[]", "$3::timestamptz") + ` c ON c.subscription_id = s.id
 WHERE s.merchant_id = $1 AND s.id = ANY($2::uuid[])`
 
 // riskNamedSQL is the named subscriptions' reasons at risk at $3 and since

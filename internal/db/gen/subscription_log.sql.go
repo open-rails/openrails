@@ -116,18 +116,22 @@ const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status,
      from_dunning_state, to_dunning_state, end_reason,
+     cancel_action, to_canceled_at, to_ended_at,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
-     from_price_id, to_price_id, price_migration_id, reason)
+     from_price_id, to_price_id, from_quantity, to_quantity, price_migration_id, reason, risk_reason)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
         $5::text, $6::text, $7::text,
         $8::text, $9::text,
         $10::text,
-        $11::timestamptz, $12::timestamptz,
-        $13::uuid, $14::uuid,
-        $15::timestamptz, $16::timestamptz,
-        $17::text, $18::text, $19::text, $20::uuid,
-        $21::uuid, $22::uuid, $23::uuid, $24::text)
+        $11::text, $12::timestamptz, $13::timestamptz,
+        $14::timestamptz, $15::timestamptz,
+        $16::uuid, $17::uuid,
+        $18::timestamptz, $19::timestamptz,
+        $20::text, $21::text, $22::text, $23::uuid,
+        $24::uuid, $25::uuid,
+        $26::int, $27::int,
+        $28::uuid, $29::text, $30::text)
 `
 
 type InsertSubscriptionChangeParams struct {
@@ -141,6 +145,9 @@ type InsertSubscriptionChangeParams struct {
 	FromDunningState        *string
 	ToDunningState          *string
 	EndReason               *string
+	CancelAction            *string
+	ToCanceledAt            *time.Time
+	ToEndedAt               *time.Time
 	FromCurrentPeriodEndsAt *time.Time
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
@@ -153,8 +160,11 @@ type InsertSubscriptionChangeParams struct {
 	OperationID             *uuid.UUID
 	FromPriceID             *uuid.UUID
 	ToPriceID               *uuid.UUID
+	FromQuantity            *int32
+	ToQuantity              *int32
 	PriceMigrationID        *uuid.UUID
 	Reason                  *string
+	RiskReason              *string
 }
 
 func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscriptionChangeParams) error {
@@ -169,6 +179,9 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.FromDunningState,
 		arg.ToDunningState,
 		arg.EndReason,
+		arg.CancelAction,
+		arg.ToCanceledAt,
+		arg.ToEndedAt,
 		arg.FromCurrentPeriodEndsAt,
 		arg.ToCurrentPeriodEndsAt,
 		arg.FromPaymentMethodID,
@@ -181,10 +194,55 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.OperationID,
 		arg.FromPriceID,
 		arg.ToPriceID,
+		arg.FromQuantity,
+		arg.ToQuantity,
 		arg.PriceMigrationID,
 		arg.Reason,
+		arg.RiskReason,
 	)
 	return err
+}
+
+const latestCancelChange = `-- name: LatestCancelChange :one
+SELECT id, occurred_at, cancel_action, end_reason, to_canceled_at, to_ended_at, reason
+FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+  AND kind = 'status'
+  AND cancel_action IS NOT NULL
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestCancelChangeParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+type LatestCancelChangeRow struct {
+	ID           uuid.UUID
+	OccurredAt   time.Time
+	CancelAction *string
+	EndReason    *string
+	ToCanceledAt *time.Time
+	ToEndedAt    *time.Time
+	Reason       *string
+}
+
+// The subscription's latest cancel episode action, dates, and reason.
+func (q *Queries) LatestCancelChange(ctx context.Context, arg LatestCancelChangeParams) (LatestCancelChangeRow, error) {
+	row := q.db.QueryRow(ctx, latestCancelChange, arg.MerchantID, arg.SubscriptionID)
+	var i LatestCancelChangeRow
+	err := row.Scan(
+		&i.ID,
+		&i.OccurredAt,
+		&i.CancelAction,
+		&i.EndReason,
+		&i.ToCanceledAt,
+		&i.ToEndedAt,
+		&i.Reason,
+	)
+	return i, err
 }
 
 const latestStatusChange = `-- name: LatestStatusChange :one
@@ -211,6 +269,68 @@ func (q *Queries) LatestStatusChange(ctx context.Context, arg LatestStatusChange
 	row := q.db.QueryRow(ctx, latestStatusChange, arg.MerchantID, arg.SubscriptionID)
 	var i LatestStatusChangeRow
 	err := row.Scan(&i.Decision, &i.EndReason, &i.Reason)
+	return i, err
+}
+
+const latestSubscriptionChangeTime = `-- name: LatestSubscriptionChangeTime :one
+SELECT occurred_at
+FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+  AND kind IN ('status', 'price', 'risk', 'item_added', 'item_updated', 'item_removed')
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestSubscriptionChangeTimeParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The latest timestamp of any lifecycle/billing/risk change on the subscription,
+// used to keep late-stamped writes monotonically ordered under the row lock.
+func (q *Queries) LatestSubscriptionChangeTime(ctx context.Context, arg LatestSubscriptionChangeTimeParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestSubscriptionChangeTime, arg.MerchantID, arg.SubscriptionID)
+	var occurred_at time.Time
+	err := row.Scan(&occurred_at)
+	return occurred_at, err
+}
+
+const latestSubscriptionRiskState = `-- name: LatestSubscriptionRiskState :one
+SELECT kind, to_status, to_dunning_state, risk_reason, occurred_at
+FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+  AND (kind = 'risk' OR (kind = 'status' AND (from_status = 'past_due' OR to_status = 'past_due')))
+  AND NOT (kind = 'status' AND to_status = 'ended')
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestSubscriptionRiskStateParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+type LatestSubscriptionRiskStateRow struct {
+	Kind           string
+	ToStatus       *string
+	ToDunningState *string
+	RiskReason     *string
+	OccurredAt     time.Time
+}
+
+// The subscription's latest non-ended risk event from subscription_changes_risk_idx.
+func (q *Queries) LatestSubscriptionRiskState(ctx context.Context, arg LatestSubscriptionRiskStateParams) (LatestSubscriptionRiskStateRow, error) {
+	row := q.db.QueryRow(ctx, latestSubscriptionRiskState, arg.MerchantID, arg.SubscriptionID)
+	var i LatestSubscriptionRiskStateRow
+	err := row.Scan(
+		&i.Kind,
+		&i.ToStatus,
+		&i.ToDunningState,
+		&i.RiskReason,
+		&i.OccurredAt,
+	)
 	return i, err
 }
 

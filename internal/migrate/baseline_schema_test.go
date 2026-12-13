@@ -115,6 +115,16 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	require.Contains(t, relocated0003, "ON tenant_billing.actions (merchant_id, invoice_id)")
 	require.Contains(t, relocated0003, "DROP INDEX tenant_billing.payment_collections_action_id_idx;")
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0003))
+
+	// Verify incremental migration 0005 relocates cleanly to another schema.
+	raw0005, err := fs.ReadFile(postgresmigrations.FS, "0005_collapse_mrr_projection.up.sql")
+	require.NoError(t, err)
+	relocated0005, err := sqlschema.Rewrite(string(raw0005), "tenant_billing")
+	require.NoError(t, err)
+	require.Contains(t, relocated0005, "ON tenant_billing.mrr_movements")
+	require.Contains(t, relocated0005, "ON tenant_billing.mrr_movement_lines")
+	require.Contains(t, relocated0005, "DROP TABLE tenant_billing.mrr_log,")
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0005))
 }
 
 func stripSQLCommentsAndStrings(sql string) string {

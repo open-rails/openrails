@@ -394,7 +394,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		// Provider-discovered subscriptions land their opening MRR via Restate
 		// (imported=true) rather than a live Record level so later history reads
 		// can replace provisional start dates and terms cleanly.
-		rows, err := subscriptionlog.Materialize(mrrhistory.ForRestate(ctx), q, subscriptionlog.By(ctx, ""), gen.ReconcileMaterializeSubscriptionParams{
+		rows, err := subscriptionlog.Materialize(ctx, q, subscriptionlog.By(ctx, ""), gen.ReconcileMaterializeSubscriptionParams{
 			MerchantID:         tid.UUID(),
 			Status:             string(a.Status),
 			Rail:               a.Rail,
@@ -430,7 +430,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			return nil
 		}
 		res = MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
-		if err := mrrhistory.Restate(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
 			return err
 		}
 		// Explicit access is independent of billing; a provider DEFAULT requires
@@ -469,7 +469,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				}); err != nil {
 					return err
 				}
-				return mrrhistory.Restate(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
+				return mrrhistory.RebuildSubscriptionsMRR(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
 			}); err != nil {
 				return res, err
 			}

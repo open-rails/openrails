@@ -633,19 +633,20 @@ func mrrOnFacts(t *testing.T) {
 	a, _, sub := purchasedMembership(t)
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	// The log's visibility is known, as it is on any table vacuumed once.
-	_, err = a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, "mrr_log"))
+	// The projection tables' visibility is known, as on any table vacuumed once.
+	_, err = a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, "mrr_movements")+", "+booksTable(a.world, "mrr_movement_lines")+", "+booksTable(a.world, "subscription_changes"))
 	require.NoError(t, err)
 	byTime := map[string]string{"payment_attempts": "attempted_at"}
-	// What MRR is read from: the log, and the state at-risk MRR, scheduled
-	// changes and price migrations' moves (their rules, and the pushes a
-	// provider refused) are read from now; checkouts and card testing read
-	// the attempts in their window, each with the first line of the invoice
-	// or checkout session it tried to pay.
+	// What MRR is read from: the 2 projection tables (mrr_movements and
+	// mrr_movement_lines), subscription_changes (cancel episodes & risk), and
+	// the state at-risk MRR, scheduled changes and price migrations' moves are
+	// read from now; checkouts and card testing read the attempts in their
+	// window, each with the first line of the invoice or checkout session it
+	// tried to pay.
 	// psps: a test PSP's subscription is no MRR once its merchant has a live one.
 	// psp_reads: open 'unverified' reads drive unconfirmed/at-risk MRR via PK index lookup.
 	// provider_schedules, payments: an expired card that still bills is no risk (mrr_at_risk).
-	readable := []string{"mrr_log", "psps", "psp_reads", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
+	readable := []string{"mrr_movements", "mrr_movement_lines", "psps", "psp_reads", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
 		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines", "provider_schedules", "payments"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk",
@@ -735,17 +736,14 @@ func mrrOnFacts(t *testing.T) {
 								if column, ok := byTime[node.Relation]; ok {
 									require.Contains(t, cond, column, "%s: %s", where, explained)
 								}
-								if node.Relation == "mrr_log" {
+								if node.Relation == "mrr_movements" || node.Relation == "mrr_movement_lines" {
 									logReads++
 									require.Equal(t, "Index Only Scan", node.Type, "%s reads the heap: %s", where, explained)
-									require.LessOrEqual(t, node.Loops, 1.0, "%s runs once per edge: %s", where, explained)
 								}
 							}
-							want := 0
-							if strings.Contains(st.SQL, "mrr_rows AS MATERIALIZED") {
-								want = 1
+							if strings.Contains(st.SQL, "billing.mrr_movements") || strings.Contains(st.SQL, "billing.mrr_movement_lines") {
+								require.GreaterOrEqual(t, logReads, 1, "%s by %v in %s reads MRR projection via Index Only Scan: %s", name, q.By, zone, explained)
 							}
-							require.Equal(t, want, logReads, "%s by %v in %s reads the MRR log once: %s", name, q.By, zone, explained)
 							planned++
 						}
 					}

@@ -913,7 +913,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		require.Equal(t, changed.SubscriptionID, replay.SubscriptionID)
 		require.Equal(t, "succeeded", replay.Status)
 		require.Len(t, p.effects(t), chargesBefore, "replay must not re-charge")
-		require.Equal(t, len(movesBefore), len(mrrMoves(t, a.world, a.alpha, alice)), "replay must not duplicate mrr_log movements")
+		require.Equal(t, len(movesBefore), len(mrrMoves(t, a.world, a.alpha, alice)), "replay must not duplicate MRR movements")
 	})
 
 	t.Run("declined upgrade attempt leaves existing subscription untouched", func(t *testing.T) {

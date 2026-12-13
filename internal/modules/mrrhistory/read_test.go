@@ -1,12 +1,8 @@
 package mrrhistory
 
 import (
-	"errors"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,61 +17,30 @@ func TestReferencedTablesWordBoundaries(t *testing.T) {
 	require.Empty(t, ReferencedTables("SELECT custom_mrr_mv_col, mrr_mv_extra FROM billing.payments"))
 }
 
-func TestWithTempFolding(t *testing.T) {
-	bare := WithTemp("SELECT * FROM mrr_mv", "mrr_mv")
-	require.Equal(t, "WITH mrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_mv)\nSELECT * FROM mrr_mv", bare)
+func TestWithProjectionMinimalCTEs(t *testing.T) {
+	mvOnly := WithProjection("SELECT * FROM mrr_mv", "$1::uuid", "$2::timestamptz")
+	require.Contains(t, mvOnly, "mrr_mv AS NOT MATERIALIZED")
+	require.NotContains(t, mvOnly, "mrr_ln AS NOT MATERIALIZED")
+	require.NotContains(t, mvOnly, "mrr_ep AS (")
 
-	withExisting := WithTemp("WITH g AS (SELECT 1) SELECT * FROM g, mrr_ln", "mrr_ln", "mrr_mv")
-	require.Equal(t,
-		"WITH mrr_ln AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_ln),\nmrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_mv),\ng AS (SELECT 1) SELECT * FROM g, mrr_ln",
-		withExisting,
-	)
+	epOnly := WithProjection("WITH g AS (SELECT 1) SELECT * FROM g, mrr_ep", "$1::uuid", "$2::timestamptz")
+	require.Contains(t, epOnly, "mrr_ep AS (")
+	require.Contains(t, epOnly, "g AS (SELECT 1)")
+	require.Contains(t, epOnly, "any_value(c.end_reason)")
+	require.NotContains(t, epOnly, "array_agg(c.end_reason")
 
-	prefixed := WithTempPrefix("SELECT * FROM mrr_mv", "or_mrr_deadbeef_", "mrr_mv")
-	require.Equal(t, "WITH mrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.or_mrr_deadbeef_mrr_mv)\nSELECT * FROM mrr_mv", prefixed)
-
-	require.Equal(t, "SELECT 1", WithTemp("SELECT 1"))
+	require.Equal(t, "SELECT 1", WithProjection("SELECT 1", "$1::uuid", "$2::timestamptz"))
 }
 
-func TestTempTablesUniquePrefixAndErrorClassification(t *testing.T) {
-	a := NewTempTables(nil, uuid.New(), time.Now())
-	b := NewTempTables(nil, uuid.New(), time.Now())
-	require.NotEqual(t, a.prefix, b.prefix)
-	require.LessOrEqual(t, len(a.tbl("mrr_now_items")), 63)
-
-	for _, code := range []string{"25006", "42501", "53100"} {
-		pgErr := &pgconn.PgError{Code: code, Message: "refused"}
-		err := classifyTempErr("mrr temp", pgErr)
-		require.ErrorIs(t, err, ErrTempTableUnavailable, "code %s", code)
-		var unwrapped *pgconn.PgError
-		require.ErrorAs(t, err, &unwrapped)
-		require.Equal(t, code, unwrapped.Code)
-	}
-	other := classifyTempErr("mrr temp", &pgconn.PgError{Code: "40001", Message: "serialization"})
-	require.NotErrorIs(t, other, ErrTempTableUnavailable)
-	require.NotErrorIs(t, classifyTempErr("mrr temp", errors.New("boom")), ErrTempTableUnavailable)
-}
-
-func TestDerivedUsesSinglePassCancelEpisodes(t *testing.T) {
-	sql := Derived("$2::timestamptz")
-	require.Contains(t, sql, "mrr_ep AS (")
-	require.Contains(t, sql, "mrr_ep_items AS (")
-	require.Contains(t, sql, "any_value(c.end_reason)")
-	require.NotContains(t, sql, "array_agg(c.end_reason")
-}
-
-func TestNowSQLScopesToLevelSubscriptions(t *testing.T) {
-	nowSQL := NowSQL("mrr_rows", "true", "$2::timestamptz")
-	require.Contains(t, nowSQL, "WITH now_subs AS MATERIALIZED (")
-	require.Contains(t, nowSQL, "r.kind = 'level'")
-	require.Contains(t, nowSQL, "JOIN now_subs ON now_subs.subscription_id = r.subscription_id")
+func TestNowSQLQueriesMovementLinesAndSubscriptionChanges(t *testing.T) {
+	nowSQL := NowSQL("$1::uuid", "", "$2::timestamptz")
+	require.Contains(t, nowSQL, "FROM billing.mrr_movement_lines l")
+	require.Contains(t, nowSQL, "FROM billing.subscription_changes c")
 	require.Contains(t, nowSQL, "GROUP BY y.subscription_id, y.merchant_id, y.customer_id")
 
-	itemsSQL := NowItemsSQL("mrr_rows", "true", "$2::timestamptz")
-	require.Contains(t, itemsSQL, "WITH now_subs AS MATERIALIZED (")
-	require.Contains(t, itemsSQL, "JOIN now_subs ON now_subs.subscription_id = r.subscription_id")
-	require.Contains(t, itemsSQL, "OVER (PARTITION BY y.subscription_id)")
-	require.Contains(t, itemsSQL, "WHERE y.kind = 'level'")
+	itemsSQL := NowItemsSQL("$1::uuid", "$3::uuid[]", "$2::timestamptz")
+	require.Contains(t, itemsSQL, "l.subscription_id = ANY($3::uuid[])")
+	require.Contains(t, itemsSQL, "c.subscription_id = ANY($3::uuid[])")
 }
 
 func TestRiskNowSQLSuppressesAutoUpdatedExpiredCards(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 type Result struct {
@@ -360,6 +361,10 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		// Its PSPs are stale from the restore until the destination reads them.
 		if err := q.OpenRestoredPSPEpisodes(ctx, gen.OpenRestoredPSPEpisodesParams{MerchantID: id.UUID(), RestoredAt: restoreNow}); err != nil {
+			return err
+		}
+		// Rebuild the excluded MRR projection tables deterministically from restored primary truth.
+		if _, err := mrrhistory.RebuildMerchantMRRInTx(ctx, q, id.UUID()); err != nil {
 			return err
 		}
 		// The source's wakes stay in its River schema.

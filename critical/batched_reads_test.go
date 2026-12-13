@@ -262,7 +262,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.WithinDuration(t, start, kinds["new"], time.Second, "new at the schedule's start")
 		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
 			sub.ID.UUID(), weeklyTenMRR))
-		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND occurred_at >= $3", sub.ID.UUID(), start.Add(time.Minute)), "nothing dated at the read")
 		require.Equal(t, decUSD(weeklyTenMRR), mrrOf(t, c.a.alpha, sub.ID).Amount)
 	})
 	t.Run("streaming-bootstrap-verifies-live-pages-incrementally-and-settles-phase2-from-cache", func(t *testing.T) {

@@ -191,12 +191,9 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 	q := txDB.Gen(ctx)
 	now := s.now().UTC()
 	by := history.FromContext(ctx)
-	who := mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: mut.Reason}
+	actor := by.Actor
 	if staff != nil {
-		who.Actor = staff.Invoker
-		if staff.Reason != "" {
-			who.Reason = staff.Reason
-		}
+		actor = staff.Invoker
 	}
 
 	var saved gen.BillingSubscriptionItem
@@ -237,13 +234,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		if err != nil {
 			return zero, mapSubscriptionItemConstraintError(err)
 		}
-		subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
-		if err != nil {
-			return zero, err
-		}
-		if err := mrrhistory.RecordItems(ctx, q, &subRow, now, who); err != nil {
-			return zero, fmt.Errorf("record added item MRR %s: %w", saved.ID, err)
-		}
 		decision := "item_added"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
 			MerchantID:         sub.MerchantID,
@@ -253,7 +243,7 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 			OccurredAt:         now,
 			Decision:           &decision,
 			Origin:             optional(by.Origin),
-			Actor:              optional(who.Actor),
+			Actor:              optional(actor),
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			ToPriceID:          &priceID,
@@ -261,6 +251,9 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 			Reason:             optional(mut.Reason),
 		}); err != nil {
 			return zero, fmt.Errorf("record item_added change %s: %w", saved.ID, err)
+		}
+		if err := mrrhistory.RebuildCustomerMRR(ctx, q, sub.MerchantID, sub.CustomerID); err != nil {
+			return zero, fmt.Errorf("rebuild added item MRR %s: %w", saved.ID, err)
 		}
 
 	case ItemMutationUpdate:
@@ -327,13 +320,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 					return zero, err
 				}
 			}
-			subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
-			if err != nil {
-				return zero, err
-			}
-			if err := mrrhistory.RecordItems(ctx, q, &subRow, now, who); err != nil {
-				return zero, fmt.Errorf("record updated item MRR %s: %w", saved.ID, err)
-			}
 		}
 		decision := "item_updated"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -344,15 +330,21 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 			OccurredAt:         now,
 			Decision:           &decision,
 			Origin:             optional(by.Origin),
-			Actor:              optional(who.Actor),
+			Actor:              optional(actor),
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			FromPriceID:        mut.FromPriceID,
 			ToPriceID:          &priceID,
+			FromQuantity:       existing.Quantity,
 			ToQuantity:         models.IntPtrTo32(terms.Quantity),
 			Reason:             optional(mut.Reason),
 		}); err != nil {
 			return zero, fmt.Errorf("record item_updated change %s: %w", saved.ID, err)
+		}
+		if !existing.IsPrimary {
+			if err := mrrhistory.RebuildCustomerMRR(ctx, q, sub.MerchantID, sub.CustomerID); err != nil {
+				return zero, fmt.Errorf("rebuild updated item MRR %s: %w", saved.ID, err)
+			}
 		}
 
 	default:
@@ -645,17 +637,10 @@ func (s *SubscriptionLifecycleService) RemoveItemNowTx(ctx context.Context, txDB
 			return gen.BillingSubscriptionItem{}, fmt.Errorf("end removed item service %s: %w", item.ID, err)
 		}
 	}
-	subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
-	if err != nil {
-		return gen.BillingSubscriptionItem{}, err
-	}
 	by := history.FromContext(ctx)
 	actor := by.Actor
 	if staff != nil && staff.Invoker != "" {
 		actor = staff.Invoker
-	}
-	if err := mrrhistory.RecordItems(ctx, q, &subRow, at, mrrhistory.Who{Origin: by.Origin, Actor: actor, Reason: reason}); err != nil {
-		return gen.BillingSubscriptionItem{}, fmt.Errorf("record removed item MRR %s: %w", item.ID, err)
 	}
 	decision := "item_removed"
 	if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -673,6 +658,9 @@ func (s *SubscriptionLifecycleService) RemoveItemNowTx(ctx context.Context, txDB
 		Reason:             optional(reason),
 	}); err != nil {
 		return gen.BillingSubscriptionItem{}, err
+	}
+	if err := mrrhistory.RebuildCustomerMRR(ctx, q, sub.MerchantID, sub.CustomerID); err != nil {
+		return gen.BillingSubscriptionItem{}, fmt.Errorf("rebuild removed item MRR %s: %w", item.ID, err)
 	}
 	return removed, nil
 }

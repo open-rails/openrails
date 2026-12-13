@@ -201,7 +201,7 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
 		same(t, billing.SubscriptionMRR{Amount: "0", Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
-		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
+		require.Zero(t, recoveryCount(t, a.world, "mrr_movement_lines", "subscription_id = $2", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
 		require.Equal(t, 1, recoveryCount(t, a.world, "subscriptions", "id = $2 AND terms_source = 'ccbill_renewal:912233445500000101' AND terms_cadence_hours = 720", id),
 			"the renewal states the schedule")

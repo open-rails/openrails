@@ -242,21 +242,25 @@ func (l *landing) land(ctx context.Context) error {
 	if err := l.pspCustomers(ctx); err != nil {
 		return err
 	}
-	if err := l.subscriptions(ctx); err != nil {
+	subCtx, flushMRR := mrrhistory.WithDeferredRebuild(ctx)
+	if err := l.subscriptions(subCtx); err != nil {
 		return err
+	}
+	if err := flushMRR(ctx, l.q, l.merchant); err != nil {
+		return fmt.Errorf("rebuild the book's MRR projection: %w", err)
 	}
 	if len(l.mrrIDs) > 0 {
 		restateAt := l.book.AsOf
 		if l.now.Before(restateAt) {
 			restateAt = l.now
 		}
-		if err := mrrhistory.Restate(ctx, l.q, l.merchant, l.mrrIDs, restateAt); err != nil {
-			return fmt.Errorf("restate the book's MRR history: %w", err)
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, l.q, l.merchant, l.mrrIDs, restateAt); err != nil {
+			return fmt.Errorf("rebuild the book's MRR history: %w", err)
 		}
 	}
 	if len(l.mrrNowIDs) > 0 {
-		if err := mrrhistory.Restate(ctx, l.q, l.merchant, l.mrrNowIDs, l.now); err != nil {
-			return fmt.Errorf("restate the book's provider-read MRR history: %w", err)
+		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, l.q, l.merchant, l.mrrNowIDs, l.now); err != nil {
+			return fmt.Errorf("rebuild the book's provider-read MRR history: %w", err)
 		}
 	}
 	if err := l.grants(ctx); err != nil {

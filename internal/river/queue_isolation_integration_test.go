@@ -96,7 +96,6 @@ func TestConvergeBurstDoesNotStarveBillingQueue(t *testing.T) {
 	river.AddWorker(workers, &signalWorker[jobargs.PSPReadsArgs]{done: billingDone})
 	river.AddWorker(workers, &signalWorker[jobargs.PSPHistoryArgs]{done: billingDone})
 	river.AddWorker(workers, &signalWorker[jobargs.PSPCatchUpArgs]{done: billingDone})
-	river.AddWorker(workers, &signalWorker[MRRProjectorArgs]{done: billingDone})
 
 	client, err := river.NewClient(riverpgxv5.New(rawPool), &river.Config{
 		Schema:            schema,
@@ -148,7 +147,6 @@ func TestConvergeBurstDoesNotStarveBillingQueue(t *testing.T) {
 		jobargs.PSPReadsArgs{MerchantID: mid, PSPID: psp},
 		jobargs.PSPHistoryArgs{MerchantID: mid, PSPID: psp},
 		jobargs.PSPCatchUpArgs{MerchantID: mid, PSPID: psp},
-		MRRProjectorArgs{},
 	} {
 		res, err := client.Insert(ctx, args, nil)
 		require.NoError(t, err)
@@ -158,7 +156,7 @@ func TestConvergeBurstDoesNotStarveBillingQueue(t *testing.T) {
 
 	got := map[string]bool{}
 	deadline := time.After(5 * time.Second)
-	for len(got) < 4 {
+	for len(got) < 3 {
 		select {
 		case kind := <-billingDone:
 			got[kind] = true
@@ -169,7 +167,6 @@ func TestConvergeBurstDoesNotStarveBillingQueue(t *testing.T) {
 	require.True(t, got[jobargs.KindPSPReads])
 	require.True(t, got[jobargs.KindPSPHistory])
 	require.True(t, got[jobargs.KindPSPCatchUp])
-	require.True(t, got[KindMRRProjector])
 
 	// Release the blocked converge workers so shutdown completes cleanly.
 	close(release)

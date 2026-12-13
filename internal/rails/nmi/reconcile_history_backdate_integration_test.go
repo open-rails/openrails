@@ -233,33 +233,26 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 	require.NotNil(t, gotA.CanceledAt)
 	require.True(t, gotA.CanceledAt.UTC().Equal(subAWantEnd), "sub A canceled_at: got %s want %s", gotA.CanceledAt.UTC(), subAWantEnd)
 
-	// Verify Sub A's mrr_log has an amended cancel row with ends_at = subAWantEnd
-	// preserving the original cancel reason, and custA is queued for MRR recompute.
+	// Verify Sub A's subscription_changes has an amended cancel row with to_ended_at = subAWantEnd
+	// preserving the original cancel reason, and mrr_movements reflects it immediately.
 	var action string
 	var decidedAt, endsAt time.Time
 	var reason *string
 	err = database.DataPool().QueryRow(mctx,
-		`SELECT action, decided_at, ends_at, reason FROM `+schema+`.mrr_log
-		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'cancel'
+		`SELECT cancel_action, to_canceled_at, to_ended_at, reason FROM `+schema+`.subscription_changes
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL
 		 ORDER BY occurred_at DESC, id DESC LIMIT 1`,
 		mid.UUID(), subAID).Scan(&action, &decidedAt, &endsAt, &reason)
 	require.NoError(t, err)
 	require.Equal(t, "amended", action)
-	require.True(t, endsAt.UTC().Equal(subAWantEnd), "mrr_log amended ends_at: got %s want %s", endsAt.UTC(), subAWantEnd)
-	require.True(t, decidedAt.UTC().Equal(subAWantEnd), "mrr_log amended decided_at: got %s want %s", decidedAt.UTC(), subAWantEnd)
+	require.True(t, endsAt.UTC().Equal(subAWantEnd), "subscription_changes amended to_ended_at: got %s want %s", endsAt.UTC(), subAWantEnd)
+	require.True(t, decidedAt.UTC().Equal(subAWantEnd), "subscription_changes amended to_canceled_at: got %s want %s", decidedAt.UTC(), subAWantEnd)
 	require.NotNil(t, reason)
 	require.Contains(t, *reason, "absent_from_exhaustive_roster")
 
-	var queued int
-	err = database.DataPool().QueryRow(mctx,
-		`SELECT count(*) FROM `+schema+`.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`,
-		mid.UUID(), custA).Scan(&queued)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, queued, 1, "custA must be enqueued for MRR recompute")
-
 	// Verify derived MRR movements for custA churn at subAWantEnd (2026-08-29)
 	// with ZERO movement on discovery day (2026-12-11).
-	mvSQL, err := sqlschema.Rewrite(mrrhistory.With(
+	mvSQL, err := sqlschema.Rewrite(mrrhistory.WithProjection(
 		`SELECT occurred_at, kind, delta FROM mrr_mv WHERE customer_id = $3 ORDER BY occurred_at, id`,
 		"$1", "$2",
 	), schema)

@@ -50,7 +50,7 @@ func SaveCase(ctx context.Context, d *db.DB, merchantID uuid.UUID, c collection.
 }
 
 // RecordCasePhaseChange writes a pure dunning-phase transition onto
-// subscription_changes, mrr_log, and host_events (and resolves an open card
+// subscription_changes and host_events (and resolves an open card
 // update notice when leaving awaiting_method) inside the same transaction as
 // SaveCase when billing.subscriptions itself is not written.
 func RecordCasePhaseChange(ctx context.Context, d *db.DB, sub *models.Subscription, fromDunning, toDunning models.DunningState, now time.Time, by subscriptionlog.Attribution) error {

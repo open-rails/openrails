@@ -487,11 +487,12 @@ WITH awaiting AS MATERIALIZED (
       )
 ), levels AS (
     SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
-           a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+           a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr_after AS mrr
     FROM awaiting a
-    JOIN billing.mrr_log l
-      ON l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = a.id AND l.kind = 'level'
-    ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC
+    JOIN billing.mrr_movement_lines l
+      ON l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = a.id
+     AND l.occurred_at <= sqlc.arg(now)::timestamptz AND l.stated_at <= sqlc.arg(now)::timestamptz
+    ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.seq DESC, l.id DESC
 ), sub_mrr AS (
     SELECT lv.psp_id,
            (array_agg(lv.currency ORDER BY (lv.mrr > 0) DESC, lv.subscription_item_id))[1] AS currency,

@@ -75,8 +75,8 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 	_ = buyAs(t, a, p, a.bobToken, usdBig, 25_000_000, "parity-bob-reactivate")
 
 	// Keep subEur active and insert an unpriced canceled subscription + cancel
-	// row in mrr_log (no level rows) to verify mrr_ep preserves unpriced cancels
-	// for FamCancellations while mrr_ep_items skips them for MRR derivation.
+	// row in subscription_changes (no MRR lines) to verify mrr_ep preserves
+	// unpriced cancels while mrr_ep_items skips them for paying cancellations.
 	_ = subEur
 	mid := a.alpha.MerchantID().UUID()
 	now := a.clock.Now()
@@ -92,10 +92,10 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 		unpricedDecided.Add(-48*time.Hour), unpricedDecided)
 	require.NoError(t, err)
 	_, err = a.pool.Exec(t.Context(), `
-		INSERT INTO `+booksTable(a.world, "mrr_log")+`
-			(merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, end_reason, decided_at, ends_at, actor, origin)
-		VALUES ($1, $2, $3, 'cancel', $4, $5, 'decided', 'user', $4, $4, 'test', 'api')`,
-		mid, unpricedSubID, customerOf(a.alice), unpricedDecided, uuid.New())
+		INSERT INTO `+booksTable(a.world, "subscription_changes")+`
+			(merchant_id, id, subscription_id, kind, from_status, to_status, end_reason, cancel_action, to_canceled_at, to_ended_at, actor, origin, occurred_at)
+		VALUES ($1, $2, $3, 'status', 'active', 'ended', 'user', 'decided', $4, $4, 'test', 'api', $4)`,
+		mid, uuid.Must(uuid.NewV7()), unpricedSubID, unpricedDecided)
 	require.NoError(t, err)
 
 	a.clock.Advance(12 * time.Hour)
@@ -156,22 +156,20 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 		for _, q := range queries {
 			plan, invalid := metrics.ValidateIn(&q.Query, at, time.UTC)
 			require.Nil(t, invalid, q.ID)
-			// Compare against pure direct CTE execution (never TempTables).
-			want, err := cteSvc.ExecuteCTE(mctx, plan)
-			require.NoError(t, err, "ExecuteCTE %s", q.ID)
+			// Compare Batch against single-query Execute on a separate service.
+			want, err := cteSvc.Execute(mctx, plan)
+			require.NoError(t, err, "Execute %s", q.ID)
 			wantJSON, err := json.Marshal(want)
 			require.NoError(t, err, q.ID)
 			gotJSON, err := json.Marshal(got[q.ID])
 			require.NoError(t, err, q.ID)
-			require.JSONEq(t, string(wantJSON), string(gotJSON), "batch vs CTE parity mismatch for %s", q.ID)
+			require.JSONEq(t, string(wantJSON), string(gotJSON), "batch vs Execute parity mismatch for %s", q.ID)
 
-			// Also verify single-query Execute (which uses TempTables for >=2 MRR
-			// executions such as Compare and composites) matches pure CTEs.
 			execRes, err := svc.Execute(ctx, plan)
 			require.NoError(t, err, "Execute %s", q.ID)
 			execJSON, err := json.Marshal(execRes)
 			require.NoError(t, err, q.ID)
-			require.JSONEq(t, string(wantJSON), string(execJSON), "Execute vs CTE parity mismatch for %s", q.ID)
+			require.JSONEq(t, string(wantJSON), string(execJSON), "Execute parity mismatch for %s", q.ID)
 		}
 	}
 

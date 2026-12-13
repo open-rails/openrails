@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
@@ -83,12 +84,7 @@ func TestRiskNowSQL_CardExpiringSuppressesAutoUpdatedCards(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-				merchant_id, id, change_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at,
-				currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
-			) VALUES ($1, $2, $3, $4, $5, $6, 'level', $7, 'USD', $8, $9, 0, 20000000, 'subscribed', false, false)`,
-				env.mid.UUID(), uuid.New(), uuid.New(), subID, itemID, custID, started, env.prodA, opts.priceID)
-			return err
+			return RebuildCustomerMRR(ctx, gen.New(tx), env.mid.UUID(), custID)
 		})
 		require.NoError(t, err)
 		return custID, pmID, subID
@@ -242,7 +238,7 @@ func TestRiskNowSQL_CardExpiringSuppressesAutoUpdatedCards(t *testing.T) {
 	})
 
 	rawSQL := `SELECT r.subscription_id, r.reasons FROM ` +
-		RiskNowSQL(NowSQL("billing.mrr_log", "r.merchant_id = $1::uuid", "$2::timestamptz"), "$3", "$4", "$5") + ` r`
+		RiskNowSQL(NowSQL("$1::uuid", "", "$2::timestamptz"), "$3", "$4", "$5") + ` r`
 	rewritten, err := sqlschema.Rewrite(rawSQL, env.schema)
 	require.NoError(t, err)
 

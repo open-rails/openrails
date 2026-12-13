@@ -29,13 +29,9 @@ type stmt struct {
 	unknownNull bool
 	// loader: a revenue statement whose rows runRevenue folds in Go.
 	loader bool
-	// usesLog: reads the MRR log's derived relations (wrapped by onLog or
-	// WithTemp before execution).
+	// usesLog: reads the MRR projection relations (wrapped by
+	// withMRRProjection before execution).
 	usesLog bool
-	// usesTemp: wrapped with WithTemp against transaction-local pg_temp
-	// tables (executes with QueryExecModeDescribeExec to avoid statement
-	// caching against ephemeral pg_temp OIDs).
-	usesTemp bool
 }
 
 // Statement is one SQL statement Execute runs for a plan, in the billing
@@ -61,7 +57,7 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 }
 
 // compile builds one parameterized statement per source family involved,
-// wrapping MRR-log statements with their self-contained CTE chain.
+// wrapping MRR statements with their projection CTE aliases.
 func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
 	stmts, err := compileRaw(plan, merchantID, burns, del, policies...)
 	if err != nil {
@@ -69,25 +65,20 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, 
 	}
 	for i := range stmts {
 		if stmts[i].usesLog {
-			stmts[i] = onLog(stmts[i], merchantID, plan.AsOf)
+			stmts[i] = withMRRProjection(stmts[i], merchantID, plan.AsOf)
 		}
 	}
 	return stmts, nil
 }
 
 // compileRaw builds one parameterized statement per source family involved,
-// leaving MRR-log statements unwrapped (usesLog=true) so the caller can wrap
-// them with either mrrhistory.With (single-statement CTEs) or
-// mrrhistory.WithTemp (shared transaction-local temp tables).
+// leaving MRR statements unwrapped (usesLog=true) so the caller can inspect
+// referenced relations or wrap them with mrrhistory.WithProjection.
 // Every SQL fragment comes from the registry; client values ride in args.
 // Usage families are the event store's (usage.go) and compile to none;
 // burns are the usage the depletion measure reads, del the customers
 // delinquent at the plan's instant that at-risk MRR and members read.
 func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
-	return compileRawWithProjection(plan, merchantID, burns, del, false, policies...)
-}
-
-func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, projected bool, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
 	var dunningPolicy entitlements.DunningAccessPolicy
 	if len(policies) > 0 {
 		dunningPolicy = policies[0]
@@ -126,26 +117,15 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 		spec := families[fam]
 		var st stmt
 		var err error
-		usedLayer3 := false
 		switch spec.Kind {
 		case "flow":
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
 			} else if fam == FamMRRFlows {
-				if projected {
-					if rst, ok, rerr := compileMRRFlowsRollup(plan, merchantID, leaves); rerr != nil {
-						err = rerr
-					} else if ok {
-						st = rst
-						usedLayer3 = true
-					}
-				}
-				if !usedLayer3 && err == nil {
-					if byProducts(plan) {
-						st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
-					} else {
-						st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-					}
+				if byProducts(plan) {
+					st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+				} else {
+					st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 				}
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
@@ -163,20 +143,6 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 			}
 			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
-			if projected {
-				mrr, ok, merr := compileMRRRollup(plan, merchantID, leaves)
-				if merr != nil {
-					return nil, merr
-				}
-				if ok {
-					for i := range mrr {
-						mrr[i].atEnd = plan.HasTime && !k.periodStart
-						mrr[i].usesLog = false
-					}
-					stmts = append(stmts, mrr...)
-					continue
-				}
-			}
 			mrr, merr := compileMRR(plan, merchantID, leaves)
 			if merr != nil {
 				return nil, merr
@@ -188,17 +154,7 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 			stmts = append(stmts, mrr...)
 			continue
 		case "mrr_base":
-			if projected {
-				if rst, ok, rerr := compileMRRBaseRollup(plan, merchantID, leaves); rerr != nil {
-					err = rerr
-				} else if ok {
-					st = rst
-					usedLayer3 = true
-				}
-			}
-			if !usedLayer3 && err == nil {
-				st, err = compileMRRBase(plan, merchantID, leaves)
-			}
+			st, err = compileMRRBase(plan, merchantID, leaves)
 		case "expansion":
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
@@ -208,17 +164,7 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
-			if projected {
-				if rst, ok, rerr := compileCohortRollup(plan, merchantID, leaves); rerr != nil {
-					err = rerr
-				} else if ok {
-					st = rst
-					usedLayer3 = true
-				}
-			}
-			if !usedLayer3 && err == nil {
-				st, err = compileCohort(plan, merchantID, leaves)
-			}
+			st, err = compileCohort(plan, merchantID, leaves)
 		case "trailing":
 			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
 		case "committed":
@@ -246,7 +192,7 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 			return nil, err
 		}
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
-		if logFamilies[fam] && !usedLayer3 {
+		if logFamilies[fam] {
 			st.usesLog = true
 		}
 		stmts = append(stmts, st)
@@ -254,73 +200,20 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 	return append(stmts, newRevenueRead(plan, merchantID).statements()...), nil
 }
 
-// logFamilies read what the MRR log derives (mrrhistory.Derived).
+// logFamilies read the MRR projection relations (mrrhistory.WithProjection).
 var logFamilies = map[Family]bool{
 	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
 	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamCommittedNRR: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
 	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
 }
 
-// projectedFamilies are the MRR families served from persisted Layer-3 rollups
-// or Layer-2 tables when a merchant's projection is caught up. Non-projected
-// families (FamRisk, FamRiskMoves, FamScheduled, FamRenewalsDue, FamForecast)
-// need live mrr_rk/mrr_now state and skip projection checks completely.
-var projectedFamilies = map[Family]bool{
-	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
-	FamMRRTrailing: true, FamCommitted: true, FamCommittedNRR: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
-}
-
-// canUseProjection reports whether plan references at least one MRR family
-// backed by persisted Layer-2/Layer-3 tables.
-func canUseProjection(plan *Plan) bool {
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			if projectedFamilies[leaf.Family] {
-				return true
-			}
-		}
-		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
-			if c := measureByName[m.Change]; c != nil {
-				for _, leaf := range c.components() {
-					if projectedFamilies[leaf.Family] {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// needsUnprojectedMRRLog reports whether plan executes any MRR-log family that
-// is not backed by persisted Layer-2/Layer-3 tables (FamRisk, FamRiskMoves,
-// FamScheduled, FamRenewalsDue, FamForecast).
-func needsUnprojectedMRRLog(plan *Plan) bool {
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			if logFamilies[leaf.Family] && !projectedFamilies[leaf.Family] {
-				return true
-			}
-		}
-		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
-			if c := measureByName[m.Change]; c != nil {
-				for _, leaf := range c.components() {
-					if logFamilies[leaf.Family] && !projectedFamilies[leaf.Family] {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// onLog is st after the CTEs reading the merchant's MRR log by asOf: one
-// index-only scan of it, whatever the statement derives from it.
-func onLog(st stmt, merchantID uuid.UUID, asOf time.Time) stmt {
+// withMRRProjection wraps st with the minimal CTE aliases pointing at
+// billing.mrr_movements, billing.mrr_movement_lines, and
+// billing.subscription_changes scoped to merchantID and asOf.
+func withMRRProjection(st stmt, merchantID uuid.UUID, asOf time.Time) stmt {
 	n := len(st.args)
 	st.args = append(st.args, merchantID, asOf)
-	st.sql = mrrhistory.With(st.sql, fmt.Sprintf("$%d::uuid", n+1), fmt.Sprintf("$%d::timestamptz", n+2))
+	st.sql = mrrhistory.WithProjection(st.sql, fmt.Sprintf("$%d::uuid", n+1), fmt.Sprintf("$%d::timestamptz", n+2))
 	return st
 }
 
@@ -374,57 +267,6 @@ func needsDelinquent(plan *Plan) bool {
 		}
 	}
 	return false
-}
-
-// mrrLogExecutions estimates how many MRR-log SQL statement executions
-// s.execute(ctx, plan) will perform (counting multi-family composites,
-// forecast rates + forecast, comparison windows, and levelChanges).
-func mrrLogExecutions(plan *Plan) int {
-	type famKey struct {
-		fam                Family
-		periodStart, prior bool
-	}
-	seen := map[famKey]bool{}
-	perCut := 0
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			if !logFamilies[leaf.Family] {
-				continue
-			}
-			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			if leaf.Family == FamForecast {
-				perCut += 2 // forecastRates (FamMRRTrailing prior) + FamForecast
-			} else {
-				perCut++
-			}
-		}
-	}
-	total := perCut
-	if plan.Compare != "" {
-		total *= 2
-		if !plan.HasTime {
-			for _, m := range plan.Measures {
-				if m.Change == "" {
-					continue
-				}
-				c := measureByName[m.Change]
-				if c == nil {
-					continue
-				}
-				for _, leaf := range c.components() {
-					if logFamilies[leaf.Family] {
-						total++
-						break
-					}
-				}
-			}
-		}
-	}
-	return total
 }
 
 // edgeKinds are the family kinds read at snapshotEdges, their rows dated by
