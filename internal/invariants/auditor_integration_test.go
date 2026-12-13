@@ -335,6 +335,32 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 			uuid.New(), f.mid, passCust, f.pspTest, f.now.Add(-10*time.Minute), passSub, nextBill)
 		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
 		require.Equal(t, int64(2), r.ViolationCount, "fresh decline on current cycle must still flag")
+
+		// An unscheduled open renewal invoice (dunning_declines = 0,
+		// next_collection_attempt_at IS NULL, dunning_wait IS NULL) on an active
+		// NMI schedule must NOT falsely clear the invariant.
+		inertCust := f.newCustomer("cust-inert-open-nmi")
+		inertSub := uuid.New()
+		inertInv := uuid.New()
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, collection_policy, card_subscription, started_at, current_period_ends_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi-inert-open-1', 'active', 'nmi_schedule', true, $7, $8)`,
+			inertSub, f.mid, inertCust, f.prodID, f.priceID, f.pspTest, cycleStart.Add(-30*24*time.Hour), cycleEnd)
+		f.exec(`INSERT INTO `+f.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, dunning_declines, dunning_transient_declines)
+			VALUES ($1, $2, $3, $4, $5, 'subscription', 'open', 'requires_payment_method', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, 0, 0)`,
+			inertInv, f.mid, inertCust, inertSub, f.pspTest, f.nextInvNumber(), cycleStart, cycleEnd)
+		f.exec(`INSERT INTO `+f.schema+`.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, amount, currency, attempted_at, subscription_id, invoice_id, renewal_due_at, step)
+			VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'issuer', 'insufficient_funds', 'retry', 10000000, 'USD', $5, $6, $7, $8, '')`,
+			uuid.New(), f.mid, inertCust, f.pspTest, f.now.Add(-20*time.Minute), inertSub, inertInv, cycleStart)
+		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+		require.Equal(t, int64(3), r.ViolationCount, "inert open renewal invoice with dunning_declines=0 and no next_collection_attempt_at must still flag")
+		require.Contains(t, r.SampleIDs, inertSub.String())
+
+		// Scheduling dunning on the open renewal invoice clears that violation.
+		f.exec(`UPDATE `+f.schema+`.invoices SET next_collection_attempt_at = $1 WHERE merchant_id = $2 AND id = $3`,
+			f.now.Add(24*time.Hour), f.mid, inertInv)
+		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+		require.Equal(t, int64(2), r.ViolationCount, "open renewal invoice with scheduled collection attempt clears the check")
+		require.NotContains(t, r.SampleIDs, inertSub.String())
 	})
 
 	t.Run("5_ended_missing_ended_at", func(t *testing.T) {

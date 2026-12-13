@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
@@ -433,7 +435,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			return settledCount, hadDeferred, err
 		}
 		if len(rows) == 0 {
-			return settledCount, hadDeferred, nil
+			break
 		}
 		ids := make([]uuid.UUID, len(rows))
 		alreadyParked := make(map[uuid.UUID]bool, len(rows))
@@ -814,9 +816,336 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			}
 		}
 		if len(ids) < hotWindowSettlePage {
-			return settledCount, hadDeferred, nil
+			break
 		}
 	}
+	declinedSettled, err := v.settleDeclinedActiveNMISubscriptions(ctx, mid, psp, now, hotCutoff, historyCoversResumeCutoff)
+	if err != nil {
+		return settledCount, hadDeferred, err
+	}
+	if declinedSettled > 0 {
+		settledCount += declinedSettled
+		hadDeferred = true
+	}
+	return settledCount, hadDeferred, nil
+}
+
+// settleDeclinedActiveNMISubscriptions transitions active, non-canceling NMI
+// schedule subscriptions whose period end was stamped ahead (e.g. from NMI's
+// rolled next_billing_at) and whose latest non-verify attempt declined without
+// an active dunning schedule on the open renewal invoice.
+func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, now, hotCutoff time.Time, historyCoversResumeCutoff bool) (int, error) {
+	q := v.DB.Gen(ctx)
+	repo := subscriptions.NewSubscriptionRepo(v.DB)
+	lc := v.lifecycle()
+	policy := merchantDunningPolicy(ctx, v.DB)
+	settledCount := 0
+	after := uuid.Nil
+	for {
+		rows, err := q.ListHotWindowDeclinedActiveNMISubscriptions(ctx, gen.ListHotWindowDeclinedActiveNMISubscriptionsParams{
+			MerchantID: mid.UUID(),
+			PspID:      psp,
+			AfterID:    after,
+			RowLimit:   hotWindowSettlePage,
+			HotCutoff:  hotCutoff,
+		})
+		if err != nil {
+			return settledCount, err
+		}
+		if len(rows) == 0 {
+			return settledCount, nil
+		}
+		ids := make([]uuid.UUID, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+		}
+		after = ids[len(ids)-1]
+
+		termsRows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
+			MerchantID:      mid.UUID(),
+			SubscriptionIds: ids,
+		})
+		if err != nil {
+			return settledCount, err
+		}
+		termsBySub := make(map[uuid.UUID][]gen.ListSubscriptionTermsRow, len(ids))
+		for _, tr := range termsRows {
+			termsBySub[tr.SubscriptionID] = append(termsBySub[tr.SubscriptionID], tr)
+		}
+		for subID := range termsBySub {
+			slices.SortStableFunc(termsBySub[subID], func(a, b gen.ListSubscriptionTermsRow) int {
+				if a.FromDueAt.Before(b.FromDueAt) {
+					return -1
+				}
+				if a.FromDueAt.After(b.FromDueAt) {
+					return 1
+				}
+				return 0
+			})
+		}
+
+		type pendingDeclined struct {
+			sub       *models.Subscription
+			decision  Decision
+			checkCase bool
+		}
+		var decisions []pendingDeclined
+		for _, r := range rows {
+			sub, err := repo.GetByID(ctx, r.ID)
+			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return settledCount, err
+			}
+			if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CollectionPolicy != models.CollectionPolicyNMISchedule ||
+				sub.CurrentPeriodEndsAt == nil || sub.ProviderReadAt == nil || sub.PriceID == uuid.Nil {
+				continue
+			}
+			terms := termsBySub[sub.ID]
+			cycle := billingCycle{}
+			if sub.ProviderTerms != nil {
+				cycle = billingCycle{sub.ProviderTerms.Hours, sub.ProviderTerms.Months}
+			}
+			if !cycle.known() && len(terms) > 0 {
+				cycle = billingCycle{int(terms[0].CadenceHours), int(terms[0].CadenceMonths)}
+			}
+			if !cycle.known() {
+				if h, m, cerr := cycleOf(ctx, v.DB, sub); cerr == nil {
+					cycle = billingCycle{h, m}
+				}
+			}
+			due, ok := resolveDeclinedActiveDue(sub, r, terms, cycle, now)
+			if !ok {
+				continue
+			}
+			var approved *time.Time
+			if r.HasApprovedPayment {
+				t := r.LatestApprovedAt.UTC()
+				approved = &t
+			}
+			// Never revoke or dun a cycle already covered by a settled payment.
+			if approved != nil {
+				if !approved.Before(due.Add(-24 * time.Hour)) {
+					continue
+				}
+				if cycle.known() && !cycle.add(*approved, 1).Before(sub.CurrentPeriodEndsAt.UTC().Add(-24*time.Hour)) {
+					continue
+				}
+			}
+
+			dec := &RemoteTransaction{
+				TransactionID: models.DerefStr(r.TransactionID),
+				Type:          TransactionTypeDecline,
+				Success:       false,
+				OccurredAt:    r.AttemptedAt.UTC(),
+				DeclineCode:   models.DerefStr(r.ResponseCode),
+				DeclineReason: models.DerefStr(r.ResponseText),
+				Answer: decline.Evidence{
+					Rail:       string(sub.Rail),
+					Code:       models.DerefStr(r.ResponseCode),
+					Text:       models.DerefStr(r.ResponseText),
+					IssuerCode: models.DerefStr(r.IssuerCode),
+					IssuerText: models.DerefStr(r.IssuerText),
+					AVS:        models.DerefStr(r.AvsResult),
+					CVV:        models.DerefStr(r.CvvResult),
+				},
+			}
+			verdict := decline.ClassifyEvidence(dec.dunningAnswer(string(sub.Rail)))
+
+			var unpaidDue *time.Time
+			if due.Before(sub.CurrentPeriodEndsAt.UTC()) && (sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.Before(due)) {
+				d := due
+				unpaidDue = &d
+			}
+
+			base := Decision{
+				ReadAt:           sub.ProviderReadAt.UTC(),
+				DecidedStatus:    string(sub.Status),
+				DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
+			}
+
+			// 1. Non-recoverable decline (fraud / stolen / stop recurring) ends immediately.
+			if verdict.Action == decline.NonRecoverable {
+				if r.OpenInvoiceID == uuid.Nil && len(terms) == 0 {
+					continue
+				}
+				base.Kind = TransitionPastDue
+				base.Decline = dec
+				base.UnpaidDue = unpaidDue
+				base.GraceEndsAt = laterOf(due, now).Add(PeriodGrace)
+				base.Reason = "hot_window_declined_active_non_recoverable"
+				decisions = append(decisions, pendingDeclined{sub: sub, decision: base})
+				continue
+			}
+
+			// 2. Unpaid past ResumeCutoff (6 months since last paid / start once history covers cutoff) ends unpaid.
+			last := approved
+			if last == nil {
+				last = sub.StartedAt
+			}
+			cutoffAnchor := last
+			if cutoffAnchor != nil && cycle.known() {
+				shifted := cycle.add(*cutoffAnchor, 1)
+				cutoffAnchor = &shifted
+			}
+			if cutoffAnchor != nil && cutoffAnchor.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
+				subForEnd := *sub
+				if unpaidDue != nil {
+					subForEnd.CurrentPeriodEndsAt = nil
+				}
+				endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, &subForEnd, nil, sub.ProviderReadAt.UTC())
+				if rerr != nil {
+					return settledCount, rerr
+				}
+				base.Kind = TransitionCancel
+				base.Certainty = collection.CertaintyResumeCutoff
+				base.EvidenceAt = endedAt
+				base.Reason = reasonResumeCutoff
+				decisions = append(decisions, pendingDeclined{sub: sub, decision: base})
+				continue
+			}
+
+			// 3 & 4. Fix-payment-method (hard decline) or soft retryable decline within 6 months enters past_due.
+			if r.OpenInvoiceID == uuid.Nil && len(terms) == 0 {
+				continue
+			}
+			base.Kind = TransitionPastDue
+			base.Decline = dec
+			base.UnpaidDue = unpaidDue
+			base.GraceEndsAt = laterOf(due, now).Add(PeriodGrace)
+			base.Reason = "hot_window_declined_active"
+			decisions = append(decisions, pendingDeclined{sub: sub, decision: base, checkCase: true})
+		}
+
+		var settledIDs []uuid.UUID
+		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
+		for _, p := range decisions {
+			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
+			if err != nil {
+				v.Log.WarnContext(ctx, "psp history: could not settle declined active NMI subscription", "subscription_id", p.sub.ID, logx.Err(err))
+				continue
+			}
+			if applied {
+				if p.checkCase {
+					if err := ensureActiveDunningCaseWindow(ctx, v.DB, p.sub.ID, policy, now); err != nil {
+						v.Log.WarnContext(ctx, "psp history: could not anchor backlogged dunning case window", "subscription_id", p.sub.ID, logx.Err(err))
+					}
+				}
+				settledIDs = append(settledIDs, p.sub.ID)
+			}
+		}
+		if len(settledIDs) > 0 {
+			settledCount += len(settledIDs)
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
+				if err := mrrhistory.Restate(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
+					return err
+				}
+				return txq.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: settledIDs, FullRead: false})
+			}); err != nil {
+				return settledCount, err
+			}
+		}
+		if len(ids) < hotWindowSettlePage {
+			return settledCount, nil
+		}
+	}
+}
+
+// resolveDeclinedActiveDue resolves the unpaid cycle due instant for an active
+// NMI schedule whose latest attempt declined.
+func resolveDeclinedActiveDue(sub *models.Subscription, r gen.ListHotWindowDeclinedActiveNMISubscriptionsRow, terms []gen.ListSubscriptionTermsRow, cycle billingCycle, now time.Time) (time.Time, bool) {
+	periodEnd := sub.CurrentPeriodEndsAt.UTC()
+	if r.OpenInvoiceID != uuid.Nil && r.OpenInvoicePeriodStartsAt != nil {
+		cand := r.OpenInvoicePeriodStartsAt.UTC()
+		if !cand.After(now) && !cand.After(periodEnd) {
+			return cand, true
+		}
+	}
+	if len(terms) > 0 {
+		first := terms[0]
+		if r.AttemptedAt.Before(first.FromDueAt) {
+			tCycle := billingCycle{int(first.CadenceHours), int(first.CadenceMonths)}
+			if tCycle.known() {
+				cand := tCycle.add(first.FromDueAt.UTC(), -1)
+				if !cand.After(now) && !cand.After(periodEnd) {
+					return cand, true
+				}
+			}
+		} else {
+			tv := first
+			for _, candidate := range terms[1:] {
+				if !candidate.FromDueAt.After(r.AttemptedAt) {
+					tv = candidate
+				}
+			}
+			if tv.CadenceHours > 0 || tv.CadenceMonths > 0 {
+				cand := cycleDueForAttempt(tv.FromDueAt.UTC(), r.AttemptedAt.UTC(), int(tv.CadenceHours), int(tv.CadenceMonths))
+				if !cand.After(now) && !cand.After(periodEnd) {
+					return cand, true
+				}
+			}
+		}
+	}
+	if r.RenewalDueAt != nil {
+		cand := r.RenewalDueAt.UTC()
+		if !cand.After(now) && !cand.After(periodEnd) {
+			return cand, true
+		}
+	}
+	if cycle.known() {
+		cand := cycle.add(periodEnd, -1)
+		if !cand.After(now) && !cand.After(periodEnd) {
+			return cand, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// ensureActiveDunningCaseWindow anchors a backlogged dunning case onto now when
+// a history-discovered decline predates its policy window so DunningWorker
+// neither parks a retryable case stale immediately nor ends an awaiting_method
+// subscriber before they have a window to replace their card.
+func ensureActiveDunningCaseWindow(ctx context.Context, database *db.DB, subID uuid.UUID, policy collection.Policy, now time.Time) error {
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || sub.Status != models.StatusPastDue || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return err
+		}
+		c, ok, err := subscriptions.LockCase(ctx, txdb, sub)
+		if err != nil || !ok {
+			return err
+		}
+		nowUTC := now.UTC()
+		switch {
+		case c.Wait == collection.WaitPaymentMethod && c.EndsAt != nil && !c.EndsAt.After(nowUTC):
+			window, werr := policy.Window(c.CycleHours())
+			if werr != nil {
+				return nil
+			}
+			end := nowUTC.Add(window)
+			c.ResumedAt = &nowUTC
+			c.EndsAt = &end
+			return subscriptions.SaveCase(ctx, txdb, sub.MerchantID, c, nowUTC)
+		case c.Wait == collection.WaitNone && c.NextAttemptAt != nil && c.PeriodEnd.After(nowUTC):
+			caseEnd, cerr := c.End(policy)
+			if cerr != nil || caseEnd.After(nowUTC) {
+				return nil
+			}
+			c.ResumedAt = &nowUTC
+			if c.NextAttemptAt.Before(nowUTC) {
+				c.NextAttemptAt = &nowUTC
+			}
+			return subscriptions.SaveCase(ctx, txdb, sub.MerchantID, c, nowUTC)
+		default:
+			return nil
+		}
+	})
 }
 
 // ccbillSchedulePeriodStart picks a truthful period start (< next and <= now)

@@ -272,6 +272,148 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND r.attempts > 0
   );
 
+-- Active, non-canceling NMI schedule subscriptions with a stamped period end
+-- whose latest non-verify attempt declined after any approved payment while
+-- holding either an unscheduled open renewal invoice or a hot-window decline
+-- without an active dunning case or passed-over voided cycle.
+-- name: ListHotWindowDeclinedActiveNMISubscriptions :many
+WITH candidates AS (
+    SELECT DISTINCT i.subscription_id AS id
+    FROM billing.invoices i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND i.status = 'open'
+      AND i.payment_status <> 'processing'
+      AND i.due_at IS NOT NULL
+      AND i.origin = 'subscription'
+      AND i.subscription_bill_kind = 'renewal'
+      AND i.collection_owner = 'nmi_schedule'
+      AND i.subscription_id IS NOT NULL
+      AND COALESCE(i.dunning_declines, 0) = 0
+      AND COALESCE(i.dunning_transient_declines, 0) = 0
+      AND i.next_collection_attempt_at IS NULL
+      AND i.dunning_wait IS NULL
+    UNION
+    SELECT DISTINCT pa.subscription_id AS id
+    FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.attempted_at >= sqlc.arg(hot_cutoff)::timestamptz
+      AND pa.psp_id = sqlc.arg(psp_id)::uuid
+      AND pa.outcome = 'declined'
+      AND pa.kind <> 'verify'
+      AND pa.subscription_id IS NOT NULL
+)
+SELECT s.id,
+       la.attempted_at,
+       la.renewal_due_at,
+       la.transaction_id,
+       la.response_code,
+       la.response_text,
+       la.issuer_code,
+       la.issuer_text,
+       la.avs_result,
+       la.cvv_result,
+       la.amount,
+       la.currency,
+       (lp.occurred_at IS NOT NULL)::boolean AS has_approved_payment,
+       COALESCE(lp.occurred_at, 'epoch'::timestamptz)::timestamptz AS latest_approved_at,
+       COALESCE(oi.id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS open_invoice_id,
+       oi.period_starts_at AS open_invoice_period_starts_at,
+       oi.period_ends_at AS open_invoice_period_ends_at
+FROM candidates c
+JOIN billing.subscriptions s
+  ON s.merchant_id = sqlc.arg(merchant_id)::uuid
+ AND s.id = c.id
+LEFT JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
+JOIN LATERAL (
+    SELECT pa.outcome, pa.attempted_at, pa.invoice_id, pa.renewal_due_at,
+           pa.transaction_id, pa.response_code, pa.response_text,
+           pa.issuer_code, pa.issuer_text, pa.avs_result, pa.cvv_result,
+           pa.amount, pa.currency
+    FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = s.merchant_id
+      AND pa.subscription_id = s.id
+      AND pa.kind <> 'verify'
+    ORDER BY pa.attempted_at DESC, pa.id DESC
+    LIMIT 1
+) la ON true
+LEFT JOIN LATERAL (
+    SELECT p.occurred_at
+    FROM billing.payments p
+    WHERE p.merchant_id = s.merchant_id
+      AND p.subscription_id = s.id
+      AND p.reversal_kind IS NULL
+      AND p.amount > 0
+      AND p.deleted_at IS NULL
+    ORDER BY p.occurred_at DESC, p.id DESC
+    LIMIT 1
+) lp ON true
+LEFT JOIN LATERAL (
+    SELECT inv.id, inv.period_starts_at, inv.period_ends_at
+    FROM billing.invoices inv
+    WHERE inv.merchant_id = s.merchant_id
+      AND inv.subscription_id = s.id
+      AND inv.origin = 'subscription'
+      AND inv.subscription_bill_kind = 'renewal'
+      AND inv.collection_owner = 'nmi_schedule'
+      AND inv.status = 'open'
+      AND inv.payment_status <> 'processing'
+      AND COALESCE(inv.dunning_declines, 0) = 0
+      AND COALESCE(inv.dunning_transient_declines, 0) = 0
+      AND inv.next_collection_attempt_at IS NULL
+      AND inv.dunning_wait IS NULL
+    ORDER BY inv.period_starts_at DESC NULLS LAST, inv.created_at DESC, inv.id DESC
+    LIMIT 1
+) oi ON true
+WHERE s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy = 'nmi_schedule'
+  AND s.rail_subscription_id IS NOT NULL
+  AND s.status = 'active'
+  AND NOT s.cancel_at_period_end
+  AND s.provider_read_at IS NOT NULL
+  AND s.current_period_ends_at IS NOT NULL
+  AND s.price_id IS NOT NULL
+  AND COALESCE(ps.status, '') <> 'paused'
+  AND la.outcome = 'declined'
+  AND (lp.occurred_at IS NULL OR la.attempted_at > lp.occurred_at)
+  AND (s.current_period_starts_at IS NULL OR la.attempted_at >= s.current_period_starts_at)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.invoices inv
+      WHERE inv.merchant_id = s.merchant_id
+        AND inv.subscription_id = s.id
+        AND inv.origin = 'subscription'
+        AND inv.subscription_bill_kind = 'renewal'
+        AND inv.status = 'open'
+        AND (
+            COALESCE(inv.dunning_declines, 0) > 0
+            OR COALESCE(inv.dunning_transient_declines, 0) > 0
+            OR inv.next_collection_attempt_at IS NOT NULL
+            OR inv.dunning_wait IS NOT NULL
+            OR inv.payment_status = 'processing'
+        )
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.invoices inv
+      WHERE inv.merchant_id = s.merchant_id
+        AND inv.subscription_id = s.id
+        AND inv.origin = 'subscription'
+        AND inv.subscription_bill_kind = 'renewal'
+        AND inv.status = 'void'
+        AND inv.period_starts_at < s.current_period_ends_at
+        AND (
+            inv.id = la.invoice_id
+            OR (la.renewal_due_at IS NOT NULL AND inv.period_starts_at = la.renewal_due_at)
+        )
+  )
+  AND s.id > sqlc.arg(after_id)::uuid
+ORDER BY s.id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- What the gap from..through hid, as the catch-up's reads recorded it: the
 -- PSP's renewals paid and failed in it, its subscriptions canceled in it, and
 -- those still awaiting provider verification.

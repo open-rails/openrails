@@ -119,7 +119,7 @@ FROM violations`,
 	{
 		Name:        CheckDeclinedActiveSubscription,
 		Severity:    incidents.High,
-		Description: "Active non-canceling subscriptions whose latest non-verify attempt declined in-cycle without an open renewal invoice",
+		Description: "Active non-canceling subscriptions whose latest non-verify attempt declined in-cycle without an active dunning renewal invoice",
 		TripHold:    false,
 		NeedsNow:    false,
 		SQL: `
@@ -164,7 +164,17 @@ WITH violations AS (
 			AND inv.origin = 'subscription'
 			AND inv.subscription_bill_kind = 'renewal'
 			AND (
-				inv.status = 'open'
+				(
+					inv.status = 'open'
+					AND (
+						inv.dunning_declines IS NULL
+						OR inv.dunning_declines > 0
+						OR COALESCE(inv.dunning_transient_declines, 0) > 0
+						OR inv.next_collection_attempt_at IS NOT NULL
+						OR inv.dunning_wait IS NOT NULL
+						OR inv.payment_status = 'processing'
+					)
+				)
 				OR (
 					inv.status = 'void'
 					AND s.collection_policy = 'nmi_schedule'
