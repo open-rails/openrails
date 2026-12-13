@@ -13,8 +13,8 @@ import (
 // Engine renewal grace keeps an engine member's access across the paid-period
 // boundary until the engine's own renewal decides. A qualified renewal
 // supersedes it; a decline follows dunning access rules, and cancellation or
-// a terminal outcome ends it. All grace windows are computed deterministically
-// by entitlements.RecomputeCustomerAccess.
+// a terminal outcome ends it. All grace windows are derived on read from
+// subscription, renewal invoice, and merchant policy state.
 //
 // The allowance is a bounded share of the period, never a fixed day (24h would
 // give an hourly member 24 free periods):
@@ -40,29 +40,18 @@ func EngineRenewalGrace(period time.Duration) (time.Duration, error) {
 // renewal's period, the same bound as its access.
 const EngineAuthenticationWindow = time.Hour
 
-// EnsureRenewalGrace recomputes the customer's access projection for the
-// merchant's current dunning and held-renewal policy. The caller owns its
-// transaction and row lock.
+// EnsureRenewalGrace is a no-op; renewal grace is derived on read.
 func (s *SubscriptionLifecycleService) EnsureRenewalGrace(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	if sub == nil {
-		return nil
-	}
-	return s.newLifecycleEntitlementService(d).RecomputeCustomerAccess(ctx, sub.CustomerID)
+	return nil
 }
 
 // HoldRefusedRenewal holds the renewal due at due after its PSP refused the
 // merchant's own account or request: no dunning, access by the held-renewal
-// policy (restore: an unanswered send's grace ends first, as after proven
-// nonexecution), and no send before retryAt (nil: the schedule stands). The
-// caller owns the transaction and subscription lock.
-func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, retryAt *time.Time, restore bool) error {
+// policy, and no send before retryAt (nil: the schedule stands). The caller
+// owns the transaction and subscription lock.
+func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, retryAt *time.Time, _ bool) error {
 	if sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
 		return nil
-	}
-	if restore {
-		if err := s.SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
-			return err
-		}
 	}
 	if retryAt == nil {
 		return nil
@@ -77,12 +66,7 @@ func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d
 	return SaveCase(ctx, d, sub.MerchantID, c, s.now())
 }
 
-// SetSubmittedRenewalGrace recomputes the customer's access projection for an
-// unanswered submission or after proven nonexecution. The caller owns the
-// transaction and subscription lock.
+// SetSubmittedRenewalGrace is a no-op; renewal grace is derived on read.
 func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Context, d *db.DB, sub *models.Subscription, _ bool) error {
-	if sub == nil {
-		return nil
-	}
-	return s.newLifecycleEntitlementService(d).RecomputeCustomerAccess(ctx, sub.CustomerID)
+	return nil
 }

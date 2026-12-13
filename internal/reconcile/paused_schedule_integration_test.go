@@ -67,6 +67,11 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, true, $7, $8, $9, $10, $11)`,
 			mid.UUID(), subID, custID, prodID, priceID, nmiPSP, railSubID, status, startedAt, periodEnd, readAt)
 		require.NoError(t, err)
+		_, err = pool.Exec(ctx,
+			`INSERT INTO `+tbl("subscription_items")+` (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+			 VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+			mid.UUID(), uuid.New(), subID, custID, prodID, priceID)
+		require.NoError(t, err)
 		if status == "past_due" && dunningState != nil && *dunningState == "awaiting_method" && periodEnd != nil {
 			awaitInvSeq++
 			_, err = pool.Exec(ctx,
@@ -148,11 +153,11 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	require.True(t, recentPay.Equal(gotLive.CurrentPeriodStartsAt.UTC()))
 	require.NotNil(t, gotLive.CurrentPeriodEndsAt)
 	require.True(t, recentPay.Add(30*day).Equal(gotLive.CurrentPeriodEndsAt.UTC()))
-	var activeAccess int
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM `+tbl("product_access")+` WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND revoked_at IS NULL AND ends_at > $4`,
-		mid.UUID(), liveCust, prodID, now).Scan(&activeAccess))
-	require.Equal(t, 1, activeAccess, "paid_through > now paused schedule must preserve active product access")
+	hasLiveAccess, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+		MerchantID: mid.UUID(), CustomerID: liveCust, ProductID: prodID, AtTime: now,
+	})
+	require.NoError(t, err)
+	require.True(t, hasLiveAccess, "paid_through > now paused schedule must preserve active product access")
 
 	// 2. Expired paid paused schedule -> ended at oldPay + 30d.
 	gotExp, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: expiredSub})

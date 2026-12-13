@@ -269,84 +269,6 @@ func (q *Queries) ListClearedItems(ctx context.Context, arg ListClearedItemsPara
 	return items, nil
 }
 
-const listCustomersWithAccessDrift = `-- name: ListCustomersWithAccessDrift :many
-SELECT DISTINCT s.customer_id
-FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid
-  AND s.deleted_at IS NULL
-  AND (
-      -- Dead chargeback subscription still carrying live subscription/grace access.
-      (s.status = 'ended' AND s.end_reason = 'chargeback' AND EXISTS (
-          SELECT 1 FROM billing.product_access pa
-          WHERE pa.merchant_id = s.merchant_id
-            AND pa.source_type IN ('subscription', 'grace')
-            AND pa.source_id = s.id::text
-            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-            AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.canceled_at, $2::timestamptz)
-                 OR pa.starts_at >= COALESCE(s.canceled_at, $2::timestamptz))
-      ))
-      -- Ended or cancel_at_period_end subscription still carrying open-ended grace.
-      OR ((s.status = 'ended' OR s.cancel_at_period_end) AND EXISTS (
-          SELECT 1 FROM billing.product_access pa
-          WHERE pa.merchant_id = s.merchant_id
-            AND pa.source_type = 'grace'
-            AND pa.source_id = s.id::text
-            AND pa.ends_at IS NULL
-            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-      ))
-      -- Verified past_due subscription carrying live grace under suspend policy.
-      OR ($3::boolean AND s.status = 'past_due'
-          AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
-          AND EXISTS (
-              SELECT 1 FROM billing.product_access pa
-              WHERE pa.merchant_id = s.merchant_id
-                AND pa.source_type = 'grace'
-                AND pa.source_id = s.id::text
-                AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-                AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz)
-          ))
-  )
-ORDER BY s.customer_id
-LIMIT $4::int
-`
-
-type ListCustomersWithAccessDriftParams struct {
-	MerchantID           uuid.UUID
-	Now                  time.Time
-	SuspendDuringDunning bool
-	RowLimit             int32
-}
-
-// Customers whose derived product_access rows diverge from current
-// subscription facts (e.g. dead chargeback subs with live access, canceled or
-// suspend-policy past_due subs carrying stale open grace, or active subs
-// missing current-period subscription access). Bounded for merchant-wide
-// converge; each returned customer is healed via RecomputeCustomerAccess.
-func (q *Queries) ListCustomersWithAccessDrift(ctx context.Context, arg ListCustomersWithAccessDriftParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listCustomersWithAccessDrift,
-		arg.MerchantID,
-		arg.Now,
-		arg.SuspendDuringDunning,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var customer_id uuid.UUID
-		if err := rows.Scan(&customer_id); err != nil {
-			return nil, err
-		}
-		items = append(items, customer_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listHealthMerchants = `-- name: ListHealthMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
@@ -362,7 +284,11 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
     OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL
                AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $6::timestamptz
-               AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $7::timestamptz))
+               AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $7::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.deleted_at IS NULL
+               AND ((s.status = 'ended' AND s.ended_at > $6::timestamptz AND s.ended_at <= $7::timestamptz)
+                 OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at > $6::timestamptz AND s.current_period_ends_at <= $7::timestamptz)
+                 OR (s.status = 'past_due' AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $7::timestamptz))))
 ORDER BY m.id
 LIMIT $8::int
 `
@@ -559,53 +485,276 @@ func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewa
 }
 
 const listRecentlyClosedLastAccessWindows = `-- name: ListRecentlyClosedLastAccessWindows :many
+WITH candidates AS (
+    -- 1. Independent grants/purchases closed in (closed_after, now].
+    SELECT e.id, e.customer_id, e.product_id,
+           LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz))::timestamptz AS closed_at,
+           e.source_type::text AS source_type, e.source_id::text AS source_id,
+           e.payment_id, e.revoked_at, e.revoke_reason
+    FROM billing.product_access e
+    WHERE e.merchant_id = $1::uuid
+      AND ($5::uuid IS NULL OR e.customer_id = $5::uuid)
+      AND e.deleted_at IS NULL
+      AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
+      AND e.source_type <> 'book_history'
+      AND (e.revoked_at IS NOT NULL OR e.ends_at > e.created_at)
+      AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $6::timestamptz
+      AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $2::timestamptz
+    UNION ALL
+    -- 2. Ended subscriptions (excluding upgrades) closing in (closed_after, now].
+    SELECT si.id, s.customer_id, si.product_id,
+           (CASE WHEN s.end_reason = 'chargeback' THEN COALESCE(s.canceled_at, s.ended_at) ELSE s.ended_at END)::timestamptz AS closed_at,
+           'subscription'::text AS source_type, s.id::text AS source_id,
+           NULL::uuid AS payment_id,
+           CASE WHEN s.end_reason IN ('chargeback', 'refund', 'merchant', 'admin', 'dunning_exhausted', 'unpaid_cutoff') THEN COALESCE(s.canceled_at, s.ended_at) END::timestamptz AS revoked_at,
+           CASE
+               WHEN s.end_reason = 'chargeback' THEN 'chargeback'
+               WHEN s.end_reason = 'refund' THEN 'refund'
+               WHEN s.end_reason IN ('dunning_exhausted', 'unpaid_cutoff') THEN 'dunning'
+               WHEN s.end_reason IN ('merchant', 'admin') THEN 'admin'
+           END::text AS revoke_reason
+    FROM billing.subscriptions s
+    JOIN billing.subscription_items si
+      ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+    WHERE s.merchant_id = $1::uuid
+      AND ($5::uuid IS NULL OR s.customer_id = $5::uuid)
+      AND s.deleted_at IS NULL
+      AND s.status = 'ended'
+      AND s.end_reason IS DISTINCT FROM 'upgrade'
+      AND s.ended_at IS NOT NULL
+      AND (CASE WHEN s.end_reason = 'chargeback' THEN COALESCE(s.canceled_at, s.ended_at) ELSE s.ended_at END) > $6::timestamptz
+      AND (CASE WHEN s.end_reason = 'chargeback' THEN COALESCE(s.canceled_at, s.ended_at) ELSE s.ended_at END) <= $2::timestamptz
+    UNION ALL
+    -- 3. Active cancel_at_period_end subscriptions whose paid period closed in (closed_after, now].
+    SELECT si.id, s.customer_id, si.product_id,
+           p_end.val::timestamptz AS closed_at,
+           'subscription'::text AS source_type, s.id::text AS source_id,
+           NULL::uuid AS payment_id, NULL::timestamptz AS revoked_at, NULL::text AS revoke_reason
+    FROM billing.subscriptions s
+    JOIN billing.subscription_items si
+      ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+    CROSS JOIN LATERAL (
+        SELECT billing.derive_sub_period_end(
+            si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+            s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
+        ) AS val
+    ) p_end
+    WHERE s.merchant_id = $1::uuid
+      AND ($5::uuid IS NULL OR s.customer_id = $5::uuid)
+      AND s.deleted_at IS NULL
+      AND s.status = 'active'
+      AND s.cancel_at_period_end
+      AND s.current_period_ends_at IS NOT NULL
+      AND p_end.val > $6::timestamptz
+      AND p_end.val <= $2::timestamptz
+    UNION ALL
+    -- 4. Engine held-renewal bounded grace lapsed under suspend_when_held = true.
+    SELECT si.id, s.customer_id, si.product_id,
+           g.grace_end::timestamptz AS closed_at,
+           'grace'::text AS source_type, s.id::text AS source_id,
+           NULL::uuid AS payment_id, NULL::timestamptz AS revoked_at, NULL::text AS revoke_reason
+    FROM billing.subscriptions s
+    JOIN billing.subscription_items si
+      ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+    LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+    CROSS JOIN LATERAL (
+        SELECT billing.derive_sub_period_end(
+            si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+            s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
+        ) + billing.derive_renewal_grace(billing.derive_sub_period_span(
+            si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+            s.current_period_starts_at, s.current_period_ends_at,
+            pr.billing_interval_months, pr.billing_interval_hours
+        )) AS grace_end
+    ) g
+    WHERE $3::boolean
+      AND s.merchant_id = $1::uuid
+      AND ($5::uuid IS NULL OR s.customer_id = $5::uuid)
+      AND s.deleted_at IS NULL
+      AND s.status = 'active'
+      AND NOT s.cancel_at_period_end AND s.canceled_at IS NULL
+      AND s.collection_policy = 'engine'
+      AND s.current_period_ends_at IS NOT NULL
+      AND s.current_period_ends_at >= $6::timestamptz - interval '24 hours'
+      AND s.current_period_ends_at <= $2::timestamptz
+      AND billing.derive_sub_matches_period(
+          si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+          s.calendar_anchor_at, si.is_primary, s.collection_policy, pr.billing_interval_hours,
+          s.current_period_starts_at, s.current_period_ends_at
+      )
+      AND g.grace_end > $6::timestamptz
+      AND g.grace_end <= $2::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.actions a
+          WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+            AND a.intent_type = 'subscription_collection'
+            AND a.status IN ('in_flight', 'unknown_needs_verify')
+            AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+      )
+    UNION ALL
+    -- 5. past_due subscriptions whose access closed under suspend_during_dunning = true.
+    SELECT si.id, s.customer_id, si.product_id,
+           GREATEST(
+               p_end.val,
+               COALESCE((SELECT max(sc.occurred_at) FROM billing.subscription_changes sc
+                         WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+                           AND sc.kind = 'status' AND sc.to_status = 'past_due'), p_end.val)
+           )::timestamptz AS closed_at,
+           'grace'::text AS source_type, s.id::text AS source_id,
+           NULL::uuid AS payment_id,
+           GREATEST(
+               p_end.val,
+               COALESCE((SELECT max(sc.occurred_at) FROM billing.subscription_changes sc
+                         WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+                           AND sc.kind = 'status' AND sc.to_status = 'past_due'), p_end.val)
+           )::timestamptz AS revoked_at,
+           'dunning'::text AS revoke_reason
+    FROM billing.subscriptions s
+    JOIN billing.subscription_items si
+      ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+    CROSS JOIN LATERAL (
+        SELECT billing.derive_sub_period_end(
+            si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+            s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
+        ) AS val
+    ) p_end
+    WHERE $4::boolean
+      AND s.merchant_id = $1::uuid
+      AND ($5::uuid IS NULL OR s.customer_id = $5::uuid)
+      AND s.deleted_at IS NULL
+      AND s.status = 'past_due'
+      AND p_end.val IS NOT NULL
+      AND GREATEST(
+          p_end.val,
+          COALESCE((SELECT max(sc.occurred_at) FROM billing.subscription_changes sc
+                    WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+                      AND sc.kind = 'status' AND sc.to_status = 'past_due'), p_end.val)
+      ) > $6::timestamptz
+      AND GREATEST(
+          p_end.val,
+          COALESCE((SELECT max(sc.occurred_at) FROM billing.subscription_changes sc
+                    WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+                      AND sc.kind = 'status' AND sc.to_status = 'past_due'), p_end.val)
+      ) <= $2::timestamptz
+)
 SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,
-       LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz))::timestamptz AS closed_at,
-       e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
-FROM billing.product_access e
-WHERE e.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR e.customer_id = $2::uuid)
-  AND e.deleted_at IS NULL
-  AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
-  AND e.source_type <> 'book_history'
-  AND (e.revoked_at IS NOT NULL OR e.ends_at > e.created_at)
-  AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $3::timestamptz
-  AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $4::timestamptz
-  AND NOT EXISTS (
+       e.closed_at, e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
+FROM candidates e
+WHERE NOT EXISTS (
       SELECT 1 FROM billing.product_access live
-      WHERE live.merchant_id = e.merchant_id
+      WHERE live.merchant_id = $1::uuid
         AND live.customer_id = e.customer_id
         AND live.product_id = e.product_id
         AND live.deleted_at IS NULL AND live.revoked_at IS NULL
-        AND live.starts_at <= $4::timestamptz
-        AND (live.ends_at IS NULL OR live.ends_at > $4::timestamptz)
+        AND live.starts_at <= $2::timestamptz
+        AND (live.ends_at IS NULL OR live.ends_at > $2::timestamptz)
   )
-  -- A tier change supersedes the replaced tier's window while the customer
-  -- holds the new tier's access: that is not access ending.
-  AND NOT (e.revoke_reason = 'superseded' AND EXISTS (
-      SELECT 1 FROM billing.product_access nw
-      WHERE nw.merchant_id = e.merchant_id
-        AND nw.customer_id = e.customer_id
-        AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
-        AND (nw.ends_at IS NULL OR nw.ends_at > $4::timestamptz)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.subscription_items si
+      JOIN billing.subscriptions s
+        ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+       AND s.deleted_at IS NULL
+       AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > $2::timestamptz))
+      LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+      LEFT JOIN LATERAL (
+          SELECT ir.applied_as_of AS as_of
+          FROM billing.import_records ir
+          WHERE s.collection_policy <> 'engine'
+            AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
+            AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
+          ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+          LIMIT 1
+      ) book ON true
+      CROSS JOIN LATERAL (
+          SELECT
+              billing.derive_sub_item_window_start(
+                  s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                  si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                  s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
+                  pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
+              ) AS w_start,
+              billing.derive_sub_item_window_end(
+                  s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                  s.end_reason, s.ended_at, s.provider_read_at,
+                  si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                  s.calendar_anchor_at, si.is_primary,
+                  s.current_period_starts_at, s.current_period_ends_at,
+                  pr.billing_interval_months, pr.billing_interval_hours, book.as_of,
+                  CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL AND book.as_of IS NOT NULL THEN
+                      (NOT EXISTS (SELECT 1 FROM billing.product_access bh
+                                   WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
+                                     AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
+                       OR EXISTS (SELECT 1 FROM billing.product_access bh
+                                  WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
+                                    AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
+                                    AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
+                  ELSE true END,
+                  (s.collection_policy = 'engine' AND s.status = 'active' AND $3::boolean AND EXISTS (
+                      SELECT 1 FROM billing.actions a
+                      WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+                        AND a.intent_type = 'subscription_collection'
+                        AND a.status IN ('in_flight', 'unknown_needs_verify')
+                        AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+                  )),
+                  COALESCE((
+                      SELECT EXISTS (
+                          SELECT 1 FROM billing.payments rp
+                          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                      )
+                      FROM billing.invoices o
+                      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+                      WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+                        AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+                        AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+                      ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+                      LIMIT 1
+                  ), false),
+                  $4::boolean,
+                  $3::boolean,
+                  $2::timestamptz
+              ) AS w_end
+      ) d
+      WHERE si.merchant_id = $1::uuid
+        AND si.customer_id = e.customer_id
+        AND si.product_id = e.product_id
+        AND si.removed_at IS NULL
+        AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+        AND d.w_start <= $2::timestamptz AND d.w_end > $2::timestamptz AND d.w_start < d.w_end
+  )
+  AND NOT (e.revoke_reason IS NOT DISTINCT FROM 'superseded' AND (
+      EXISTS (
+          SELECT 1 FROM billing.product_access nw
+          WHERE nw.merchant_id = $1::uuid
+            AND nw.customer_id = e.customer_id
+            AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
+            AND (nw.ends_at IS NULL OR nw.ends_at > $2::timestamptz)
+      )
+      OR EXISTS (
+          SELECT 1 FROM billing.subscriptions ns
+          WHERE ns.merchant_id = $1::uuid
+            AND ns.customer_id = e.customer_id
+            AND ns.deleted_at IS NULL AND ns.status = 'active'
+      )
   ))
-  -- An erased customer's ends are told no more: its erasure (customer.erased
-  -- on the log) erased the facts that told them.
   AND NOT EXISTS (
       SELECT 1 FROM billing.eventlog_events erased
-      WHERE erased.merchant_id = e.merchant_id AND erased.subject_id = e.customer_id::text
+      WHERE erased.merchant_id = $1::uuid AND erased.subject_id = e.customer_id::text
         AND erased.event_type = 'customer.erased' AND erased.source = 'host' AND erased.subject_type = 'customer'
   )
-ORDER BY e.customer_id, e.product_id,
-         LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) DESC
+ORDER BY e.customer_id, e.product_id, e.closed_at DESC
 `
 
 type ListRecentlyClosedLastAccessWindowsParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  *uuid.UUID
-	ClosedAfter time.Time
-	Now         time.Time
+	MerchantID           uuid.UUID
+	Now                  time.Time
+	SuspendWhenHeld      bool
+	SuspendDuringDunning bool
+	CustomerID           *uuid.UUID
+	ClosedAfter          time.Time
 }
 
 type ListRecentlyClosedLastAccessWindowsRow struct {
@@ -620,17 +769,20 @@ type ListRecentlyClosedLastAccessWindowsRow struct {
 	RevokeReason *string
 }
 
-// notify.access_ended: customers whose last window of a product closed
-// (LEAST(ends_at, revoked_at)) in (closed_after, now] with no other live window
-// of it. One row per customer and product (latest close): one notice per
-// product, whatever ended the access; none of a customer its erasure erased.
-// NULL customer_id = merchant-wide.
+// notify.access_ended: customers whose last window of a product closed in
+// (closed_after, now] with no other live window of it. Unions closed
+// independent product_access rows with ended subscriptions, lapsed held-renewal
+// bounded grace windows, past_due suspend-during-dunning closes, and unfinalized
+// period-end cancels. One row per customer and product (latest close); none of
+// an erased customer. NULL customer_id = merchant-wide.
 func (q *Queries) ListRecentlyClosedLastAccessWindows(ctx context.Context, arg ListRecentlyClosedLastAccessWindowsParams) ([]ListRecentlyClosedLastAccessWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentlyClosedLastAccessWindows,
 		arg.MerchantID,
+		arg.Now,
+		arg.SuspendWhenHeld,
+		arg.SuspendDuringDunning,
 		arg.CustomerID,
 		arg.ClosedAfter,
-		arg.Now,
 	)
 	if err != nil {
 		return nil, err

@@ -260,17 +260,27 @@ func testEngineMultiItemRenewalDiscountTaxAndForecast(t *testing.T) {
 	require.True(t, ent.Entitlements["addon:a"])
 	require.True(t, ent.Entitlements["addon:b"])
 
-	var seatQty *int32
-	var accessEnd time.Time
-	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT quantity, ends_at FROM "+pgx.Identifier{a.world.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND source_type = 'subscription' AND revoked_at IS NULL ORDER BY ends_at DESC LIMIT 1",
-		a.alpha.MerchantID().UUID(), aliceID.UUID(), addonBProd.ID.UUID()).Scan(&seatQty, &accessEnd))
-	require.NotNil(t, seatQty)
-	require.Equal(t, int32(3), *seatQty)
+	grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+		CustomerIDs: []billing.CustomerID{aliceID},
+		ProductIDs:  []billing.ProductID{addonBProd.ID},
+	})
+	require.NoError(t, err)
+	var latest *billing.EntitlementGrant
+	for i := range grants.Items {
+		g := &grants.Items[i]
+		if g.SourceType != billing.EntitlementGrantSourceSubscription || g.RevokedAt != nil || g.EndsAt == nil {
+			continue
+		}
+		if latest == nil || g.EndsAt.After(*latest.EndsAt) {
+			latest = g
+		}
+	}
+	require.NotNil(t, latest)
+	require.NotNil(t, latest.Quantity)
+	require.Equal(t, 3, *latest.Quantity)
 	curSub, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 	require.NoError(t, err)
-	sameInstant(t, *curSub.CurrentPeriodEndsAt, accessEnd)
+	sameInstant(t, *curSub.CurrentPeriodEndsAt, *latest.EndsAt)
 }
 
 func testDeferredStagedMultiItemRenewal(t *testing.T) {
@@ -460,14 +470,25 @@ func testMidCycleItemMutationsProrationAndIdempotency(t *testing.T) {
 	require.Equal(t, "now", seatUp.Effective)
 	require.Equal(t, decUSD(10_000_000), seatUp.AmountDueNow)
 
-	// Verify product_access resized to 4 seats for Seated Add-on B (subscription window).
-	var seatQty *int32
-	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT quantity FROM "+pgx.Identifier{a.world.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND source_type = 'subscription' AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1",
-		a.alpha.MerchantID().UUID(), aliceID.UUID(), addonBProd.ID.UUID()).Scan(&seatQty))
-	require.NotNil(t, seatQty)
-	require.Equal(t, int32(4), *seatQty)
+	// Verify derived access resized to 4 seats for Seated Add-on B (subscription window).
+	grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+		CustomerIDs: []billing.CustomerID{aliceID},
+		ProductIDs:  []billing.ProductID{addonBProd.ID},
+	})
+	require.NoError(t, err)
+	var latestSeat *billing.EntitlementGrant
+	for i := range grants.Items {
+		g := &grants.Items[i]
+		if g.SourceType != billing.EntitlementGrantSourceSubscription || g.RevokedAt != nil {
+			continue
+		}
+		if latestSeat == nil || g.StartsAt.After(latestSeat.StartsAt) {
+			latestSeat = g
+		}
+	}
+	require.NotNil(t, latestSeat)
+	require.NotNil(t, latestSeat.Quantity)
+	require.Equal(t, 4, *latestSeat.Quantity)
 
 	// 4. Customer schedules seat decrease 4 -> 2 AND schedules removal of Add-on A at period_end.
 	status, raw = a.request(t, http.MethodPatch, "/v1/me/subscriptions/"+subID.String()+"/items/"+addonBItemID.String(), a.aliceToken, billing.UpdateSubscriptionItemParams{
@@ -853,13 +874,24 @@ func testCalendarMonthlyAddonAccessExpiryAndVariableMonthRenewal(t *testing.T) {
 	require.NotNil(t, snapHours)
 	require.Equal(t, int32(672), *snapHours, "calendar add-on must bind to Feb period hours (672h), never NULL/indefinite")
 
-	var febEndsAt *time.Time
-	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT ends_at FROM "+pgx.Identifier{a.world.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND source_type = 'subscription' AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1",
-		a.alpha.MerchantID().UUID(), aliceID.UUID(), addonProd.ID.UUID()).Scan(&febEndsAt))
-	require.NotNil(t, febEndsAt, "calendar add-on access must NEVER be indefinite")
-	sameInstant(t, mar1, *febEndsAt)
+	febGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+		CustomerIDs: []billing.CustomerID{aliceID},
+		ProductIDs:  []billing.ProductID{addonProd.ID},
+	})
+	require.NoError(t, err)
+	var febLatest *billing.EntitlementGrant
+	for i := range febGrants.Items {
+		g := &febGrants.Items[i]
+		if g.SourceType != billing.EntitlementGrantSourceSubscription || g.RevokedAt != nil {
+			continue
+		}
+		if febLatest == nil || g.StartsAt.After(febLatest.StartsAt) {
+			febLatest = g
+		}
+	}
+	require.NotNil(t, febLatest)
+	require.NotNil(t, febLatest.EndsAt, "calendar add-on access must NEVER be indefinite")
+	sameInstant(t, mar1, *febLatest.EndsAt)
 
 	// Renew into 31-day March (744h): verify access_duration_hours_snapshot syncs 672 -> 744 without spurious item_updated change row,
 	// and March product_access runs to Apr 1 (full 744h, not 672h).
@@ -885,13 +917,24 @@ func testCalendarMonthlyAddonAccessExpiryAndVariableMonthRenewal(t *testing.T) {
 		a.alpha.MerchantID().UUID(), subID.UUID(), addonItemID.UUID()).Scan(&updatedChanges))
 	require.Equal(t, 0, updatedChanges, "calendar period-length sync must not log spurious item_updated change")
 
-	var marEndsAt *time.Time
-	require.NoError(t, a.world.pool.QueryRow(t.Context(),
-		"SELECT ends_at FROM "+pgx.Identifier{a.world.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND source_type = 'subscription' AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1",
-		a.alpha.MerchantID().UUID(), aliceID.UUID(), addonProd.ID.UUID()).Scan(&marEndsAt))
-	require.NotNil(t, marEndsAt)
-	sameInstant(t, apr1, *marEndsAt)
+	marGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+		CustomerIDs: []billing.CustomerID{aliceID},
+		ProductIDs:  []billing.ProductID{addonProd.ID},
+	})
+	require.NoError(t, err)
+	var marLatest *billing.EntitlementGrant
+	for i := range marGrants.Items {
+		g := &marGrants.Items[i]
+		if g.SourceType != billing.EntitlementGrantSourceSubscription || g.RevokedAt != nil {
+			continue
+		}
+		if marLatest == nil || g.StartsAt.After(marLatest.StartsAt) {
+			marLatest = g
+		}
+	}
+	require.NotNil(t, marLatest)
+	require.NotNil(t, marLatest.EndsAt)
+	sameInstant(t, apr1, *marLatest.EndsAt)
 
 	// Schedule period_end removal of add-on during March, then renew into April -> add-on access must expire cleanly!
 	_, err = a.alpha.Subscriptions().DeleteItem(t.Context(), subID, addonItemID, billing.RemoveSubscriptionItemParams{

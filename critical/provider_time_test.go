@@ -430,11 +430,20 @@ func TestProviderTime(t *testing.T) {
 		graceSub := onlySubscription(t, w.alpha, graceOnly)
 		require.True(t, entitledTo(t, w.alpha, graceOnly, "ccbill:member"), "imported subscription holds grace access")
 
+		graceGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), w.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{graceOnly}})
+		require.NoError(t, err)
 		var graceRows, subRows int
-		require.NoError(t, w.pool.QueryRow(t.Context(),
-			"SELECT count(*) FILTER (WHERE source_type = 'grace'), count(*) FILTER (WHERE source_type = 'subscription') FROM "+
-				pgx.Identifier{w.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND source_id = $2",
-			w.alpha.MerchantID().UUID(), graceSub.ID.UUID().String()).Scan(&graceRows, &subRows))
+		for _, g := range graceGrants.Items {
+			if g.SourceID != graceSub.ID.String() {
+				continue
+			}
+			switch g.SourceType {
+			case billing.EntitlementGrantSourceGrace:
+				graceRows++
+			case billing.EntitlementGrantSourceSubscription:
+				subRows++
+			}
+		}
 		require.Equal(t, 1, graceRows, "subscription holds a grace window")
 		require.Zero(t, subRows, "subscription has no subscription-sourced window yet")
 

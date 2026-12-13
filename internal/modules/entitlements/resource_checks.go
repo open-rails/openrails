@@ -128,8 +128,12 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 	if at.IsZero() {
 		at = s.now()
 	}
+	policy, err := LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, false, err
+	}
 	if len(q.Customers) == 0 {
-		return s.listHolders(ctx, mid.UUID(), q.Keys[0], at, q.After.Customer, q.Limit)
+		return s.listHolders(ctx, mid.UUID(), q.Keys[0], at, q.After.Customer, q.Limit, policy)
 	}
 	keys := q.Keys
 	if q.Prefix != "" && keys != nil {
@@ -164,7 +168,9 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		}
 		if keys != nil {
 			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
-				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at, RowLimit: int32(len(customers) * len(keys)), // #nosec G115 -- both are bounded by MaxBatchItems
+				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at,
+				SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
+				RowLimit: int32(len(customers) * len(keys)), // #nosec G115 -- both are bounded by MaxBatchItems
 			})
 			for _, f := range found {
 				rows = append(rows, Held{f.CustomerID, f.Entitlement, models.SeatsOf(f.Quantity)})
@@ -173,7 +179,9 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		}
 		found, err := gq.ListDerivedEntitlementsPage(ctx, gen.ListDerivedEntitlementsPageParams{
 			MerchantID: mid.UUID(), CustomerIds: customers, AfterCustomer: q.After.Customer, AfterKey: q.After.Key,
-			LowKey: q.Prefix, BeforeKey: before, AtTime: at, RowLimit: limit,
+			LowKey: q.Prefix, BeforeKey: before, AtTime: at,
+			SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
+			RowLimit: limit,
 		})
 		for _, f := range found {
 			rows = append(rows, Held{f.CustomerID, f.Entitlement, models.SeatsOf(f.Quantity)})
@@ -259,6 +267,10 @@ func (s *EntitlementService) Check(ctx context.Context, customer uuid.UUID, para
 		grantParams.LowKey = params.Prefixes[0]
 		grantParams.BeforeKey = prefixUpper(params.Prefixes[0])
 	}
+	policy, err := LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return out, err
+	}
 	err = s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		gq := gen.New(customPlanDBTX{s.db.NewWithPgxTx(tx).Qx(ctx)})
 		granted, err := gq.ListGrantKeys(ctx, grantParams)
@@ -272,7 +284,9 @@ func (s *EntitlementService) Check(ctx context.Context, customer uuid.UUID, para
 				}
 			}
 			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
-				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at, RowLimit: int32(len(keys)), // #nosec G115 -- bounded by MaxBatchItems
+				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at,
+				SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
+				RowLimit: int32(len(keys)), // #nosec G115 -- bounded by MaxBatchItems
 			})
 			if err != nil {
 				return err
@@ -295,7 +309,9 @@ func (s *EntitlementService) Check(ctx context.Context, customer uuid.UUID, para
 				pageLimit := min(limit-len(held.Keys), MaxEntitlementPage)
 				found, err := gq.ListDerivedEntitlementsPage(ctx, gen.ListDerivedEntitlementsPageParams{
 					MerchantID: mid.UUID(), CustomerIds: customers, AfterCustomer: customer, AfterKey: afterKey,
-					LowKey: prefix, BeforeKey: before, AtTime: at, RowLimit: int32(pageLimit + 1), // #nosec G115 -- bounded above
+					LowKey: prefix, BeforeKey: before, AtTime: at,
+					SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
+					RowLimit: int32(pageLimit + 1), // #nosec G115 -- bounded above
 				})
 				if err != nil {
 					return err
@@ -339,11 +355,16 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 	if err != nil {
 		return err
 	}
+	policy, err := LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	at := s.now()
 	return s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(customPlanDBTX{s.db.NewWithPgxTx(tx).Qx(ctx)})
 		rows, err := q.CheckDerivedEntitlementsWithBoundary(ctx, gen.CheckDerivedEntitlementsWithBoundaryParams{
 			MerchantID: mid.UUID(), CustomerID: customer, Entitlements: keys, AtTime: at,
+			SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
 		})
 		if err != nil {
 			return err
@@ -368,10 +389,12 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 
 // listHolders is the reverse lookup: customers holding key at at, after
 // afterID (uuid.Nil starts), in id order.
-func (s *EntitlementService) listHolders(ctx context.Context, mid uuid.UUID, key string, at time.Time, afterID uuid.UUID, limit int) ([]Held, bool, error) {
+func (s *EntitlementService) listHolders(ctx context.Context, mid uuid.UUID, key string, at time.Time, afterID uuid.UUID, limit int, policy DunningAccessPolicy) ([]Held, bool, error) {
 	q := gen.New(customPlanDBTX{s.db.ReadQx(ctx)})
 	holders, err := q.ListDerivedEntitlementHolders(ctx, gen.ListDerivedEntitlementHoldersParams{
-		MerchantID: mid, Entitlement: key, AtTime: at, AfterID: afterID, RowLimit: int32(limit + 1), // #nosec G115 -- bounded above
+		MerchantID: mid, Entitlement: key, AtTime: at, AfterID: afterID,
+		SuspendDuringDunning: policy.SuspendDuringDunning, SuspendWhenHeld: policy.SuspendWhenHeld,
+		RowLimit: int32(limit + 1), // #nosec G115 -- bounded above
 	})
 	if err != nil {
 		return nil, false, err

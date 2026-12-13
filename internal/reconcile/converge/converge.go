@@ -55,7 +55,6 @@ var (
 	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.DriftDuplicateBilling, "still_billing_canceled"}
 	KindStillBillingCanceled      = Kind{"still_billing_canceled.solo", incidents.DriftStillBillingCanceled, "still_billing_canceled"}
 	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
-	KindActiveSubAccessMissing    = Kind{"active_subscription.access_missing", incidents.AccessMissing, "active_subscription"}
 	KindDriftProviderEnded        = Kind{"drift.provider_ended", incidents.DriftProviderEnded, "subscription"}
 	KindDriftUnlinkedSchedule     = Kind{"drift.unlinked_schedule", incidents.DriftUnlinkedSchedule, ""}
 	KindDriftTermsMismatch        = Kind{"drift.terms_mismatch", incidents.DriftTermsMismatch, "terms_mismatch"}
@@ -273,7 +272,6 @@ func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID bil
 		KindStillBillingDuplicate,
 		KindStillBillingCanceled,
 		KindStillBillingAccessMissing,
-		KindActiveSubAccessMissing,
 		KindDriftProviderEnded,
 		KindDriftUnlinkedSchedule,
 		KindDriftTermsMismatch,

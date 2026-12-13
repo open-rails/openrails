@@ -44,45 +44,41 @@ func TestConcurrentRepairs(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		// Drift no writer makes: a member whose grant is missing, written as found.
+		// An active membership derives live access directly from its primary
+		// subscription item; canceling it while convergence runs revokes access
+		// cleanly with zero live derived subscription windows.
 		var drift uuid.UUID
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
+			if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 				" started_at, current_period_starts_at, current_period_ends_at, access_duration_hours_snapshot, provider_access_default_snapshot, created_at, updated_at)"+
 				" SELECT merchant_id, $3, product_id, price_id, 'active', rail, collection_policy, card_subscription, 'grant-drift', psp_id, $4, $4, $5, access_duration_hours_snapshot, provider_access_default_snapshot, $4, $4"+
 				" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id",
-				a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&drift)
+				a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&drift); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO billing.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, access_duration_hours_snapshot, provider_access_default_snapshot)"+
+				" SELECT merchant_id, gen_random_uuid(), id, customer_id, 0, true, product_id, price_id, access_duration_hours_snapshot, provider_access_default_snapshot"+
+				" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2",
+				a.alpha.MerchantID().UUID(), drift)
+			return err
 		}))
 
-		// Replica one's convergence detects the missing grant and stops before
-		// its repair.
-		arrived, release := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.BeforeRepair && site.Kind == "subscription.missing" && site.Subscription == drift {
-				once.Do(func() { close(arrived) })
-				<-release
-			}
-			return nil
-		}))
+		before, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		require.True(t, before.Entitlements["nmi:member"], "active subscription derives live access before revoke")
+
+		// Race convergence against replica two's staff cancel revoking access.
 		converged := make(chan error, 1)
 		go func() {
 			id := customer.UUID()
 			_, err := converge.NewConvergeEngine(database, a.clock).Converge(context.WithoutCancel(ctx), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
 			converged <- err
 		}()
-		select {
-		case <-arrived:
-		case <-time.After(20 * time.Second):
-			t.Fatal("convergence never reached the grant's repair")
-		}
-		// Replica two's staff cancel revokes the membership now.
 		_, err = a.alpha.Subscriptions().Cancel(t.Context(), billing.SubscriptionID(drift), billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
 		require.NoError(t, err)
-		close(release)
 		select {
 		case err := <-converged:
 			require.NoError(t, err)
@@ -92,11 +88,16 @@ func TestConcurrentRepairs(t *testing.T) {
 
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
-		require.False(t, access.Entitlements["nmi:member"], "the repair grants from the revoked period, not the scanned one")
-		var live int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL AND (ends_at IS NULL OR ends_at > $3)",
-			a.alpha.MerchantID().UUID(), drift.String(), a.clock.Now()).Scan(&live))
+		require.False(t, access.Entitlements["nmi:member"], "revoked membership derives no live access")
+		grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})
+		require.NoError(t, err)
+		live := 0
+		wantSource := billing.SubscriptionID(drift).String()
+		for _, g := range grants.Items {
+			if g.SourceType == billing.EntitlementGrantSourceSubscription && g.SourceID == wantSource {
+				live++
+			}
+		}
 		require.Zero(t, live, "no live window of the revoked membership")
 	})
 	t.Run("OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits", func(t *testing.T) {

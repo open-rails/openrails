@@ -78,12 +78,19 @@ FROM (
             LEAST(
                 raw.ends_at,
                 COALESCE(
-                    (SELECT min(pa.starts_at)
-                     FROM billing.product_access pa
-                     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
-                       AND pa.source_type = 'subscription'
-                       AND pa.source_id = raw.subscription_id::text
-                       AND pa.deleted_at IS NULL),
+                    LEAST(
+                        (SELECT min(COALESCE(o.period_starts_at, l.service_starts_at))
+                         FROM billing.invoices o
+                         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+                         WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+                           AND o.status = 'paid'
+                           AND COALESCE(o.subscription_id, l.subscription_id) = raw.subscription_id
+                           AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0),
+                        (SELECT s.current_period_starts_at
+                         FROM billing.subscriptions s
+                         WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+                           AND s.id = raw.subscription_id AND s.deleted_at IS NULL)
+                    ),
                     raw.ends_at
                 )
             ) AS ends_at

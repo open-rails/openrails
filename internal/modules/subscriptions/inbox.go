@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
@@ -58,8 +59,18 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 			return err
 		}
 	}
-	ids, err := q.ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: subscriptionID,
-		AtTime: db.BusinessTimeOf(q, n.CreatedAt)})
+	policy, err := entitlements.LoadDunningAccessPolicy(ctx, d)
+	if err != nil {
+		return err
+	}
+	ids, err := q.ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{
+		MerchantID:           mid.UUID(),
+		CustomerID:           n.CustomerID,
+		SubscriptionID:       subscriptionID,
+		AtTime:               db.BusinessTimeOf(q, n.CreatedAt),
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return err
 	}

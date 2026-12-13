@@ -22,6 +22,7 @@ import (
 	directory "github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -214,7 +215,17 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 			return page, err
 		}
 		if params.Members && len(ids) > 0 {
-			if ids, err = q.ListMemberCustomerIDs(ctx, gen.ListMemberCustomerIDsParams{MerchantID: mid.UUID(), Ids: ids, At: s.now()}); err != nil {
+			policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+			if err != nil {
+				return page, err
+			}
+			if ids, err = q.ListMemberCustomerIDs(ctx, gen.ListMemberCustomerIDsParams{
+				MerchantID:           mid.UUID(),
+				Ids:                  ids,
+				At:                   s.now(),
+				SuspendDuringDunning: policy.SuspendDuringDunning,
+				SuspendWhenHeld:      policy.SuspendWhenHeld,
+			}); err != nil {
 				return page, err
 			}
 		}
@@ -239,7 +250,19 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	}
 	var rows []gen.BillingCustomer
 	if params.Members {
-		rows, err = q.ListMemberCustomers(ctx, gen.ListMemberCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, At: s.now(), RowLimit: pagination.Fetch(limit)})
+		policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+		if err != nil {
+			return page, err
+		}
+		rows, err = q.ListMemberCustomers(ctx, gen.ListMemberCustomersParams{
+			MerchantID:           mid.UUID(),
+			AfterAt:              afterAt,
+			AfterID:              afterID,
+			At:                   s.now(),
+			SuspendDuringDunning: policy.SuspendDuringDunning,
+			SuspendWhenHeld:      policy.SuspendWhenHeld,
+			RowLimit:             pagination.Fetch(limit),
+		})
 	} else {
 		rows, err = q.ListCustomers(ctx, gen.ListCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
 	}

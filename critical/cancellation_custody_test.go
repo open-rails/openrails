@@ -492,8 +492,14 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				same(t, canceled.CurrentPeriodStartsAt, current.CurrentPeriodStartsAt)
 				same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				same(t, canceled.EndedAt, current.EndedAt)
-				var windows int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE source_id=$1 AND source_type='subscription' AND starts_at=$2", sub.ID.String(), accepted.Renewal.PeriodStart).Scan(&windows))
+				subGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+				require.NoError(t, err)
+				windows := 0
+				for _, g := range subGrants.Items {
+					if g.SourceType == billing.EntitlementGrantSourceSubscription && g.SourceID == sub.ID.String() && g.StartsAt.Equal(accepted.Renewal.PeriodStart) {
+						windows++
+					}
+				}
 				require.Zero(t, windows)
 				oldInvoice, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)

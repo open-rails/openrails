@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -112,9 +111,6 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 				return err
 			}
 			if err := subscriptions.StampProviderRead(ctx, tq, cur.MerchantID, cur.ID, now); err != nil {
-				return err
-			}
-			if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
 				return err
 			}
 			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
@@ -216,9 +212,6 @@ func (s *Service) softDeleteSubscription(ctx context.Context, row gen.BillingInc
 			}
 			if len(updated) == 0 {
 				return factsMovedf("subscription %s was already deleted", billing.SubscriptionID(cur.ID))
-			}
-			if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
-				return err
 			}
 			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 				return err

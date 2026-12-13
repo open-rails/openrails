@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -1797,19 +1796,20 @@ func latestCharge(txns []RemoteTransaction) *time.Time {
 }
 
 // settleReadEndedBooksAndRecompute settles ended_at on ended book subscriptions
-// when full-read charge evidence dates their paid-through, and recomputes
-// derived product_access for every settled customer in the batch.
+// when full-read charge evidence dates their paid-through.
 func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, fullRead bool, now time.Time) ([]uuid.UUID, error) {
+	if !fullRead {
+		return nil, nil
+	}
 	var failed []uuid.UUID
 	var errs error
-	recomputed := map[uuid.UUID]bool{}
 	for _, sub := range subs {
 		r := reads[sub.ID]
 		if !settled[sub.ID] || r == nil || r.Unheld {
 			continue
 		}
 		var charged *time.Time
-		if fullRead && r.Snapshot != nil && !r.TransactionsDeferred {
+		if r.Snapshot != nil && !r.TransactionsDeferred {
 			charged = latestCharge(r.Snapshot.Transactions)
 		}
 		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1823,26 +1823,17 @@ func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, merchantID 
 			if err != nil {
 				return err
 			}
-			if fullRead && ((cur.Status == models.StatusEnded && cur.EndedAt != nil) ||
-				(cur.Status == models.StatusActive && cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil)) {
+			if (cur.Status == models.StatusEnded && cur.EndedAt != nil) ||
+				(cur.Status == models.StatusActive && cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil) {
 				if _, err := subscriptions.SettleEndedBookPeriod(ctx, txdb, cur, charged, nil, now); err != nil {
 					return err
 				}
-				recomputed[cur.CustomerID] = true
-				return nil
 			}
-			if recomputed[cur.CustomerID] {
-				return nil
-			}
-			if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
-				return err
-			}
-			recomputed[cur.CustomerID] = true
 			return nil
 		})
 		if err != nil {
 			failed = append(failed, sub.ID)
-			errs = errors.Join(errs, fmt.Errorf("settle access projection %s: %w", billing.SubscriptionID(sub.ID), err))
+			errs = errors.Join(errs, fmt.Errorf("settle ended book period %s: %w", billing.SubscriptionID(sub.ID), err))
 		}
 	}
 	return failed, errs

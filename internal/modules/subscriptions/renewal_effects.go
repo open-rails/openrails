@@ -9,10 +9,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -57,56 +55,6 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	}
 	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, s.now()); err != nil {
 		return nil, fmt.Errorf("update renewed subscription: %w", err)
-	}
-	entitlementsService := s.newLifecycleEntitlementService(d)
-	if !effects.PreserveLifecycle {
-		if effects.SeatsChanged {
-			if err := entitlementsService.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, effects.PeriodStart, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
-				return nil, err
-			}
-		}
-		if !effects.SeatsChanged && len(effects.ResizedProductIDs) > 0 {
-			subSource := models.AccessSourceSubscription
-			subIDStr := sub.ID.String()
-			for _, pid := range effects.ResizedProductIDs {
-				asOf := effects.PeriodStart
-				if err := entitlementsService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-					UserID:     sub.CustomerID.String(),
-					ProductID:  pid,
-					SourceType: &subSource,
-					SourceID:   &subIDStr,
-					Reason:     models.AccessRevokeSuperseded,
-					AsOf:       &asOf,
-				}); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load live subscription items for renewal access %s: %w", sub.ID, err)
-	}
-	if len(liveItems) > 0 {
-		for _, item := range liveItems {
-			access := itemAccessForPeriod(sub, item, effects.PeriodStart, &effects.PeriodEnd)
-			if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
-				return nil, fmt.Errorf("grant renewal access %s item %s: %w", sub.ID, item.ID, err)
-			}
-		}
-	} else {
-		access := subscriptionAccessForPeriod(sub, effects.PeriodStart, &effects.PeriodEnd)
-		if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
-			return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
-		}
-	}
-	if !effects.PreserveLifecycle {
-		if err := entitlementsService.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return nil, err
-		}
 	}
 	data := models.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd}
 	if effects.Amount > 0 {

@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
@@ -139,7 +138,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			return err
 		}
 		clock := timeutil.FirstClock(opts.Clock)
-		l := &landing{db: txdb, tx: tx, q: q, rails: opts.Rails, ent: entitlements.NewEntitlementService(txdb, clock), log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
+		l := &landing{db: txdb, tx: tx, q: q, rails: opts.Rails, log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
 			now: clock.Now(), res: &res, bookImport: opts.Import == uuid.Nil}
 		if err := l.land(ctx); err != nil {
 			return err
@@ -186,7 +185,6 @@ type landing struct {
 	tx         pgx.Tx
 	q          *gen.Queries
 	rails      *rails.Registry
-	ent        *entitlements.EntitlementService
 	log        *slog.Logger
 	merchant   uuid.UUID
 	run        uuid.UUID
@@ -209,19 +207,6 @@ type landing struct {
 	// conflicts are the rows the book ends while a read holds them live,
 	// each a record of its PSP's conflict finding.
 	conflicts []importConflict
-	// accessCustomers are the customers whose subscription or book_history
-	// changed and whose product_access projection must be recomputed.
-	accessCustomers map[uuid.UUID]struct{}
-}
-
-func (l *landing) markAccessCustomer(id uuid.UUID) {
-	if id == uuid.Nil {
-		return
-	}
-	if l.accessCustomers == nil {
-		l.accessCustomers = map[uuid.UUID]struct{}{}
-	}
-	l.accessCustomers[id] = struct{}{}
 }
 
 // outcome is one source id's record in this run.
@@ -281,9 +266,6 @@ func (l *landing) land(ctx context.Context) error {
 		return err
 	}
 	if err := l.writeRecords(ctx); err != nil {
-		return err
-	}
-	if err := l.recomputeAccess(ctx); err != nil {
 		return err
 	}
 	if err := l.dateCustomers(ctx); err != nil {

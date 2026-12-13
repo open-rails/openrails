@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 func TestSubscriptionHistorySQL(t *testing.T) {
@@ -22,7 +24,7 @@ func TestSubscriptionHistorySQL(t *testing.T) {
 		}, now)
 		require.Nil(t, verr)
 
-		s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{})
+		s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
 		require.NoError(t, err)
 		require.Contains(t, s.sql, "x.ended_at")
 		require.Contains(t, s.sql, "AS unverified_from")
@@ -98,11 +100,13 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 				require.Nil(t, verr)
 				require.False(t, needsDelinquent(plan))
 
-				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{})
+				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
 				require.NoError(t, err)
 				require.Contains(t, s.sql, "runs AS MATERIALIZED (")
-				require.NotContains(t, s.sql, "billing.subscriptions")
-				require.NotContains(t, s.sql, "billing.subscription_changes")
+				require.Contains(t, s.sql, "billing.product_access pa")
+				require.Contains(t, s.sql, "billing.invoices o")
+				require.Contains(t, s.sql, "billing.subscription_items si")
+				require.NotContains(t, s.sql, "hist AS MATERIALIZED")
 				require.NotContains(t, s.sql, "billing.payment_methods")
 				require.NotContains(t, s.sql, "billing.customers")
 				require.NotContains(t, s.sql, "FROM billing.product_access pa, g")
@@ -134,7 +138,7 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 				require.Nil(t, verr)
 				require.True(t, needsDelinquent(plan))
 
-				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{})
+				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
 				require.NoError(t, err)
 				require.NotContains(t, s.sql, "CROSS JOIN LATERAL")
 				require.NotContains(t, s.sql, "FROM billing.product_access pa, g")
@@ -156,10 +160,10 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 		}, now)
 		require.Nil(t, verr)
 		require.False(t, needsDelinquent(plainPlan))
-		plainStmt, err := compileMemberMoves(plainPlan, mid, plainPlan.Measures, delinquentSet{})
+		plainStmt, err := compileMemberMoves(plainPlan, mid, plainPlan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
 		require.NoError(t, err)
 		require.Contains(t, plainStmt.sql, "runs AS MATERIALIZED (")
-		require.NotContains(t, plainStmt.sql, "billing.subscriptions")
+		require.NotContains(t, plainStmt.sql, "hist AS MATERIALIZED")
 
 		statePlan, verr := ValidateAt(&Query{
 			Measures: []string{"net_new_members"},
@@ -169,7 +173,7 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 		}, now)
 		require.Nil(t, verr)
 		require.True(t, needsDelinquent(statePlan))
-		stateStmt, err := compileMemberMoves(statePlan, mid, statePlan.Measures, delinquentSet{})
+		stateStmt, err := compileMemberMoves(statePlan, mid, statePlan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
 		require.NoError(t, err)
 		require.Contains(t, stateStmt.sql, "m AS MATERIALIZED (")
 		require.NotContains(t, stateStmt.sql, "CROSS JOIN LATERAL")

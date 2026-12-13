@@ -20,10 +20,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -438,7 +436,11 @@ func TestDueWork(t *testing.T) {
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		require.NoError(t, entitlements.NewEntitlementService(database, a.clock).RevokeSourcesForSubscription(ctx, customer.UUID().String(), sub.ID.UUID(), models.AccessRevokeAdmin, models.AccessSourceSubscription))
+		now := a.clock.Now().UTC()
+		_, err = w.pool.Exec(ctx, "UPDATE "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" SET status='ended', end_reason='merchant', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", now, w.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		_, err = w.pool.Exec(ctx, "UPDATE "+pgx.Identifier{w.schema, "invoice_lines"}.Sanitize()+" l SET service_ended_at = GREATEST($1, l.service_starts_at) FROM "+pgx.Identifier{w.schema, "invoices"}.Sanitize()+" o WHERE o.merchant_id=$2 AND l.merchant_id=o.merchant_id AND l.invoice_id=o.id AND COALESCE(l.subscription_id, o.subscription_id)=$3 AND l.service_starts_at IS NOT NULL", now, w.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
 		require.Zero(t, accessEndedNotices(t, w, customer))
 		id := customer.UUID()
 		repair := converge.NewConvergeEngine(database, w.clock)

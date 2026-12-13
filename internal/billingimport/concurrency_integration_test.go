@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -23,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -110,13 +108,11 @@ func TestLandFreshSameCustomerRaceMergesInsteadOfRefusing(t *testing.T) {
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		clock := clockwork.NewFakeClockAt(now)
 		l := &landing{
 			db:       txdb,
 			tx:       tx,
 			q:        q,
 			rails:    rails.DefaultStatic(),
-			ent:      entitlements.NewEntitlementService(txdb, clock),
 			log:      logger,
 			merchant: mid.UUID(),
 			book:     DeclaredBilling{AsOf: now},

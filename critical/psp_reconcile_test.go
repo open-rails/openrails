@@ -365,12 +365,12 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		// Purchase/subscription sources can share a textual id with a comp.
+		// Purchase and book_history sources can share a textual id with a comp.
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			access := entitlements.NewAccess(database.NewWithPgxTx(tx).Gen(ctx), a.alpha.MerchantID().UUID(), nil)
-			for _, source := range []models.AccessSourceType{models.AccessSourcePurchase, models.AccessSourceSubscription} {
+			for _, source := range []models.AccessSourceType{models.AccessSourcePurchase, models.AccessSourceBookHistory} {
 				var endsAt *time.Time
-				if source == models.AccessSourceSubscription {
+				if source == models.AccessSourceBookHistory {
 					endsAt = ptr(start.Add(48 * time.Hour))
 				}
 				if _, _, err := access.Grant(ctx, entitlements.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start, EndsAt: endsAt}); err != nil {
@@ -457,12 +457,20 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Equal(t, []string{refused.SourceID}, res.Blocked)
 		require.Equal(t, billing.ImportReasonSourceMoved, billing.ImportReasonOf(res.Reasons[refused.SourceID]))
 		require.Empty(t, res.Skipped)
-		var subscriptions, compWindows, subscriptionWindows int
+		var subscriptions, compWindows int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND rail_subscription_id='0112233445'", a.alpha.MerchantID().UUID()).Scan(&subscriptions))
 		require.Equal(t, 1, subscriptions)
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE source_type='grant' AND customer_id=$2), count(*) FILTER (WHERE source_type='subscription') FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND deleted_at IS NULL AND revoked_at IS NULL", a.alpha.MerchantID().UUID(), valid.Customer.UUID()).Scan(&compWindows, &subscriptionWindows))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE source_type='grant' AND customer_id=$2) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND deleted_at IS NULL AND revoked_at IS NULL", a.alpha.MerchantID().UUID(), valid.Customer.UUID()).Scan(&compWindows))
 		require.Equal(t, 1, compWindows)
-		require.Equal(t, 1, subscriptionWindows, "the synthetic window remains; the book's subscription adds no paid window until its provider is read")
+		custGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}})
+		require.NoError(t, err)
+		subscriptionWindows := 0
+		for _, g := range custGrants.Items {
+			if g.SourceType == billing.EntitlementGrantSourceSubscription && g.RevokedAt == nil {
+				subscriptionWindows++
+			}
+		}
+		require.Zero(t, subscriptionWindows, "the book's subscription adds no paid window until its provider is read")
 		beforeReplay := state(false)
 		res, err = a.alphaRemote.Merchant().Import(t.Context(), mixed)
 		require.NoError(t, err)

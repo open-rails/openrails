@@ -766,12 +766,31 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Enti
 		NotBefore: ptr(start.Add(time.Hour)), EndsAt: ptr(start.Add(4 * time.Hour)),
 	})
 	require.NoError(t, err)
-	_, err = service.PushAccess(ctx, entitlements.PushAccessParams{
-		UserID: a.alice.ID, CustomerID: grant.CustomerID.UUID(), ProductID: grant.ProductID.UUID(),
-		SourceType: models.AccessSourceSubscription, SourceID: uuid.NewString(), Quantity: ptr(5),
-		NotBefore: ptr(start.Add(2 * time.Hour)), EndsAt: ptr(start.Add(3 * time.Hour)),
+	seatPrice, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreatePrice", billing.CreatePriceParams{
+		ProductID: grant.ProductID, Key: "seat-sub", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)},
 	})
 	require.NoError(t, err)
+	pspID := onlyPSP(t, a.alpha).UUID()
+	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var seatPriceUUID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM billing.prices WHERE merchant_id = $1 AND public_id = $2`,
+			a.alpha.MerchantID().UUID(), string(seatPrice.ID)).Scan(&seatPriceUUID); err != nil {
+			return err
+		}
+		subID := uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, status, cancel_at_period_end, canceled_at, end_reason, quantity, started_at, current_period_starts_at, current_period_ends_at, provider_access_default_snapshot
+		) VALUES ($1, $2, $3, $4, $5, $8, 'stripe', 'engine', true, 'active', true, $9, 'user', 5, $6, $6, $7, true)`,
+			a.alpha.MerchantID().UUID(), subID, grant.CustomerID.UUID(), grant.ProductID.UUID(), seatPriceUUID, start.Add(2*time.Hour), start.Add(3*time.Hour), pspID, start); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, quantity, provider_access_default_snapshot
+		) VALUES ($1, $2, $3, $4, 0, true, $5, $6, 5, true)`,
+			a.alpha.MerchantID().UUID(), uuid.New(), subID, grant.CustomerID.UUID(), grant.ProductID.UUID(), seatPriceUUID)
+		return err
+	}))
 
 	check := func(params billing.CheckEntitlementsParams, headers map[string]string) billing.EntitlementCheck {
 		t.Helper()
@@ -825,68 +844,48 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Enti
 
 func TestSubscriptionAccessRepair(t *testing.T) {
 	t.Run("OR-J27-S05/future-subscription-repair-stays-closed", func(t *testing.T) {
-		for _, removed := range []bool{false, true} {
-			name := "close-future-window"
-			if removed {
-				name = "already-removed-window"
-			}
-			t.Run(name, func(t *testing.T) {
-				a, _, sub := purchasedMembership(t)
-				enableLifecycleMaintenance(t, a)
-				database, err := producerDB(a.pool, a.schema)
-				require.NoError(t, err)
-				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-				closedAt := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
-				a.clock.advanceTo(closedAt)
-				start, end := closedAt.Add(2*time.Hour), closedAt.Add(4*time.Hour)
-				service := entitlements.NewEntitlementService(database, a.clock)
-				window := subscriptionAccessWindow(t, a, service, sub, start, end)
-				// Retained source drift is deliberate fixture state, not the normal chargeback writer.
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='ended', end_reason='chargeback', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
-				require.NoError(t, err)
-				if removed {
-					// Another writer closed the windows as the boundary does.
-					_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET deleted_at=CASE WHEN starts_at >= $1 THEN $1 ELSE deleted_at END, ends_at=CASE WHEN starts_at < $1 AND (ends_at IS NULL OR ends_at > $1) THEN $1 ELSE ends_at END WHERE merchant_id=$2 AND source_type='subscription' AND source_id=$3 AND deleted_at IS NULL AND revoked_at IS NULL", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID().String())
-					require.NoError(t, err)
-				} else {
-					require.NoError(t, service.BoundSubscriptionAccess(ctx, sub.ID.UUID(), closedAt))
-				}
-				a.clock.Advance(3 * time.Hour)
-				check := func(at time.Time, want bool) {
-					t.Helper()
-					answer, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: at})
-					require.NoError(t, err)
-					require.Equal(t, want, answer.Entitlements["membership:paid"])
-				}
-				check(a.clock.Now(), false)
-				customer := sub.CustomerID.UUID()
-				repair := converge.NewConvergeEngine(database, a.clock)
-				if removed {
-					armDestructive(t, a, false)
-					_, err = repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-					require.NoError(t, err)
-					check(a.clock.Now(), false)
-					assertWindowRemoved(t, a, window.ID, &closedAt)
-					armDestructive(t, a, true)
-				}
-				results := make(chan error, 4)
-				for range 4 {
-					go func() {
-						_, err := repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-						results <- err
-					}()
-				}
-				for range 4 {
-					require.NoError(t, <-results)
-				}
-				for range 4 {
-					_, err := repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
-					require.NoError(t, err)
-					check(a.clock.Now(), false)
-					check(closedAt.Add(-time.Microsecond), true)
-					assertWindowRemoved(t, a, window.ID, &closedAt)
-				}
-			})
+		a, _, sub := purchasedMembership(t)
+		enableLifecycleMaintenance(t, a)
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		closedAt := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
+		a.clock.advanceTo(closedAt)
+		// End the subscription for chargeback at closedAt.
+		_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='ended', end_reason='chargeback', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "invoice_lines"}.Sanitize()+" l SET service_ended_at = GREATEST($1, l.service_starts_at) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" o WHERE o.merchant_id=$2 AND l.merchant_id=o.merchant_id AND l.invoice_id=o.id AND COALESCE(l.subscription_id, o.subscription_id)=$3 AND l.service_starts_at IS NOT NULL", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		a.clock.Advance(3 * time.Hour)
+		check := func(at time.Time, want bool) {
+			t.Helper()
+			answer, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: at})
+			require.NoError(t, err)
+			require.Equal(t, want, answer.Entitlements["membership:paid"])
+		}
+		check(a.clock.Now(), false)
+		customer := sub.CustomerID.UUID()
+		repair := converge.NewConvergeEngine(database, a.clock)
+		armDestructive(t, a, false)
+		_, err = repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
+		require.NoError(t, err)
+		check(a.clock.Now(), false)
+		armDestructive(t, a, true)
+		results := make(chan error, 4)
+		for range 4 {
+			go func() {
+				_, err := repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
+				results <- err
+			}()
+		}
+		for range 4 {
+			require.NoError(t, <-results)
+		}
+		for range 4 {
+			_, err := repair.Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
+			require.NoError(t, err)
+			check(a.clock.Now(), false)
+			check(closedAt.Add(-time.Microsecond), true)
 		}
 	})
 }
@@ -903,19 +902,6 @@ func accessRevoker(t *testing.T, a *authorityWorld, access uuid.UUID) (*string, 
 	return granter, revoker
 }
 
-// A window removed by a boundary never granted access; at nil: still there.
-func assertWindowRemoved(t *testing.T, a *authorityWorld, access uuid.UUID, at *time.Time) {
-	t.Helper()
-	var deletedAt *time.Time
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), access).Scan(&deletedAt))
-	if at == nil {
-		require.Nil(t, deletedAt)
-	} else {
-		require.NotNil(t, deletedAt)
-		sameInstant(t, at.UTC(), deletedAt.UTC())
-	}
-}
-
 // grantFacts is every grant's terms, which ending access never changes.
 func grantFacts(t *testing.T, a *authorityWorld) string {
 	t.Helper()
@@ -929,74 +915,65 @@ func grantFacts(t *testing.T, a *authorityWorld) string {
 func TestSubscriptionAccessBoundary(t *testing.T) {
 	t.Run("OR-J27-S06/closure-is-atomic-and-source-scoped", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
+		armDestructive(t, a, true)
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		bound := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 		a.clock.advanceTo(bound)
-		service := entitlements.NewEntitlementService(database, a.clock)
 		end := bound.Add(4 * time.Hour)
-		var windows []*gen.BillingProductAccess
-		for _, start := range []time.Time{bound.Add(-time.Microsecond), bound, bound.Add(time.Microsecond)} {
-			window := subscriptionAccessWindow(t, a, service, sub, start, end)
-			windows = append(windows, window)
-		}
 		// A manual grant overlaps the same product; it must survive the subscription closure.
 		grants, err := a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, EndsAt: &end, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("unrelated-source"))
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
 		before := grantFacts(t, a)
+
+		// Closing the subscription inside a rolled-back transaction leaves access intact.
 		rollback := errors.New("abort caller transaction")
 		err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			require.NoError(t, entitlements.NewEntitlementService(database.NewWithPgxTx(tx), a.clock).BoundSubscriptionAccess(ctx, sub.ID.UUID(), bound))
+			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET status='ended', end_reason='merchant', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), sub.ID.UUID()); err != nil {
+				return err
+			}
 			return rollback
 		})
 		require.ErrorIs(t, err, rollback)
-		for _, window := range windows {
-			retained, err := service.GetAccessByID(ctx, window.ID)
-			require.NoError(t, err)
-			require.Nil(t, retained.DeletedAt)
-			sameInstant(t, end.UTC(), retained.EndsAt.UTC())
-		}
-		// A merchant cannot close a different merchant's source by knowing its ID.
-		require.NoError(t, service.BoundSubscriptionAccess(merchant.WithID(t.Context(), a.beta.MerchantID()), sub.ID.UUID(), bound))
-		for _, window := range windows {
-			assertWindowRemoved(t, a, window.ID, nil)
-		}
-		results := make(chan error, 4)
-		for range 4 {
-			go func() { results <- service.BoundSubscriptionAccess(ctx, sub.ID.UUID(), bound) }()
-		}
-		for range 4 {
-			require.NoError(t, <-results)
-		}
-		for i, window := range windows {
-			if i == 0 {
-				retained, err := service.GetAccessByID(ctx, window.ID)
-				require.NoError(t, err)
-				sameInstant(t, bound.UTC(), retained.EndsAt.UTC())
-				assertWindowRemoved(t, a, window.ID, nil)
-			} else {
-				assertWindowRemoved(t, a, window.ID, &bound)
-			}
-		}
-		require.Equal(t, before, grantFacts(t, a), "original grant facts must not change")
-		a.clock.Advance(2 * time.Hour)
 		answer, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
+		require.True(t, answer.Entitlements["membership:paid"])
+
+		// Immediately cancel the subscription via public API.
+		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret,
+			map[string]any{"reason": "Close subscription immediately", "revoke_access": true})
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		// Original independent grant facts must be untouched and still cover access.
+		require.Equal(t, before, grantFacts(t, a), "original grant facts must not change")
+		a.clock.Advance(2 * time.Hour)
+		answer, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
 		require.True(t, answer.Entitlements["membership:paid"], "the independent grant still covers access")
+
+		// After the independent grant expires, access ends (the ended subscription no longer grants access).
+		a.clock.Advance(3 * time.Hour)
+		answer, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
+		require.False(t, answer.Entitlements["membership:paid"])
+		// Historical access just before cancellation remains true.
+		hist, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: bound.Add(-time.Microsecond)})
+		require.NoError(t, err)
+		require.True(t, hist.Entitlements["membership:paid"])
 	})
 }
 
 func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 	t.Run("OR-J27-S08/ordinary-and-uncertain-sources-keep-their-grants", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, status string
-			unread       bool
-			endReason    *string
+			name   string
+			cancel bool
+			unread bool
 		}{
-			{name: "ended", status: "ended", endReason: ptr("user")},
-			{name: "unverified", status: "active", unread: true},
+			{name: "cancel_at_period_end", cancel: true},
+			{name: "unverified", unread: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, _, sub := purchasedMembership(t)
@@ -1005,22 +982,18 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				bound := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
 				a.clock.advanceTo(bound)
-				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
-				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-				var canceledAt, endedAt *time.Time
-				if tc.status == "ended" {
-					canceledAt, endedAt = &bound, &bound
+				if tc.cancel {
+					_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET cancel_at_period_end=true, end_reason='user', canceled_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+					require.NoError(t, err)
 				}
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, provider_read_at=CASE WHEN $2 THEN NULL ELSE provider_read_at END, end_reason=$3, canceled_at=$4, ended_at=$5, row_version=row_version+1 WHERE merchant_id=$6 AND id=$7", tc.status, tc.unread, tc.endReason, canceledAt, endedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
-				require.NoError(t, err)
+				if tc.unread {
+					_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET provider_read_at=NULL, row_version=row_version+1 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID())
+					require.NoError(t, err)
+				}
 				enableLifecycleMaintenance(t, a)
 				customer := sub.CustomerID.UUID()
 				_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 				require.NoError(t, err)
-				kept, err := entitlements.NewEntitlementService(database, a.clock).GetAccessByID(ctx, window.ID)
-				require.NoError(t, err, "ordinary and uncertain sources keep their future windows")
-				require.Nil(t, kept.RevokedAt)
-				sameInstant(t, end.UTC(), kept.EndsAt.UTC())
 				a.clock.Advance(2 * time.Hour)
 				answer, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
@@ -1028,22 +1001,6 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 			})
 		}
 	})
-}
-
-func subscriptionAccessWindow(t *testing.T, a *authorityWorld, service *entitlements.EntitlementService, sub *billing.Subscription, start, end time.Time) *gen.BillingProductAccess {
-	t.Helper()
-	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-	_, err := service.PushAccess(ctx, entitlements.PushAccessParams{
-		UserID: sub.CustomerID.UUID().String(), CustomerID: sub.CustomerID.UUID(), ProductID: sub.ProductID.UUID(),
-		SourceType: models.AccessSourceSubscription, SourceID: sub.ID.UUID().String(), NotBefore: &start, EndsAt: &end,
-	})
-	require.NoError(t, err)
-	// PushAccess returns the longest window of the source, which can be an older period.
-	var id uuid.UUID
-	require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id=$1 AND source_type='subscription' AND source_id=$2 AND starts_at=$3", a.alpha.MerchantID().UUID(), sub.ID.UUID().String(), start).Scan(&id))
-	window, err := service.GetAccessByID(ctx, id)
-	require.NoError(t, err)
-	return window
 }
 
 func TestImportedAdminGrants(t *testing.T) {

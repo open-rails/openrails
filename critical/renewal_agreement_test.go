@@ -440,23 +440,22 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		rows, err := a.pool.Query(ctx, "SELECT granted_ends_at, revoked_at, deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3 AND product_id=$4",
-			a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), sub.ProductID.UUID())
+		rows, err := a.pool.Query(ctx, "SELECT service_ends_at, service_ended_at FROM "+pgx.Identifier{a.schema, "invoice_lines"}.Sanitize()+
+			" WHERE merchant_id=$1 AND customer_id=$2 AND subscription_id=$3 AND product_id=$4 AND service_starts_at IS NOT NULL",
+			a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID(), sub.ProductID.UUID())
 		require.NoError(t, err)
 		ended, revoked := 0, 0
 		for rows.Next() {
-			var granted, revokedAt, deletedAt *time.Time
-			require.NoError(t, rows.Scan(&granted, &revokedAt, &deletedAt))
-			require.NotNil(t, granted)
-			require.Nil(t, deletedAt, "every paid period keeps its window")
-			if !granted.After(a.clock.Now()) {
+			var serviceEnds, serviceEnded *time.Time
+			require.NoError(t, rows.Scan(&serviceEnds, &serviceEnded))
+			require.NotNil(t, serviceEnds)
+			if !serviceEnds.After(a.clock.Now()) {
 				ended++
-				require.Nil(t, revokedAt, "an ended paid period stays unrevoked")
+				require.Nil(t, serviceEnded, "an ended paid period stays unbounded")
 			} else {
 				revoked++
-				require.NotNil(t, revokedAt)
-				require.True(t, a.clock.Now().Truncate(time.Microsecond).Equal(*revokedAt))
+				require.NotNil(t, serviceEnded)
+				require.True(t, a.clock.Now().Truncate(time.Microsecond).Equal(*serviceEnded))
 			}
 		}
 		require.NoError(t, rows.Err())

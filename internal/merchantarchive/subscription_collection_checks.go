@@ -36,12 +36,12 @@ func validateSubscriptionCollectionReferences(ctx context.Context, tx pgx.Tx, mi
 		id := rows[len(rows)-1].ID
 		after = &id
 	}
-	invalid, err := q.CountUnpaidEngineRenewalAccess(ctx, mid.UUID())
+	invalid, err := q.CountUnpaidEngineRenewalInvoices(ctx, mid.UUID())
 	if err != nil {
 		return err
 	}
 	if invalid != 0 {
-		return &Error{Code: "unsupported_state", Table: "product_access", Count: invalid, Err: errors.New("engine renewal access lacks a paid accepted period")}
+		return &Error{Code: "unsupported_state", Table: "invoices", Count: invalid, Err: errors.New("engine renewal invoice lacks a paid accepted period")}
 	}
 	return nil
 }
@@ -97,18 +97,5 @@ func validateSubscriptionCollectionReference(ctx context.Context, q *gen.Queries
 	if payment.TokenType == nil || *payment.TokenType != payments.DefaultTokenType(op.Rail, p.Instrument.Custodian) {
 		return errors.New("engine payment lacks its recurring custody stamp")
 	}
-	history, err := q.ListRenewalAccessForArchive(ctx, gen.ListRenewalAccessForArchiveParams{MerchantID: op.MerchantID, SubscriptionID: t.SubscriptionID, PeriodStart: t.PeriodStart, RowLimit: 2})
-	if err != nil {
-		return err
-	}
-	// Refund-review payments confer no access. Every accepted paid window is
-	// otherwise retained, even when completion arrives after its expiry.
-	_, moneyOnly := payments.MetadataOf(payment)["refund_review"]
-	if moneyOnly {
-		if len(history) != 0 {
-			return errors.New("withheld engine renewal has access grants")
-		}
-		return nil
-	}
-	return subscriptions.ValidateInitialMembershipHistory(op.MerchantID, accepted, history)
+	return nil
 }

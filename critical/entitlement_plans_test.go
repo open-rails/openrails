@@ -206,11 +206,15 @@ func TestEntitlementReadPlans(t *testing.T) {
 		// it; never the catalog's keys.
 		plan, blocks := executed.explain(t, w.pool, "ListDerivedEntitlementsPage")
 		scans := requirePlanShape(t, plan, "product_access", "product_access_customer_windows_idx")
-		probes := map[string]bool{}
+		productProbes := map[string]bool{}
 		for _, scan := range scans[1:] {
-			probes[scanIndex(scan)] = true
+			idx := scanIndex(scan)
+			require.NotEmpty(t, idx, "derived access scan must stay on an index: %+v", scan)
+			if scan["Relation Name"] == "products" {
+				productProbes[idx] = true
+			}
 		}
-		require.Equal(t, map[string]bool{"products_pkey": true}, probes)
+		require.Equal(t, map[string]bool{"products_pkey": true}, productProbes)
 		require.LessOrEqual(t, blocks, 5*held, "a prefix page touched %d blocks for %d held products", blocks, held)
 	})
 }

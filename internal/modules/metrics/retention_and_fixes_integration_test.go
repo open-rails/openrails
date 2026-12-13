@@ -544,13 +544,13 @@ func TestMembersReturningStateAccountUpdaterAndNoImportCliff(t *testing.T) {
 			($1, $10, $3, $4, $5, $6, 'active', NULL, 'stripe', 'engine', true, $11, NULL, $11, $12, $9, $11, $11)`,
 			mid, subRetOld, custReturning, env.pspID, env.prodA, env.priceA, jan1, feb1, now, subRetNew, jun10, jul10)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
 		) VALUES
-			($1, $2, $3, $4, 'subscription', $5, $6, $7, $6, $6),
-			($1, $8, $3, $4, 'subscription', $9, $10, $11, $10, $10)`,
-			mid, uuid.Must(uuid.NewV7()), custReturning, env.prodA, subRetOld.String(), jan1, feb1,
-			uuid.Must(uuid.NewV7()), subRetNew.String(), jun10, jul10)
+			($1, $2, $3, $4, 0, true, $5, $6, $7, $7),
+			($1, $8, $9, $4, 0, true, $5, $6, $10, $10)`,
+			mid, uuid.Must(uuid.NewV7()), subRetOld, custReturning, env.prodA, env.priceA, jan1,
+			uuid.Must(uuid.NewV7()), subRetNew, jun10)
 		require.NoError(t, err)
 
 		// 2. Account-Updater member: started Jan 1, active period Jun 5..Jul 5 (>= card expiry 2026-04-01!).
@@ -562,10 +562,10 @@ func TestMembersReturningStateAccountUpdaterAndNoImportCliff(t *testing.T) {
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','nmi','nmi_schedule',true,$8,$9,$10,$11,$8,$11)`,
 			mid, subAuto, custAutoUpdated, nmiPSP, env.prodA, env.priceA, pmAutoUpdated, jan1, jun5, jul5, now)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
-			mid, uuid.Must(uuid.NewV7()), custAutoUpdated, env.prodA, subAuto.String(), jun5, jul5)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,0,true,$5,$6,$7,$7)`,
+			mid, uuid.Must(uuid.NewV7()), subAuto, custAutoUpdated, env.prodA, env.priceA, jun5)
 		require.NoError(t, err)
 
 		// 3. Truly expiring-card member whose pm.created_at is TODAY (import date Jun 15), period Jun 5..Jul 5.
@@ -575,10 +575,10 @@ func TestMembersReturningStateAccountUpdaterAndNoImportCliff(t *testing.T) {
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,'active','nmi','nmi_schedule',true,$8,$9,$10,$11,$8,$11)`,
 			mid, subExp, custExpiringImported, nmiPSP, env.prodA, env.priceA, pmExpiringImported, jan1, jun5, jul5, now)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
-			mid, uuid.Must(uuid.NewV7()), custExpiringImported, env.prodA, subExp.String(), jun5, jul5)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,0,true,$5,$6,$7,$7)`,
+			mid, uuid.Must(uuid.NewV7()), subExp, custExpiringImported, env.prodA, env.priceA, jun5)
 		require.NoError(t, err)
 
 		_, err = tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at)
@@ -707,10 +707,10 @@ func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
 		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$8,$9,$10,$7,$10)`,
 			mid, subNew, custNewMidnight, nmiPSP, env.prodA, env.priceA, dec5Afternoon, dec5Midnight, jan5Midnight, now)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
-			mid, uuid.Must(uuid.NewV7()), custNewMidnight, env.prodA, subNew.String(), dec5Midnight, jan5Midnight)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,0,true,$5,$6,$7,$7)`,
+			mid, uuid.Must(uuid.NewV7()), subNew, custNewMidnight, env.prodA, env.priceA, dec5Midnight)
 		require.NoError(t, err)
 
 		// 2. Genuine returning customer: prior ended subscription in Oct..Nov, new active NMI sub on Dec 5.
@@ -722,13 +722,13 @@ func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
 			($1,$10,$3,$4,$5,$6,'active',NULL,'nmi','nmi_schedule',true,$11,NULL,$12,$13,$9,$11,$9)`,
 			mid, subRetOld, custReturning, nmiPSP, env.prodA, env.priceA, oct1, nov1, now, subRetNew, dec5Afternoon, dec5Midnight, jan5Midnight)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
 		) VALUES
-			($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6),
-			($1,$8,$3,$4,'subscription',$9,$10,$11,$10,$10)`,
-			mid, uuid.Must(uuid.NewV7()), custReturning, env.prodA, subRetOld.String(), oct1, nov1,
-			uuid.Must(uuid.NewV7()), subRetNew.String(), dec5Midnight, jan5Midnight)
+			($1,$2,$3,$4,0,true,$5,$6,$7,$7),
+			($1,$8,$9,$4,0,true,$5,$6,$10,$10)`,
+			mid, uuid.Must(uuid.NewV7()), subRetOld, custReturning, env.prodA, env.priceA, oct1,
+			uuid.Must(uuid.NewV7()), subRetNew, dec5Midnight)
 		require.NoError(t, err)
 
 		// 3. Returning customer via prior non-subscription comp grant in Nov, followed by new NMI sub on Dec 5.
@@ -743,10 +743,10 @@ func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
 		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$8,$9,$10,$7,$10)`,
 			mid, subAfterGrant, custPriorGrant, nmiPSP, env.prodA, env.priceA, dec5Afternoon, dec5Midnight, jan5Midnight, now)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
-			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
-			mid, uuid.Must(uuid.NewV7()), custPriorGrant, env.prodA, subAfterGrant.String(), dec5Midnight, jan5Midnight)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+			merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,0,true,$5,$6,$7,$7)`,
+			mid, uuid.Must(uuid.NewV7()), subAfterGrant, custPriorGrant, env.prodA, env.priceA, dec5Midnight)
 		require.NoError(t, err)
 
 		_, err = tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at)

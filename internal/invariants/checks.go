@@ -35,18 +35,18 @@ var coreChecks = []Check{
 	{
 		Name:        CheckSubscriptionPerpetualAccess,
 		Severity:    incidents.Critical,
-		Description: "Active unrevoked subscription product_access rows missing ends_at",
+		Description: "Active engine subscriptions missing current_period_ends_at (would derive unbounded access)",
 		TripHold:    true,
 		NeedsNow:    false,
 		SQL: `
 WITH violations AS (
-	SELECT pa.id::text AS sample_id
-	FROM billing.product_access pa
-	WHERE pa.merchant_id = $1::uuid
-	  AND pa.source_type = 'subscription'
-	  AND pa.ends_at IS NULL
-	  AND pa.revoked_at IS NULL
-	  AND pa.deleted_at IS NULL
+	SELECT s.id::text AS sample_id
+	FROM billing.subscriptions s
+	WHERE s.merchant_id = $1::uuid
+	  AND s.status = 'active'
+	  AND s.collection_policy = 'engine'
+	  AND s.current_period_ends_at IS NULL
+	  AND s.deleted_at IS NULL
 )
 SELECT count(*)::bigint,
        coalesce((SELECT array_agg(v.sample_id) FROM (SELECT sample_id FROM violations ORDER BY sample_id LIMIT $2::int) v), ARRAY[]::text[])
@@ -55,23 +55,31 @@ FROM violations`,
 	{
 		Name:        CheckEndedSubLiveAccess,
 		Severity:    incidents.Critical,
-		Description: "Ended subscriptions holding live unrevoked subscription product_access",
+		Description: "Ended non-upgrade subscriptions holding un-ended paid invoice service lines past now",
 		TripHold:    true,
 		NeedsNow:    true,
 		SQL: `
 WITH violations AS (
 	SELECT DISTINCT s.id::text AS sample_id
 	FROM billing.subscriptions s
-	JOIN billing.product_access pa
-	  ON pa.merchant_id = s.merchant_id
-	 AND pa.source_type = 'subscription'
-	 AND pa.source_id = s.id::text
+	JOIN billing.invoices o
+	  ON o.merchant_id = s.merchant_id
+	 AND o.status = 'paid'
+	 AND o.subscription_id = s.id
+	JOIN billing.invoice_lines l
+	  ON l.merchant_id = o.merchant_id
+	 AND l.invoice_id = o.id
+	 AND l.source IS NULL
 	WHERE s.merchant_id = $1::uuid
 	  AND s.status = 'ended'
 	  AND s.deleted_at IS NULL
-	  AND pa.revoked_at IS NULL
-	  AND pa.deleted_at IS NULL
-	  AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz)
+	  AND COALESCE(s.end_reason, '') <> 'upgrade'
+	  AND s.ended_at IS NOT NULL
+	  AND s.ended_at <= $2::timestamptz
+	  AND l.service_starts_at IS NOT NULL
+	  AND l.service_starts_at <= s.ended_at
+	  AND l.service_ends_at > $2::timestamptz
+	  AND (l.service_ended_at IS NULL OR l.service_ended_at > $2::timestamptz)
 )
 SELECT count(*)::bigint,
        coalesce((SELECT array_agg(v.sample_id) FROM (SELECT sample_id FROM violations ORDER BY sample_id LIMIT $3::int) v), ARRAY[]::text[])

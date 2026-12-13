@@ -74,8 +74,8 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 	if in.Product == uuid.Nil {
 		return row, false, errors.New("access: a grant needs its product")
 	}
-	if in.Source == models.AccessSourceSubscription && in.EndsAt == nil {
-		return row, false, errors.New("access: a subscription grant must have a finite end")
+	if in.Source == models.AccessSourceSubscription || in.Source == models.AccessSourceGrace {
+		return row, false, fmt.Errorf("access: %s windows are derived on read and must not be materialized in product_access", in.Source)
 	}
 	starts := in.StartsAt
 	if starts.IsZero() {
@@ -264,72 +264,6 @@ func (a *Access) UngrantedGrantablePayments(ctx context.Context, customer *uuid.
 // (`derive.grant.excess`). Surface-only: a goodwill refund may keep access.
 func (a *Access) RefundedSourceAccess(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.ListLiveAccessWithRefundedPaymentRow, error) {
 	return a.q.ListLiveAccessWithRefundedPayment(ctx, gen.ListLiveAccessWithRefundedPaymentParams{MerchantID: a.merchant, CustomerID: customer, RowLimit: limit})
-}
-
-// GrantSubscriptionWindow grants a subscription one window of its product,
-// skipping a window already granted. A nil start is one no source recorded:
-// the window starts when it is recorded, and is its source's window of the
-// same end. It reports whether it recorded one.
-func (a *Access) GrantSubscriptionWindow(ctx context.Context, customer, subscription, product uuid.UUID, source models.AccessSourceType, start, end *time.Time, quantity *int) (bool, error) {
-	w := customerWindow{Customer: customer, Product: product, Source: source, SourceID: subscription.String(), End: end, Quantity: quantity}
-	if start != nil {
-		w.Start = start.UTC()
-	}
-	return a.deriveAccessWindow(ctx, w)
-}
-
-// customerWindow is one source's access window: the product for
-// [Start, End) (End nil = indefinite), keyed to (Source, SourceID).
-type customerWindow struct {
-	Customer uuid.UUID
-	Product  uuid.UUID
-	Source   models.AccessSourceType
-	SourceID string
-	Payment  *uuid.UUID
-	// Start zero is one no source recorded: the window starts when it is
-	// recorded, and any of its source's windows of the same end replays it.
-	Start    time.Time
-	End      *time.Time
-	Quantity *int
-}
-
-// deriveAccessWindow records the source's grant, keyed by its exact granted
-// interval. A period whose payment's refund revoked its access is recorded
-// removed, so detection sees it granted.
-func (a *Access) deriveAccessWindow(ctx context.Context, w customerWindow) (bool, error) {
-	var start *time.Time
-	if !w.Start.IsZero() {
-		start = &w.Start
-	}
-	exists, err := a.q.ProductAccessWindowExists(ctx, gen.ProductAccessWindowExistsParams{
-		MerchantID: a.merchant, CustomerID: w.Customer, ProductID: w.Product, SourceType: string(w.Source), SourceID: w.SourceID,
-		StartsAt: start, EndsAt: w.End, Quantity: models.IntPtrTo32(w.Quantity),
-	})
-	if err != nil {
-		return false, fmt.Errorf("access: derive replay check: %w", err)
-	}
-	if exists {
-		return false, nil
-	}
-	in := GrantInput{
-		Customer: w.Customer, Product: w.Product, Source: w.Source, SourceID: w.SourceID, Payment: w.Payment,
-		StartsAt: w.Start, EndsAt: w.End, Quantity: w.Quantity,
-	}
-	if in.StartsAt.IsZero() {
-		in.StartsAt = a.now()
-	}
-	in.removed, err = a.q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
-		MerchantID: a.merchant, CustomerID: w.Customer, SourceID: w.SourceID, PaymentID: w.Payment,
-		ProductID: w.Product, SourceType: string(w.Source), StartsAt: &in.StartsAt, EndsAt: w.End,
-	})
-	if err != nil {
-		return false, err
-	}
-	_, created, err := a.Grant(ctx, in)
-	if err != nil {
-		return false, fmt.Errorf("access: derive grant %s: %w", w.SourceID, err)
-	}
-	return created, nil
 }
 
 // SubscriptionWindow uses the accepted access duration independently of

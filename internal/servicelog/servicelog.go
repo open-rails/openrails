@@ -195,6 +195,29 @@ func EndSubscription(ctx context.Context, q *gen.Queries, s gen.BillingSubscript
 	return nil
 }
 
+// EndSubscriptionProductLines ends, at endedAt, the service of one product's
+// lines on a subscription (e.g. an immediate add-on removal with access
+// revoked). Only ever moves service_ended_at earlier.
+func EndSubscriptionProductLines(ctx context.Context, q *gen.Queries, merchant, subscriptionID, productID uuid.UUID, endedAt time.Time) error {
+	if err := q.EndSubscriptionProductLines(ctx, gen.EndSubscriptionProductLinesParams{
+		MerchantID: merchant, SubscriptionID: subscriptionID, ProductID: productID, EndedAt: endedAt.UTC(),
+	}); err != nil {
+		return fmt.Errorf("servicelog: end subscription %s product %s lines: %w", subscriptionID, productID, err)
+	}
+	return nil
+}
+
+// EndPaymentLines ends, at endedAt, the service of paid invoice lines funded
+// by a refunded payment whose access was revoked.
+func EndPaymentLines(ctx context.Context, q *gen.Queries, merchant, paymentID uuid.UUID, endedAt time.Time) error {
+	if err := q.EndPaymentInvoiceLines(ctx, gen.EndPaymentInvoiceLinesParams{
+		MerchantID: merchant, PaymentID: paymentID, EndedAt: endedAt.UTC(),
+	}); err != nil {
+		return fmt.Errorf("servicelog: end payment %s lines: %w", paymentID, err)
+	}
+	return nil
+}
+
 // EndAccess ends each access window's lines at the first of its revocation,
 // deletion and end.
 func EndAccess(ctx context.Context, q *gen.Queries, merchant uuid.UUID, access []uuid.UUID) error {

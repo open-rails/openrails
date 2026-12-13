@@ -15,7 +15,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/ratecard"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -93,10 +96,33 @@ type usagePricing struct {
 	held  map[uuid.UUID][]heldWindow
 }
 
+// loadDunningAccessPolicy reads the merchant's dunning/held access rules
+// directly from merchantconfig without depending on the entitlements package.
+func loadDunningAccessPolicy(ctx context.Context, d *db.DB) (allowances.AccessPolicy, error) {
+	if d == nil || d.MerchantConfig() == nil {
+		return allowances.AccessPolicy{}, nil
+	}
+	cfg, _, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		if errors.Is(err, merchantconfig.ErrNoSettings) {
+			return allowances.AccessPolicy{}, nil
+		}
+		return allowances.AccessPolicy{}, fmt.Errorf("load dunning policy for access read: %w", err)
+	}
+	pol, err := collection.PolicyOf(cfg.DunningPolicy)
+	if err != nil {
+		return allowances.AccessPolicy{}, fmt.Errorf("parse dunning policy for access read: %w", err)
+	}
+	return allowances.AccessPolicy{
+		SuspendDuringDunning: pol.SuspendAccess,
+		SuspendWhenHeld:      pol.SuspendWhenHeld,
+	}, nil
+}
+
 // loadUsagePricing reads the live metered prices of eventTypes and, when a
 // plan prices one of their meters, the customers' windows of those plans
 // that overlap [since, until]: two statements however many items rate.
-func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventTypes []string, customers []uuid.UUID, since, until time.Time) (*usagePricing, error) {
+func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventTypes []string, customers []uuid.UUID, since, until time.Time, policy allowances.AccessPolicy) (*usagePricing, error) {
 	p := &usagePricing{cards: map[string][]pricedCard{}, held: map[uuid.UUID][]heldWindow{}}
 	if len(eventTypes) == 0 {
 		return p, nil
@@ -127,7 +153,15 @@ func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	if len(plans) == 0 || len(customers) == 0 {
 		return p, nil
 	}
-	windows, err := q.ListHeldProductWindows(ctx, gen.ListHeldProductWindowsParams{MerchantID: merchantID, CustomerIds: customers, ProductIds: plans, Since: since, Until: until})
+	windows, err := q.ListHeldProductWindows(ctx, gen.ListHeldProductWindowsParams{
+		MerchantID:           merchantID,
+		CustomerIds:          customers,
+		ProductIds:           plans,
+		Since:                since,
+		Until:                until,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("load held plans: %w", err)
 	}

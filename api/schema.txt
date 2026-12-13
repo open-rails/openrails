@@ -4,6 +4,7 @@
 migration 0001_schema.up.sql sha256:58202de3f7cb4b8ca2c4d4ac43acb486d338a6cd8aff334de4a59977fb1ca836
 migration 0002_single_owner_dunning_state.up.sql sha256:c0a4f2ab3d2242eae9dc120abfdd74cbb9e60d6e2114aa90ff7e6c8c5f06562f
 migration 0003_fold_card_charge_collections.up.sql sha256:7e36b53c7758fc9068d7b3096c2d74dda0d92a6ea9418d1bdff6e04f0ffe7acc
+migration 0004_drop_derived_product_access.up.sql sha256:7a2fbc2087788d4c07f7b45134a7101342af79432b3dfcc6adc59051a3dcc959
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1473,11 +1474,13 @@ table billing.invoice_lines
   constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR ((price_id IS NOT NULL) AND (period_starts_at IS NOT NULL))) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   constraint invoice_lines_usage_session_id_fkey FOREIGN KEY (merchant_id, usage_session_id) REFERENCES billing.usage_sessions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
+  index CREATE INDEX invoice_lines_customer_product_sub_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, product_id, service_ends_at) INCLUDE (invoice_id, subscription_id, subscription_item_id, service_starts_at, service_ended_at, quantity, access_duration_hours, provider_access_default, billing_interval_months, billing_interval_hours, amount) WHERE ((product_id IS NOT NULL) AND (source IS NULL))
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
   index CREATE UNIQUE INDEX invoice_lines_metered_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, period_starts_at, price_id, cell) NULLS NOT DISTINCT WHERE (metered_quantity IS NOT NULL)
   index CREATE UNIQUE INDEX invoice_lines_pkey ON billing.invoice_lines USING btree (merchant_id, id)
   index CREATE INDEX invoice_lines_price_id_idx ON billing.invoice_lines USING btree (merchant_id, price_id)
   index CREATE INDEX invoice_lines_product_access_id_idx ON billing.invoice_lines USING btree (merchant_id, product_access_id) WHERE (product_access_id IS NOT NULL)
+  index CREATE INDEX invoice_lines_product_customer_sub_idx ON billing.invoice_lines USING btree (merchant_id, product_id, customer_id, service_ends_at) INCLUDE (invoice_id, subscription_id, subscription_item_id, service_starts_at, service_ended_at, quantity, access_duration_hours, provider_access_default, billing_interval_months, billing_interval_hours, amount) WHERE ((product_id IS NOT NULL) AND (source IS NULL))
   index CREATE INDEX invoice_lines_service_ends_at_idx ON billing.invoice_lines USING btree (merchant_id, service_ends_at) WHERE (service_starts_at IS NOT NULL)
   index CREATE INDEX invoice_lines_subscription_id_idx ON billing.invoice_lines USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   index CREATE INDEX invoice_lines_usage_period_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, period_starts_at) WHERE (metered_quantity IS NOT NULL)
@@ -1677,6 +1680,7 @@ table billing.invoices
   index CREATE INDEX invoices_id_idx ON billing.invoices USING btree (id) WHERE ((embedded IS TRUE) OR (pay_url_secret_hash IS NOT NULL) OR (collection_id IS NOT NULL) OR (collection_action_id IS NOT NULL) OR (status = 'open'::text))
   index CREATE UNIQUE INDEX invoices_idempotency_key_key ON billing.invoices USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
   index CREATE UNIQUE INDEX invoices_number_key ON billing.invoices USING btree (merchant_id, number) WHERE (number IS NOT NULL)
+  index CREATE INDEX invoices_paid_sub_period_ends_idx ON billing.invoices USING btree (merchant_id, period_ends_at, id) INCLUDE (customer_id, subscription_id, period_starts_at, payment_id, subscription_bill_kind) WHERE ((status = 'paid'::text) AND (subscription_id IS NOT NULL) AND (period_ends_at IS NOT NULL))
   index CREATE UNIQUE INDEX invoices_pay_url_secret_hash_key ON billing.invoices USING btree (pay_url_secret_hash) WHERE (pay_url_secret_hash IS NOT NULL)
   index CREATE INDEX invoices_payment_method_id_idx ON billing.invoices USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX invoices_pkey ON billing.invoices USING btree (merchant_id, id)
@@ -2560,14 +2564,13 @@ table billing.product_access
   constraint product_access_requested_ends_at_check CHECK (((requested_ends_at IS NULL) OR (source_type = 'grant'::text)))
   constraint product_access_revoke_fields_together_check CHECK (((revoked_at IS NULL) = (revoke_reason IS NULL)))
   constraint product_access_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 255)))
-  constraint product_access_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'subscription'::text, 'grace'::text, 'grant'::text, 'book_history'::text])))
-  constraint product_access_subscription_finite_check CHECK (((source_type <> 'subscription'::text) OR (ends_at IS NOT NULL)))
+  constraint product_access_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'grant'::text, 'book_history'::text])))
   constraint product_access_valid_time_window_check CHECK (((ends_at IS NULL) OR (starts_at < ends_at)))
   index CREATE INDEX product_access_closed_at_idx ON billing.product_access USING btree (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone))) WHERE (((ends_at IS NOT NULL) OR (revoked_at IS NOT NULL)) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_customer_created_idx ON billing.product_access USING btree (merchant_id, customer_id, id)
   index CREATE INDEX product_access_customer_windows_idx ON billing.product_access USING btree (merchant_id, customer_id, product_id, starts_at) INCLUDE (ends_at, revoked_at, quantity) WHERE (deleted_at IS NULL)
   index CREATE UNIQUE INDEX product_access_idempotency_key ON billing.product_access USING btree (merchant_id, source_id) WHERE ((source_type = 'grant'::text) AND (grant_reason <> 'migration'::text))
-  index CREATE UNIQUE INDEX product_access_once_key ON billing.product_access USING btree (merchant_id, customer_id, product_id, source_type, source_id, starts_at) WHERE (source_type <> 'grace'::text)
+  index CREATE UNIQUE INDEX product_access_once_key ON billing.product_access USING btree (merchant_id, customer_id, product_id, source_type, source_id, starts_at)
   index CREATE INDEX product_access_open_idx ON billing.product_access USING btree (merchant_id, starts_at) WHERE ((ends_at IS NULL) AND (revoked_at IS NULL) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_payment_idx ON billing.product_access USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX product_access_pkey ON billing.product_access USING btree (merchant_id, id)
@@ -3142,12 +3145,14 @@ table billing.subscription_items
   constraint subscription_items_subscription_id_id_key UNIQUE (merchant_id, subscription_id, id)
   index CREATE UNIQUE INDEX subscription_items_customer_live_product_key ON billing.subscription_items USING btree (merchant_id, customer_id, product_id) WHERE (subscription_live_engine AND (removed_at IS NULL))
   index CREATE UNIQUE INDEX subscription_items_customer_live_tier_group_key ON billing.subscription_items USING btree (merchant_id, customer_id, tier_group) WHERE (subscription_live_engine AND (tier_group IS NOT NULL) AND (removed_at IS NULL))
+  index CREATE INDEX subscription_items_customer_product_live_idx ON billing.subscription_items USING btree (merchant_id, customer_id, product_id, subscription_id) INCLUDE (quantity, access_duration_hours_snapshot, provider_access_default_snapshot, is_primary) WHERE (removed_at IS NULL)
   index CREATE UNIQUE INDEX subscription_items_live_product_key ON billing.subscription_items USING btree (merchant_id, subscription_id, product_id) WHERE (removed_at IS NULL)
   index CREATE UNIQUE INDEX subscription_items_live_tier_group_key ON billing.subscription_items USING btree (merchant_id, subscription_id, tier_group) WHERE ((tier_group IS NOT NULL) AND (removed_at IS NULL))
   index CREATE INDEX subscription_items_pending_idx ON billing.subscription_items USING btree (merchant_id, pending_effective_at) WHERE ((pending_effective_at IS NOT NULL) AND (removed_at IS NULL))
   index CREATE UNIQUE INDEX subscription_items_pkey ON billing.subscription_items USING btree (merchant_id, id)
   index CREATE INDEX subscription_items_price_id_idx ON billing.subscription_items USING btree (merchant_id, price_id) WHERE ((removed_at IS NULL) AND (price_id IS NOT NULL))
   index CREATE UNIQUE INDEX subscription_items_primary_live_key ON billing.subscription_items USING btree (merchant_id, subscription_id) WHERE (is_primary AND (removed_at IS NULL))
+  index CREATE INDEX subscription_items_product_customer_live_idx ON billing.subscription_items USING btree (merchant_id, product_id, customer_id, subscription_id) INCLUDE (quantity, access_duration_hours_snapshot, provider_access_default_snapshot, is_primary) WHERE (removed_at IS NULL)
   index CREATE UNIQUE INDEX subscription_items_rail_item_key ON billing.subscription_items USING btree (merchant_id, subscription_id, rail_item_id) WHERE ((rail_item_id IS NOT NULL) AND (removed_at IS NULL))
   index CREATE UNIQUE INDEX subscription_items_subscription_id_id_key ON billing.subscription_items USING btree (merchant_id, subscription_id, id)
   index CREATE INDEX subscription_items_subscription_pos_idx ON billing.subscription_items USING btree (merchant_id, subscription_id, "position", id) WHERE (removed_at IS NULL)
@@ -3567,6 +3572,274 @@ function billing.derive_dunning_state(text,text,boolean,text,timestamp with time
               THEN 'resumed_backlog'
           WHEN NOT COALESCE(has_open_case, false) AND sub_collection_policy = 'engine' THEN 'awaiting_method'
           ELSE 'retrying'
+      END;
+  $function$
+
+function billing.derive_invoice_line_end(text,timestamp with time zone,timestamp with time zone,timestamp with time zone,integer,integer,integer,boolean,timestamp with time zone,timestamp with time zone,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_invoice_line_end(bill_kind text, starts_at timestamp with time zone, period_ends_at timestamp with time zone, service_ends_at timestamp with time zone, billing_interval_months integer, billing_interval_hours integer, access_duration_hours integer, provider_access_default boolean, calendar_anchor_at timestamp with time zone, terms_from_due_at timestamp with time zone, terms_due_at timestamp with time zone)
+   RETURNS timestamp with time zone
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      WITH base AS (
+          SELECT
+              CASE WHEN period_ends_at IS NOT NULL AND (starts_at IS NULL OR period_ends_at > starts_at) THEN period_ends_at END AS pe,
+              CASE WHEN service_ends_at IS NOT NULL AND (starts_at IS NULL OR service_ends_at > starts_at) THEN service_ends_at END AS se,
+              CASE WHEN terms_from_due_at IS NOT NULL AND (starts_at IS NULL OR terms_from_due_at > starts_at) THEN terms_from_due_at END AS tfd,
+              CASE WHEN terms_due_at IS NOT NULL AND (starts_at IS NULL OR terms_due_at > starts_at) THEN terms_due_at END AS td
+      ), raw AS (
+          SELECT
+              base.pe,
+              base.se,
+              CASE
+                  WHEN billing_interval_months IS NOT NULL AND billing_interval_months > 0 AND access_duration_hours IS NULL THEN
+                      COALESCE(
+                          base.pe,
+                          base.se,
+                          CASE WHEN starts_at IS NOT NULL THEN ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC' END
+                      )
+                  WHEN COALESCE(provider_access_default, false) THEN
+                      COALESCE(
+                          base.pe,
+                          base.se,
+                          base.tfd,
+                          base.td,
+                          CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                              THEN starts_at + make_interval(hours => billing_interval_hours) END
+                      )
+                  WHEN access_duration_hours IS NOT NULL AND access_duration_hours > 0 THEN
+                      COALESCE(
+                          CASE WHEN starts_at IS NOT NULL THEN starts_at + make_interval(hours => access_duration_hours) END,
+                          base.pe,
+                          base.se
+                      )
+                  WHEN calendar_anchor_at IS NOT NULL AND base.pe IS NOT NULL THEN
+                      base.pe
+                  ELSE
+                      COALESCE(
+                          base.pe,
+                          base.se,
+                          CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                              THEN starts_at + make_interval(hours => billing_interval_hours) END,
+                          base.tfd,
+                          base.td
+                      )
+              END AS cand
+          FROM base
+      )
+      SELECT CASE
+          WHEN bill_kind = 'adjustment'
+               AND starts_at IS NOT NULL
+               AND raw.cand IS NOT NULL
+               AND COALESCE(raw.pe, raw.se) IS NOT NULL
+               AND raw.cand > COALESCE(raw.pe, raw.se)
+               AND (
+                   (billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                    AND COALESCE(raw.pe, raw.se) < starts_at + make_interval(hours => billing_interval_hours))
+                   OR (billing_interval_months IS NOT NULL AND billing_interval_months > 0
+                       AND COALESCE(raw.pe, raw.se) < ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC')
+                   OR ((billing_interval_hours IS NULL OR billing_interval_hours <= 0)
+                       AND (billing_interval_months IS NULL OR billing_interval_months <= 0))
+               )
+              THEN COALESCE(raw.pe, raw.se)
+          ELSE raw.cand
+      END
+      FROM raw;
+  $function$
+
+function billing.derive_renewal_grace(interval)
+  CREATE OR REPLACE FUNCTION billing.derive_renewal_grace(period_span interval)
+   RETURNS interval
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      SELECT CASE
+          WHEN period_span IS NULL OR period_span <= interval '0' THEN interval '24 hours'
+          ELSE LEAST(interval '24 hours', GREATEST(interval '2 hours', period_span / 10))
+      END;
+  $function$
+
+function billing.derive_sub_item_window_end(text,text,boolean,timestamp with time zone,text,timestamp with time zone,timestamp with time zone,boolean,integer,timestamp with time zone,boolean,timestamp with time zone,timestamp with time zone,integer,integer,timestamp with time zone,boolean,boolean,boolean,boolean,boolean,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_item_window_end(sub_status text, collection_policy text, cancel_at_period_end boolean, canceled_at timestamp with time zone, end_reason text, ended_at timestamp with time zone, provider_read_at timestamp with time zone, provider_access_default boolean, access_duration_hours integer, calendar_anchor_at timestamp with time zone, is_primary boolean, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone, billing_interval_months integer, billing_interval_hours integer, book_as_of timestamp with time zone, keeps_book_access boolean, has_in_flight_collection boolean, period_refund_revoked boolean, suspend_during_dunning boolean, suspend_when_held boolean, as_of timestamp with time zone)
+   RETURNS timestamp with time zone
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      WITH calc AS (
+          SELECT
+              billing.derive_sub_period_end(
+                  provider_access_default, access_duration_hours, calendar_anchor_at,
+                  period_starts_at, period_ends_at
+              ) AS p_end,
+              billing.derive_sub_matches_period(
+                  provider_access_default, access_duration_hours, calendar_anchor_at,
+                  is_primary, collection_policy, billing_interval_hours,
+                  period_starts_at, period_ends_at
+              ) AS matches_period,
+              billing.derive_sub_period_span(
+                  provider_access_default, access_duration_hours,
+                  period_starts_at, period_ends_at,
+                  billing_interval_months, billing_interval_hours
+              ) AS p_span
+      )
+      SELECT CASE
+          WHEN sub_status = 'ended' THEN
+              CASE
+                  WHEN end_reason = 'chargeback' THEN NULL::timestamptz
+                  WHEN book_as_of IS NOT NULL AND provider_read_at IS NULL AND ended_at IS NOT NULL
+                       AND ended_at > LEAST(book_as_of, as_of)
+                      THEN ended_at
+                  ELSE NULL::timestamptz
+              END
+          WHEN COALESCE(period_refund_revoked, false) THEN NULL::timestamptz
+          WHEN sub_status = 'active' THEN
+              CASE
+                  WHEN NOT cancel_at_period_end AND canceled_at IS NULL THEN
+                      CASE
+                          WHEN collection_policy <> 'engine' AND period_ends_at IS NULL
+                               AND book_as_of IS NOT NULL AND COALESCE(keeps_book_access, true)
+                              THEN 'infinity'::timestamptz
+                          WHEN calc.p_end IS NULL THEN NULL::timestamptz
+                          WHEN calc.matches_period THEN
+                              CASE
+                                  WHEN collection_policy = 'engine' AND suspend_when_held AND NOT COALESCE(has_in_flight_collection, false)
+                                      THEN calc.p_end + billing.derive_renewal_grace(calc.p_span)
+                                  ELSE 'infinity'::timestamptz
+                              END
+                          ELSE calc.p_end
+                      END
+                  ELSE
+                      COALESCE(
+                          calc.p_end,
+                          CASE WHEN cancel_at_period_end AND book_as_of IS NOT NULL THEN period_ends_at END
+                      )
+              END
+          WHEN sub_status = 'past_due' THEN
+              CASE
+                  WHEN calc.p_end IS NULL THEN NULL::timestamptz
+                  WHEN NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND calc.matches_period AND NOT suspend_during_dunning
+                      THEN 'infinity'::timestamptz
+                  ELSE calc.p_end
+              END
+          ELSE NULL::timestamptz
+      END
+      FROM calc;
+  $function$
+
+function billing.derive_sub_item_window_start(text,text,boolean,timestamp with time zone,boolean,integer,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,integer,integer,timestamp with time zone,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_item_window_start(sub_status text, collection_policy text, cancel_at_period_end boolean, canceled_at timestamp with time zone, provider_access_default boolean, access_duration_hours integer, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone, started_at timestamp with time zone, created_at timestamp with time zone, billing_interval_months integer, billing_interval_hours integer, book_as_of timestamp with time zone, as_of timestamp with time zone)
+   RETURNS timestamp with time zone
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      WITH calc AS (
+          SELECT billing.derive_sub_period_start(
+              period_starts_at,
+              period_ends_at,
+              started_at,
+              created_at,
+              billing.derive_sub_period_span(
+                  provider_access_default, access_duration_hours,
+                  period_starts_at, period_ends_at,
+                  billing_interval_months, billing_interval_hours
+              ),
+              as_of
+          ) AS base_start
+      )
+      SELECT CASE
+          WHEN sub_status = 'ended' AND book_as_of IS NOT NULL THEN LEAST(book_as_of, as_of)
+          WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+               AND collection_policy <> 'engine' AND period_ends_at IS NULL AND book_as_of IS NOT NULL
+              THEN LEAST(book_as_of, as_of)
+          WHEN sub_status = 'active' AND cancel_at_period_end AND book_as_of IS NOT NULL
+               AND period_starts_at IS NULL AND period_ends_at IS NOT NULL
+              THEN LEAST(book_as_of, as_of)
+          WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+               AND started_at IS NOT NULL AND started_at <= as_of AND calc.base_start > as_of
+              THEN started_at
+          ELSE calc.base_start
+      END
+      FROM calc;
+  $function$
+
+function billing.derive_sub_matches_period(boolean,integer,timestamp with time zone,boolean,text,integer,timestamp with time zone,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_matches_period(provider_access_default boolean, access_duration_hours integer, calendar_anchor_at timestamp with time zone, is_primary boolean, collection_policy text, billing_interval_hours integer, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone)
+   RETURNS boolean
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      SELECT CASE
+          WHEN period_ends_at IS NULL THEN false
+          WHEN COALESCE(provider_access_default, false) THEN true
+          WHEN access_duration_hours IS NULL THEN (NOT COALESCE(is_primary, true) AND calendar_anchor_at IS NOT NULL)
+          WHEN COALESCE(is_primary, true) AND collection_policy <> 'engine' AND billing_interval_hours IS NOT NULL
+              THEN access_duration_hours = billing_interval_hours
+          ELSE period_starts_at IS NOT NULL
+               AND (period_ends_at - period_starts_at) = make_interval(hours => access_duration_hours)
+      END;
+  $function$
+
+function billing.derive_sub_period_end(boolean,integer,timestamp with time zone,timestamp with time zone,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_period_end(provider_access_default boolean, access_duration_hours integer, calendar_anchor_at timestamp with time zone, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone)
+   RETURNS timestamp with time zone
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      SELECT CASE
+          WHEN COALESCE(provider_access_default, false) THEN period_ends_at
+          WHEN access_duration_hours IS NOT NULL AND access_duration_hours > 0 THEN
+              CASE
+                  WHEN period_starts_at IS NOT NULL THEN period_starts_at + make_interval(hours => access_duration_hours)
+                  ELSE period_ends_at
+              END
+          WHEN calendar_anchor_at IS NOT NULL THEN period_ends_at
+          ELSE period_ends_at
+      END;
+  $function$
+
+function billing.derive_sub_period_span(boolean,integer,timestamp with time zone,timestamp with time zone,integer,integer)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_period_span(provider_access_default boolean, access_duration_hours integer, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone, billing_interval_months integer, billing_interval_hours integer)
+   RETURNS interval
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      SELECT CASE
+          WHEN NOT COALESCE(provider_access_default, false) AND access_duration_hours IS NOT NULL AND access_duration_hours > 0
+              THEN make_interval(hours => access_duration_hours)
+          WHEN period_starts_at IS NOT NULL AND period_ends_at IS NOT NULL AND period_ends_at > period_starts_at
+              THEN period_ends_at - period_starts_at
+          WHEN period_ends_at IS NOT NULL AND billing_interval_months IS NOT NULL AND billing_interval_months > 0
+              THEN period_ends_at - (((period_ends_at AT TIME ZONE 'UTC') - make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC')
+          WHEN billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+              THEN make_interval(hours => billing_interval_hours)
+          ELSE interval '0'
+      END;
+  $function$
+
+function billing.derive_sub_period_start(timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,interval,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.derive_sub_period_start(period_starts_at timestamp with time zone, period_ends_at timestamp with time zone, started_at timestamp with time zone, created_at timestamp with time zone, period_span interval, as_of timestamp with time zone)
+   RETURNS timestamp with time zone
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      SELECT CASE
+          WHEN period_starts_at IS NOT NULL THEN period_starts_at
+          WHEN period_ends_at IS NOT NULL AND period_span IS NOT NULL AND period_span > interval '0' THEN
+              LEAST(
+                  CASE
+                      WHEN started_at IS NOT NULL AND started_at > (period_ends_at - period_span) AND started_at < period_ends_at
+                          THEN started_at
+                      ELSE period_ends_at - period_span
+                  END,
+                  as_of
+              )
+          WHEN period_ends_at IS NOT NULL AND started_at IS NOT NULL AND started_at < period_ends_at THEN
+              LEAST(started_at, as_of)
+          WHEN period_ends_at IS NULL THEN
+              COALESCE(started_at, created_at, as_of)
+          ELSE
+              LEAST(COALESCE(started_at, created_at, as_of), as_of)
       END;
   $function$
 

@@ -12,11 +12,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 func entitlementChange(p *models.Product, change catalog.KeyChange) billing.EntitlementChange {
@@ -86,7 +88,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		slices.Sort(changes[id].Removed)
 		announced[i] = changes[id]
 	}
-	if err := announceKeyChanges(ctx, q, mid.UUID(), s.now(), announced); err != nil {
+	if err := announceKeyChanges(ctx, s.catalogDatabase(), q, mid.UUID(), s.now(), announced); err != nil {
 		return err
 	}
 	slices.SortFunc(announced, func(a, b *billing.EntitlementChange) int { return strings.Compare(a.ProductKey, b.ProductKey) })
@@ -99,7 +101,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 
 // announceKeyChanges counts each changed product's holders into its change
 // and tells the host, in the edit's transaction.
-func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, at time.Time, changes []*billing.EntitlementChange) error {
+func announceKeyChanges(ctx context.Context, database *db.DB, q *gen.Queries, merchantID uuid.UUID, at time.Time, changes []*billing.EntitlementChange) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -107,7 +109,17 @@ func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 	for i, c := range changes {
 		ids[i] = c.ProductID.UUID()
 	}
-	rows, err := q.CountLiveProductHolders(ctx, gen.CountLiveProductHoldersParams{MerchantID: merchantID, ProductIds: ids, At: at})
+	policy, err := entitlements.LoadDunningAccessPolicy(ctx, database)
+	if err != nil {
+		return err
+	}
+	rows, err := q.CountLiveProductHolders(ctx, gen.CountLiveProductHoldersParams{
+		MerchantID:           merchantID,
+		ProductIds:           ids,
+		At:                   at,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return err
 	}

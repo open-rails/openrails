@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -16,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -68,7 +68,6 @@ func SyncProviderItemsTx(
 	}
 	now = now.UTC()
 	q := txDB.Gen(ctx)
-	ent := lc.newLifecycleEntitlementService(txDB)
 	by := history.FromContext(ctx)
 	who := mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: "provider_sync"}
 	decision := "provider_sync"
@@ -277,8 +276,8 @@ func SyncProviderItemsTx(
 			promotedAddon = true
 		}
 		if !incomingProducts[ex.ProductID] {
-			if err := revokeItemAccessAsOf(ctx, ent, sub, ex.ProductID, now, models.AccessRevokeAdmin, true); err != nil {
-				return fmt.Errorf("sync provider items: revoke dropped item access %s: %w", ex.ID, err)
+			if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, ex.ProductID, now); err != nil {
+				return fmt.Errorf("sync provider items: end dropped item service %s: %w", ex.ID, err)
 			}
 		}
 		reason := "removed at stripe"
@@ -351,20 +350,9 @@ func SyncProviderItemsTx(
 			}
 			primaryRow = &updated
 			changed = true
-			if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil {
-				start := midCycleAccessStart(sub, now)
-				if primaryProductChanged && !incomingProducts[oldPrimaryProductID] && promotedAddon {
-					if err := revokeItemAccessAsOf(ctx, ent, sub, oldPrimaryProductID, start, models.AccessRevokeAdmin, true); err != nil {
-						return fmt.Errorf("sync provider items: revoke replaced primary access: %w", err)
-					}
-				}
-				if !primaryProductChanged && seatsChanged {
-					if err := revokeItemAccessAsOf(ctx, ent, sub, primaryRow.ProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-						return fmt.Errorf("sync provider items: resize primary access: %w", err)
-					}
-					if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, *primaryRow, start, sub.CurrentPeriodEndsAt)); err != nil {
-						return fmt.Errorf("sync provider items: grant resized primary access: %w", err)
-					}
+			if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil && primaryProductChanged && !incomingProducts[oldPrimaryProductID] && promotedAddon {
+				if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, oldPrimaryProductID, midCycleAccessStart(sub, now)); err != nil {
+					return fmt.Errorf("sync provider items: end replaced primary service: %w", err)
 				}
 			}
 		}
@@ -432,22 +420,6 @@ func SyncProviderItemsTx(
 			})
 			if err != nil {
 				return fmt.Errorf("sync provider items: update item %s: %w", ex.ID, mapSubscriptionItemConstraintError(err))
-			}
-			if (productChanged || seatsChanged) && sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil {
-				start := midCycleAccessStart(sub, now)
-				if !incomingProducts[ex.ProductID] || !productChanged {
-					if err := revokeItemAccessAsOf(ctx, ent, sub, ex.ProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-						return fmt.Errorf("sync provider items: revoke old item access %s: %w", ex.ID, err)
-					}
-				}
-				if productChanged {
-					if err := revokeItemAccessAsOf(ctx, ent, sub, saved.ProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-						return fmt.Errorf("sync provider items: clear target item access %s: %w", ex.ID, err)
-					}
-				}
-				if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, saved, start, sub.CurrentPeriodEndsAt)); err != nil {
-					return fmt.Errorf("sync provider items: grant updated item access %s: %w", saved.ID, err)
-				}
 			}
 			if priceChanged || productChanged || seatsChanged {
 				if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -522,45 +494,7 @@ func SyncProviderItemsTx(
 		changed = true
 	}
 
-	// 5. Ensure product_access is granted for ALL live items matching the
-	// subscription's current paid period bounds and each item's quantity,
-	// without creating duplicate overlapping windows.
-	if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil {
-		finalLive, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-			MerchantID:     sub.MerchantID,
-			SubscriptionID: sub.ID,
-		})
-		if err != nil {
-			return fmt.Errorf("sync provider items: list final live items: %w", err)
-		}
-		initialCreation := sub.CreatedAt.UTC().Equal(now)
-		for _, item := range finalLive {
-			covered, qtyMatches, err := hasCoveringLiveItemAccess(ctx, q, sub, item, now)
-			if err != nil {
-				return fmt.Errorf("sync provider items: check access for item %s: %w", item.ID, err)
-			}
-			if covered && qtyMatches {
-				continue
-			}
-			start := midCycleAccessStart(sub, now)
-			if initialCreation {
-				start = providerAccessStart(sub, now)
-			}
-			if covered && !qtyMatches {
-				if err := revokeItemAccessAsOf(ctx, ent, sub, item.ProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-					return fmt.Errorf("sync provider items: resize item access %s: %w", item.ID, err)
-				}
-			}
-			if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, item, start, sub.CurrentPeriodEndsAt)); err != nil {
-				return fmt.Errorf("sync provider items: grant access for item %s: %w", item.ID, err)
-			}
-		}
-		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return fmt.Errorf("sync provider items: recompute access: %w", err)
-		}
-	}
-
-	// 6. Record item-level MRR so combined and per-product MRR reflect all items.
+	// 5. Record item-level MRR so combined and per-product MRR reflect all items.
 	if changed {
 		subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
 			MerchantID: sub.MerchantID,
@@ -596,7 +530,6 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 	}
 	now = now.UTC()
 	q := txDB.Gen(ctx)
-	ent := s.newLifecycleEntitlementService(txDB)
 	by := history.FromContext(ctx)
 	who := mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: strings.TrimSpace(mut.Reason)}
 	if mut.Staff != nil {
@@ -661,15 +594,6 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 		if err != nil {
 			return zero, mapSubscriptionItemConstraintError(err)
 		}
-		if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil {
-			start := now
-			if sub.CurrentPeriodStartsAt != nil && start.Before(*sub.CurrentPeriodStartsAt) {
-				start = *sub.CurrentPeriodStartsAt
-			}
-			if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, start, *sub.CurrentPeriodEndsAt)); err != nil {
-				return zero, fmt.Errorf("grant provider added item access %s: %w", saved.ID, err)
-			}
-		}
 		decision := "item_added"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
 			MerchantID:         sub.MerchantID,
@@ -706,7 +630,6 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 		}
 		priceID := mut.Price.ID
 		oldPriceID := existing.PriceID
-		oldProductID := existing.ProductID
 		oldQty := models.DerefIntPtr(existing.Quantity)
 		if existing.PriceID != nil && *existing.PriceID == priceID && SameQuantity(oldQty, mut.Quantity) && (railID == nil || (existing.RailItemID != nil && *existing.RailItemID == *railID)) {
 			return existing, nil
@@ -735,23 +658,6 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 		})
 		if err != nil {
 			return zero, mapSubscriptionItemConstraintError(err)
-		}
-		if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil {
-			start := now
-			if sub.CurrentPeriodStartsAt != nil && start.Before(*sub.CurrentPeriodStartsAt) {
-				start = *sub.CurrentPeriodStartsAt
-			}
-			if err := revokeItemAccessAsOf(ctx, ent, sub, oldProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-				return zero, err
-			}
-			if saved.ProductID != oldProductID {
-				if err := revokeItemAccessAsOf(ctx, ent, sub, saved.ProductID, start, models.AccessRevokeSuperseded, true); err != nil {
-					return zero, err
-				}
-			}
-			if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, start, *sub.CurrentPeriodEndsAt)); err != nil {
-				return zero, fmt.Errorf("resize provider updated item access %s: %w", saved.ID, err)
-			}
 		}
 		decision := "item_updated"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -800,8 +706,10 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 		if err != nil {
 			return zero, err
 		}
-		if err := revokeItemAccessAsOf(ctx, ent, sub, existing.ProductID, now, models.AccessRevokeAdmin, mut.RevokeAccess); err != nil {
-			return zero, fmt.Errorf("revoke provider removed item access %s: %w", existing.ID, err)
+		if mut.RevokeAccess {
+			if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, existing.ProductID, now); err != nil {
+				return zero, fmt.Errorf("end provider removed item service %s: %w", existing.ID, err)
+			}
 		}
 		decision := "item_removed"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -838,13 +746,6 @@ func (s *SubscriptionLifecycleService) ApplyProviderStripeItemMutationTx(
 	return saved, nil
 }
 
-func providerAccessStart(sub *models.Subscription, now time.Time) time.Time {
-	if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.IsZero() {
-		return sub.CurrentPeriodStartsAt.UTC()
-	}
-	return now.UTC()
-}
-
 func midCycleAccessStart(sub *models.Subscription, now time.Time) time.Time {
 	at := now.UTC()
 	if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.IsZero() && at.Before(sub.CurrentPeriodStartsAt.UTC()) {
@@ -856,38 +757,6 @@ func midCycleAccessStart(sub *models.Subscription, now time.Time) time.Time {
 		}
 	}
 	return at
-}
-
-func hasCoveringLiveItemAccess(ctx context.Context, q *gen.Queries, sub *models.Subscription, item gen.BillingSubscriptionItem, now time.Time) (bool, bool, error) {
-	if sub.CurrentPeriodEndsAt == nil {
-		return false, false, nil
-	}
-	row, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
-		MerchantID: sub.MerchantID,
-		CustomerID: sub.CustomerID,
-		ProductID:  item.ProductID,
-		SourceType: string(models.AccessSourceSubscription),
-		SourceID:   sub.ID.String(),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, err
-	}
-	if row.RevokedAt != nil || row.DeletedAt != nil {
-		return false, false, nil
-	}
-	checkAt := midCycleAccessStart(sub, now)
-	end := sub.CurrentPeriodEndsAt.UTC()
-	if row.StartsAt.After(checkAt) {
-		return false, false, nil
-	}
-	if row.EndsAt != nil && row.EndsAt.Before(end) {
-		return false, false, nil
-	}
-	qtyMatches := SeatCount(models.DerefIntPtr(row.Quantity)) == SeatCount(models.DerefIntPtr(item.Quantity))
-	return true, qtyMatches, nil
 }
 
 func normalizeOptionalRef(s string) *string {

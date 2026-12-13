@@ -107,7 +107,13 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 		mid.UUID(), pspID, now)
 	require.NoError(t, err)
 
-	// Customer A: sole live imported NMI subscription with live unbacked product_access.
+	importID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("imports")+` (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked) VALUES ($1, $2, 'book', 'landed', $3, 2, 0, 0, 0)`,
+		mid.UUID(), importID, started)
+	require.NoError(t, err)
+
+	// Customer A: sole live imported NMI subscription with live derived book-bridge access.
 	custA := uuid.New()
 	subA := uuid.New()
 	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custA)
@@ -118,9 +124,14 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 		mid.UUID(), subA, custA, prodID, priceID, pspID, started, readAt)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("product_access")+` (merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
-		 VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
-		mid.UUID(), uuid.New(), custA, prodID, subA.String(), started, now.Add(15*24*time.Hour))
+		`INSERT INTO `+tbl("subscription_items")+` (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+		 VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+		mid.UUID(), uuid.New(), subA, custA, prodID, priceID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("import_records")+` (merchant_id, import_id, kind, source_id, customer_id, object_id, state, applied_as_of)
+		 VALUES ($1, $2, 'subscription', 'sched-paused-a', $3, $4, 'landed', $5)`,
+		mid.UUID(), importID, custA, subA, started)
 	require.NoError(t, err)
 
 	// Customer B: paused imported NMI subscription PLUS another live active subscription for the same product.
@@ -138,12 +149,17 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 		subBActive, now.Add(-5*24*time.Hour), now.Add(25*24*time.Hour))
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("product_access")+` (merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
+		`INSERT INTO `+tbl("subscription_items")+` (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
 		 VALUES
-		   ($1, $2, $3, $4, 'subscription', $5, $6, $7),
-		   ($1, $8, $3, $4, 'subscription', $9, $10, $11)`,
-		mid.UUID(), uuid.New(), custB, prodID, subBPaused.String(), started, now.Add(15*24*time.Hour),
-		uuid.New(), subBActive.String(), now.Add(-5*24*time.Hour), now.Add(25*24*time.Hour))
+		   ($1, $2, $3, $4, 0, true, $5, $6, true),
+		   ($1, $7, $8, $4, 0, true, $5, $6, true)`,
+		mid.UUID(), uuid.New(), subBPaused, custB, prodID, priceID,
+		uuid.New(), subBActive)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("import_records")+` (merchant_id, import_id, kind, source_id, customer_id, object_id, state, applied_as_of)
+		 VALUES ($1, $2, 'subscription', 'sched-paused-b', $3, $4, 'landed', $5)`,
+		mid.UUID(), importID, custB, subBPaused, started)
 	require.NoError(t, err)
 
 	repo := subscriptions.NewSubscriptionRepo(database)

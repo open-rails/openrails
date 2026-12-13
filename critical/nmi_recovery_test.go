@@ -798,10 +798,15 @@ func TestRecordedRenewals(t *testing.T) {
 		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
 		require.Equal(t, decUSD(10_000_000), payments.Items[i].Amount)
 		require.Equal(t, billing.PaymentSucceeded, payments.Items[i].Status)
-		var windows int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "product_access")+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at <= $4 AND ends_at >= $5 AND revoked_at IS NULL AND deleted_at IS NULL",
-			mid.UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), due, next).Scan(&windows))
+		grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		require.NoError(t, err)
+		windows := 0
+		for _, g := range grants.Items {
+			if g.SourceType == billing.EntitlementGrantSourceSubscription && g.SourceID == sub.ID.String() &&
+				!g.StartsAt.After(due) && g.EndsAt != nil && !g.EndsAt.Before(next) && g.RevokedAt == nil {
+				windows++
+			}
+		}
 		require.Positive(t, windows, "its access covers the renewed period")
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
 		require.NoError(t, err)

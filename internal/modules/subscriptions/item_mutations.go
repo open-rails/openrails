@@ -17,12 +17,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -200,8 +200,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 	}
 
 	var saved gen.BillingSubscriptionItem
-	var oldProductID uuid.UUID
-	ent := s.newLifecycleEntitlementService(txDB)
 
 	switch mut.Action {
 	case ItemMutationAdd:
@@ -238,12 +236,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		})
 		if err != nil {
 			return zero, mapSubscriptionItemConstraintError(err)
-		}
-		if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, terms.PeriodStart, terms.PeriodEnd)); err != nil {
-			return zero, fmt.Errorf("grant added item access %s: %w", saved.ID, err)
-		}
-		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return zero, err
 		}
 		subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
 		if err != nil {
@@ -286,7 +278,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		if existing.PriceID == nil || mut.FromPriceID == nil || *existing.PriceID != *mut.FromPriceID || !SameQuantity(models.DerefIntPtr(existing.Quantity), mut.FromQuantity) {
 			return zero, ErrUpgradeReplacedChanged
 		}
-		oldProductID = existing.ProductID
 		priceID := terms.PriceID
 		if existing.IsPrimary {
 			sub.PriceID = terms.PriceID
@@ -343,21 +334,6 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 			if err := mrrhistory.RecordItems(ctx, q, &subRow, now, who); err != nil {
 				return zero, fmt.Errorf("record updated item MRR %s: %w", saved.ID, err)
 			}
-		}
-		// Resize ONLY this item's access windows (never touching other items).
-		if err := revokeItemAccessAsOf(ctx, ent, sub, oldProductID, terms.PeriodStart, models.AccessRevokeSuperseded, true); err != nil {
-			return zero, err
-		}
-		if saved.ProductID != oldProductID {
-			if err := revokeItemAccessAsOf(ctx, ent, sub, saved.ProductID, terms.PeriodStart, models.AccessRevokeSuperseded, true); err != nil {
-				return zero, err
-			}
-		}
-		if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, terms.PeriodStart, terms.PeriodEnd)); err != nil {
-			return zero, fmt.Errorf("resize updated item access %s: %w", saved.ID, err)
-		}
-		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return zero, err
 		}
 		decision := "item_updated"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -664,9 +640,10 @@ func (s *SubscriptionLifecycleService) RemoveItemNowTx(ctx context.Context, txDB
 	if err != nil {
 		return gen.BillingSubscriptionItem{}, err
 	}
-	ent := s.newLifecycleEntitlementService(txDB)
-	if err := revokeItemAccessAsOf(ctx, ent, sub, item.ProductID, at, models.AccessRevokeAdmin, revokeAccess); err != nil {
-		return gen.BillingSubscriptionItem{}, fmt.Errorf("revoke removed item access %s: %w", item.ID, err)
+	if revokeAccess {
+		if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, item.ProductID, at); err != nil {
+			return gen.BillingSubscriptionItem{}, fmt.Errorf("end removed item service %s: %w", item.ID, err)
+		}
 	}
 	subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
 	if err != nil {
@@ -698,28 +675,6 @@ func (s *SubscriptionLifecycleService) RemoveItemNowTx(ctx context.Context, txDB
 		return gen.BillingSubscriptionItem{}, err
 	}
 	return removed, nil
-}
-
-func revokeItemAccessAsOf(ctx context.Context, ent *entitlements.EntitlementService, sub *models.Subscription, productID uuid.UUID, asOf time.Time, reason models.AccessRevokeReason, includeSubscription bool) error {
-	if ent == nil || productID == uuid.Nil {
-		return nil
-	}
-	if includeSubscription {
-		st := models.AccessSourceSubscription
-		subIDStr := sub.ID.String()
-		at := asOf.UTC()
-		if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-			UserID:     sub.CustomerID.String(),
-			ProductID:  productID,
-			SourceType: &st,
-			SourceID:   &subIDStr,
-			Reason:     reason,
-			AsOf:       &at,
-		}); err != nil {
-			return err
-		}
-	}
-	return ent.RecomputeCustomerAccess(ctx, sub.CustomerID)
 }
 
 func nextItemPosition(live []gen.BillingSubscriptionItem) (int, error) {

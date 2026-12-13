@@ -413,6 +413,7 @@ func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicat
 }
 
 const conOrphanAccessPaymentSource = `-- name: ConOrphanAccessPaymentSource :many
+
 SELECT pa.id AS access_id, pa.customer_id::text AS user_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id
 FROM billing.product_access pa
 LEFT JOIN billing.payments purch ON purch.merchant_id = $1::uuid AND purch.id = pa.payment_id AND purch.deleted_at IS NULL
@@ -439,6 +440,8 @@ type ConOrphanAccessPaymentSourceRow struct {
 	PaymentID  *uuid.UUID
 }
 
+// CON plane (conPass) queries, all merchant-scoped. A non-NULL customer_id
+// restricts the scan to that customer (inline Converge); NULL scans the merchant.
 func (q *Queries) ConOrphanAccessPaymentSource(ctx context.Context, arg ConOrphanAccessPaymentSourceParams) ([]ConOrphanAccessPaymentSourceRow, error) {
 	rows, err := q.db.Query(ctx, conOrphanAccessPaymentSource, arg.MerchantID, arg.CustomerID, arg.RowLimit)
 	if err != nil {
@@ -448,74 +451,6 @@ func (q *Queries) ConOrphanAccessPaymentSource(ctx context.Context, arg ConOrpha
 	var items []ConOrphanAccessPaymentSourceRow
 	for rows.Next() {
 		var i ConOrphanAccessPaymentSourceRow
-		if err := rows.Scan(
-			&i.AccessID,
-			&i.UserID,
-			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.PaymentID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const conOrphanAccessSubscriptionSource = `-- name: ConOrphanAccessSubscriptionSource :many
-
-SELECT pa.id AS access_id, pa.customer_id::text AS user_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id
-FROM billing.product_access pa
-LEFT JOIN billing.subscriptions sub ON sub.merchant_id = $1::uuid AND pa.source_id = sub.id::text AND sub.deleted_at IS NULL
-WHERE pa.merchant_id = $1::uuid AND pa.source_type = 'subscription'
-  AND pa.deleted_at IS NULL
-  AND sub.id IS NULL
-  AND NOT (pa.revoked_at IS NULL
-           AND pa.starts_at <= $2::timestamptz
-           AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz))
-  AND ($3::uuid IS NULL OR pa.customer_id = $3::uuid)
-ORDER BY pa.id
-LIMIT $4::int
-`
-
-type ConOrphanAccessSubscriptionSourceParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-	CustomerID *uuid.UUID
-	RowLimit   int32
-}
-
-type ConOrphanAccessSubscriptionSourceRow struct {
-	AccessID   uuid.UUID
-	UserID     string
-	ProductID  uuid.UUID
-	SourceType string
-	SourceID   string
-	PaymentID  *uuid.UUID
-}
-
-// CON plane (conPass) queries, all merchant-scoped. A non-NULL customer_id
-// restricts the scan to that customer (inline Converge); NULL scans the merchant.
-// A live window with a dangling subscription source is derive.access.unjustified's;
-// this reports only non-live dangling references (revoked/expired rows).
-func (q *Queries) ConOrphanAccessSubscriptionSource(ctx context.Context, arg ConOrphanAccessSubscriptionSourceParams) ([]ConOrphanAccessSubscriptionSourceRow, error) {
-	rows, err := q.db.Query(ctx, conOrphanAccessSubscriptionSource,
-		arg.MerchantID,
-		arg.Now,
-		arg.CustomerID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ConOrphanAccessSubscriptionSourceRow
-	for rows.Next() {
-		var i ConOrphanAccessSubscriptionSourceRow
 		if err := rows.Scan(
 			&i.AccessID,
 			&i.UserID,

@@ -92,7 +92,18 @@ func (s *Service) AccessTenure(ctx context.Context, customer billing.CustomerID,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rt.DB.ReadGen(ctx).GetAccessTenure(ctx, gen.GetAccessTenureParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Entitlements: keys, AtTime: at})
+	policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+	if err != nil {
+		return nil, fmt.Errorf("load dunning policy for access tenure: %w", err)
+	}
+	rows, err := s.rt.DB.ReadGen(ctx).GetAccessTenure(ctx, gen.GetAccessTenureParams{
+		MerchantID:           mid.UUID(),
+		CustomerID:           customer.UUID(),
+		Entitlements:         keys,
+		AtTime:               at,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read access tenure: %w", err)
 	}

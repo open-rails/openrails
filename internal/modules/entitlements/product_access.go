@@ -173,7 +173,7 @@ func (s *EntitlementService) RevokeProductAccess(ctx context.Context, accessID u
 func (s *EntitlementService) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
 	window, err := s.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return s.refuseDerivedAccessByID(ctx, accessID, asOf)
 	}
 	if err != nil {
 		return false, err
@@ -267,6 +267,48 @@ func (s *EntitlementService) refuseLiveSubscriptionWindow(ctx context.Context, w
 	return nil
 }
 
+// refuseDerivedAccessByID checks whether accessID names a derived subscription
+// or grace window and refuses revoking one whose subscription still bills
+// (409 resource_conflict naming the subscription ID).
+func (s *EntitlementService) refuseDerivedAccessByID(ctx context.Context, accessID uuid.UUID, asOf *time.Time) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	at := s.now().UTC()
+	if asOf != nil {
+		at = asOf.UTC()
+	}
+	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, nil, at, false, 5000)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range derived {
+		if row.ID != accessID {
+			continue
+		}
+		if row.RevokedAt != nil || (row.EndsAt != nil && !row.EndsAt.After(at)) {
+			return true, nil
+		}
+		subID, err := uuid.Parse(row.SourceID)
+		if err != nil {
+			return true, nil
+		}
+		sub, err := s.db.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
+			return true, subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 // tellAccessEnded records subscription_ended in the revoke's transaction when the
 // revoked window was the customer's last live window of its product. A window
 // removed before it started never granted access and tells nothing.
@@ -285,18 +327,22 @@ func (s *EntitlementService) tellAccessEnded(ctx context.Context, txDB *db.DB, m
 	if window.RevokedAt == nil || window.RevokedAt.After(now) {
 		return nil
 	}
+	policy, err := LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	live, err := txDB.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
-		MerchantID: merchantID, CustomerID: window.CustomerID, ProductID: window.ProductID, AtTime: now,
+		MerchantID:           merchantID,
+		CustomerID:           window.CustomerID,
+		ProductID:            window.ProductID,
+		AtTime:               now,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
 	})
 	if err != nil || live {
 		return err
 	}
 	var subscriptionID billing.SubscriptionID
-	if window.SourceType == string(models.AccessSourceSubscription) || window.SourceType == string(models.AccessSourceGrace) {
-		if id, err := uuid.Parse(window.SourceID); err == nil {
-			subscriptionID = billing.SubscriptionID(id)
-		}
-	}
 	var revokeReason models.AccessRevokeReason
 	if window.RevokeReason != nil {
 		revokeReason = models.AccessRevokeReason(*window.RevokeReason)
@@ -322,10 +368,11 @@ type ProductAccessFilter struct {
 	LiveOnly  bool
 }
 
-// ListProductAccessPage returns one page of windows, active first, then
-// scheduled, then expired or revoked (newest first within each group): those
-// live now when f.LiveOnly, else every window that was not removed. more:
-// another page follows.
+// ListProductAccessPage returns one page of windows (persisted independent
+// grants/purchases/book_history merged with derived subscription and grace
+// windows), active first, then scheduled, then expired or revoked (newest first
+// within each group): those live now when f.LiveOnly, else every window that
+// was not removed. more: another page follows.
 func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f ProductAccessFilter, after *uuid.UUID, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
 	if limit < 1 || limit > 500 {
 		return nil, false, errors.New("limit must be between 1 and 500")
@@ -334,16 +381,48 @@ func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f Produc
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.ReadGen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
-		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products, LiveOnly: f.LiveOnly, AtTime: s.now(), AfterID: after, FetchLimit: int32(limit + 1),
+	at := s.now().UTC()
+	fetchCap := int32(max((limit+1)*4, 2000)) // #nosec G115 -- bounded
+	persisted, err := s.db.ReadGen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
+		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products,
+		LiveOnly: f.LiveOnly, AtTime: at, FetchLimit: fetchCap,
 	})
 	if err != nil {
 		return nil, false, err
 	}
-	if len(rows) > limit {
-		return rows[:limit], true, nil
+	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), f.Customers, f.Products, nil, at, f.LiveOnly, fetchCap)
+	if err != nil {
+		return nil, false, err
 	}
-	return rows, false, nil
+	combined := make([]gen.ListProductAccessPageRow, 0, len(persisted)+len(derived))
+	combined = append(combined, persisted...)
+	combined = append(combined, derived...)
+	sortProductAccessPageRows(combined, at)
+
+	if after != nil {
+		afterIdx := -1
+		for i, row := range combined {
+			if row.ID == *after {
+				afterIdx = i
+				break
+			}
+		}
+		if afterIdx >= 0 {
+			combined = combined[afterIdx+1:]
+		} else {
+			filtered := combined[:0]
+			for _, row := range combined {
+				if bytes.Compare(row.ID[:], (*after)[:]) < 0 {
+					filtered = append(filtered, row)
+				}
+			}
+			combined = filtered
+		}
+	}
+	if len(combined) > limit {
+		return combined[:limit], true, nil
+	}
+	return combined, false, nil
 }
 
 // ListProductAccessByIDs reads named windows, newest first.

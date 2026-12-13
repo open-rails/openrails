@@ -439,7 +439,17 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 // grants as each revision gave them, each read in one statement.
 func (s *Service) levelHistory(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, from time.Time) (map[uuid.UUID]allowances.History, error) {
 	out := make(map[uuid.UUID]allowances.History, len(customers))
-	held, err := q.ListCustomersProductEntitlementIntervals(ctx, gen.ListCustomersProductEntitlementIntervalsParams{MerchantID: merchantID, CustomerIds: customers, HeldFrom: from})
+	policy, err := loadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	held, err := q.ListCustomersProductEntitlementIntervals(ctx, gen.ListCustomersProductEntitlementIntervalsParams{
+		MerchantID:           merchantID,
+		CustomerIds:          customers,
+		HeldFrom:             from,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return nil, err
 	}

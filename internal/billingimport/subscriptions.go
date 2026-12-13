@@ -169,9 +169,6 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 				return nil
 			}
-			if !isCanceledRow(sub) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil {
-				l.markAccessCustomer(sub.CustomerID)
-			}
 			queuePrice(sub, f.price)
 			if canBackfillImportedStart(sub, f.d.StartedAt) {
 				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
@@ -915,7 +912,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
 			continue
 		}
-		l.markAccessCustomer(r.CustomerID)
 		if r.PriceID != nil && r.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, r.ID)
 		}
@@ -958,25 +954,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	return history, raced, nil
 }
 
-// recomputeAccess projects derived product_access windows for every customer
-// whose subscriptions or book_history changed during this import.
-func (l *landing) recomputeAccess(ctx context.Context) error {
-	if len(l.accessCustomers) == 0 {
-		return nil
-	}
-	ids := make([]uuid.UUID, 0, len(l.accessCustomers))
-	for id := range l.accessCustomers {
-		ids = append(ids, id)
-	}
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	for _, id := range ids {
-		if err := l.ent.RecomputeCustomerAccessAt(ctx, id, l.now); err != nil {
-			return fmt.Errorf("recompute imported access for customer %s: %w", billing.CustomerID(id), err)
-		}
-	}
-	return nil
-}
-
 // endUnread lands an end on rows no read of their provider has settled.
 func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
 	if len(rows) == 0 {
@@ -1008,7 +985,6 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 			if sub.RailSubscriptionID != nil && needsImportRead(sub.Status, sub.EndedAt, sub.StartedAt, sub.PriceID, l.now) {
 				l.reads = append(l.reads, r.ID)
 			}
-			l.markAccessCustomer(sub.CustomerID)
 			l.updated(l.heldOutcome(f, sub, ""))
 		} else {
 			o := l.heldOutcome(f, held[r.ID], "")
@@ -1083,7 +1059,6 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		}
 		updated := updatedRows[0]
 		held[updated.ID] = updated
-		l.markAccessCustomer(updated.CustomerID)
 		if updated.RailSubscriptionID != nil {
 			l.reads = append(l.reads, updated.ID)
 		}
@@ -1134,7 +1109,6 @@ func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow,
 		}
 		updated := updatedRows[0]
 		held[updated.ID] = updated
-		l.markAccessCustomer(updated.CustomerID)
 		if updated.PriceID != nil && updated.StartedAt != nil {
 			l.mrrNowIDs = append(l.mrrNowIDs, updated.ID)
 		}
@@ -1171,10 +1145,6 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 		sub := held[c.ID]
 		if sub.ProviderReadAt == nil && c.PriceID != nil && c.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, c.ID)
-		}
-		newEnd, oldEnd := effectiveEnd(c), effectiveEnd(sub)
-		if sub.ProviderReadAt == nil && newEnd != nil && (oldEnd == nil || !oldEnd.Equal(*newEnd)) {
-			l.markAccessCustomer(sub.CustomerID)
 		}
 	}
 	return filled, nil
@@ -1326,11 +1296,6 @@ func (l *landing) landHistory(ctx context.Context, rows []historyRow) (map[uuid.
 	ids := make(map[uuid.UUID]bool, len(inserted))
 	for _, id := range inserted {
 		ids[id] = true
-	}
-	for _, r := range rows {
-		if ids[r.SubscriptionID] {
-			l.markAccessCustomer(r.CustomerID)
-		}
 	}
 	return ids, nil
 }

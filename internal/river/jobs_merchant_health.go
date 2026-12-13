@@ -180,7 +180,6 @@ func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.C
 		page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, gen.ListDriftObserveMerchantsParams{
 			AfterMerchantID: after,
 			ActiveSince:     now.Add(-reconcile.StillBillingActiveWindow),
-			Now:             now,
 			MerchantLimit:   healthMerchantPage,
 		})
 		if err != nil {

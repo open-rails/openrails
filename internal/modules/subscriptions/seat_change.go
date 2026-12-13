@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -141,40 +140,10 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 	return err
 }
 
-// resizeAccess gives the subscription's current seats from at: its live
-// window ends at at and a window of the new seats runs to the same end, and
-// its renewal grace follows.
-func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *db.DB, sub *models.Subscription, at time.Time) error {
-	window, err := txDB.Gen(ctx).GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
-		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, ProductID: sub.ProductID,
-		SourceType: string(models.AccessSourceSubscription), SourceID: sub.ID.String(),
-	})
-	live := err == nil && window.RevokedAt == nil && !window.StartsAt.After(at) && (window.EndsAt == nil || window.EndsAt.After(at))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	ent := s.newLifecycleEntitlementService(txDB)
-	subIDStr := sub.ID.String()
-	asOf := at.UTC()
-	st := models.AccessSourceSubscription
-	if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-		UserID:     sub.CustomerID.String(),
-		ProductID:  sub.ProductID,
-		SourceType: &st,
-		SourceID:   &subIDStr,
-		Reason:     models.AccessRevokeSuperseded,
-		AsOf:       &asOf,
-	}); err != nil {
-		return err
-	}
-	if live {
-		grant := subscriptionAccess(sub, at)
-		grant.EndsAt, grant.Indefinite = window.EndsAt, window.EndsAt == nil
-		if _, err := ent.PushAccess(ctx, grant); err != nil {
-			return fmt.Errorf("resize access of %s: %w", sub.ID, err)
-		}
-	}
-	return ent.RecomputeCustomerAccess(ctx, sub.CustomerID)
+// resizeAccess is a no-op because subscription seat access is derived on read
+// from billing.subscription_items and billing.subscriptions.
+func (s *SubscriptionLifecycleService) resizeAccess(_ context.Context, _ *db.DB, _ *models.Subscription, _ time.Time) error {
+	return nil
 }
 
 // RenewalChange is what a deferred change asks the next renewal of an engine
