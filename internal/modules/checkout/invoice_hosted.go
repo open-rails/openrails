@@ -432,8 +432,12 @@ func (s *Collector) confirmInvoiceHosted(ctx context.Context, attempt gen.Billin
 		return InvoiceCharge{}, err
 	}
 	switch {
-	case session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required"):
+	case session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required" || session.PaymentIntentStatus == "succeeded"):
 		return InvoiceCharge{}, s.SettleInvoiceHosted(ctx, attempt.ID, session.ID, session.PaymentIntent, session.Currency, session.AmountTotal)
+	case session.Status == "complete" && (session.PaymentIntentStatus == "requires_payment_method" || session.PaymentIntentStatus == "canceled"):
+		return InvoiceCharge{Failed: true}, s.CloseInvoiceHosted(ctx, attempt.ID, true)
+	case session.Status == "complete":
+		return InvoiceCharge{}, s.holdHostedProcessing(ctx, attempt, s.now())
 	case session.Status == "expired":
 		return InvoiceCharge{Failed: true}, s.CloseInvoiceHosted(ctx, attempt.ID, false)
 	}
@@ -451,7 +455,7 @@ func (s *Collector) abandonInvoiceHosted(ctx context.Context, attempt gen.Billin
 	if err != nil {
 		return err
 	}
-	if session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required") {
+	if session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required" || session.PaymentIntentStatus == "succeeded") {
 		return s.SettleInvoiceHosted(ctx, attempt.ID, session.ID, session.PaymentIntent, session.Currency, session.AmountTotal)
 	}
 	return nil

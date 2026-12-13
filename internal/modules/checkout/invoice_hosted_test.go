@@ -124,3 +124,61 @@ func TestCreateStripeHostedSessionUsesAttemptIdempotencyKey(t *testing.T) {
 	require.Equal(t, "buyer@example.com", adapter.lastCreateReq.CustomerEmail)
 	require.Equal(t, "in_test", adapter.lastCreateReq.OrderID)
 }
+
+func TestConfirmInvoiceHostedRoutesDelayedPaymentIntentStatus(t *testing.T) {
+	state, err := json.Marshal(map[string]any{"checkout_session_id": "cs_delayed"})
+	require.NoError(t, err)
+	attempt := gen.BillingPaymentCollection{
+		ID:             uuid.New(),
+		Rail:           string(models.RailStripe),
+		CollectionType: models.CollectionStripeCheckout,
+		PspID:          uuid.New(),
+		RailState:      state,
+	}
+	ctx := merchant.WithID(t.Context(), billing.MerchantID(uuid.New()))
+
+	for _, tc := range []struct {
+		name        string
+		piStatus    string
+		wantFailed  bool
+		wantErrText string
+	}{
+		{
+			name:        "succeeded routes to settlement",
+			piStatus:    "succeeded",
+			wantFailed:  false,
+			wantErrText: "invoice settlement is unavailable",
+		},
+		{
+			name:        "requires_payment_method closes failed collection",
+			piStatus:    "requires_payment_method",
+			wantFailed:  true,
+			wantErrText: "invoice settlement is unavailable",
+		},
+		{
+			name:        "canceled closes failed collection",
+			piStatus:    "canceled",
+			wantFailed:  true,
+			wantErrText: "invoice settlement is unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := &stubHostedAdapter{
+				StaticRail: rails.StaticRailFor(models.RailStripe),
+				expireSession: rails.HostedCheckoutSession{
+					ID:                  "cs_delayed",
+					Status:              "complete",
+					PaymentStatus:       "unpaid",
+					PaymentIntent:       "pi_delayed",
+					PaymentIntentStatus: tc.piStatus,
+					Currency:            "usd",
+					AmountTotal:         2500,
+				},
+			}
+			svc := NewCollector(Deps{RailsRegistry: rails.NewRegistry(adapter)})
+			res, err := svc.confirmInvoiceHosted(ctx, attempt)
+			require.Equal(t, tc.wantFailed, res.Failed)
+			require.EqualError(t, err, tc.wantErrText)
+		})
+	}
+}

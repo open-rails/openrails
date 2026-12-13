@@ -299,6 +299,26 @@ func (s *PaymentService) GetRefundTotalByPaymentID(ctx context.Context, paymentI
 	return effectiveRefundTotalFromLinkedRows(refunds), nil
 }
 
+// GetSettledRefundTotalByPaymentID returns the net amount of settled
+// (succeeded) reversals linked to paymentID, excluding pending reservations
+// and failed reversals.
+func (s *PaymentService) GetSettledRefundTotalByPaymentID(ctx context.Context, paymentID uuid.UUID) (int64, error) {
+	queryMerchant, queryScopeErr := merchant.Require(ctx)
+	if queryScopeErr != nil {
+		return 0, queryScopeErr
+	}
+
+	rows, err := s.db.Gen(ctx).ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
+	if err != nil {
+		return 0, err
+	}
+	refunds := make([]refundTotalRow, 0, len(rows))
+	for _, row := range rows {
+		refunds = append(refunds, refundTotalRow{Amount: row.Amount, Status: models.DerefStr(row.Status)})
+	}
+	return settledRefundTotalFromLinkedRows(refunds), nil
+}
+
 // RefundTotals reports the completed reversals against each listed charge,
 // net of won disputes, including those outside the page the charges came
 // from. Reservation totals have a different contract.
@@ -349,6 +369,20 @@ func effectiveRefundTotalFromLinkedRows(refunds []refundTotalRow) int64 {
 	var total int64
 	for _, refund := range refunds {
 		if !RefundStatusCountsTowardTotal(refund.Status) {
+			continue
+		}
+		total -= refund.Amount
+	}
+	if total < 0 {
+		return 0
+	}
+	return total
+}
+
+func settledRefundTotalFromLinkedRows(refunds []refundTotalRow) int64 {
+	var total int64
+	for _, refund := range refunds {
+		if !strings.EqualFold(strings.TrimSpace(refund.Status), PaymentStatusSucceededValue) {
 			continue
 		}
 		total -= refund.Amount

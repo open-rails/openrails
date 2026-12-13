@@ -3,6 +3,7 @@ package stripe
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -338,4 +339,81 @@ func TestReleaseSubscriptionScheduleBlockedByReadOnlyPosture(t *testing.T) {
 	require.ErrorIs(t, err, stripeapi.ErrProviderReadOnly)
 	require.ErrorIs(t, err, rails.ErrProviderReadOnly)
 	require.Empty(t, mock.Submitted("/v1/subscription_schedules/sub_sched_readonly/release"))
+}
+
+func TestReadHostedCheckoutFetchesPaymentIntentStatusForUnpaidCompleteSession(t *testing.T) {
+	r, mock, target := newTestStripeRail(t)
+	ctx := merchant.WithID(t.Context(), target.MerchantID)
+
+	created, err := r.CreateHostedCheckout(ctx, target, rails.HostedCheckoutRequest{
+		OperationID:    uuid.New(),
+		MerchantID:     target.MerchantID.UUID(),
+		UserID:         uuid.NewString(),
+		OrderID:        "in_async_pi",
+		Currency:       "USD",
+		SuccessURL:     "https://shop.example/return",
+		CancelURL:      "https://shop.example/return",
+		Lines:          []rails.HostedCheckoutLine{{Name: "Async Debit", UnitAmount: 2500, Quantity: 1}},
+		IdempotencyKey: "order:async-pi",
+	})
+	require.NoError(t, err)
+
+	_, err = mock.CompleteCheckoutSessionPending(ctx, created.SessionID)
+	require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+
+	// While processing, both ReadHostedCheckout and ExpireHostedCheckout surface PaymentIntentStatus="processing".
+	readSession, err := r.ReadHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", readSession.Status)
+	require.Equal(t, "unpaid", readSession.PaymentStatus)
+	require.NotEmpty(t, readSession.PaymentIntent)
+	require.Equal(t, "processing", readSession.PaymentIntentStatus)
+
+	expSession, err := r.ExpireHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, "processing", expSession.PaymentIntentStatus)
+
+	// Failed delayed debit transitions PI to requires_payment_method while session stays complete/unpaid.
+	_, err = mock.SettleDelayedCheckout(ctx, created.SessionID, false)
+	require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+
+	failedRead, err := r.ReadHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", failedRead.Status)
+	require.Equal(t, "unpaid", failedRead.PaymentStatus)
+	require.Equal(t, "requires_payment_method", failedRead.PaymentIntentStatus)
+
+	failedExpire, err := r.ExpireHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, "requires_payment_method", failedExpire.PaymentIntentStatus)
+
+	// Mismatched PI identity must not be trusted.
+	mock.Intercept(func(req *http.Request) bool {
+		return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/payment_intents/")
+	}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    req,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"pi_wrong","status":"requires_payment_method"}`)),
+		}, nil
+	})
+	mismatched, err := r.ReadHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Empty(t, mismatched.PaymentIntentStatus)
+
+	// PI read error leaves PaymentIntentStatus empty without failing session read.
+	mock.Intercept(func(req *http.Request) bool {
+		return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/payment_intents/")
+	}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    req,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"down"}}`)),
+		}, nil
+	})
+	errored, err := r.ReadHostedCheckout(ctx, target, created.SessionID)
+	require.NoError(t, err)
+	require.Empty(t, errored.PaymentIntentStatus)
 }

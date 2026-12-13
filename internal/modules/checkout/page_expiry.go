@@ -53,20 +53,38 @@ func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingPay
 		return err
 	}
 	switch {
-	case session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required"):
+	case session.Status == "complete" && (session.PaymentStatus == "paid" || session.PaymentStatus == "no_payment_required" || session.PaymentIntentStatus == "succeeded"):
 		return s.SettleInvoiceHosted(ctx, attempt.ID, session.ID, session.PaymentIntent, session.Currency, session.AmountTotal)
+	case session.Status == "complete" && (session.PaymentIntentStatus == "requires_payment_method" || session.PaymentIntentStatus == "canceled"):
+		return s.CloseInvoiceHosted(ctx, attempt.ID, true)
 	case session.Status == "complete":
-		return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
-			if _, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: attempt.MerchantID, ID: *attempt.InvoiceID, OperationID: attempt.ID,
-				PaymentStatus: string(billing.PaymentIntentProcessing), Now: now}); err != nil {
-				return err
-			}
-			_, err := q.ExtendWaitingCollection(ctx, gen.ExtendWaitingCollectionParams{MerchantID: attempt.MerchantID, ID: attempt.ID, ExpiresAt: now.Add(collectionTTL), Now: now})
-			return err
-		})
+		return s.holdHostedProcessing(ctx, attempt, now)
 	case session.Status == "expired":
 		return s.CloseInvoiceHosted(ctx, attempt.ID, false)
 	}
 	return fmt.Errorf("checkout session %s is %s past its deadline", id, session.Status)
+}
+
+func (s *Collector) holdHostedProcessing(ctx context.Context, attempt gen.BillingPaymentCollection, now time.Time) error {
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		switch {
+		case attempt.CheckoutSessionID != nil:
+			if _, err := q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
+				MerchantID: attempt.MerchantID, ID: *attempt.CheckoutSessionID, OperationID: attempt.ID,
+				PaymentStatus: string(billing.PaymentIntentProcessing), Now: now,
+			}); err != nil {
+				return err
+			}
+		case attempt.InvoiceID != nil:
+			if _, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{
+				MerchantID: attempt.MerchantID, ID: *attempt.InvoiceID, OperationID: attempt.ID,
+				PaymentStatus: string(billing.PaymentIntentProcessing), Now: now,
+			}); err != nil {
+				return err
+			}
+		}
+		_, err := q.ExtendWaitingCollection(ctx, gen.ExtendWaitingCollectionParams{MerchantID: attempt.MerchantID, ID: attempt.ID, ExpiresAt: now.Add(collectionTTL), Now: now})
+		return err
+	})
 }

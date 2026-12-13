@@ -581,6 +581,10 @@ func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) err
 // never cancels its membership, which keeps renewing. Explicit OpenRails
 // refunds retain their caller's access choice and do not use this policy.
 func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.db.NewWithPgxTx(tx)
 		scoped := NewPaymentService(txDB, s.clock)
@@ -588,7 +592,17 @@ func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID 
 		if err != nil {
 			return err
 		}
-		total, err := scoped.GetRefundTotalByPaymentID(ctx, paymentID)
+		q := txDB.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
+			return err
+		}
+		total, err := scoped.GetSettledRefundTotalByPaymentID(ctx, paymentID)
 		if err != nil {
 			return err
 		}

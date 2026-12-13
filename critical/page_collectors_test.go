@@ -118,5 +118,84 @@ func TestPageCollectors(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Len(t, gateway.core.Attempts(), sent, "the card is never charged")
 		require.Empty(t, pages.core.Submitted("/v1/refunds"), "nothing to refund")
+
+		t.Run("dropped-async-payment-failed-recovers-via-expiry-and-confirm", func(t *testing.T) {
+			// Helper opens a send_invoice invoice on a Stripe Checkout page, completes it
+			// with a delayed bank debit, and delivers checkout.session.completed.
+			openDelayedDebit := func(key string) (*billing.Invoice, string) {
+				t.Helper()
+				item := oneOffPrice(t, a, "debit-"+key, amount("25 USD"), nil)
+				inv, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+					CustomerID:       customer,
+					Lines:            []billing.LineParams{{PriceID: item}},
+					CollectionMethod: billing.CollectSendInvoice,
+				}, openrails.WithIdempotencyKey(key))
+				require.NoError(t, err)
+				st, body := a.request(t, http.MethodPost, "/v1/me/invoices/"+inv.ID.String()+"/pay", a.aliceToken,
+					billing.PayParams{ExpectedTotal: inv.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}},
+					map[string]string{"Idempotency-Key": key + "-pay"})
+				require.Equal(t, http.StatusOK, st, string(body))
+				var wait billing.Invoice
+				require.NoError(t, json.Unmarshal(body, &wait))
+				require.NotNil(t, wait.Payment.NextAction)
+				sessID := strings.TrimPrefix(*wait.Payment.NextAction.URL, stripemock.CheckoutURL)
+				_, err = pages.core.CompleteCheckoutSessionPending(t.Context(), sessID)
+				require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+				var obj stripemock.Object
+				for _, s := range pages.core.CheckoutSessions() {
+					if s["id"] == sessID {
+						obj = s
+					}
+				}
+				require.NotNil(t, obj)
+				evBody := stripeNotice(t, "evt_completed_"+key, "checkout.session.completed", obj)
+				evStatus, evResp := callback(t, a, "acct_e2e", evBody, stripeSignature(evBody, "whsec_critical_fixture"))
+				require.Equal(t, http.StatusOK, evStatus, evResp)
+				return inv, sessID
+			}
+
+			// 1. Dropped async_payment_failed webhook recovers on billing_pass (expireLapsedPage).
+			invExpire, pageExpire := openDelayedDebit("dropped-fail-expire")
+			// While still processing, confirm keeps it processing.
+			st, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invExpire.ID.String()+"/confirm", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusOK, st, string(raw))
+			var stillProc billing.Invoice
+			require.NoError(t, json.Unmarshal(raw, &stillProc))
+			require.Equal(t, billing.InvoiceOpen, stillProc.Status)
+			require.Equal(t, billing.PaymentIntentProcessing, stillProc.Payment.Status)
+
+			// Bank debit fails at Stripe, but checkout.session.async_payment_failed is dropped.
+			_, err := pages.core.SettleDelayedCheckout(t.Context(), pageExpire, false)
+			require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+			a.clock.Advance(25 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+
+			reopened, err := a.alpha.Invoices().Get(t.Context(), invExpire.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.InvoiceOpen, reopened.Status)
+			require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, reopened.Payment.Status)
+
+			// 2. Dropped async_payment_failed webhook also recovers on confirmInvoiceHosted.
+			invConfirm, pageConfirm := openDelayedDebit("dropped-fail-confirm")
+			_, err = pages.core.SettleDelayedCheckout(t.Context(), pageConfirm, false)
+			require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+			st, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invConfirm.ID.String()+"/confirm", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusPaymentRequired, st, string(raw))
+			confirmedFail, err := a.alpha.Invoices().Get(t.Context(), invConfirm.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.InvoiceOpen, confirmedFail.Status)
+			require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, confirmedFail.Payment.Status)
+
+			// 3. Dropped async_payment_succeeded webhook recovers on confirmInvoiceHosted.
+			invSuccess, pageSuccess := openDelayedDebit("dropped-success-confirm")
+			_, err = pages.core.SettleDelayedCheckout(t.Context(), pageSuccess, true)
+			require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+			st, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invSuccess.ID.String()+"/confirm", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusOK, st, string(raw))
+			var confirmedPaid billing.Invoice
+			require.NoError(t, json.Unmarshal(raw, &confirmedPaid))
+			require.Equal(t, billing.InvoicePaid, confirmedPaid.Status)
+			require.NotNil(t, confirmedPaid.Payment.PaymentID)
+		})
 	})
 }

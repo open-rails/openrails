@@ -1150,40 +1150,25 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 		return s.handleNMIOneOffRefund(ctx, body, txnID)
 	}
 
-	var refunded *gen.BillingPayment
-
 	// Record the refund as a negative payment linked to the original payment.
 	if s.PaymentService != nil && subscription != nil && txnID != "" {
 		rail := models.Rail(s.Rail)
 		existingRefund, lookupErr := s.PaymentService.GetByPSPTransactionID(ctx, rail, txnID)
 		switch {
-		case lookupErr == nil && existingRefund != nil && webhooks.RefundDecidedByOpenRails(existingRefund):
-			return nil
 		case lookupErr == nil && existingRefund != nil:
 			s.Log.InfoContext(ctx, "Refund payment already exists; skipping duplicate ledger insert", "refund_transaction_id", txnID, "payment_id", existingRefund.ID)
-			if existingRefund.RefundedPaymentID != nil {
-				if refunded, err = s.PaymentService.GetByID(ctx, *existingRefund.RefundedPaymentID); err != nil {
-					return fmt.Errorf("lookup original NMI payment for existing refund: %w", err)
-				}
-			}
+			return nil
 		case lookupErr != nil && !db.IsNotFound(lookupErr):
 			s.Log.WarnContext(ctx, "Failed to check existing refund payment by transaction ID", logx.Err(lookupErr), "refund_transaction_id", txnID)
 			return fmt.Errorf("check existing refund payment: %w", lookupErr)
 		default:
-			refunded, err = s.recordNMIRefund(ctx, body, txnID)
-			if err != nil {
+			if _, err := s.recordNMIRefund(ctx, body, txnID); err != nil {
 				var notFound *nmiRefundOriginalNotFoundError
 				if errors.As(err, &notFound) {
 					return s.keepNMIRefundForCharge(ctx, body, txnID, notFound.originalID)
 				}
 				return fmt.Errorf("record NMI refund: %w", err)
 			}
-		}
-	}
-
-	if refunded != nil && s.PaymentService != nil {
-		if err := s.PaymentService.ApplyRefundAccessPolicy(ctx, refunded.ID); err != nil {
-			return err
 		}
 	}
 
@@ -1204,30 +1189,19 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMI
 		return webhooks.MarkWebhookErrorNonRetryable(webhooks.NewBillingError(webhooks.ErrorTypeValidation, "Missing refund transaction ID", map[string]interface{}{}, nil))
 	}
 	rail := models.Rail(s.Rail)
-	var original *gen.BillingPayment
 	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, rail, txnID); err == nil && existing != nil {
-		if existing.RefundedPaymentID == nil || webhooks.RefundDecidedByOpenRails(existing) {
-			return nil // not a reversal, or OpenRails already applied its decision
-		}
-		original, err = s.PaymentService.GetByID(ctx, *existing.RefundedPaymentID)
-		if err != nil {
-			return fmt.Errorf("lookup original NMI payment for existing refund: %w", err)
-		}
+		return nil
 	} else if err != nil && !db.IsNotFound(err) {
 		return fmt.Errorf("lookup NMI refund payment: %w", err)
 	}
-	if original == nil {
-		var err error
-		original, err = s.recordNMIRefund(ctx, body, txnID)
-		if err != nil {
-			var notFound *nmiRefundOriginalNotFoundError
-			if errors.As(err, &notFound) {
-				return s.keepNMIRefundForCharge(ctx, body, txnID, notFound.originalID)
-			}
-			return fmt.Errorf("record NMI refund: %w", err)
+	if _, err := s.recordNMIRefund(ctx, body, txnID); err != nil {
+		var notFound *nmiRefundOriginalNotFoundError
+		if errors.As(err, &notFound) {
+			return s.keepNMIRefundForCharge(ctx, body, txnID, notFound.originalID)
 		}
+		return fmt.Errorf("record NMI refund: %w", err)
 	}
-	return s.PaymentService.ApplyRefundAccessPolicy(ctx, original.ID)
+	return nil
 }
 
 func (s *NMIWebhookService) keepNMIRefundForCharge(ctx context.Context, body *NMITransactionEventBody, txnID, originalID string) error {

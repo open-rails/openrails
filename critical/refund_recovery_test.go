@@ -3,11 +3,14 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +126,60 @@ func TestRefundRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, read.Status)
 		require.Equal(t, decUSD(30_000_000), read.AmountRefunded)
+		t.Run("pending-sibling-reservation-failure-keeps-access-when-settled-refund-is-partial", func(t *testing.T) {
+			a, p, invoice := purchasedSale(t)
+			payment := *invoice.Payment.PaymentID
+			customer := invoice.CustomerID
+			require.True(t, entitled(t, a.alpha, customer, "sale:owned"))
+
+			// Hold reservation A ($10) in pending via 503 while sibling reservation B ($20) settles immediately.
+			p.core.Intercept(func(r *http.Request) bool {
+				return r.Method == http.MethodPost && r.URL.Path == "/v1/refunds"
+			}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+				rawBody, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				r.Body = io.NopCloser(bytes.NewReader(rawBody))
+				form, err := url.ParseQuery(string(rawBody))
+				if err == nil && form.Get("amount") == "1000" {
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Request:    r,
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"refund unavailable"}}`)),
+					}, nil
+				}
+				return next(), nil
+			})
+
+			pendingA, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "First partial refund"}, openrails.WithIdempotencyKey("sibling-pending-a"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentPending, pendingA.Status)
+
+			settledB, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(20_000_000), Reason: "Second partial refund"}, openrails.WithIdempotencyKey("sibling-settled-b"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, settledB.Status)
+
+			// Only $20 of $30 has settled while $10 is still pending: access must survive.
+			require.True(t, entitled(t, a.alpha, customer, "sale:owned"))
+
+			// Reservation A fails terminally without executing at Stripe.
+			a.clock.Advance(34 * time.Hour)
+			rowA := refundOperation(t, a, payment, "sibling-pending-a", true)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, rowA.Status)
+			p.core.ClearIntercepts()
+			rt := internalengine.Graph(a.engine).Runtime
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+				_, err := rt.IntentRunner().Resolve(ctx, rowA.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed absent at Stripe"})
+				return err
+			}))
+
+			require.True(t, entitled(t, a.alpha, customer, "sale:owned"))
+			settled, err := a.alpha.Payments().Get(t.Context(), payment)
+			require.NoError(t, err)
+			require.Equal(t, decUSD(20_000_000), settled.AmountRefunded)
+		})
 	})
 	t.Run("OR-J20-S03/lost-refund-response-resolves-original-provider-refund", func(t *testing.T) {
 		a, p, invoice := purchasedSale(t)

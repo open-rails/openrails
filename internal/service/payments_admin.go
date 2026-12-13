@@ -429,9 +429,6 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	} else if hasInvCeiling && amount > invCeiling {
 		return nil, api.Coded(billing.CodePaymentNotRefundable, "refund amount exceeds remaining creditable invoice balance after prior credit notes")
 	}
-	// The refund that returns all the payment took ends what it funded,
-	// as a provider refund does by default; a partial one keeps it.
-	revoke := !req.KeepAccess && payment.Amount > 0 && refunded+amount >= payment.Amount
 	if err := paymentService.ValidateRefund(ctx, payment, amount); err != nil {
 		return nil, api.Coded(billing.CodePaymentNotRefundable, err.Error())
 	}
@@ -505,7 +502,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		CustomerID: &custID, InvoiceID: payment.InvoiceID, PaymentMethodID: payment.PaymentMethodID,
 		Amount: &refundAmt, Currency: payment.Currency, PspID: *payment.PspID,
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
-			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: revoke,
+			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), KeepAccess: req.KeepAccess,
 			ProviderTarget: providerTarget, ProviderTransactionID: providerTransaction},
 		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now(),
 		Origin: intents.OriginAdmin, OriginReason: "admin refund request", Inline: true,

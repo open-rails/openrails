@@ -815,12 +815,13 @@ type HostedCheckoutResult struct {
 
 // HostedCheckoutSession is the provider state of a hosted checkout session.
 type HostedCheckoutSession struct {
-	ID            string
-	Status        string
-	PaymentStatus string
-	PaymentIntent string
-	Currency      string
-	AmountTotal   int64
+	ID                  string
+	Status              string
+	PaymentStatus       string
+	PaymentIntent       string
+	PaymentIntentStatus string
+	Currency            string
+	AmountTotal         int64
 }
 
 // HostedUpgradeRequest carries the inputs to open a provider-hosted

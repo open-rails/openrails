@@ -700,6 +700,47 @@ func TestPublicEntitlements(t *testing.T) {
 			renewedAt(t, a, startFleet(t, a.world), sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", ""), "a refunded upgrade charge is no previous charge")
 		})
+		t.Run("replayed-provider-refund-webhook-does-not-undo-staff-keep-access", func(t *testing.T) {
+			a, p := newPaymentWorld(t)
+			armDestructive(t, a, true)
+			_, price := publicSale(t, a, "refund-replay-keep", amount("30 USD"), nil)
+			invoice := publicPurchase(t, a, p, price.ID, 1, 30_000_000, "refund-replay-keep-purchase")
+			publicAccess(t, a, time.Time{}, true)
+
+			var chargeID string
+			for _, effect := range p.effects(t) {
+				if effect.Kind == "charge" {
+					chargeID = effect.ID
+				}
+			}
+			require.NotEmpty(t, chargeID)
+
+			// 1. $10 provider partial refund arrives via Stripe refund.updated webhook.
+			providerRefund, err := p.core.Refund(chargeID, 1000)
+			require.NoError(t, err)
+			body1 := stripeNotice(t, "evt_provider_partial_1", "refund.updated", providerRefund)
+			status, resp := callback(t, a, "acct_e2e", body1, stripeSignature(body1, "whsec_critical_fixture"))
+			require.Equal(t, http.StatusOK, status, resp)
+			publicAccess(t, a, time.Time{}, true)
+
+			// 2. Staff refunds the remaining $20 with KeepAccess: true.
+			staffRefund, err := a.alphaRemote.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{
+				Amount:     decUSD(20_000_000),
+				KeepAccess: true,
+				Reason:     "Goodwill full remainder keeping access",
+			}, openrails.WithIdempotencyKey("staff-keep-access-20"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, staffRefund.Status)
+			publicAccess(t, a, time.Time{}, true)
+
+			// 3. A distinct refund.updated webhook (new event ID) arrives for the already-recorded $10 provider refund.
+			body2 := stripeNotice(t, "evt_provider_partial_2", "refund.updated", providerRefund)
+			status, resp = callback(t, a, "acct_e2e", body2, stripeSignature(body2, "whsec_critical_fixture"))
+			require.Equal(t, http.StatusOK, status, resp)
+
+			// Staff KeepAccess decision must remain intact.
+			publicAccess(t, a, time.Time{}, true)
+		})
 	})
 	t.Run("OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements", func(t *testing.T) {
 		t.Run("tier-change", func(t *testing.T) {

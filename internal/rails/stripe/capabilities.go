@@ -434,14 +434,47 @@ func (r *Rail) stripeCheckoutSessionOp(ctx context.Context, target rails.PSPTarg
 	if err := json.Unmarshal(body, &out); err != nil {
 		return rails.HostedCheckoutSession{}, err
 	}
-	return rails.HostedCheckoutSession{
+	session := rails.HostedCheckoutSession{
 		ID:            out.ID,
 		Status:        out.Status,
 		PaymentStatus: out.PaymentStatus,
 		PaymentIntent: out.PaymentIntent,
 		Currency:      out.Currency,
 		AmountTotal:   out.AmountTotal,
-	}, nil
+	}
+	if session.Status == "complete" && session.PaymentStatus == "unpaid" && strings.TrimSpace(session.PaymentIntent) != "" {
+		session.PaymentIntentStatus = r.readHostedCheckoutPaymentIntentStatus(ctx, clients, secret, session.PaymentIntent)
+	}
+	return session, nil
+}
+
+func (r *Rail) readHostedCheckoutPaymentIntentStatus(ctx context.Context, clients *stripeapi.Factory, secret, paymentIntentID string) string {
+	paymentIntentID = strings.TrimSpace(paymentIntentID)
+	if paymentIntentID == "" {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+"/v1/payment_intents/"+url.PathEscape(paymentIntentID), nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := clients.Client(0).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil || resp.StatusCode >= 400 {
+		return ""
+	}
+	var pi struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &pi); err != nil || pi.ID != paymentIntentID {
+		return ""
+	}
+	return strings.TrimSpace(pi.Status)
 }
 
 func (r *Rail) CreateHostedUpgrade(context.Context, rails.PSPTarget, rails.HostedUpgradeRequest) (string, error) {

@@ -66,9 +66,9 @@ type RefundPayload struct {
 	Reason      string          `json:"reason,omitempty"`
 	// RefundReason is why OpenRails refunds; it names the provider's reason.
 	RefundReason billing.RefundReason `json:"refund_reason,omitempty"`
-	// RevokeAccess is the access effect decided when the refund was asked
-	// for: a refund returning all the payment took, unless staff kept it.
-	RevokeAccess bool `json:"revoke_access"`
+	// KeepAccess records that staff chose to keep the payment's access
+	// even if settled reversals reach the original charge amount.
+	KeepAccess bool `json:"keep_access,omitempty"`
 	// ProviderTarget is what the provider refunds against: the Stripe charge /
 	// payment-intent id (ch_/pi_), the NMI transaction id of the original
 	// payment, the CCBill subscription whose one charge it is.
@@ -160,10 +160,24 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String()); err != nil {
+		q := txDB.Gen(ctx)
+		if _, err := incidents.ClearSubject(ctx, q, intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String()); err != nil {
 			return err
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
+		original, err := svc.GetByID(ctx, p.OriginalPaymentID)
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: original.CustomerID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID}); err != nil {
+			return err
+		}
 		reservation, err := svc.GetByID(ctx, p.ReservationID)
 		if err != nil {
 			return err
@@ -171,40 +185,50 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		if payments.PaymentStatusSucceeded(payments.StatusOf(reservation)) {
 			return nil
 		}
-		if p.RevokeAccess {
-			if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
-				return err
-			}
-		}
 		// A provider notice recorded this refund first; keep that row and
 		// release the reservation instead of colliding on the transaction id.
-		original, err := svc.GetByID(ctx, p.OriginalPaymentID)
-		if err != nil {
-			return err
-		}
 		lookup := ctx
 		if original.PspID != nil {
 			lookup = db.WithPSPID(ctx, *original.PspID)
 		}
+		existingRecorded := false
 		if existing, err := svc.GetByPSPTransactionID(lookup, payments.RailOf(original), providerRefundID); err == nil && existing.ID != reservation.ID {
 			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
 				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
 			}
-			return svc.MarkRefundFailed(ctx, p.ReservationID)
+			if err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
+				return err
+			}
+			existingRecorded = true
 		} else if err != nil && !db.IsNotFound(err) {
 			return err
 		}
-		metadata := payments.MetadataOf(reservation)
-		if metadata == nil {
-			metadata = map[string]any{}
+		if !existingRecorded {
+			metadata := payments.MetadataOf(reservation)
+			if metadata == nil {
+				metadata = map[string]any{}
+			}
+			metadata["admin_refund_status"] = "completed"
+			metadata["provider_refund_id"] = providerRefundID
+			if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
+				return err
+			}
 		}
-		metadata["admin_refund_status"] = "completed"
-		metadata["provider_refund_id"] = providerRefundID
-		if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
-			return err
+		if !p.KeepAccess && original.Amount > 0 {
+			settledNet, err := svc.GetSettledRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
+			if err != nil {
+				return err
+			}
+			if settledNet >= original.Amount {
+				if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
+					return err
+				}
+			}
+		}
+		if existingRecorded {
+			return nil
 		}
 		if reservation.InvoiceID != nil {
-			q := txDB.Gen(ctx)
 			if inv, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: *reservation.InvoiceID}); err == nil && inv.TaxProvider == string(billing.TaxProviderExternal) {
 				linked, lerr := q.IsRefundLinkedToCreditNote(ctx, gen.IsRefundLinkedToCreditNoteParams{
 					MerchantID: intent.MerchantID,

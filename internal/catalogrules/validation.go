@@ -200,9 +200,12 @@ func ValidateUsagePrice(where string, price *ratecard.RatePrice) error {
 	if err := ValidateRatePrice(where, price); err != nil {
 		return err
 	}
-	if price.Model == catalog.ModelTiered && price.Tiered.Mode == catalog.TierModeVolume {
+	if price.Model == catalog.ModelTiered {
 		for i, t := range price.Tiered.Tiers {
-			if t.FlatAmount != 0 || i > 0 && t.UnitAmount > price.Tiered.Tiers[i-1].UnitAmount {
+			if t.FlatAmount != 0 {
+				return fmt.Errorf("%s: a metered tiered price has no flat amounts", where)
+			}
+			if price.Tiered.Mode == catalog.TierModeVolume && i > 0 && t.UnitAmount > price.Tiered.Tiers[i-1].UnitAmount {
 				return fmt.Errorf("%s: a metered volume price's unit amounts never rise with quantity, and it has no flat amounts", where)
 			}
 		}

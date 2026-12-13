@@ -150,7 +150,7 @@ var operationShapes = func() map[string]shape {
 		"customer_tax_id": customerTaxID,
 		"tax_lines":       taxLines,
 	})
-	refundPayload := keys("original_payment_id reservation_id amount_cents:amount currency reason refund_reason revoke_access provider_target provider_transaction_id")
+	refundPayload := keys("original_payment_id reservation_id amount_cents:amount currency reason refund_reason keep_access provider_target provider_transaction_id")
 	refundEvidence := keys("provider_refund_id refund_status recovered_receipt verified_existing destructive_no_effect status_code response_code failure_reason").
 		with(map[string]shape{"operator_resolution": resolution})
 	return map[string]shape{

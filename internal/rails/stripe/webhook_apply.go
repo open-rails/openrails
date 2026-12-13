@@ -860,93 +860,83 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 	if refundID == "" || refund.Amount <= 0 {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe refund missing id or amount"))
 	}
-	var original *gen.BillingPayment
 	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, refundID); err == nil && existing != nil {
-		if existing.RefundedPaymentID == nil || webhooks.RefundDecidedByOpenRails(existing) {
-			return nil
-		}
-		original, err = s.PaymentService.GetByID(ctx, *existing.RefundedPaymentID)
-		if err != nil {
-			return fmt.Errorf("lookup original stripe payment for existing refund: %w", err)
-		}
+		return nil
 	} else if err != nil && !db.IsNotFound(err) {
 		return fmt.Errorf("lookup stripe refund payment: %w", err)
 	}
-	if original == nil {
-		var err error
-		original, err = s.lookupStripeOriginalPayment(ctx, refund.Charge, refund.PaymentIntent)
-		if errors.Is(err, errStripeOriginalUnknown) {
-			if webhooks.QuietUnknownObject(ctx, s.Log, s.DB, refund.Metadata[booktag.StripeKey], refundID) {
-				return nil
-			}
-			psp, pspErr := db.RequirePSPID(ctx)
-			if pspErr != nil {
-				return fmt.Errorf("record stripe refund: %w", pspErr)
-			}
-			return s.keepForCharge(ctx, psp, refund.Charge, refund.PaymentIntent, "refund.updated", refundID, refund)
+	original, err := s.lookupStripeOriginalPayment(ctx, refund.Charge, refund.PaymentIntent)
+	if errors.Is(err, errStripeOriginalUnknown) {
+		if webhooks.QuietUnknownObject(ctx, s.Log, s.DB, refund.Metadata[booktag.StripeKey], refundID) {
+			return nil
 		}
-		if err != nil {
+		psp, pspErr := db.RequirePSPID(ctx)
+		if pspErr != nil {
+			return fmt.Errorf("record stripe refund: %w", pspErr)
+		}
+		return s.keepForCharge(ctx, psp, refund.Charge, refund.PaymentIntent, "refund.updated", refundID, refund)
+	}
+	if err != nil {
+		return err
+	}
+	currency := strings.ToUpper(strings.TrimSpace(refund.Currency))
+	if currency == "" {
+		currency = original.Currency
+	}
+	amount, err := moneyutil.RailMinorToNative(currency, moneyutil.Cents(refund.Amount))
+	if err != nil {
+		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe refund %s amount: %w", refundID, err))
+	}
+	var at time.Time
+	if refund.Created > 0 {
+		at = time.Unix(refund.Created, 0).UTC()
+	}
+	// An RDR resolution's refund a prevented case booked already is this
+	// refund, unless OpenRails asked for it: the case takes it once. The
+	// case's notice decides under the same locks.
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.DB.NewWithPgxTx(tx)
+		if err := lockChargeReversals(ctx, d, original); err != nil {
 			return err
 		}
-		currency := strings.ToUpper(strings.TrimSpace(refund.Currency))
-		if currency == "" {
-			currency = original.Currency
+		absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
+		if err == nil && !absorbed && refund.Metadata[StripeRefundMetadataKey] == "" {
+			absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
 		}
-		amount, err := moneyutil.RailMinorToNative(currency, moneyutil.Cents(refund.Amount))
-		if err != nil {
-			return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe refund %s amount: %w", refundID, err))
+		if err != nil || absorbed {
+			return err
 		}
-		var at time.Time
-		if refund.Created > 0 {
-			at = time.Unix(refund.Created, 0).UTC()
+		if _, err := payments.NewPaymentService(d, s.PaymentService.Clock()).RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
+			return fmt.Errorf("record stripe refund: %w", err)
 		}
-		// An RDR resolution's refund a prevented case booked already is this
-		// refund, unless OpenRails asked for it: the case takes it once. The
-		// case's notice decides under the same locks.
-		if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			d := s.DB.NewWithPgxTx(tx)
-			if err := lockChargeReversals(ctx, d, original); err != nil {
-				return err
-			}
-			absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
-			if err == nil && !absorbed && refund.Metadata[StripeRefundMetadataKey] == "" {
-				absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
-			}
-			if err != nil || absorbed {
-				return err
-			}
-			if _, err := payments.NewPaymentService(d, s.PaymentService.Clock()).RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
-				return fmt.Errorf("record stripe refund: %w", err)
+		return nil
+	}); err != nil {
+		if errors.Is(err, payments.ErrRefundExceedsPayment) {
+			originalID := original.ID
+			action := fmt.Sprintf("Stripe refund %s is on charge %s (transaction %s), whose reversals leave less than the charged amount to reverse, so OpenRails books no second reversal. Confirm the dispute or refund on the charge in Stripe; no second reversal is booked.", refundID, billing.PaymentID(original.ID).String(), original.TransactionID)
+			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+				Action:            action,
+				Provider:          "stripe",
+				Operation:         "refund_reversal",
+				IdempotencyKey:    "stripe:refund_reversal:" + refundID,
+				TransactionID:     refundID,
+				CustomerID:        original.CustomerID.String(),
+				OriginalPaymentID: &originalID,
+				SubscriptionID:    original.SubscriptionID,
+				Err:               err,
+				Metadata: map[string]any{
+					"refund_id": refundID,
+					"status":    strings.TrimSpace(refund.Status),
+					"reason":    strings.TrimSpace(refund.Reason),
+				},
+			}); alertErr != nil {
+				return fmt.Errorf("record stripe refund ledger repair alert: %w", alertErr)
 			}
 			return nil
-		}); err != nil {
-			if errors.Is(err, payments.ErrRefundExceedsPayment) {
-				originalID := original.ID
-				action := fmt.Sprintf("Stripe refund %s is on charge %s (transaction %s), whose reversals leave less than the charged amount to reverse, so OpenRails books no second reversal. Confirm the dispute or refund on the charge in Stripe; no second reversal is booked.", refundID, billing.PaymentID(original.ID).String(), original.TransactionID)
-				if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
-					Action:            action,
-					Provider:          "stripe",
-					Operation:         "refund_reversal",
-					IdempotencyKey:    "stripe:refund_reversal:" + refundID,
-					TransactionID:     refundID,
-					CustomerID:        original.CustomerID.String(),
-					OriginalPaymentID: &originalID,
-					SubscriptionID:    original.SubscriptionID,
-					Err:               err,
-					Metadata: map[string]any{
-						"refund_id": refundID,
-						"status":    strings.TrimSpace(refund.Status),
-						"reason":    strings.TrimSpace(refund.Reason),
-					},
-				}); alertErr != nil {
-					return fmt.Errorf("record stripe refund ledger repair alert: %w", alertErr)
-				}
-				return nil
-			}
-			return err
 		}
+		return err
 	}
-	return s.PaymentService.ApplyRefundAccessPolicy(ctx, original.ID)
+	return nil
 }
 
 func (s *StripeWebhookService) disputes() *disputes.Service {

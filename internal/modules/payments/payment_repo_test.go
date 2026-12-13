@@ -30,3 +30,26 @@ func TestFilterPaymentsByCustomerPreventsCrossCustomerIDOR(t *testing.T) {
 	none := filterPaymentsByCustomer(rows, billing.CustomerID(uuid.New()))
 	require.Empty(t, none)
 }
+
+func TestSettledRefundTotalExcludesPendingAndFailed(t *testing.T) {
+	rows := []refundTotalRow{
+		{Amount: -10_000_000, Status: PaymentStatusPendingValue},
+		{Amount: -20_000_000, Status: PaymentStatusSucceededValue},
+	}
+	require.Equal(t, int64(30_000_000), effectiveRefundTotalFromLinkedRows(rows), "ceiling includes pending reservations")
+	require.Equal(t, int64(20_000_000), settledRefundTotalFromLinkedRows(rows), "settled total excludes pending reservations")
+
+	withFailed := []refundTotalRow{
+		{Amount: -10_000_000, Status: PaymentStatusFailedValue},
+		{Amount: -20_000_000, Status: PaymentStatusSucceededValue},
+	}
+	require.Equal(t, int64(20_000_000), effectiveRefundTotalFromLinkedRows(withFailed))
+	require.Equal(t, int64(20_000_000), settledRefundTotalFromLinkedRows(withFailed))
+
+	wonDispute := []refundTotalRow{
+		{Amount: -30_000_000, Status: PaymentStatusSucceededValue},
+		{Amount: 30_000_000, Status: PaymentStatusSucceededValue},
+	}
+	require.Equal(t, int64(0), effectiveRefundTotalFromLinkedRows(wonDispute))
+	require.Equal(t, int64(0), settledRefundTotalFromLinkedRows(wonDispute))
+}

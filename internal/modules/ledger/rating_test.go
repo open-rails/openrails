@@ -45,6 +45,8 @@ func TestSettlementPricesEveryAcceptedUsageModel(t *testing.T) {
 	require.NoError(t, usageQuantity{card: ratingCard{MeterKey: "work", Price: discount}, quantity: 4 * catalog.Unit}.priceable())
 	rising := ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeVolume, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 1}, {UnitAmount: 2}}}}
 	require.Error(t, catalogrules.ValidateUsagePrice("volume", &rising))
+	gradFlat := ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 10_000, FlatAmount: 10_000_000}, {UnitAmount: 5_000}}}}
+	require.Error(t, catalogrules.ValidateUsagePrice("graduated", &gradFlat))
 }
 
 // A customer's usage rates at the highest-ranked plan it held when the usage
