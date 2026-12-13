@@ -233,7 +233,8 @@ const listDuePSPReads = `-- name: ListDuePSPReads :many
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
     (r.reasons <> '{unverified}')::boolean AS preparatory,
-    ('unverified' = ANY(r.reasons))::boolean AS verifying
+    ('unverified' = ANY(r.reasons))::boolean AS verifying,
+    (s.status = 'ended' OR s.deleted_at IS NOT NULL)::boolean AS ended
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
@@ -260,6 +261,7 @@ type ListDuePSPReadsRow struct {
 	Imported       bool
 	Preparatory    bool
 	Verifying      bool
+	Ended          bool
 }
 
 // The PSP's subscriptions due by now and blocked by nothing: one read answers
@@ -288,6 +290,7 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 			&i.Imported,
 			&i.Preparatory,
 			&i.Verifying,
+			&i.Ended,
 		); err != nil {
 			return nil, err
 		}

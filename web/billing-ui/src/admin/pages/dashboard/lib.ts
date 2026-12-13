@@ -1207,3 +1207,92 @@ export function pspNarrowable(
     !query.filters?.psp
   )
 }
+
+export interface NewSalesSplit {
+  brandNew: number
+  returning: number
+  total: number
+  brandNewPct: number
+  returningPct: number
+}
+
+// isNewSalesTileQuery reports whether a KPI widget shows total new sales
+// (brand-new + returning acquisitions), eligible for the brand-new / returning
+// split subtitle.
+export function isNewSalesTileQuery(
+  viz: string,
+  query: QueryMetricsParams
+): boolean {
+  if (viz !== "kpi" || query.measures.length !== 1) return false
+  const measure = query.measures[0]
+  if (measure === "subscribers_gained") return true
+  if (measure !== "subscriber_movements") return false
+  const mv = query.filters?.movement
+  return (
+    Boolean(mv?.length) &&
+    mv!.length === 2 &&
+    mv!.includes("new") &&
+    mv!.includes("reactivation")
+  )
+}
+
+// newSalesSplitQuery asks for brand-new vs returning counts beside a New Sales
+// KPI tile so it batches in the same /v1/metrics/batch request.
+export function newSalesSplitQuery(
+  viz: string,
+  query: QueryMetricsParams
+): QueryMetricsParams | null {
+  if (!isNewSalesTileQuery(viz, query)) return null
+  const by = [...(query.by ?? [])]
+  if (!by.includes("movement")) by.push("movement")
+  return {
+    ...query,
+    measures: ["subscriber_movements"],
+    filters: { ...query.filters, movement: ["new", "reactivation"] },
+    by,
+    compare: undefined,
+  }
+}
+
+// newSalesSplit summarizes brand-new (movement="new") vs returning
+// (movement="reactivation") counts and percentages from a split query result.
+export function newSalesSplit(
+  result: MetricsResult | undefined
+): NewSalesSplit | null {
+  if (!result) return null
+  const idx = indexColumns(result.columns)
+  const mv = idx.dims.find((d) => d.name === "movement")
+  const measure = idx.measures[0]
+  if (!mv || !measure) return null
+  let brandNew = 0
+  let returning = 0
+  for (const row of result.rows) {
+    const n = Number(row[measure.index] ?? 0)
+    if (!Number.isFinite(n) || n <= 0) continue
+    const kind = String(row[mv.index] ?? "")
+    if (kind === "new") brandNew += n
+    else if (kind === "reactivation") returning += n
+  }
+  const total = brandNew + returning
+  if (total <= 0) {
+    return {
+      brandNew: 0,
+      returning: 0,
+      total: 0,
+      brandNewPct: 0,
+      returningPct: 0,
+    }
+  }
+  const brandNewPct = Math.round((brandNew / total) * 100)
+  const returningPct = 100 - brandNewPct
+  return { brandNew, returning, total, brandNewPct, returningPct }
+}
+
+// formatNewSalesSplit formats the crisp tile subtitle (omitting percentages
+// when total is zero).
+export function formatNewSalesSplit(
+  split: NewSalesSplit | null
+): string | null {
+  if (!split || split.total <= 0) return null
+  return `${split.brandNewPct}% brand new (${split.brandNew.toLocaleString()}) · ${split.returningPct}% returning (${split.returning.toLocaleString()})`
+}

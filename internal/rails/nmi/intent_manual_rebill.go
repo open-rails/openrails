@@ -119,6 +119,32 @@ func (h *ManualRebillHandler) CheckRelevance(ctx context.Context, in gen.Billing
 	if hasSibling {
 		return intents.SupersededBy("customer already holds another live active sibling subscription for this product or tier group"), nil
 	}
+	if strings.TrimSpace(sub.RailSubscriptionID) != "" {
+		ps, psErr := h.DB.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+			MerchantID:         in.MerchantID,
+			PspID:              sub.PspID,
+			Rail:               string(sub.Rail),
+			RailSubscriptionID: sub.RailSubscriptionID,
+		})
+		if psErr != nil && !db.IsNotFound(psErr) {
+			return intents.Relevance{}, psErr
+		}
+		if psErr == nil {
+			switch ps.Status {
+			case "absent", "canceled":
+				return intents.SupersededBy("provider schedule is " + ps.Status), nil
+			case "paused":
+				if p.Initiator != charge.InitiatorCustomer {
+					return intents.SupersededBy("provider schedule is paused"), nil
+				}
+			}
+		}
+	}
+	if paid, err := intents.RebillPaymentAlreadyObserved(ctx, h.DB, in.MerchantID, p); err != nil {
+		return intents.Relevance{}, err
+	} else if paid {
+		return intents.SupersededBy("renewal cycle payment already observed"), nil
+	}
 	return intents.StillRelevant(), nil
 }
 

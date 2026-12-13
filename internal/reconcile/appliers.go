@@ -386,6 +386,12 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
 	}
 	now := w.now()
+	startedAt := a.StartedAt.UTC()
+	startStated := a.StartStated
+	if startedAt.After(now) {
+		startedAt = now.UTC()
+		startStated = false
+	}
 	var res MaterializeResult
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -403,7 +409,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				RailSubscriptionID: a.RailSubscriptionID,
 				PeriodStartsAt:     a.PeriodStartsAt,
 				PeriodEndsAt:       a.PeriodEndsAt,
-				StartedAt:          a.StartedAt,
+				StartedAt:          startedAt,
 				CustomerID:         a.CustomerID,
 				PriceID:            a.PriceID,
 				Rails:              localRailNames(a.Provider),
@@ -422,8 +428,8 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		// indefinite. A period of unknown start is held from now, its end the
 		// provider's; an evidence start opens no window.
 		var stated *time.Time
-		if a.StartStated {
-			stated = &a.StartedAt
+		if startStated {
+			stated = &startedAt
 		}
 		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
 		if !ok || accessEnd != nil && !accessEnd.After(now) {

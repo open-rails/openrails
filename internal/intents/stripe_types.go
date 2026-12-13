@@ -15,6 +15,13 @@ import (
 // execution time; the copy is evidence.
 type StripeCancelPayload struct {
 	RailSubscriptionID string `json:"rail_subscription_id"`
+	// Reversible is true only when this cancel is expected to set
+	// cancel_at_period_end=true on a live active/trialing subscription rather
+	// than issuing an immediate DELETE /v1/subscriptions/{id}.
+	Reversible bool `json:"reversible,omitempty"`
+	// DisputeID names the dispute (dsp_…) that staged this cancel while payment
+	// protection was held by controls.
+	DisputeID string `json:"dispute_id,omitempty"`
 }
 
 // StripeCancelIdempotencyKey: one remote cancel per cancellation of the

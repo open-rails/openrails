@@ -359,12 +359,14 @@ export function DunningPage() {
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
       header: "Customer",
+      meta: { cellClassName: "max-w-44" },
       cell: ({ row }) => (
         <CustomerName contact={row.original.customer_contact} />
       ),
     },
     {
       header: "Attempts",
+      meta: { cellClassName: "whitespace-normal" },
       cell: ({ row }) => {
         const d = row.original.dunning
         if (!d) return "—"
@@ -382,6 +384,7 @@ export function DunningPage() {
     },
     {
       header: "Next attempt",
+      meta: { cellClassName: "max-w-48 whitespace-normal" },
       cell: ({ row }) => {
         const d = row.original.dunning
         const scheduledAt = d?.waiting_for_new_card
@@ -403,6 +406,7 @@ export function DunningPage() {
     },
     {
       header: "Last decline",
+      meta: { cellClassName: "max-w-44 whitespace-normal" },
       cell: ({ row }) =>
         row.original.dunning?.last_failure_reason
           ? statusLabel(row.original.dunning.last_failure_reason)
@@ -410,12 +414,14 @@ export function DunningPage() {
     },
     {
       header: "Amount",
+      meta: { cellClassName: "tabular-nums" },
       cell: ({ row }) =>
         row.original.dunning ? dunningAmountDue(row.original.dunning) : "—",
     },
     {
       header: "",
       id: "stop",
+      meta: { headerClassName: "w-px", cellClassName: "w-px text-right" },
       cell: ({ row }) =>
         canUpdate ? (
           <StopDunningButton

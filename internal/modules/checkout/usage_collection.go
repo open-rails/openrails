@@ -286,6 +286,38 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 				return fmt.Errorf("check existing invoice collection: %w", err)
 			}
 		}
+		// Ensure at most one concurrent live invoice_collection action exists
+		// for this invoice across both system and user origins (even while
+		// held/deferred before billing.payment_collections binds it).
+		if live, found, lerr := findLiveInvoiceCollection(ctx, q, tid.UUID(), invoiceID); lerr != nil {
+			return lerr
+		} else if found {
+			if !opts.manual {
+				intentID, replayed = live.ID, true
+				return nil
+			}
+			if live.Origin == string(intents.OriginSystem) {
+				n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+					MerchantID: tid.UUID(),
+					ID:         live.ID,
+					Reason:     "superseded by customer self-service usage payment",
+				})
+				if serr != nil {
+					return fmt.Errorf("supersede held system invoice collection: %w", serr)
+				}
+				if n == 0 {
+					if live.Status == intents.StatusUnknownNeedsVerify {
+						return ErrCollectionOutcomeUnknown
+					}
+					return ErrCollectionInProgress
+				}
+			} else {
+				if live.Status == intents.StatusUnknownNeedsVerify {
+					return ErrCollectionOutcomeUnknown
+				}
+				return ErrCollectionInProgress
+			}
+		}
 		next, err := s.usageCharge(ctx, q, tid.UUID(), customer.UUID(), invoice, opts, now)
 		if err != nil {
 			return err
@@ -630,4 +662,33 @@ func collectionInstrument(ctx context.Context, q *gen.Queries, method gen.Billin
 	}
 	instrument.Mandate, err = payments.CitableMandate(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp, method.Rail, charge.AgreementCardOnFile)
 	return instrument, err
+}
+
+// findLiveInvoiceCollection returns any unresolved invoice_collection action
+// for invoiceID regardless of origin (system or user).
+func findLiveInvoiceCollection(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID) (gen.BillingAction, bool, error) {
+	after := uuid.Nil
+	intentType := TypeInvoiceCollection
+	const pageSize = 200
+	for {
+		rows, err := q.ListPendingActions(ctx, gen.ListPendingActionsParams{
+			MerchantID: merchantID,
+			IntentType: &intentType,
+			AfterID:    after,
+			RowLimit:   pageSize,
+		})
+		if err != nil {
+			return gen.BillingAction{}, false, fmt.Errorf("check live invoice collections: %w", err)
+		}
+		for _, row := range rows {
+			if row.InvoiceID != nil && *row.InvoiceID == invoiceID {
+				return row, true, nil
+			}
+		}
+		if len(rows) < pageSize {
+			break
+		}
+		after = rows[len(rows)-1].ID
+	}
+	return gen.BillingAction{}, false, nil
 }

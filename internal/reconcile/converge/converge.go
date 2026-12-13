@@ -246,8 +246,9 @@ func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.Merchant
 	}, &notifyPass{e: e, lookback: accessLapseLookback}, e.health.Standing())
 }
 
-// ObserveStillBilling runs the provider-vs-local drift detectors for the
-// merchant (still-billing canceled schedules, provider-ended/paused/absent
+// ObserveStillBilling runs the provider-vs-local drift detectors and the
+// read-only duplicate-subscription scan for the merchant (duplicate active
+// subscriptions, still-billing canceled schedules, provider-ended/paused/absent
 // schedules, unlinked provider schedules, terms mismatches, and active
 // subscriptions backed by an active provider schedule with zero live access),
 // persisting new findings and closing those that cleared. Safe under
@@ -257,8 +258,18 @@ func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID bil
 	scope := Scope{Merchant: merchantID}
 	cp := &conPass{e: e}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
-		return cp.driftFindings(ctx, scope, e.Now())
+		now := e.Now()
+		dups, err := cp.duplicateSubFindings(ctx, scope, now)
+		if err != nil {
+			return nil, err
+		}
+		drift, err := cp.driftFindings(ctx, scope, now)
+		if err != nil {
+			return nil, err
+		}
+		return append(dups, drift...), nil
 	}, nil, []Kind{
+		KindDuplicateSub,
 		KindStillBillingDuplicate,
 		KindStillBillingCanceled,
 		KindStillBillingAccessMissing,
@@ -267,6 +278,17 @@ func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID bil
 		KindDriftUnlinkedSchedule,
 		KindDriftTermsMismatch,
 	})
+}
+
+// ObserveDuplicateSubscriptions runs only the read-only duplicate-subscription
+// scan for the merchant, raising and clearing drift.duplicate_billing
+// (subscription) incidents with zero PSP, subscription, access, or notice writes.
+func (e *ConvergeEngine) ObserveDuplicateSubscriptions(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
+	scope := Scope{Merchant: merchantID}
+	cp := &conPass{e: e}
+	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
+		return cp.duplicateSubFindings(ctx, scope, e.Now())
+	}, nil, []Kind{KindDuplicateSub})
 }
 
 // run persists and remediates what collect reports, then what notify finds

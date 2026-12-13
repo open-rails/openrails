@@ -317,7 +317,7 @@ func membersByState(t *testing.T) {
 	require.EqualValues(t, 5, weeklyCount, "Alice, Bob, Dave, Frank and Erin on members-weekly")
 	require.EqualValues(t, 6, otherCount+weeklyCount, "the states' sum")
 	require.NotContains(t, ids, "members-by-state", "Members now is the total; no tile repeats it")
-	require.EqualValues(t, 5, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Alice, Bob, Carol, Dave and Frank")
+	require.EqualValues(t, 6, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Alice, Bob, Carol, Dave, Frank (new) and Carol (reactivation)")
 	// Finer breakdown metrics remain queryable directly even though they are not default tiles.
 	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
 		Measures: []string{"members"}, Filters: map[string][]string{"member_state": {"at_risk"}}, Range: &billing.MetricsRange{Last: "30d"},

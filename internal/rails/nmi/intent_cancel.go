@@ -80,7 +80,18 @@ func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.Billin
 		}
 		return intents.Relevance{}, err
 	}
+	target, _ := intents.AcceptedNMIDeleteTarget(intent)
 	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
+		active, reason, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, target.DisputeID)
+		if derr != nil {
+			return intents.Relevance{}, derr
+		}
+		if active {
+			return intents.StillRelevant(), nil
+		}
+		if reason != "" {
+			return intents.SupersededBy(reason), nil
+		}
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer awaiting deferred delete (status=%s, cancel_at_period_end=%t, marker_set=%t) — resumed or already finalized", sub.Status, sub.CancelAtPeriodEnd, sub.DeletionScheduledAt != nil)), nil
 	}
 	return intents.StillRelevant(), nil
@@ -114,7 +125,13 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 			return intents.Retryable("load subscription: " + err.Error())
 		}
 		if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
-			return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
+			active, _, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, target.DisputeID)
+			if derr != nil {
+				return intents.Retryable("check dispute cancel relevance: " + derr.Error())
+			}
+			if !active {
+				return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
+			}
 		}
 		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
@@ -151,7 +168,13 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 				return intents.ErrNMIDeleteTargetChanged
 			}
 			if (current.Status != models.StatusEnded && !current.CancelAtPeriodEnd) || current.DeletionScheduledAt == nil {
-				return errors.New("subscription is no longer awaiting this deletion")
+				active, _, derr := intents.DisputeCancelActive(ctx, gen.New(tx), intent.MerchantID, target.DisputeID)
+				if derr != nil {
+					return derr
+				}
+				if !active {
+					return errors.New("subscription is no longer awaiting this deletion")
+				}
 			}
 			return nil
 		}); err != nil {

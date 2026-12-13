@@ -116,7 +116,10 @@ export function compactId(id: string): string {
 
 // humanizeOutboxReason turns internal worker/scheduler reason strings into
 // concise operator-facing copy.
-export function humanizeOutboxReason(reason: string | null | undefined): string {
+export function humanizeOutboxReason(
+  reason: string | null | undefined,
+  kind?: string
+): string {
   const raw = (reason ?? "").trim()
   if (!raw) return "—"
   const resumed = raw.match(
@@ -129,6 +132,9 @@ export function humanizeOutboxReason(reason: string | null | undefined): string 
       raw
     )
   ) {
+    if (kind === "nmi_schedule_pause") {
+      return "Waiting on new card — pause recurring billing at provider"
+    }
     return "Subscription ended — stop recurring billing at provider"
   }
   if (
@@ -365,7 +371,7 @@ function PendingActionsSection({
         it.subscription_id ?? "",
         pspName,
         it.reason ?? "",
-        humanizeOutboxReason(it.reason),
+        humanizeOutboxReason(it.reason, it.kind),
       ]
         .join(" ")
         .toLowerCase()
@@ -752,7 +758,7 @@ function PendingActionsSection({
                         className="min-w-44 text-xs [overflow-wrap:anywhere] whitespace-normal"
                         title={it.reason ?? undefined}
                       >
-                        {humanizeOutboxReason(it.reason)}
+                        {humanizeOutboxReason(it.reason, it.kind)}
                       </TableCell>
                     </TableRow>
                   )

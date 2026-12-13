@@ -106,7 +106,7 @@ func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Ar
 	if notice.OneTimeFact(f.EventType, changesNotice) {
 		return args, !args.ReadOnly, nil
 	}
-	if !notice.IsNoticeFact(f.EventType) && !args.ReadOnly {
+	if !notice.IsNoticeFact(f.EventType) {
 		return args, true, nil
 	}
 	ok, err := publishes(ctx, q, f.MerchantID, f.CustomerID)

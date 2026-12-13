@@ -90,7 +90,7 @@ export function ConnectionsHealthTable({
   volumeError: unknown
   chargesLoading: boolean
   volumeLoading: boolean
-  chargesByPSP: Map<string, number>
+  chargesByPSP: Map<string, number | null>
   volumeByPSP: Map<string, { currency: string; amount: string }[]>
   now: number
   onRead: (pspId: string) => void
@@ -166,7 +166,15 @@ export function ConnectionsHealthTable({
                     volumeError={volumeError}
                     chargesLoading={chargesLoading}
                     volumeLoading={volumeLoading}
-                    charges={chargesByPSP.get(c.psp.id) ?? 0}
+                    charges={
+                      chargesByPSP.has(c.psp.id)
+                        ? (chargesByPSP.get(c.psp.id) ?? null)
+                        : c.psp.freshness.has_data &&
+                            !c.psp.freshness.current &&
+                            !c.psp.freshness.known_through
+                          ? null
+                          : 0
+                    }
                     volumes={volumeByPSP.get(c.psp.id) ?? []}
                     now={now}
                     onRead={canRead ? () => onRead(c.psp.id) : undefined}
@@ -203,7 +211,7 @@ function ConnectionRow({
   volumeError: unknown
   chargesLoading: boolean
   volumeLoading: boolean
-  charges: number
+  charges: number | null
   volumes: { currency: string; amount: string }[]
   now: number
   onRead?: () => void
@@ -410,6 +418,8 @@ function ConnectionRow({
                   className="inline-block h-3 w-12 align-middle"
                   data-skeleton="psp-metrics"
                 />
+              ) : charges === null ? (
+                "—"
               ) : (
                 `${charges.toLocaleString()} ${charges === 1 ? "charge" : "charges"}`
               )}

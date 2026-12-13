@@ -973,8 +973,37 @@ func leadCycleForReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscr
 			return time.Time{}, false, nil
 		}
 	}
-	if sub.StartedAt != nil && !day.After(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
-		return time.Time{}, false, nil
+	if sub.StartedAt != nil {
+		startedDay := sub.StartedAt.UTC().Truncate(24 * time.Hour)
+		if receipt.Approved {
+			if !day.After(startedDay) {
+				return time.Time{}, false, nil
+			}
+		} else {
+			if day.Before(startedDay) {
+				return time.Time{}, false, nil
+			}
+			if day.Equal(startedDay) {
+				dueMatch := !receipt.DueAt.IsZero() && receipt.DueAt.UTC().Truncate(24*time.Hour).Equal(leadDay)
+				if !day.Equal(leadDay) && !dueMatch {
+					return time.Time{}, false, nil
+				}
+				// Do not treat a same-day declined initial attempt as a lead-cycle
+				// renewal if an approved charge already paid the cycle starting on leadDay.
+				if q != nil {
+					if latestPayment, perr := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
+						SubscriptionID: &sub.ID,
+						MerchantID:     sub.MerchantID,
+					}); perr == nil {
+						if !latestPayment.OccurredAt.UTC().Truncate(24 * time.Hour).Before(leadDay) {
+							return time.Time{}, false, nil
+						}
+					} else if !db.IsNotFound(perr) {
+						return time.Time{}, false, perr
+					}
+				}
+			}
+		}
 	}
 	currency := moneyutil.NormalizeCurrency(receipt.Currency)
 	if receipt.Approved {

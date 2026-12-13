@@ -87,15 +87,36 @@ func (h *MethodDeleteAdapter) resolveClientForPaymentMethod(ctx context.Context,
 }
 
 func (h *MethodDeleteAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	if intents.IsRetiredCredentialDelete(intent) {
+		return h.checkRetiredRelevance(ctx, intent)
+	}
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.StillRelevant(), nil
 	}
-	_, err = h.loadPaymentMethod(ctx, intent, p)
-	return intents.StillRelevant(), err
+	pm, err := h.loadPaymentMethod(ctx, intent, p)
+	if err != nil {
+		switch {
+		case db.IsNotFound(err):
+			return intents.SupersededBy("payment method row no longer exists"), nil
+		case errors.Is(err, payments.ErrPaymentMethodInUse):
+			return intents.SupersededBy("payment method is in use and can no longer be deleted"), nil
+		case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
+			return intents.SupersededBy("payment method target no longer matches accepted removal"), nil
+		default:
+			return intents.Relevance{}, err
+		}
+	}
+	if pm != nil && pm.ErasedAt != nil {
+		return intents.SupersededBy("payment method is already erased"), nil
+	}
+	return intents.StillRelevant(), nil
 }
 
 func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	if intents.IsRetiredCredentialDelete(intent) {
+		return h.executeRetired(ctx, intent, true)
+	}
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
@@ -200,6 +221,9 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 }
 
 func (h *MethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	if intents.IsRetiredCredentialDelete(intent) {
+		return h.executeRetired(ctx, intent, false)
+	}
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.Parked(err.Error())
@@ -346,6 +370,118 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 		return err
 	}
 	return nil
+}
+
+func (h *MethodDeleteAdapter) checkRetiredRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	p, err := intents.DecodeRetiredCredentialDelete(intent)
+	if err != nil {
+		return intents.SupersededBy("invalid retired credential delete payload: " + err.Error()), nil
+	}
+	if h.DB == nil {
+		return intents.StillRelevant(), nil
+	}
+	q := h.DB.Gen(ctx)
+	rows, err := q.ListRetiredCredentialsByIDs(ctx, gen.ListRetiredCredentialsByIDsParams{
+		MerchantID: intent.MerchantID,
+		Ids:        []uuid.UUID{p.RetiredCredentialID},
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if len(rows) == 0 {
+		return intents.SupersededBy("retired credential is already erased or absent"), nil
+	}
+	counts, err := q.CountLivePaymentMethodsUsingNativeHandle(ctx, gen.CountLivePaymentMethodsUsingNativeHandleParams{
+		MerchantID:      intent.MerchantID,
+		PspID:           *p.PspID,
+		RailCustomerRef: p.RailCustomerRef,
+		RailMethodRef:   p.RailMethodRef,
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if counts.ExactRows > 0 {
+		return intents.SupersededBy("retired NMI credential handle is still used by a live payment method"), nil
+	}
+	if !p.BillingEntryOnly && counts.VaultRows > 0 {
+		return intents.SupersededBy("retired NMI vault is shared with a live payment method"), nil
+	}
+	return intents.StillRelevant(), nil
+}
+
+func (h *MethodDeleteAdapter) executeRetired(ctx context.Context, intent gen.BillingAction, execute bool) intents.Outcome {
+	p, err := intents.DecodeRetiredCredentialDelete(intent)
+	if err != nil {
+		return intents.ParkedBeforeEffect(err.Error())
+	}
+	q := h.DB.Gen(ctx)
+	rows, err := q.ListRetiredCredentialsByIDs(ctx, gen.ListRetiredCredentialsByIDsParams{
+		MerchantID: intent.MerchantID,
+		Ids:        []uuid.UUID{p.RetiredCredentialID},
+	})
+	if err != nil {
+		if execute {
+			return intents.Retryable("load retired credential: " + err.Error())
+		}
+		return intents.Ambiguous("load retired credential: " + err.Error())
+	}
+	if len(rows) == 0 {
+		return intents.CompleteRetiredCredentialDelete(ctx, h.DB, intent, p, h.Clock.Now(), map[string]any{"already_erased": true})
+	}
+	rc := rows[0]
+	if !execute {
+		if h.Resolver == nil {
+			return intents.Ambiguous("nmi client resolver not wired; cannot verify")
+		}
+		client, ok, cerr := h.Resolver.ResolveNMIClient(ctx, rc.MerchantID, rc.PspID)
+		if cerr != nil || !ok || client == nil {
+			return intents.Ambiguous("nmi client unavailable; cannot verify retired credential deletion")
+		}
+		vaultID := strings.TrimSpace(p.RailCustomerRef)
+		if vaultID == "" {
+			return intents.CompleteRetiredCredentialDelete(ctx, h.DB, intent, p, h.Clock.Now(), map[string]any{"verified_absent": true})
+		}
+		customer, present, verr := h.vaultCustomer(ctx, client, vaultID)
+		if verr != nil {
+			return intents.Ambiguous("provider read failed: " + verr.Error())
+		}
+		if present && (!p.BillingEntryOnly || billingEntryPresent(customer, p.RailMethodRef)) {
+			return intents.Retryable("retired NMI vault still present; delete verified not executed")
+		}
+		return intents.CompleteRetiredCredentialDelete(ctx, h.DB, intent, p, h.Clock.Now(), map[string]any{"verified_absent": true, "vault_id": vaultID})
+	}
+	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)
+	if err != nil {
+		return intents.ParkedBeforeEffect(err.Error())
+	}
+	if err := h.EraseRetiredCredential(ctx, rc, p.BillingEntryOnly); err != nil {
+		switch {
+		case errors.Is(err, nmiint.ErrProviderReadOnly):
+			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return intents.UnprovenBeforeEffect(intent, "nmi retired credential delete held by posture gate: "+err.Error())
+		case errors.Is(err, nmiint.ErrCredentialsRejected):
+			if intent.PspID != nil && *intent.PspID != uuid.Nil {
+				return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+			}
+			return intents.Retryable(intents.NMIDeleteCredentialRejected)
+		case errors.Is(err, payments.ErrPaymentMethodVaultUnqualified):
+			return intents.ParkedBeforeEffect(intents.NMIDeleteVaultUnqualified)
+		case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
+			return intents.ParkedBeforeEffect(err.Error())
+		case errors.Is(err, nmiint.ErrNotDispatched):
+			return intents.Retryable("retired vault delete not dispatched: " + err.Error())
+		case isPermanentNMIV5Refusal(err):
+			return intents.Terminal("retired vault delete refused permanently by NMI: " + err.Error())
+		default:
+			return intents.Ambiguous("retired vault delete outcome unknown: " + err.Error())
+		}
+	}
+	extra := map[string]any{"vault_id": p.RailCustomerRef}
+	if p.BillingEntryOnly {
+		extra["scoped_to_billing_entry"] = p.RailMethodRef
+	}
+	return intents.CompleteRetiredCredentialDelete(ctx, h.DB, intent, p, h.Clock.Now(), extra)
 }
 
 func nmiDeleteCredentialProof(intent gen.BillingAction, client *nmiint.NMIClient) string {

@@ -312,7 +312,14 @@ func (q *Queries) ListHotWindowUnsettledByIDs(ctx context.Context, arg ListHotWi
 }
 
 const listHotWindowUnsettledSubscriptions = `-- name: ListHotWindowUnsettledSubscriptions :many
-SELECT s.id
+SELECT s.id,
+       EXISTS (
+           SELECT 1 FROM billing.psp_reads r
+           WHERE r.merchant_id = s.merchant_id
+             AND r.subscription_id = s.id
+             AND 'unverified' = ANY(r.reasons)
+             AND r.attempts > 0
+       )::boolean AS already_parked
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND s.psp_id = $2::uuid
@@ -326,8 +333,7 @@ WHERE s.merchant_id = $1::uuid
       SELECT 1 FROM billing.psp_reads r
       WHERE r.merchant_id = s.merchant_id
         AND r.subscription_id = s.id
-        AND 'unverified' = ANY(r.reasons)
-        AND r.attempts > 0
+        AND (r.last_error IS NOT NULL OR r.blocked_by IS NOT NULL)
   )
   AND s.id > $3::uuid
 ORDER BY s.id
@@ -341,10 +347,17 @@ type ListHotWindowUnsettledSubscriptionsParams struct {
 	RowLimit   int32
 }
 
+type ListHotWindowUnsettledSubscriptionsRow struct {
+	ID            uuid.UUID
+	AlreadyParked bool
+}
+
 // Live imported subscriptions whose schedule was verified live during Phase 1
 // streaming bootstrap (provider_read_at IS NOT NULL) with transaction reads
-// deferred to the hot-window history scan.
-func (q *Queries) ListHotWindowUnsettledSubscriptions(ctx context.Context, arg ListHotWindowUnsettledSubscriptionsParams) ([]uuid.UUID, error) {
+// deferred to the hot-window history scan, plus inconclusive hot-window rows
+// (including externally-paused schedules) parked without an error or block so
+// history settles them as soon as their cycle window is covered.
+func (q *Queries) ListHotWindowUnsettledSubscriptions(ctx context.Context, arg ListHotWindowUnsettledSubscriptionsParams) ([]ListHotWindowUnsettledSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listHotWindowUnsettledSubscriptions,
 		arg.MerchantID,
 		arg.PspID,
@@ -355,13 +368,13 @@ func (q *Queries) ListHotWindowUnsettledSubscriptions(ctx context.Context, arg L
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListHotWindowUnsettledSubscriptionsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListHotWindowUnsettledSubscriptionsRow
+		if err := rows.Scan(&i.ID, &i.AlreadyParked); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

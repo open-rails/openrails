@@ -35,8 +35,9 @@ import (
 )
 
 const (
-	QueueBilling = "billing"
-	KindDunning  = "openrails.dunning"
+	QueueBilling  = "billing"
+	QueueConverge = "converge"
+	KindDunning   = "openrails.dunning"
 
 	// dunningMerchantBatch is one page of the merchants with due work. The
 	// work queue is indexed on the due-dunning predicate, so a pass costs its

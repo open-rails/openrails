@@ -57,18 +57,44 @@ var armedIntentTypes = map[string]struct{}{
 }
 
 // isArmedIntent reports whether the merchant's destructive arming applies to
-// in. Active Stripe cancels use reversible cancel_at_period_end and do not
-// wait on destructive arming; external provider cancels, deletes, and refunds
-// do.
+// in. Reversible Stripe cancel_at_period_end updates on a live subscription do
+// not wait on destructive arming; immediate Stripe DELETEs (unlinked schedule,
+// already-ended or delinquent subscription), other provider cancels, deletes,
+// and refunds do.
 func isArmedIntent(in gen.BillingAction) bool {
 	switch in.IntentType {
 	case TypeMethodDelete, TypeRefund:
 		return true
 	case TypeProviderCancel:
-		return in.Rail != string(models.RailStripe)
+		if in.Rail != string(models.RailStripe) {
+			return true
+		}
+		return !isReversibleStripeCancel(in)
 	default:
 		return false
 	}
+}
+
+// isReversibleStripeCancel reports whether in is a Stripe provider_cancel
+// statically known to issue a reversible cancel_at_period_end update on a
+// linked subscription.
+func isReversibleStripeCancel(in gen.BillingAction) bool {
+	if in.Rail != string(models.RailStripe) || in.SubscriptionID == nil || *in.SubscriptionID == uuid.Nil {
+		return false
+	}
+	var p StripeCancelPayload
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		return false
+	}
+	return p.Reversible
+}
+
+// WaitsOnArmingForImmediateDelete reports whether an immediate destructive
+// provider DELETE for in must wait on destructive_armed (i.e. not exempted by
+// customer self-cancel, chargeback stop, or explicit single-action destructive
+// approval).
+func WaitsOnArmingForImmediateDelete(in gen.BillingAction) bool {
+	return !isAcceptedCustomerCancel(in) && !isChargebackStop(in) && !isApprovedDestructiveAction(in)
 }
 
 // ArmedIntentTypes returns the types destructive arming holds, sorted.

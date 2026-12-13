@@ -62,7 +62,6 @@ import {
   DRIFT_TYPE_LABELS,
   DRIFT_TYPES,
   INCIDENT_GAUGE_GROUPS,
-  INCIDENT_TRIAGE_QUERY,
   incidentBulkActions,
   incidentGaugeGroupTypes,
   incidentPath,
@@ -203,18 +202,15 @@ function Incidents() {
     },
   })
   const { data, isPending, isFetching, error } = group ? groupQuery : listQuery
-  const { data: gauges } = useQuery({
-    ...adminQueries.incidentGauges(),
-    enabled: metrics && !deployment,
-  })
   const { data: triageResult } = useQuery({
-    ...adminQueries.widgetMetrics(INCIDENT_TRIAGE_QUERY),
+    ...adminQueries.incidentTriage(),
     enabled: metrics && !deployment,
   })
   const triage = React.useMemo(
     () => parseIncidentTriage(triageResult),
     [triageResult]
   )
+  const gauges = triage?.gauges
   const triageCategories = React.useMemo(
     () => triage?.categories ?? [],
     [triage]

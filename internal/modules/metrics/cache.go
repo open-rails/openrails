@@ -347,12 +347,27 @@ func (c *resultCache) inFlight(key string) bool {
 	return ok
 }
 
+// uncached reports a plan any of whose measures reads live operational state
+// (such as open incidents) that must never be served from the result cache.
+func uncached(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if leaf.Family == FamIncidents {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // cacheTTL returns the cache TTL for plan under merchantID. Direct Execute
 // calls cache MRR/members/forecast/cohort/cancellations plans for CacheTTL;
 // dashboard Batch calls also cache books/payments/health plans for
 // BooksCacheTTL so warm reloads avoid re-scanning payments and attempts.
+// Live operational incident counts (FamIncidents) are never cached so triage
+// gauges and category pills always reflect the current inbox.
 func (s *Service) cacheTTL(plan *Plan, merchantID uuid.UUID, batch bool) time.Duration {
-	if s.cache == nil || merchantID == uuid.Nil {
+	if s.cache == nil || merchantID == uuid.Nil || uncached(plan) {
 		return 0
 	}
 	if cached(plan) {

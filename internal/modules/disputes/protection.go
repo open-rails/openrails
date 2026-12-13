@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -72,10 +71,9 @@ func (s *Service) ApplyProtection(ctx context.Context, args jobargs.DisputeRespo
 	return s.resolveWaiting(ctx)
 }
 
-// stageHeldProtection stages concrete provider_cancel (and under non-ReadOnly,
-// fraud-warning refund) actions into billing.actions while payment protection
-// is held by controls, without mutating subscriptions or payments under
-// ReadOnly / BookArmed=false.
+// stageHeldProtection stages concrete provider_cancel and fraud-warning refund
+// actions into billing.actions while payment protection is held by controls,
+// without mutating subscriptions under ReadOnly / BookArmed=false.
 func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDispute) error {
 	if dispute.PaymentID == nil {
 		return nil
@@ -88,9 +86,8 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 		return fmt.Errorf("load payment for held dispute protection: %w", err)
 	}
 	now := s.now()
-	limited := (controls.View{DB: s.DB}).Posture(ctx, dispute.MerchantID).Limited()
 	if dispute.Kind == string(billing.DisputeFraudWarning) {
-		if !limited && dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
+		if dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
 			refunds, rerr := merchantconfig.FraudWarningRefunds(ctx, s.DB)
 			if rerr != nil {
 				return fmt.Errorf("read fraud warning refund setting: %w", rerr)
@@ -111,7 +108,7 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 			}
 		}
 		cause := fmt.Sprintf("FRAUD WARNING %s: %s", dispute.ProviderRef, models.DerefStr(dispute.ProviderReason))
-		return s.stageProviderCancels(ctx, payment, cause, "", now)
+		return s.stageProviderCancels(ctx, dispute, payment, cause, "", now)
 	}
 	if dispute.Kind == string(billing.DisputeChargeback) && dispute.Status != string(billing.DisputeWon) {
 		cause := fmt.Sprintf("CHARGEBACK %s on the card", billing.DisputeID(dispute.ID))
@@ -119,16 +116,16 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 		if dispute.ObservedVia != "pull" {
 			cb = billing.DisputeID(dispute.ID).String()
 		}
-		return s.stageProviderCancels(ctx, payment, cause, cb, now)
+		return s.stageProviderCancels(ctx, dispute, payment, cause, cb, now)
 	}
 	return nil
 }
 
-func (s *Service) stageProviderCancels(ctx context.Context, payment *gen.BillingPayment, cause, chargeback string, now time.Time) error {
+func (s *Service) stageProviderCancels(ctx context.Context, dispute gen.BillingDispute, payment *gen.BillingPayment, cause, chargeback string, now time.Time) error {
 	if payment == nil {
 		return nil
 	}
-	stops := intents.NewProviderCancelScheduler(s.DB, intents.OriginProvider, cause)
+	stops := intents.NewProviderCancelScheduler(s.DB, intents.OriginProvider, cause).ForDispute(dispute.ID)
 	if chargeback != "" {
 		stops = stops.ForChargeback(chargeback)
 	}
@@ -144,7 +141,17 @@ func (s *Service) stageProviderCancels(ctx context.Context, payment *gen.Billing
 			}
 			return fmt.Errorf("load subscription %s for held cancel staging: %w", id, serr)
 		}
+		if dispute.Kind == string(billing.DisputeChargeback) && (sub.Rail != models.RailNMI || sub.CollectionPolicy != models.CollectionPolicyNMISchedule) {
+			continue
+		}
 		if _, ok := intents.ProviderCancelType(sub); ok {
+			absent, aerr := s.providerScheduleStopped(ctx, sub)
+			if aerr != nil {
+				return fmt.Errorf("check provider schedule for subscription %s: %w", sub.ID, aerr)
+			}
+			if absent {
+				continue
+			}
 			if sub.Rail == models.RailNMI {
 				queued, qerr := intents.NMIDeleteQueued(ctx, s.DB, sub)
 				if qerr != nil {
@@ -163,7 +170,9 @@ func (s *Service) stageProviderCancels(ctx context.Context, payment *gen.Billing
 	if err != nil {
 		return fmt.Errorf("list card subscriptions for held cancel staging: %w", err)
 	}
-	otherStops := intents.NewProviderCancelScheduler(s.DB, intents.OriginSystem, cause)
+	// Other subscriptions on the card are merchant-canceled at period end
+	// (revoke=false), so Stripe cancels for them are reversible.
+	otherStops := intents.NewProviderCancelScheduler(s.DB, intents.OriginSystem, cause).ForDispute(dispute.ID).Reversible(true)
 	for _, id := range others {
 		sub, serr := subscriptions.NewSubscriptionRepo(s.DB).GetByID(ctx, id)
 		if serr != nil {
@@ -173,12 +182,38 @@ func (s *Service) stageProviderCancels(ctx context.Context, payment *gen.Billing
 			return fmt.Errorf("load card subscription %s for held cancel staging: %w", id, serr)
 		}
 		if _, ok := intents.ProviderCancelType(sub); ok {
+			absent, aerr := s.providerScheduleStopped(ctx, sub)
+			if aerr != nil {
+				return fmt.Errorf("check provider schedule for card subscription %s: %w", sub.ID, aerr)
+			}
+			if absent {
+				continue
+			}
 			if err := otherStops.StageProviderCancel(ctx, sub, now); err != nil {
 				return fmt.Errorf("stage provider cancel for card subscription %s: %w", sub.ID, err)
 			}
 		}
 	}
 	return nil
+}
+
+func (s *Service) providerScheduleStopped(ctx context.Context, sub *models.Subscription) (bool, error) {
+	if sub == nil || sub.PspID == uuid.Nil || sub.RailSubscriptionID == "" {
+		return false, nil
+	}
+	ps, err := s.DB.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+		MerchantID:         sub.MerchantID,
+		PspID:              sub.PspID,
+		Rail:               string(sub.Rail),
+		RailSubscriptionID: sub.RailSubscriptionID,
+	})
+	if err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return ps.Status == "absent" || ps.Status == "canceled", nil
 }
 
 // applyFraudWarningPolicy follows the merchant setting for a fraud warning.

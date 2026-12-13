@@ -63,7 +63,17 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 	if adopter, ok := env.Adopter.(*pspimport.Importer); ok && adopter != nil {
 		svc.Adopter = adopter
 	}
-	return svc.Converge(ctx, req.SubscriptionReference)
+	return svc.Converge(convergeContext(ctx, req.EventType), req.SubscriptionReference)
+}
+
+// convergeContext marks background converges (roster gaps, import handoffs,
+// orphan replays with no webhook event type) as bulk so they share NMI's bulk
+// pacer pool instead of preempting Phase 1/2a psp_reads and psp_history.
+func convergeContext(ctx context.Context, eventType string) context.Context {
+	if strings.TrimSpace(eventType) == "" {
+		return nmiint.Bulk(ctx)
+	}
+	return ctx
 }
 
 // NMIConvergeService fetch-and-converges one NMI subscription: it probes

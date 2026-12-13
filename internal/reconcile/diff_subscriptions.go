@@ -173,11 +173,29 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		IdentityVia:        identityVia,
 	}
 	// The start is the provider's own statement of it; the current period's
-	// start (Stripe's) is no start. Without one it is the earliest evidence.
-	if r.StartedAt != nil {
+	// start (Stripe's) is no start. A future delayed-start date (e.g. NMI
+	// Recurring v5 start_date) is never stored as started_at: fall back to the
+	// earliest recorded charge, else one billing cycle before start_date clamped
+	// to snap.FetchedAt.
+	if r.StartedAt != nil && (snap.FetchedAt.IsZero() || !r.StartedAt.After(snap.FetchedAt)) {
 		action.StartedAt, action.StartStated = r.StartedAt.UTC(), true
 	} else {
 		action.StartedAt = remoteEarliest(snap, r)
+		if r.StartedAt != nil && !snap.FetchedAt.IsZero() && r.StartedAt.After(snap.FetchedAt) && !action.StartedAt.Before(snap.FetchedAt) {
+			cycle := billingCycle{hours: r.IntervalDays * 24, months: r.IntervalMonths}
+			if !cycle.known() && link.price != nil {
+				if link.price.BillingIntervalMonths != nil && *link.price.BillingIntervalMonths > 0 {
+					cycle.months = *link.price.BillingIntervalMonths
+				} else if link.price.BillingCycleDays != nil && *link.price.BillingCycleDays > 0 {
+					cycle.hours = *link.price.BillingCycleDays * 24
+				}
+			}
+			if cycle.known() {
+				if origin := cycle.add(r.StartedAt.UTC(), -1); !origin.After(snap.FetchedAt) {
+					action.StartedAt = origin
+				}
+			}
+		}
 	}
 	// subscriptions_valid_period_check: only carry the period start when it precedes the end.
 	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {

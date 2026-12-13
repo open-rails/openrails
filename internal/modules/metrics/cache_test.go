@@ -145,6 +145,13 @@ func TestCacheTTLDirectVsBatchAndBooksExpiration(t *testing.T) {
 		require.Zero(t, svc.cacheTTL(p, mid, false), "%s stays uncached on direct Execute", name)
 		require.Equal(t, BooksCacheTTL, svc.cacheTTL(p, mid, true), "%s uses BooksCacheTTL in Batch", name)
 	}
+	incPlan := mustPlan(billing.QueryMetricsParams{
+		Measures: []string{"open_incidents"},
+		By:       []string{"incident_group", "incident_type", "needs_person", "severity"},
+		Range:    &billing.MetricsRange{Last: "1d"},
+	})
+	require.Zero(t, svc.cacheTTL(incPlan, mid, false), "open_incidents stays uncached on direct Execute")
+	require.Zero(t, svc.cacheTTL(incPlan, mid, true), "open_incidents stays uncached in Batch so triage counts never skew")
 
 	// Books entries expire after BooksCacheTTL while MRR entries stay fresh until CacheTTL.
 	booksKey := cacheKey("billing", mid, mustPlan(billing.QueryMetricsParams{Measures: []string{"cash"}, Range: rng}))

@@ -1,9 +1,10 @@
 import type { MetricsResult, QueryMetricsParams } from "#orba/lib/api/metrics"
+import type { IncidentGauges } from "#orba/lib/api/types"
 import type { Incident } from "#orck/wire"
 
 export const INCIDENT_TRIAGE_QUERY: QueryMetricsParams = {
   measures: ["open_incidents"],
-  by: ["incident_type", "needs_person", "severity"],
+  by: ["incident_group", "incident_type", "needs_person", "severity"],
   range: { last: "1d" },
 }
 
@@ -32,12 +33,14 @@ export interface IncidentTriageSummary {
   lowSeverityOrphans: number
   driftCount: number
   categories: IncidentTriageCategory[]
+  gauges: IncidentGauges
 }
 
 export function parseIncidentTriage(
   result?: MetricsResult
 ): IncidentTriageSummary | undefined {
   if (!result) return undefined
+  const groupCol = result.columns.findIndex((c) => c.name === "incident_group")
   const typeCol = result.columns.findIndex((c) => c.name === "incident_type")
   const needCol = result.columns.findIndex((c) => c.name === "needs_person")
   const sevCol = result.columns.findIndex((c) => c.name === "severity")
@@ -50,14 +53,22 @@ export function parseIncidentTriage(
   let repairing = 0
   let lowSeverityOrphans = 0
   let driftCount = 0
+  let orphanedMembers = 0
+  let freeloaders = 0
+  let duplicateCoverage = 0
   const byPrefix = new Map<string, IncidentTriageCategory>()
   for (const row of result.rows) {
+    const rawGroup =
+      groupCol >= 0 && typeof row[groupCol] === "string" ? row[groupCol] : ""
     const rawType = typeof row[typeCol] === "string" ? row[typeCol] : ""
     const rawNeed = String(row[needCol] ?? "") === "true"
     const rawSev = typeof row[sevCol] === "string" ? row[sevCol] : ""
     const n = Number(row[countCol] ?? 0)
     if (!Number.isFinite(n) || n <= 0) continue
     total += n
+    if (rawGroup === "orphaned") orphanedMembers += n
+    else if (rawGroup === "freeloader") freeloaders += n
+    else if (rawGroup === "duplicate_coverage") duplicateCoverage += n
     if (rawNeed) needsPerson += n
     else repairing += n
     if (rawType.startsWith("orphan.") && rawSev === "low") {
@@ -94,6 +105,12 @@ export function parseIncidentTriage(
     lowSeverityOrphans,
     driftCount,
     categories,
+    gauges: {
+      total_open: total,
+      orphaned_members: orphanedMembers,
+      freeloaders,
+      duplicate_coverage: duplicateCoverage,
+    },
   }
 }
 

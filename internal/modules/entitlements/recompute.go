@@ -395,7 +395,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 
 		isBacked := e.PaymentID != nil || e.ReferencedByInvoiceLine
 		isProviderRead := sub != nil && sub.CollectionPolicy != models.CollectionPolicyEngine
-		if !isBacked && isProviderRead && !matchesCurrentSubPeriod(sub, e) {
+		if !isBacked && isProviderRead && !matchesCurrentSubPeriod(sub, e, now) {
 			continue
 		}
 		matchedExistingSub[e.ID] = true
@@ -462,9 +462,11 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			if !ok || endPtr == nil {
 				continue
 			}
-			start := now
+			var start time.Time
 			if startPtr != nil {
 				start = startPtr.UTC()
+			} else {
+				start, _ = derivedPeriodStart(sub, it, *endPtr, now)
 			}
 			if !endPtr.After(now) || !endPtr.After(start) {
 				continue
@@ -1468,7 +1470,40 @@ func matchExistingSubForPaidPeriod(existing []ExistingAccessRow, matched map[uui
 	return ExistingAccessRow{}, false
 }
 
-func matchesCurrentSubPeriod(sub *SubscriptionFact, e ExistingAccessRow) bool {
+// derivedPeriodStart infers a current-period start when the provider stated a
+// period end (e.g. next_billing_at) without a period start. It backs off one
+// billing cycle from end, bounded below by started_at so access never predates
+// the subscription and above by now, avoiding an import-day cliff spike.
+// known reports whether the start is deterministic (independent of now).
+func derivedPeriodStart(sub *SubscriptionFact, it SubscriptionItemFact, end, now time.Time) (time.Time, bool) {
+	end = end.UTC()
+	now = now.UTC()
+	if span := itemPeriodSpan(sub, it); span > 0 {
+		candidate := end.Add(-span)
+		if sub.StartedAt != nil && !sub.StartedAt.IsZero() {
+			s := sub.StartedAt.UTC()
+			if s.After(candidate) && s.Before(end) {
+				candidate = s
+			}
+		}
+		if candidate.After(now) {
+			return now, false
+		}
+		return candidate, true
+	}
+	if sub.StartedAt != nil && !sub.StartedAt.IsZero() {
+		s := sub.StartedAt.UTC()
+		if s.Before(end) {
+			if s.After(now) {
+				return now, false
+			}
+			return s, true
+		}
+	}
+	return now, false
+}
+
+func matchesCurrentSubPeriod(sub *SubscriptionFact, e ExistingAccessRow, now time.Time) bool {
 	if sub == nil || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
 		return false
 	}
@@ -1486,7 +1521,13 @@ func matchesCurrentSubPeriod(sub *SubscriptionFact, e ExistingAccessRow) bool {
 		if !e.StartsAt.Before(*endPtr) {
 			continue
 		}
-		if startPtr != nil && e.StartsAt.Before(startPtr.UTC()) {
+		if startPtr != nil {
+			if e.StartsAt.Before(startPtr.UTC()) {
+				continue
+			}
+			return true
+		}
+		if derived, known := derivedPeriodStart(sub, it, *endPtr, now); known && !e.StartsAt.Equal(derived) {
 			continue
 		}
 		return true

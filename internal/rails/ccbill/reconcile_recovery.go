@@ -137,7 +137,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 		if cberr != nil {
 			errs = errors.Join(errs, fmt.Errorf("reconcile pending DataLink chargebacks for %s: %w", billing.SubscriptionID(subID), cberr))
 		}
-		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, subID, key, latestPaidAt, now)
+		bounded, berr := boundCCBillSchedulePeriod(mrrhistory.ForRestate(ctx), database, lc, subID, key, latestPaidAt, now)
 		if berr != nil {
 			errs = errors.Join(errs, fmt.Errorf("bound CCBill schedule period for %s: %w", billing.SubscriptionID(subID), berr))
 		}
@@ -1432,7 +1432,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			continue
 		}
 
-		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, sub.ID, key, nil, now)
+		bounded, berr := boundCCBillSchedulePeriod(mrrhistory.ForRestate(ctx), database, lc, sub.ID, key, nil, now)
 		if berr != nil {
 			errs = errors.Join(errs, fmt.Errorf("bound CCBill ACTIVEMEMBERS period for %s: %w", billing.SubscriptionID(subID), berr))
 			continue
@@ -1458,7 +1458,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			settledReadIDs = append(settledReadIDs, cur.ID)
 			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
-		} else if startChanged || bounded {
+		} else if startChanged || bounded || (cur.PriceID != uuid.Nil && cur.StartedAt != nil) {
 			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
 		}

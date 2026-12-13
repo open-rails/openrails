@@ -453,7 +453,7 @@ func compileMRRFlowsRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) 
     ('reactivation', h.reactivation_mrr, h.reactivation_logos),
     ('correction', h.correction_mrr, h.correction_logos)
   ) v(kind, delta, logo_delta)
-  WHERE ` + strings.Join(hrWhere, " AND ") + ` AND v.delta <> 0` + movFilter
+  WHERE ` + strings.Join(hrWhere, " AND ") + ` AND (v.delta <> 0 OR v.logo_delta <> 0)` + movFilter
 		if needsRes {
 			resFrom := b.arg(hEnd)
 			toArg := b.arg(plan.To)

@@ -67,6 +67,7 @@ type unblockTestReader struct {
 	now             time.Time
 	streamOnce      atomic.Bool
 	liveKeys        []string
+	tombstoneLive   bool
 	readCalls       atomic.Int32
 	verifyCalls     atomic.Int32
 	walkRosterCalls atomic.Int32
@@ -92,6 +93,21 @@ func (r *unblockTestReader) Read(_ context.Context, subs []*models.Subscription,
 	r.readCalls.Add(int32(len(subs)))
 	out := make(map[uuid.UUID]*PSPRead, len(subs))
 	for _, s := range subs {
+		if r.tombstoneLive && s.Status != models.StatusEnded {
+			out[s.ID] = &PSPRead{
+				Terms: &RemoteSubscription{
+					RailSubscriptionID: s.RailSubscriptionID,
+					Status:             SubscriptionStatusExpired,
+				},
+				Snapshot: &RemoteSnapshot{
+					Provider:     ProviderNMI,
+					FetchedAt:    now,
+					Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+					Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+				},
+			}
+			continue
+		}
 		out[s.ID] = &PSPRead{
 			Unheld:   true,
 			Snapshot: &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now},
@@ -652,4 +668,160 @@ func TestStrandedUnreadFutureCancelLiveSubAutoEnqueuedAndCompletesHotWindowCatch
 		require.NotNil(t, rows[0].CaughtUpAt)
 		return nil
 	}))
+}
+
+// TestMixedBatchLiveMismatchesTriggerPhase2aWithoutProbingEndedRows proves that
+// when a ReadQueued pass sees a mixed batch of live mismatch rows (absent from
+// the provider's live roster, requiring per-row Read probes) followed by
+// historical ended import rows with earlier due_at, ReadQueued probes ONLY the
+// live rows, skips all ended rows, immediately queues openrails.psp_history,
+// and snoozes until Phase 2a finishes.
+func TestMixedBatchLiveMismatchesTriggerPhase2aWithoutProbingEndedRows(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_mixed_defer")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	bookAsOf := now.Add(-2 * time.Hour)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	mid := billing.MerchantID(uuid.New())
+	accountID := "gw_mixed_" + mid.UUID().String()[:8]
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "mixed-"+mid.UUID().String()[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = database.DataPool().Exec(context.Background(), `DELETE FROM billing.psps WHERE merchant_id = $1`, mid.UUID())
+		_, _ = database.DataPool().Exec(context.Background(), `DELETE FROM billing.merchants WHERE id = $1`, mid.UUID())
+	})
+
+	fs := merchantdocs.NewFileSource()
+	fs.Put(mid, merchantdocs.Set{
+		HasMerchant: true,
+		Merchant:    merchantdocs.Doc[merchantdocs.Merchant]{Value: merchantdocs.Merchant{DisplayName: "Mixed Defer"}},
+		PSPs: map[string]merchantdocs.Doc[merchantdocs.PSP]{
+			"nmi": {
+				Value: merchantdocs.PSP{
+					Rail:        "nmi",
+					Environment: "live",
+					AccountID:   accountID,
+					Secrets:     map[string]string{"security_key": "nmi_sec_mixed"},
+				},
+			},
+		},
+	})
+	cache := merchantdocs.NewCache(logger, fs)
+	t.Cleanup(cache.Close)
+
+	svc, err := merchants.NewService(logger, database.DataPool(), cache, &billing.Config{})
+	require.NoError(t, err)
+	svc.WithRails(rails.DefaultStatic())
+	cache.SetSync(svc.SyncConfig)
+	_, err = cache.Reload(ctx, mid)
+	require.NoError(t, err)
+
+	pspID := merchants.PspID("nmi", "live", accountID)
+	prodID := uuid.New()
+	priceID := uuid.New()
+	endedDueAt := now.Add(-30 * time.Minute)
+	liveDueAt := now.Add(-5 * time.Minute)
+	started := now.Add(-120 * 24 * time.Hour)
+	endedAt := now.Add(-90 * 24 * time.Hour)
+	endedReason := "merchant"
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 10000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+
+		insertSub := func(status string, price *uuid.UUID, railRef string, endReason *string, ended *time.Time, dueAt time.Time) {
+			subID := uuid.New()
+			custID := uuid.New()
+			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, end_reason, started_at, ended_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'nmi', 'nmi_schedule', true, $10, $11)`,
+				mid.UUID(), subID, custID, prodID, price, status, endReason, started, ended, railRef, pspID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+				 VALUES ($1, $2, $3, $4, $5)`,
+				mid.UUID(), subID, pspID, []string{PSPReadImport}, dueAt)
+			require.NoError(t, err)
+		}
+
+		// 3 live mismatch rows absent from the live roster (must be probed via Read).
+		for i := range 3 {
+			insertSub("active", &priceID, fmt.Sprintf("nmi_live_mismatch_%d", i), nil, nil, liveDueAt.Add(time.Duration(i)*time.Second))
+		}
+		// 5 historical ended rows with price_id IS NULL and earlier due_at.
+		for i := range 5 {
+			insertSub("ended", nil, fmt.Sprintf("nmi_hist_ended_%d", i), &endedReason, &endedAt, endedDueAt.Add(time.Duration(i)*time.Second))
+		}
+		return q.OpenImportedPSPEpisodes(ctx, gen.OpenImportedPSPEpisodesParams{
+			MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}, AsOf: bookAsOf,
+		})
+	})
+	require.NoError(t, err)
+
+	// Simulate post-StreamBootstrap run (warm cache already streamed; StreamBootstrap
+	// returns Handled=false so the remaining live mismatches go through reader.Read
+	// and receive deletion tombstones settling them to ended).
+	fakeReader := &unblockTestReader{now: now, tombstoneLive: true}
+	fakeReader.streamOnce.Store(true)
+	testRail := &unblockTestRail{reader: fakeReader}
+	verifier := &Verifier{
+		DB: database,
+		Builder: MerchantFetcherBuilder{
+			DB:        database,
+			Merchants: svc,
+			Rails:     rails.NewRegistry(testRail),
+			Log:       logger,
+		},
+		Clock: clockwork.NewFakeClockAt(now),
+		Log:   logger,
+	}
+
+	riverCount := func(kind string) int {
+		t.Helper()
+		var n int
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1`, kind).Scan(&n))
+		return n
+	}
+
+	wait, err := verifier.ReadQueued(ctx, mid, pspID)
+	require.NoError(t, err)
+	require.NotNil(t, wait)
+	require.Equal(t, pausedEndedReadsSnooze, *wait, "mixed batch must snooze past trailing ended rows once live mismatches finish")
+	require.Equal(t, int32(3), fakeReader.readCalls.Load(), "mixed batch must probe ONLY the 3 live mismatch rows and zero of the 5 historical ended rows")
+
+	var remainingReads int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID).Scan(&remainingReads))
+	require.Equal(t, 5, remainingReads, "all 5 historical ended rows must stay paused in psp_reads for post-Phase-2a background drain")
+	require.Equal(t, 1, riverCount(KindPSPHistory), "Phase 2a psp_history must be queued immediately once the 3 live mismatch rows drain")
+
+	// Once Phase 2a finishes (caught_up_at set), background ReadQueued drains all 5 ended rows cleanly.
+	_, err = database.DataPool().Exec(ctx, `DELETE FROM `+schema+`.river_job`)
+	require.NoError(t, err)
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		if err := database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+			MerchantID: mid.UUID(), PspID: pspID, EventDomain: HistoryCursor, WatermarkAt: now.Add(-60 * 24 * time.Hour),
+		}); err != nil {
+			return err
+		}
+		return verifier.finishHistoryStep(ctx, mid, pspID, ProviderNMI, now, time.Second)
+	}))
+
+	fakeReader.readCalls.Store(0)
+	wait, err = verifier.ReadQueued(ctx, mid, pspID)
+	require.NoError(t, err)
+	require.Nil(t, wait)
+	require.Equal(t, int32(5), fakeReader.readCalls.Load(), "post-Phase-2a background drain must read all 5 ended rows")
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID).Scan(&remainingReads))
+	require.Zero(t, remainingReads)
 }

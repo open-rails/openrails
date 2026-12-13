@@ -21,9 +21,10 @@ type MRRProjectorArgs struct{}
 
 func (MRRProjectorArgs) Kind() string { return KindMRRProjector }
 
-// InsertOpts: one pass at a time; a long catch-up delays the next.
+// InsertOpts: one pass at a time at highest priority on the billing queue; a
+// long catch-up delays the next.
 func (MRRProjectorArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: QueueBilling, MaxAttempts: 1, UniqueOpts: river.UniqueOpts{ByState: outstanding}}
+	return river.InsertOpts{Queue: QueueBilling, Priority: 1, MaxAttempts: 1, UniqueOpts: river.UniqueOpts{ByState: outstanding}}
 }
 
 // MRRProjectorWorker maintains persisted Layer-2 MRR derived tables and

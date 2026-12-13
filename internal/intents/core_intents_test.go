@@ -339,7 +339,8 @@ func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
 		}
 	}
 
-	// Destructive arming holds NMI and CCBill system cancels, never Stripe cancels.
+	// Destructive arming holds NMI, CCBill, unlinked Stripe, and immediate
+	// Stripe cancels; only reversible Stripe cancel_at_period_end is exempt.
 	subID, pspID, mid, cid := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	actor := cid.String()
 	if !WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginSystem)}) {
@@ -348,8 +349,22 @@ func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
 	if !WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginSystem)}) {
 		t.Fatal("expected CCBill system provider_cancel to wait on destructive arming")
 	}
-	if WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem)}) {
-		t.Fatal("Stripe provider_cancel must NOT wait on destructive arming")
+	stripeReversiblePayload, _ := json.Marshal(StripeCancelPayload{RailSubscriptionID: "sub_rev", Reversible: true})
+	if WaitsOnArming(gen.BillingAction{
+		IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem),
+		SubscriptionID: &subID, Payload: stripeReversiblePayload,
+	}) {
+		t.Fatal("reversible Stripe cancel_at_period_end must NOT wait on destructive arming")
+	}
+	if !WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem)}) {
+		t.Fatal("unlinked Stripe provider_cancel (immediate DELETE) MUST wait on destructive arming")
+	}
+	stripeImmediatePayload, _ := json.Marshal(StripeCancelPayload{RailSubscriptionID: "sub_imm", Reversible: false})
+	if !WaitsOnArming(gen.BillingAction{
+		IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem),
+		SubscriptionID: &subID, Payload: stripeImmediatePayload,
+	}) {
+		t.Fatal("immediate Stripe provider_cancel (DELETE) MUST wait on destructive arming")
 	}
 	// Customer's own accepted cancel skips arming.
 	if WaitsOnArming(gen.BillingAction{

@@ -34,6 +34,9 @@ type NMIDeletePayload struct {
 	// Chargeback names the dispute (dsp_…) a provider's notice charged back
 	// the schedule's charge in: its stop runs whatever the merchant's arming.
 	Chargeback string `json:"chargeback,omitempty"`
+	// DisputeID names the dispute (dsp_…) that staged this cancel while payment
+	// protection was held by controls.
+	DisputeID string `json:"dispute_id,omitempty"`
 }
 
 // NMIDeleteIdempotencyKey names one exact provider target. Re-canceling that
@@ -83,6 +86,15 @@ func NMISchedulePauseIdempotencyKey(subscriptionID uuid.UUID, paused bool, ancho
 	return fmt.Sprintf("%s:%s:%s:%s", TypeNMISchedulePause, subscriptionID, action, anchor)
 }
 
+// NMISchedulePauseReason returns the operator-facing origin reason for an
+// nmi_schedule_pause action.
+func NMISchedulePauseReason(paused bool) string {
+	if paused {
+		return "Payment method requires update — pause NMI schedule during dunning"
+	}
+	return "Payment method updated — resume NMI schedule"
+}
+
 // HoldNMISchedule queues, in the caller's transaction, the pause (or the
 // resume) of sub's NMI schedule; a pending opposite is superseded. anchor
 // names the failure or card that wants it.
@@ -97,20 +109,57 @@ func (s *ProviderCancelScheduler) HoldNMISchedule(ctx context.Context, sub *mode
 	if err != nil {
 		return err
 	}
+	q := s.db.Gen(ctx)
+	ps, psErr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+		MerchantID:         scope.UUID(),
+		PspID:              sub.PspID,
+		Rail:               string(models.RailNMI),
+		RailSubscriptionID: sub.RailSubscriptionID,
+	})
+	if psErr != nil && !errors.Is(psErr, pgx.ErrNoRows) {
+		return psErr
+	}
+	if psErr == nil {
+		switch ps.Status {
+		case "canceled", "absent":
+			_, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "provider schedule is already "+ps.Status)
+			return err
+		case "paused", "active":
+			underway, uerr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
+				MerchantID:     scope.UUID(),
+				SubscriptionID: sub.ID,
+				BeforeID:       uuid.Max,
+			})
+			if uerr != nil {
+				return uerr
+			}
+			if !underway && ((paused && ps.Status == "paused") || (!paused && ps.Status == "active")) {
+				_, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "provider schedule is already "+ps.Status)
+				return err
+			}
+		}
+	}
 	if _, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "a later pause or resume of the schedule"); err != nil {
 		return err
 	}
+	var custID *uuid.UUID
+	if sub.CustomerID != uuid.Nil {
+		id := sub.CustomerID
+		custID = &id
+	}
 	_, err = s.store.Enqueue(ctx, EnqueueParams{
-		MerchantID:     scope.UUID(),
-		Provider:       string(models.RailNMI),
-		IntentType:     TypeNMISchedulePause,
-		SubscriptionID: &sub.ID,
-		PspID:          sub.PspID,
-		Payload:        NMISchedulePausePayload{RailSubscriptionID: sub.RailSubscriptionID, Paused: paused},
-		IdempotencyKey: NMISchedulePauseIdempotencyKey(sub.ID, paused, anchor),
-		NextAttemptAt:  now.UTC(),
-		Origin:         s.origin,
-		OriginReason:   s.reason,
+		MerchantID:      scope.UUID(),
+		Provider:        string(models.RailNMI),
+		IntentType:      TypeNMISchedulePause,
+		SubscriptionID:  &sub.ID,
+		CustomerID:      custID,
+		PaymentMethodID: sub.PaymentMethodID,
+		PspID:           sub.PspID,
+		Payload:         NMISchedulePausePayload{RailSubscriptionID: sub.RailSubscriptionID, Paused: paused},
+		IdempotencyKey:  NMISchedulePauseIdempotencyKey(sub.ID, paused, anchor),
+		NextAttemptAt:   now.UTC(),
+		Origin:          s.origin,
+		OriginReason:    NMISchedulePauseReason(paused),
 	})
 	return err
 }

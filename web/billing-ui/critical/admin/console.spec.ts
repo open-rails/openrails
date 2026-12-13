@@ -292,7 +292,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     page.locator('[data-widget^="kpi-members:"] span.uppercase[title]')
   ).toHaveText("Members")
   for (const [tile, title] of [
-    ["kpi-new-customers", "New customers"],
+    ["kpi-new-customers", "New sales"],
     ["kpi-voluntary-churn", "Voluntary churn"],
     ["kpi-involuntary-churn", "Involuntary churn"],
   ])
@@ -323,7 +323,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.keyboard.press("Enter")
   const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
   await expect(expanded).toBeVisible()
-  await expect(expanded.getByRole("heading")).toHaveText("New customers")
+  await expect(expanded.getByRole("heading")).toHaveText("New sales")
   await expect(expanded.locator("[data-change]")).toHaveAttribute(
     "title",
     /in the previous 30 days$/

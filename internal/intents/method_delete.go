@@ -220,6 +220,19 @@ func (s *Store) EnqueueCustodianMethodDelete(ctx context.Context, txdb *db.DB, p
 	return s.withTxDB(txdb).enqueue(ctx, p)
 }
 
+// EnqueueRetiredCredentialDelete records a retired-credential method_delete
+// action addressed either to its native PSP (NMI) or its neutral card vault
+// (Basis Theory, platform, HyperSwitch).
+func (s *Store) EnqueueRetiredCredentialDelete(ctx context.Context, txdb *db.DB, p EnqueueParams) (gen.BillingAction, error) {
+	if p.IntentType != TypeMethodDelete || !strings.HasPrefix(p.IdempotencyKey, retiredCredentialDeleteKeyPrefix) {
+		return gen.BillingAction{}, errors.New("retired credential delete enqueue requires retired_credential_delete key")
+	}
+	if p.PspID == uuid.Nil && p.CustodianID == uuid.Nil {
+		return gen.BillingAction{}, errors.New("retired credential delete enqueue requires PSP or custodian scope")
+	}
+	return s.withTxDB(txdb).enqueue(ctx, p)
+}
+
 // WithTxDB rebinds this Store onto a transaction-scoped DB.
 func (s *Store) WithTxDB(txdb *db.DB) *Store {
 	return s.withTxDB(txdb)

@@ -1,9 +1,8 @@
 package intents
 
 import (
-	"github.com/open-rails/openrails/internal/merchant"
-
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,10 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -40,6 +41,12 @@ type ProviderCancelScheduler struct {
 	reason string
 	// chargeback marks the NMI deletes it queues (NMIDeletePayload.Chargeback).
 	chargeback string
+	// disputeID names the dispute (dsp_…) that staged held cancels while
+	// payment protection waited on controls.
+	disputeID string
+	// reversibleCancel hints that a staged Stripe cancel will issue
+	// cancel_at_period_end=true on a live active subscription.
+	reversibleCancel bool
 }
 
 // NewProviderCancelScheduler builds the scheduler.
@@ -55,6 +62,25 @@ func (s *ProviderCancelScheduler) ForChargeback(dispute string) *ProviderCancelS
 	return &c
 }
 
+// ForDispute binds the triggering dispute onto staged provider_cancel payloads
+// so they remain relevant while the dispute is active even before local
+// subscription cancellation commits.
+func (s *ProviderCancelScheduler) ForDispute(disputeID uuid.UUID) *ProviderCancelScheduler {
+	c := *s
+	if disputeID != uuid.Nil {
+		c.disputeID = billing.DisputeID(disputeID).String()
+	}
+	return &c
+}
+
+// Reversible marks staged Stripe cancels as period-end (cancel_at_period_end)
+// when the subscription is live/active.
+func (s *ProviderCancelScheduler) Reversible(v bool) *ProviderCancelScheduler {
+	c := *s
+	c.reversibleCancel = v
+	return &c
+}
+
 // WithTx rebinds the scheduler onto the caller's transaction: the intent
 // enqueue and the caller's subscription update commit or roll back together.
 func (s *ProviderCancelScheduler) WithTx(tx pgx.Tx) subscriptions.ProviderCancelScheduler {
@@ -62,7 +88,15 @@ func (s *ProviderCancelScheduler) WithTx(tx pgx.Tx) subscriptions.ProviderCancel
 		return s
 	}
 	txdb := s.db.NewWithPgxTx(tx)
-	return &ProviderCancelScheduler{db: txdb, store: s.store.withTxDB(txdb), origin: s.origin, reason: s.reason, chargeback: s.chargeback}
+	return &ProviderCancelScheduler{
+		db:               txdb,
+		store:            s.store.withTxDB(txdb),
+		origin:           s.origin,
+		reason:           s.reason,
+		chargeback:       s.chargeback,
+		disputeID:        s.disputeID,
+		reversibleCancel: s.reversibleCancel,
+	}
 }
 
 // ScheduleProviderCancel queues the cancel of sub's provider schedule, if a
@@ -87,20 +121,49 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	}); err != nil {
 		return fmt.Errorf("hold slot for provider stop: %w", err)
 	}
+	var (
+		row gen.BillingAction
+		err error
+	)
 	switch {
 	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
-		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, at)
+		row, err = s.scheduleNMIDeleteRow(ctx, sub.CustomerID.String(), sub.ID, at)
 	case sub.Rail == models.RailCCBill:
-		return s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
-			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
+		row, err = s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
+			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID, DisputeID: s.disputeID}, now)
 	default:
 		// A resume that never reached Stripe is undone before it is sent.
 		if _, err := s.store.SupersedeBySubject(ctx, TypeStripeResumeSubscription, sub.ID, "a later cancel undoes it"); err != nil {
 			return err
 		}
-		return s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
-			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
+		row, err = s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
+			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID, Reversible: isSubReversibleStripeCancel(sub), DisputeID: s.disputeID}, now)
 	}
+	if err != nil {
+		return err
+	}
+	// If a previously staged provider_cancel for this exact target already
+	// executed and succeeded before local cancellation ran, release the
+	// DeletionScheduledAt marker immediately instead of leaving it dangling.
+	if row.Status == StatusSucceeded {
+		sub.DeletionScheduledAt = nil
+		return clearDeletionMarker(ctx, s.db.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{
+			MerchantID: sub.MerchantID, ID: sub.ID, PspID: sub.PspID, RailSubscriptionID: sub.RailSubscriptionID, Now: now,
+		})
+	}
+	return nil
+}
+
+// isSubReversibleStripeCancel reports whether canceling sub at Stripe is
+// expected to set cancel_at_period_end=true rather than an immediate DELETE.
+func isSubReversibleStripeCancel(sub *models.Subscription) bool {
+	if sub == nil || sub.Rail != models.RailStripe {
+		return false
+	}
+	if sub.CancelAtPeriodEnd && sub.Status == models.StatusActive {
+		return true
+	}
+	return sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback
 }
 
 // StageProviderCancel enqueues the concrete TypeProviderCancel action into
@@ -117,11 +180,14 @@ func (s *ProviderCancelScheduler) StageProviderCancel(ctx context.Context, sub *
 	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
 		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, now)
 	case sub.Rail == models.RailCCBill:
-		return s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
-			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
+		_, err := s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
+			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID, DisputeID: s.disputeID}, now)
+		return err
 	default:
-		return s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
-			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
+		reversible := s.reversibleCancel && sub.Status == models.StatusActive
+		_, err := s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
+			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID, Reversible: reversible, DisputeID: s.disputeID}, now)
+		return err
 	}
 }
 
@@ -187,13 +253,19 @@ func (s *ProviderCancelScheduler) ScheduleUnlinkedProviderCancel(ctx context.Con
 	default:
 		return uuid.Nil, fmt.Errorf("rail %q does not support provider schedule cancellation", rail)
 	}
+	idempKey := UnlinkedProviderCancelKey(ctx, pspID, rail, railSubscriptionID)
+	if existing, reused, err := s.dedupeProviderCancel(ctx, scope.UUID(), pspID, string(rail), railSubscriptionID, idempKey, nil); err != nil {
+		return uuid.Nil, err
+	} else if reused {
+		return existing.ID, nil
+	}
 	row, err := s.store.Enqueue(ctx, EnqueueParams{
 		MerchantID:     scope.UUID(),
 		Provider:       strings.ToLower(string(rail)),
 		IntentType:     TypeProviderCancel,
 		PspID:          pspID,
 		Payload:        payload,
-		IdempotencyKey: UnlinkedProviderCancelKey(ctx, pspID, rail, railSubscriptionID),
+		IdempotencyKey: idempKey,
 		NextAttemptAt:  now.UTC(),
 		Origin:         s.origin,
 		OriginReason:   s.reason,
@@ -206,17 +278,23 @@ func (s *ProviderCancelScheduler) ScheduleUnlinkedProviderCancel(ctx context.Con
 
 // enqueue writes one remote-cancel intent, addressed to the PSP account that
 // holds the subscription.
-func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subscription, intentType, key string, payload any, due time.Time) error {
+func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subscription, intentType, key string, payload any, due time.Time) (gen.BillingAction, error) {
 	scope, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return gen.BillingAction{}, err
+	}
+	idempKey := cancelActionKey(ctx, key)
+	if existing, reused, err := s.dedupeProviderCancel(ctx, scope.UUID(), sub.PspID, string(sub.Rail), sub.RailSubscriptionID, idempKey, &sub.ID); err != nil {
+		return gen.BillingAction{}, err
+	} else if reused {
+		return existing, nil
 	}
 	var custID *uuid.UUID
 	if sub.CustomerID != uuid.Nil {
 		id := sub.CustomerID
 		custID = &id
 	}
-	_, err = s.store.Enqueue(ctx, EnqueueParams{
+	return s.store.Enqueue(ctx, EnqueueParams{
 		MerchantID:      scope.UUID(),
 		Provider:        strings.ToLower(string(sub.Rail)),
 		IntentType:      intentType,
@@ -225,12 +303,11 @@ func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subsc
 		PaymentMethodID: sub.PaymentMethodID,
 		PspID:           sub.PspID,
 		Payload:         payload,
-		IdempotencyKey:  cancelActionKey(ctx, key),
+		IdempotencyKey:  idempKey,
 		NextAttemptAt:   due.UTC(),
 		Origin:          s.origin,
 		OriginReason:    s.reason,
 	})
-	return err
 }
 
 // ScheduleNMIDelete enqueues the deferred delete intent, due at runAt.
@@ -238,22 +315,34 @@ func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subsc
 // the same subscription refresh the pending intent instead of stacking
 // duplicates; a re-cancel after a resume revives the superseded intent.
 func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID string, subscriptionID uuid.UUID, runAt time.Time) error {
+	_, err := s.scheduleNMIDeleteRow(ctx, userID, subscriptionID, runAt)
+	return err
+}
+
+func (s *ProviderCancelScheduler) scheduleNMIDeleteRow(ctx context.Context, userID string, subscriptionID uuid.UUID, runAt time.Time) (gen.BillingAction, error) {
 	if s == nil || s.db == nil {
-		return fmt.Errorf("intent ledger unavailable for deferred delete scheduling")
+		return gen.BillingAction{}, fmt.Errorf("intent ledger unavailable for deferred delete scheduling")
 	}
 	// The subscription row carries the merchant, provider and PSP the intent
 	// must execute against: the gateway account that holds the schedule, never
 	// a sibling account.
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
-		return scopeErr
+		return gen.BillingAction{}, scopeErr
 	}
 	sub, err := s.db.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: scopeMerchantID.UUID(), ID: subscriptionID})
 	if err != nil {
-		return fmt.Errorf("load subscription for deferred delete intent: %w", err)
+		return gen.BillingAction{}, fmt.Errorf("load subscription for deferred delete intent: %w", err)
+	}
+	psid := models.DerefStr(sub.RailSubscriptionID)
+	idempKey := cancelActionKey(ctx, NMIDeleteIdempotencyKey(subscriptionID, sub.PspID, psid))
+	if existing, reused, err := s.dedupeProviderCancel(ctx, sub.MerchantID, sub.PspID, sub.Rail, psid, idempKey, &subscriptionID); err != nil {
+		return gen.BillingAction{}, err
+	} else if reused {
+		return existing, nil
 	}
 	custID := sub.CustomerID
-	_, err = s.store.Enqueue(ctx, EnqueueParams{
+	return s.store.Enqueue(ctx, EnqueueParams{
 		MerchantID:      sub.MerchantID,
 		Provider:        strings.ToLower(sub.Rail),
 		IntentType:      TypeProviderCancel,
@@ -263,15 +352,128 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 		PspID:           sub.PspID,
 		Payload: NMIDeletePayload{
 			UserID:             userID,
-			RailSubscriptionID: models.DerefStr(sub.RailSubscriptionID),
+			RailSubscriptionID: psid,
 			Chargeback:         s.chargeback,
+			DisputeID:          s.disputeID,
 		},
-		IdempotencyKey: cancelActionKey(ctx, NMIDeleteIdempotencyKey(subscriptionID, sub.PspID, models.DerefStr(sub.RailSubscriptionID))),
+		IdempotencyKey: idempKey,
 		NextAttemptAt:  runAt.UTC(),
 		Origin:         s.origin,
 		OriginReason:   s.reason,
 	})
-	return err
+}
+
+// dedupeProviderCancel ensures at most one live provider_cancel row exists for
+// (merchantID, pspID, rail, railSubscriptionID). If a live row already exists
+// with the same idempotencyKey, EnqueueAction handles conflict refresh. If one
+// exists under a different key (for example from a prior :action: suffix, an
+// unlinked cancel, or a dispute-staged cancel before local canceled_at was
+// stamped), an unsubmitted lower-authority pending row is superseded when the
+// new request upgrades authority/binding; otherwise the existing row is reused.
+func (s *ProviderCancelScheduler) dedupeProviderCancel(
+	ctx context.Context,
+	merchantID, pspID uuid.UUID,
+	rail, railSubscriptionID, idempotencyKey string,
+	subID *uuid.UUID,
+) (gen.BillingAction, bool, error) {
+	rail = strings.ToLower(strings.TrimSpace(rail))
+	railSubscriptionID = strings.TrimSpace(railSubscriptionID)
+	if rail == "" || railSubscriptionID == "" || pspID == uuid.Nil {
+		return gen.BillingAction{}, false, nil
+	}
+	q := s.db.Gen(ctx)
+	after := uuid.Nil
+	const pageSize = 200
+	for {
+		rows, err := q.ListPendingActions(ctx, gen.ListPendingActionsParams{
+			MerchantID: merchantID,
+			IntentType: ptr(TypeProviderCancel),
+			Rail:       &rail,
+			AfterID:    after,
+			RowLimit:   pageSize,
+		})
+		if err != nil {
+			return gen.BillingAction{}, false, fmt.Errorf("check existing provider cancel: %w", err)
+		}
+		for _, row := range rows {
+			if row.PspID == nil || *row.PspID != pspID {
+				continue
+			}
+			if providerCancelTargetID(row.Payload) != railSubscriptionID {
+				continue
+			}
+			if row.IdempotencyKey == idempotencyKey {
+				// Same key: let EnqueueAction perform standard conflict handling.
+				return gen.BillingAction{}, false, nil
+			}
+			if s.shouldReplacePendingCancel(row, subID) {
+				replaced, rerr := s.supersedeDuplicateCancel(ctx, q, merchantID, row)
+				if rerr != nil {
+					return gen.BillingAction{}, false, rerr
+				}
+				if replaced {
+					continue
+				}
+			}
+			return row, true, nil
+		}
+		if len(rows) < pageSize {
+			break
+		}
+		after = rows[len(rows)-1].ID
+	}
+	return gen.BillingAction{}, false, nil
+}
+
+func providerCancelTargetID(payload []byte) string {
+	var p struct {
+		RailSubscriptionID string `json:"rail_subscription_id"`
+	}
+	if len(payload) == 0 || json.Unmarshal(payload, &p) != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.RailSubscriptionID)
+}
+
+func (s *ProviderCancelScheduler) shouldReplacePendingCancel(existing gen.BillingAction, subID *uuid.UUID) bool {
+	if existing.Status != StatusPending || existing.Attempts > 0 || existing.SentAttempt != nil {
+		return false
+	}
+	if existing.Origin == string(OriginSystem) && s.origin != OriginSystem {
+		return true
+	}
+	if existing.SubscriptionID == nil && subID != nil {
+		return true
+	}
+	var p struct {
+		Chargeback string `json:"chargeback"`
+		DisputeID  string `json:"dispute_id"`
+	}
+	_ = json.Unmarshal(existing.Payload, &p)
+	if s.chargeback != "" && p.Chargeback == "" {
+		return true
+	}
+	if p.DisputeID != "" && s.disputeID == "" && subID != nil {
+		return true
+	}
+	return false
+}
+
+func (s *ProviderCancelScheduler) supersedeDuplicateCancel(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, existing gen.BillingAction) (bool, error) {
+	const reason = "superseded by canonical provider_cancel for the same provider schedule"
+	if existing.Origin == string(OriginSystem) {
+		n, err := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+			MerchantID: merchantID,
+			ID:         existing.ID,
+			Reason:     reason,
+		})
+		return n > 0, err
+	}
+	if existing.SubscriptionID != nil {
+		n, err := s.store.SupersedeBySubject(ctx, TypeProviderCancel, *existing.SubscriptionID, reason)
+		return n > 0, err
+	}
+	return false, nil
 }
 
 // NMIDeleteQueued reports whether sub's NMI delete is queued for its current

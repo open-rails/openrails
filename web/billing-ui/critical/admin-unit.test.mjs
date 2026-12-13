@@ -5026,4 +5026,82 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     assert.equal(html.includes("data-save-to-dashboard"), false)
     assert.ok(html.includes("Monthly revenue report"))
   })
+
+  it("keeps Incidents gauges and triage pills consistent, preserves null 30d charges, and clarifies nmi_schedule_pause copy", async () => {
+    const incidentsModel = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/model.ts"
+    )
+    assert.ok(
+      incidentsModel.INCIDENT_TRIAGE_QUERY.by.includes("incident_group"),
+      "INCIDENT_TRIAGE_QUERY must group by incident_group so gauges and pills share one snapshot"
+    )
+    const triage = incidentsModel.parseIncidentTriage({
+      columns: [
+        { name: "incident_group", kind: "dimension" },
+        { name: "incident_type", kind: "dimension" },
+        { name: "needs_person", kind: "dimension" },
+        { name: "severity", kind: "dimension" },
+        { name: "open_incidents", kind: "measure" },
+      ],
+      rows: [
+        ["orphaned", "drift.still_billing_canceled", "true", "critical", 34],
+        ["orphaned", "drift.unlinked_schedule", "true", "critical", 3],
+        ["freeloader", "drift.provider_ended", "true", "high", 1],
+        ["duplicate_coverage", "drift.duplicate_billing", "true", "critical", 11],
+        ["other", "pull.charge.after_cancel", "true", "critical", 28],
+        ["other", "orphan.unplaced", "false", "low", 5],
+      ],
+    })
+    assert.equal(triage.total, 82)
+    assert.equal(triage.gauges.total_open, 82)
+    assert.equal(triage.gauges.orphaned_members, 37)
+    assert.equal(triage.gauges.freeloaders, 1)
+    assert.equal(triage.gauges.duplicate_coverage, 11)
+    assert.equal(
+      triage.categories.reduce((sum, cat) => sum + cat.count, 0),
+      triage.gauges.total_open,
+      "category pills must sum to Open incidents total"
+    )
+    assert.ok(triage.needsPerson <= triage.gauges.total_open)
+
+    const connModel = await ssr.ssrLoadModule(
+      "/src/admin/pages/ops/connections-model.ts"
+    )
+    const charges = connModel.parseChargesByPSP({
+      columns: [
+        { name: "psp", kind: "dimension" },
+        { name: "payments", kind: "measure" },
+      ],
+      rows: [
+        ["psp_mobius", 3092],
+        ["psp_catching_up", null],
+        ["psp_empty", 0],
+      ],
+    })
+    assert.equal(charges.get("psp_mobius"), 3092)
+    assert.equal(
+      charges.get("psp_catching_up"),
+      null,
+      "freshness-held null payments cell must stay null, never coerce to 0"
+    )
+    assert.equal(charges.get("psp_empty"), 0)
+
+    const pendingMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/ops/pending-actions.tsx"
+    )
+    assert.equal(
+      pendingMod.humanizeOutboxReason(
+        "terminal lifecycle outcome; the provider schedule must stop billing",
+        "nmi_schedule_pause"
+      ),
+      "Waiting on new card — pause recurring billing at provider"
+    )
+    assert.equal(
+      pendingMod.humanizeOutboxReason(
+        "terminal lifecycle outcome; the provider schedule must stop billing",
+        "provider_cancel"
+      ),
+      "Subscription ended — stop recurring billing at provider"
+    )
+  })
 })

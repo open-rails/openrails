@@ -23,6 +23,7 @@ export interface WidgetVizProps {
   result: MetricsResult
   query?: QueryMetricsParams
   spark?: MetricsResult
+  subtitle?: string | null
   products?: ShownProduct[]
   words?: RangeWords
   label?: string
@@ -47,6 +48,7 @@ function WidgetVizBody({
   result,
   query,
   spark,
+  subtitle,
   collected,
   sizes,
   compareWhen,
@@ -62,6 +64,7 @@ function WidgetVizBody({
         <KpiViz
           result={result}
           spark={spark}
+          subtitle={subtitle}
           currency={currency}
           psp={
             query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined

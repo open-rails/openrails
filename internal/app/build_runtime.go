@@ -81,6 +81,10 @@ import (
 const (
 	riverDefaultQueueMaxWorkers = 10
 	riverBillingQueueMaxWorkers = 20
+	// riverConvergeQueueMaxWorkers bounds per-subscription and per-customer
+	// converge jobs independently of billing work so roster-gap or import bursts
+	// never starve billing workers or saturate provider rate limiters.
+	riverConvergeQueueMaxWorkers = 4
 	// The global cap on concurrent per-merchant provider refresh jobs —
 	// the simple, honest per-provider rate limit (thousands of merchants share
 	// each provider's API budget; a small worker cap is the brake).

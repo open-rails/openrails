@@ -934,7 +934,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 			fetchSlot[i] = -1
 			continue
 		}
-		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusEnded && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
+		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusEnded && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && (r.vault != "" || n.skipTransactions) {
 			r.out.Terms = &reconcile.RemoteSubscription{
 				RailSubscriptionID: r.schedule(),
 				Status:             reconcile.SubscriptionStatusExpired,

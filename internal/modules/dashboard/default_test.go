@@ -130,6 +130,9 @@ func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 	if nrr := byID["kpi-nrr"]; nrr.Title != "Net revenue retention" || !slices.Equal(nrr.Query.Measures, []string{"committed_nrr"}) {
 		t.Errorf("kpi-nrr: got title=%q measures=%v, want Net revenue retention / [committed_nrr]", nrr.Title, nrr.Query.Measures)
 	}
+	if ns := byID["kpi-new-customers"]; ns.Title != "New sales" || !slices.Equal(ns.Query.Measures, []string{"subscriber_movements"}) || !slices.Equal(ns.Query.Filters["movement"], []string{"new", "reactivation"}) || ns.Chart == nil {
+		t.Errorf("kpi-new-customers: got title=%q measures=%v filters=%v chart=%v, want New sales / [subscriber_movements] / movement=[new reactivation] with chart", ns.Title, ns.Query.Measures, ns.Query.Filters, ns.Chart)
+	}
 	wantForecast := []string{
 		"kpi-expected-renewals", "kpi-expected-new-sales",
 		"renewals-due", "scheduled-mrr",

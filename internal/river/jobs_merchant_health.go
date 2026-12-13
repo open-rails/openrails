@@ -95,15 +95,19 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	return errors.Join(failed.Err(), observeStillBilling(ctx, w.DB, w.Clock))
 }
 
-// observeStillBilling runs provider-vs-local drift observation (still-billing
-// canceled schedules, provider-ended/paused/absent schedules, unlinked
-// provider schedules, terms mismatches, and active subscriptions missing live
-// access) for active merchants with open drift incidents or drift candidates,
-// including merchants whose write posture is readonly.
+// observeStillBilling runs provider-vs-local drift and duplicate-subscription
+// observation (duplicate active subscriptions, still-billing canceled
+// schedules, provider-ended/paused/absent schedules, unlinked provider
+// schedules, terms mismatches, and active subscriptions missing live access)
+// for active merchants with open drift incidents or drift candidates, and
+// ensures readonly merchants (which skip full Converge) still surface
+// duplicate-subscription incidents without mutating PSPs, subscriptions, or
+// access.
 func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.Clock) error {
 	engine := converge.NewConvergeEngine(database, clock)
 	now := engine.Now()
 	failed := apperr.NewTally("still_billing_merchants")
+	observed := make(map[uuid.UUID]struct{})
 	after := uuid.Nil
 	for {
 		page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, gen.ListDriftObserveMerchantsParams{
@@ -116,6 +120,7 @@ func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.C
 			return errors.Join(failed.Err(), fmt.Errorf("still-billing observe: list merchants: %w", err))
 		}
 		for _, mid := range page {
+			observed[mid] = struct{}{}
 			id := billing.MerchantID(mid)
 			if err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 				_, err := engine.ObserveStillBilling(ctx, id)
@@ -125,8 +130,32 @@ func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.C
 			}
 		}
 		if len(page) < healthMerchantPage {
-			return failed.Err()
+			break
 		}
 		after = page[len(page)-1]
 	}
+
+	// Readonly merchants skip full Converge, so also scan any active readonly
+	// merchant not already covered above for duplicate active subscriptions.
+	activeIDs, err := database.GenDirectory().ListActiveMerchantIDs(ctx)
+	if err != nil {
+		return errors.Join(failed.Err(), fmt.Errorf("duplicate-subscription observe: list active merchants: %w", err))
+	}
+	postures := controls.View{DB: database}
+	for _, mid := range activeIDs {
+		if _, done := observed[mid]; done {
+			continue
+		}
+		id := billing.MerchantID(mid)
+		if err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+			if !postures.Posture(ctx, mid).ReadOnly() {
+				return nil
+			}
+			_, err := engine.ObserveDuplicateSubscriptions(ctx, id)
+			return err
+		}); err != nil {
+			failed.Add(mid.String(), fmt.Errorf("duplicate-subscription observe: %w", err))
+		}
+	}
+	return failed.Err()
 }

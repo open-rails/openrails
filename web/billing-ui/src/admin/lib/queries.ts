@@ -618,6 +618,20 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getPendingActions(signal),
         meta: { errorAction: "Load pending actions" },
       }),
+    incidentTriage: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "incidents", "triage"],
+        queryFn: ({ signal }) =>
+          metricsQuery(
+            {
+              measures: ["open_incidents"],
+              by: ["incident_group", "incident_type", "needs_person", "severity"],
+              range: { last: "1d" },
+            },
+            signal
+          ),
+        meta: { errorAction: "Load the incident triage counts" },
+      }),
     incidentGauges: () =>
       queryOptions({
         queryKey: [...queryKeys.ops(), "incidents", "gauges"],

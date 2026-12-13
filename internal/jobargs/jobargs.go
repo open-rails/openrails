@@ -5,8 +5,13 @@ package jobargs
 
 import "github.com/riverqueue/river/rivertype"
 
-// Queue is the billing queue shared by these jobs.
+// Queue is the billing queue shared by core billing and reconciliation jobs.
 const Queue = "billing"
+
+// QueueConverge isolates per-subscription and per-customer converge jobs with
+// bounded concurrency so bursts never starve billing workers or flood provider
+// rate limiters.
+const QueueConverge = "converge"
 
 // UniqueStates is River's waiting set minus completed, so a finished job never
 // absorbs the next write or wake. River requires running in the set.

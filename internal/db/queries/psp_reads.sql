@@ -23,7 +23,8 @@ RETURNING psp_id;
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
     (r.reasons <> '{unverified}')::boolean AS preparatory,
-    ('unverified' = ANY(r.reasons))::boolean AS verifying
+    ('unverified' = ANY(r.reasons))::boolean AS verifying,
+    (s.status = 'ended' OR s.deleted_at IS NOT NULL)::boolean AS ended
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz

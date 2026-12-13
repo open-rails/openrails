@@ -80,6 +80,8 @@ const MEASURE_INFO: Record<string, string> = {
     "MRR from subscriptions not yet confirmed by their provider.",
   mrr_movements:
     "Net MRR change across new, expansion, reactivation, contraction, and churn.",
+  subscribers_gained:
+    "Customers who started a new subscription in the window, including brand-new customers and returning (reactivated) customers.",
   net_expansion_mrr:
     "Net MRR change among existing paying customers from plan upgrades, downgrades, added or canceled subscriptions, and seat or price changes.",
   entry_arpa: "Average starting MRR per new customer, excluding reactivations.",
@@ -207,9 +209,14 @@ export function tileInfo(
       ? CHURN_INFO[churn[0]]
       : first === "subscriber_movements" && movement?.length === 1
         ? MOVEMENT_INFO[movement[0]]
-        : first === "members" && state?.length === 1
-          ? dimValue("member_state", state[0])?.tip
-          : MEASURE_INFO[first]
+        : first === "subscriber_movements" &&
+            movement?.length === 2 &&
+            movement.includes("new") &&
+            movement.includes("reactivation")
+          ? "Customers who started a new subscription in the window, split into brand-new customers and returning (reactivated) customers."
+          : first === "members" && state?.length === 1
+            ? dimValue("member_state", state[0])?.tip
+            : MEASURE_INFO[first]
   const meta = registry.measure(first)
   const what =
     described || (meta?.description.split(/[;:]/)[0] ?? measureLabel(first))

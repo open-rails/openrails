@@ -221,9 +221,18 @@ SELECT EXISTS (
 
 -- Live imported subscriptions whose schedule was verified live during Phase 1
 -- streaming bootstrap (provider_read_at IS NOT NULL) with transaction reads
--- deferred to the hot-window history scan.
+-- deferred to the hot-window history scan, plus inconclusive hot-window rows
+-- (including externally-paused schedules) parked without an error or block so
+-- history settles them as soon as their cycle window is covered.
 -- name: ListHotWindowUnsettledSubscriptions :many
-SELECT s.id
+SELECT s.id,
+       EXISTS (
+           SELECT 1 FROM billing.psp_reads r
+           WHERE r.merchant_id = s.merchant_id
+             AND r.subscription_id = s.id
+             AND 'unverified' = ANY(r.reasons)
+             AND r.attempts > 0
+       )::boolean AS already_parked
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.psp_id = sqlc.arg(psp_id)::uuid
@@ -237,8 +246,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
       SELECT 1 FROM billing.psp_reads r
       WHERE r.merchant_id = s.merchant_id
         AND r.subscription_id = s.id
-        AND 'unverified' = ANY(r.reasons)
-        AND r.attempts > 0
+        AND (r.last_error IS NOT NULL OR r.blocked_by IS NOT NULL)
   )
   AND s.id > sqlc.arg(after_id)::uuid
 ORDER BY s.id

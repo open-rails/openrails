@@ -12,6 +12,7 @@ import { Button } from "#orba/components/ui/button"
 import { Skeleton } from "#orba/components/ui/skeleton"
 import { isInteractiveTarget } from "#orba/lib/dom"
 import { errorText } from "#orba/lib/error-text"
+import { cn } from "#orba/lib/utils"
 import {
   Table,
   TableBody,
@@ -20,6 +21,17 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
+
+interface DataTableColumnMeta {
+  headerClassName?: string
+  cellClassName?: string
+}
+
+function columnMeta(meta: unknown): DataTableColumnMeta | undefined {
+  return meta && typeof meta === "object"
+    ? (meta as DataTableColumnMeta)
+    : undefined
+}
 
 interface DataTableProps<TData> {
   columns: ColumnDef<TData, unknown>[]
@@ -92,7 +104,13 @@ export function DataTable<TData>({
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id} className="hover:bg-transparent">
                 {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id} className="text-muted-foreground">
+                  <TableHead
+                    key={header.id}
+                    className={cn(
+                      "text-muted-foreground",
+                      columnMeta(header.column.columnDef.meta)?.headerClassName
+                    )}
+                  >
                     {header.isPlaceholder
                       ? null
                       : typeof header.column.columnDef.header === "string"
@@ -151,7 +169,10 @@ export function DataTable<TData>({
                   {row.getVisibleCells().map((cell) => (
                     <TableCell
                       key={cell.id}
-                      className="py-3.5"
+                      className={cn(
+                        "py-3.5",
+                        columnMeta(cell.column.columnDef.meta)?.cellClassName
+                      )}
                       data-label={headerLabel(cell.column.columnDef.header)}
                     >
                       {flexRender(

@@ -426,14 +426,22 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 	hadDeferred := false
 	after := uuid.Nil
 	for {
-		ids, err := q.ListHotWindowUnsettledSubscriptions(ctx, gen.ListHotWindowUnsettledSubscriptionsParams{
+		rows, err := q.ListHotWindowUnsettledSubscriptions(ctx, gen.ListHotWindowUnsettledSubscriptionsParams{
 			MerchantID: mid.UUID(), PspID: psp, AfterID: after, RowLimit: hotWindowSettlePage,
 		})
 		if err != nil {
 			return settledCount, hadDeferred, err
 		}
-		if len(ids) == 0 {
+		if len(rows) == 0 {
 			return settledCount, hadDeferred, nil
+		}
+		ids := make([]uuid.UUID, len(rows))
+		alreadyParked := make(map[uuid.UUID]bool, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+			if r.AlreadyParked {
+				alreadyParked[r.ID] = true
+			}
 		}
 		after = ids[len(ids)-1]
 		chargesRows, err := q.ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
@@ -488,6 +496,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		}
 		var decisions []pendingDecision
 		var unconfirmed []uuid.UUID
+		markUnconfirmed := func(id uuid.UUID) {
+			if !alreadyParked[id] {
+				unconfirmed = append(unconfirmed, id)
+			}
+		}
 		for _, id := range ids {
 			sub, err := repo.GetByID(ctx, id)
 			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
@@ -499,7 +512,9 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			if sub.Status == models.StatusEnded || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
 				continue
 			}
-			hadDeferred = true
+			if !alreadyParked[id] {
+				hadDeferred = true
+			}
 			if sub.Rail == models.RailNMI {
 				if ps, perr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
 					MerchantID:         sub.MerchantID,
@@ -514,7 +529,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 						continue
 					}
 					if !evidenceFloor.IsZero() && ps.ObservedAt.Before(evidenceFloor) {
-						unconfirmed = append(unconfirmed, sub.ID)
+						markUnconfirmed(sub.ID)
 						continue
 					}
 					cycle := billingCycle{}
@@ -564,13 +579,13 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 						}
 						decisions = append(decisions, pendingDecision{sub: sub, decision: base})
 					case approved != nil:
-						unconfirmed = append(unconfirmed, sub.ID)
+						markUnconfirmed(sub.ID)
 					default:
 						covered := hasHistoryCursor && ((cycle.known() && !historyCursor.After(cycle.add(now, -1))) ||
 							(sub.StartedAt != nil && !historyCursor.After(*sub.StartedAt)) ||
 							!historyCursor.After(HistoryFloor))
 						if !covered {
-							unconfirmed = append(unconfirmed, sub.ID)
+							markUnconfirmed(sub.ID)
 							continue
 						}
 						endedAt := sub.ProviderReadAt.UTC()
@@ -630,7 +645,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 						continue
 					}
 				}
-				unconfirmed = append(unconfirmed, sub.ID)
+				markUnconfirmed(sub.ID)
 				continue
 			}
 			cycle := billingCycle{sub.ProviderTerms.Hours, sub.ProviderTerms.Months}
@@ -675,7 +690,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					}
 					decisions = append(decisions, pendingDecision{sub: sub, decision: base})
 				} else {
-					unconfirmed = append(unconfirmed, sub.ID)
+					markUnconfirmed(sub.ID)
 				}
 				continue
 			}
@@ -686,7 +701,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: &paid})
 			case declined != nil:
 				if !cycle.known() {
-					unconfirmed = append(unconfirmed, sub.ID)
+					markUnconfirmed(sub.ID)
 					continue
 				}
 				start := cycle.add(next, -1)
@@ -725,14 +740,18 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					// Short cycle with no charges in the hot window, or a longer
 					// cycle whose start has not yet been covered by the PSP's
 					// history cursor: keep unverified until history covers it.
-					unconfirmed = append(unconfirmed, sub.ID)
+					markUnconfirmed(sub.ID)
 					continue
 				}
 				base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &cycleStart, &next, "hot_window_long_cycle_first_period"
 				decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: &cycleStart})
 			default:
-				unconfirmed = append(unconfirmed, sub.ID)
+				markUnconfirmed(sub.ID)
 			}
+		}
+
+		if len(decisions) > 0 {
+			hadDeferred = true
 		}
 
 		var settledIDs []uuid.UUID

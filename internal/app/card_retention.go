@@ -9,56 +9,17 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
-	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-type retiredCredentialDispatcher struct {
-	nmi *nmirail.MethodDeleteAdapter
-	hs  *hscust.MethodDeleteAdapter
-	bt  *btcust.MethodDeleteAdapter
-}
-
-func (d *retiredCredentialDispatcher) EraseRetiredCredential(ctx context.Context, rc gen.BillingRetiredCredential, billingEntryOnly bool) error {
-	switch rc.Custodian {
-	case models.CustodianNMI:
-		if d.nmi == nil {
-			return payments.ErrPaymentMethodCustodianUnsupported
-		}
-		return d.nmi.EraseRetiredCredential(ctx, rc, billingEntryOnly)
-	case models.CustodianHyperSwitch:
-		if d.hs == nil {
-			return payments.ErrPaymentMethodCustodianUnsupported
-		}
-		return d.hs.EraseRetiredCredential(ctx, rc, billingEntryOnly)
-	case models.CustodianBasisTheory, models.CustodianPlatform:
-		if d.bt == nil {
-			return payments.ErrPaymentMethodCustodianUnsupported
-		}
-		return d.bt.EraseRetiredCredential(ctx, rc, billingEntryOnly)
-	default:
-		return payments.ErrPaymentMethodCustodianUnsupported
-	}
-}
-
-func (r *Runtime) retiredCredentialEraser(clock clockwork.Clock) payments.RetiredCredentialEraser {
-	hs := hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock)
-	hs.ConfigFn = r.EffectiveConfig
-	return &retiredCredentialDispatcher{
-		nmi: nmirail.NewMethodDeleteAdapter(r.DB, r.NMIArmer(), clock),
-		hs:  hs,
-		bt:  btcust.NewMethodDeleteAdapter(r.DB, r.RailPaymentMethodService, clock),
-	}
-}
-
 // CardRetentionWorker constructs the hourly dead-card vault retention worker
-// wired against this runtime's unified Erase producer and custodian adapters.
+// wired against this runtime's unified Erase producer and durable
+// retired-credential outbox producer.
 func (r *Runtime) CardRetentionWorker(clock clockwork.Clock) *riverjobs.CardRetentionWorker {
 	clock = timeutil.FirstClock(clock, r.Clock)
 	runner := r.intentRunner(r.buildIntentRegistry(clock), clock)
@@ -68,7 +29,7 @@ func (r *Runtime) CardRetentionWorker(clock clockwork.Clock) *riverjobs.CardRete
 		Controls:   r.Posture(),
 		Admissions: r.DestructiveAdmissions,
 		Eraser:     &intents.PaymentMethodDeleteThrough{Runner: runner},
-		Retired:    r.retiredCredentialEraser(clock),
+		Retired:    &intents.RetiredCredentialDeleteThrough{DB: r.DB, Clock: clock, By: payments.ErasureByRetention},
 		Log:        r.Log,
 	}
 }
@@ -76,7 +37,8 @@ func (r *Runtime) CardRetentionWorker(clock clockwork.Clock) *riverjobs.CardRete
 // PlatformCredentialEraser returns a merchant-purge hook that erases only
 // platform-held credentials (`custodian = 'platform'`) via the unified Erase
 // producer (Inline: false, By: ErasureByPurge, Reason: ErasureReasonMerchantPurge)
-// and deletes platform retired credentials, leaving merchant-owned vaults untouched.
+// and stages platform retired credentials through billing.actions, leaving
+// merchant-owned vaults untouched.
 func (r *Runtime) PlatformCredentialEraser() func(context.Context, billing.MerchantID) (int, error) {
 	return func(ctx context.Context, id billing.MerchantID) (int, error) {
 		if r == nil || r.DB == nil {
@@ -143,7 +105,8 @@ func (r *Runtime) PlatformCredentialEraser() func(context.Context, billing.Merch
 					break
 				}
 			}
-			// Also erase any platform-held superseded handles in retired_credentials.
+			// Also stage any platform-held superseded handles in retired_credentials
+			// through billing.actions (method_delete).
 			now := clock.Now().UTC()
 			for {
 				rcs, err := q.ListMerchantUnerasedPlatformRetiredCredentials(ctx, gen.ListMerchantUnerasedPlatformRetiredCredentialsParams{
@@ -156,6 +119,7 @@ func (r *Runtime) PlatformCredentialEraser() func(context.Context, billing.Merch
 				if len(rcs) == 0 {
 					break
 				}
+				progressed := 0
 				for _, rc := range rcs {
 					live, err := q.CountLivePaymentMethodsUsingCustodianHandle(ctx, gen.CountLivePaymentMethodsUsingCustodianHandleParams{
 						MerchantID:    rc.MerchantID,
@@ -168,20 +132,16 @@ func (r *Runtime) PlatformCredentialEraser() func(context.Context, billing.Merch
 					if live > 0 {
 						continue
 					}
-					if err := btAdapter.EraseRetiredCredential(ctx, rc, false); err != nil {
+					_, staged, err := intents.StageRetiredCredentialDelete(ctx, r.DB, rc, false, payments.ErasureByPurge, now)
+					if err != nil {
 						return fmt.Errorf("retired credential %s: %w", rc.ID, err)
 					}
-					if _, err := q.MarkRetiredCredentialErased(ctx, gen.MarkRetiredCredentialErasedParams{
-						MerchantID: id.UUID(),
-						ID:         rc.ID,
-						ErasedBy:   string(payments.ErasureByPurge),
-						Now:        now,
-					}); err != nil {
-						return err
+					if staged {
+						queued++
+						progressed++
 					}
-					queued++
 				}
-				if len(rcs) < batchSize {
+				if progressed == 0 || len(rcs) < batchSize {
 					break
 				}
 			}

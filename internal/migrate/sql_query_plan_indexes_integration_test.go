@@ -469,7 +469,9 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			wantIndexes: []string{"psp_reads_unblocked_due_idx"},
 			sql: `SELECT r.subscription_id, r.attempts,
 				(r.reasons && '{import,resolve_schedule}')::boolean AS imported,
-				(r.reasons <> '{unverified}')::boolean AS preparatory
+				(r.reasons <> '{unverified}')::boolean AS preparatory,
+				('unverified' = ANY(r.reasons))::boolean AS verifying,
+				(s.status = 'ended' OR s.deleted_at IS NOT NULL)::boolean AS ended
 			FROM billing.psp_reads r
 			JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 			WHERE r.merchant_id = $1 AND r.psp_id = $2 AND r.due_at <= $3 AND r.blocked_by IS NULL

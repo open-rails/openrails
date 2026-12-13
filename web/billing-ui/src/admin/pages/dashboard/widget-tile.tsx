@@ -55,7 +55,10 @@ import {
   donutSlices,
   filteredCurrency,
   formatMeasure,
+  formatNewSalesSplit,
   indexColumns,
+  newSalesSplit,
+  newSalesSplitQuery,
   otherChurn,
   pspNarrowable,
 } from "./lib"
@@ -462,6 +465,18 @@ function QueryTile({
       tip: tip || undefined,
     }
   })
+  // On the New Sales KPI tile, query brand-new vs returning counts in the same
+  // batch so the card renders the "% brand new · % returning" split subtitle.
+  const salesSplitQ = newSalesSplitQuery(widget.viz, read)
+  const salesSplitRes = useQuery({
+    ...adminQueries.widgetMetrics(salesSplitQ ?? read, page),
+    enabled: !empty && ready && salesSplitQ !== null,
+  })
+  const salesSplit = React.useMemo(
+    () => (salesSplitQ ? newSalesSplit(salesSplitRes.data) : null),
+    [salesSplitQ, salesSplitRes.data]
+  )
+  const salesSplitSubtitle = formatNewSalesSplit(salesSplit)
   // On the At-risk MRR KPI tile, pair a compact dunning recovery summary & link
   // so operators can see revenue/subscriptions saved beside MRR at risk.
   const controls = useQuery({
@@ -559,9 +574,28 @@ function QueryTile({
     }
     return { figures, label, to: "/subscriptions/dunning" }
   }, [isAtRiskTile, readOnly, recoveryQ, recovery.data, query])
-  const extraFigures = recoverySummary
-    ? [...churn, ...recoverySummary.figures]
-    : churn
+  const salesSplitFigures: TileInfo["figures"] =
+    salesSplit && salesSplit.total > 0
+      ? [
+          {
+            key: "new_sales_brand_new",
+            label: "Brand new",
+            value: `${salesSplit.brandNew.toLocaleString()} (${salesSplit.brandNewPct}%)`,
+            tip: "First-ever subscription for the customer.",
+          },
+          {
+            key: "new_sales_returning",
+            label: "Returning",
+            value: `${salesSplit.returning.toLocaleString()} (${salesSplit.returningPct}%)`,
+            tip: "Returning customers who started a new subscription after a prior subscription ended.",
+          },
+        ]
+      : []
+  const extraFigures = [
+    ...churn,
+    ...salesSplitFigures,
+    ...(recoverySummary ? recoverySummary.figures : []),
+  ]
   const link = deepLinkFor(widget.query, widget.viz)
   const isEmptyMatrix =
     widget.viz === "matrix" &&
@@ -734,6 +768,7 @@ function QueryTile({
               spark={
                 atRiskHasStateOnly || sparkDropsPsp ? undefined : spark.data
               }
+              subtitle={salesSplitSubtitle}
               collected={collectedQ !== null ? collected.data : undefined}
               sizes={sizesQ ? { result: sizes.data } : undefined}
               compareWhen={compareWhen}
@@ -767,6 +802,7 @@ function QueryTile({
         <ExpandedTile
           widget={bigDropsPsp ? { ...widget, chart: undefined } : widget}
           data={data}
+          subtitle={salesSplitSubtitle}
           spark={needsSeparateBig ? big.data : spark.data}
           sparkError={needsSeparateBig ? big.error : spark.error}
           sparkQuery={bigQ}
@@ -788,6 +824,7 @@ function QueryTile({
 function ExpandedTile({
   widget,
   data,
+  subtitle,
   spark,
   sparkError,
   sparkQuery: sq,
@@ -799,6 +836,7 @@ function ExpandedTile({
 }: {
   widget: Widget
   data: MetricsResult
+  subtitle?: string | null
   spark?: MetricsResult
   sparkError?: unknown
   sparkQuery: QueryMetricsParams
@@ -839,6 +877,7 @@ function ExpandedTile({
           <WidgetVizView
             viz="kpi"
             result={data}
+            subtitle={subtitle}
             query={query}
             words={words}
             products={products}
@@ -1038,6 +1077,7 @@ function TileBody({
   widget,
   data,
   spark,
+  subtitle,
   collected,
   sizes,
   compareWhen,
@@ -1052,6 +1092,7 @@ function TileBody({
   widget: Widget
   data: MetricsResult | null
   spark?: MetricsResult
+  subtitle?: string | null
   collected?: MetricsResult
   sizes?: { result?: MetricsResult }
   compareWhen?: string | null
@@ -1088,6 +1129,7 @@ function TileBody({
       result={data}
       query={query}
       spark={spark}
+      subtitle={subtitle}
       collected={collected}
       sizes={sizes}
       compareWhen={compareWhen}

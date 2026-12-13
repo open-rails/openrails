@@ -100,7 +100,10 @@ func (*MethodDeleteAdapter) Rails() []string {
 
 func (*MethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error { return nil }
 
-func (*MethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
+func (h *MethodDeleteAdapter) CheckRelevance(ctx context.Context, in gen.BillingAction) (intents.Relevance, error) {
+	if intents.IsRetiredCredentialDelete(in) {
+		return h.checkRetiredRelevance(ctx, in)
+	}
 	return intents.StillRelevant(), nil
 }
 
@@ -139,10 +142,16 @@ func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingAction) (uuid.UUID, u
 }
 
 func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if intents.IsRetiredCredentialDelete(in) {
+		return h.resolveRetired(ctx, in, false)
+	}
 	return h.resolve(ctx, in, false)
 }
 
 func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if intents.IsRetiredCredentialDelete(in) {
+		return h.resolveRetired(ctx, in, true)
+	}
 	return h.resolve(ctx, in, true)
 }
 
@@ -472,4 +481,109 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 		return err
 	}
 	return nil
+}
+
+func (h *MethodDeleteAdapter) checkRetiredRelevance(ctx context.Context, in gen.BillingAction) (intents.Relevance, error) {
+	p, err := intents.DecodeRetiredCredentialDelete(in)
+	if err != nil {
+		return intents.SupersededBy("invalid retired credential delete payload: " + err.Error()), nil
+	}
+	if h.DB == nil {
+		return intents.StillRelevant(), nil
+	}
+	q := h.DB.Gen(ctx)
+	rows, err := q.ListRetiredCredentialsByIDs(ctx, gen.ListRetiredCredentialsByIDsParams{
+		MerchantID: in.MerchantID,
+		Ids:        []uuid.UUID{p.RetiredCredentialID},
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if len(rows) == 0 {
+		return intents.SupersededBy("retired credential is already erased or absent"), nil
+	}
+	live, err := q.CountLivePaymentMethodsUsingCustodianHandle(ctx, gen.CountLivePaymentMethodsUsingCustodianHandleParams{
+		MerchantID:    in.MerchantID,
+		CardVaultID:   p.CardVaultID,
+		RailMethodRef: p.RailMethodRef,
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if live > 0 {
+		return intents.SupersededBy("retired custodian handle is still used by a live payment method"), nil
+	}
+	return intents.StillRelevant(), nil
+}
+
+func (h *MethodDeleteAdapter) resolveRetired(ctx context.Context, in gen.BillingAction, execute bool) intents.Outcome {
+	p, err := intents.DecodeRetiredCredentialDelete(in)
+	if err != nil {
+		return intents.ParkedBeforeEffect(err.Error())
+	}
+	q := h.DB.Gen(ctx)
+	rows, err := q.ListRetiredCredentialsByIDs(ctx, gen.ListRetiredCredentialsByIDsParams{
+		MerchantID: in.MerchantID,
+		Ids:        []uuid.UUID{p.RetiredCredentialID},
+	})
+	if err != nil {
+		return intents.Ambiguous("load retired credential: " + err.Error())
+	}
+	if len(rows) == 0 {
+		return intents.CompleteRetiredCredentialDelete(ctx, h.DB, in, p, h.Clock.Now(), map[string]any{"already_erased": true})
+	}
+	rc := rows[0]
+	if execute {
+		ctx, err = intents.StartProtectedEffect(ctx, h.DB, in, h.Clock)
+		if err != nil {
+			return intents.ParkedBeforeEffect(err.Error())
+		}
+		if err := h.EraseRetiredCredential(ctx, rc, p.BillingEntryOnly); err != nil {
+			if errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) {
+				return intents.ParkedBeforeEffect(err.Error())
+			}
+			return intents.Ambiguous("retired platform/basis_theory token delete failed: " + err.Error())
+		}
+		return intents.CompleteRetiredCredentialDelete(ctx, h.DB, in, p, h.Clock.Now(), map[string]any{"vendor_method_id": p.RailMethodRef})
+	}
+	// Verify mode: confirm token is absent without deleting.
+	desc, ok := custodians.DescriptorOf(rc.Custodian)
+	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent || h.Methods == nil {
+		return intents.Ambiguous("retired custodian adapter unavailable for verify")
+	}
+	configuration := merchants.Of(h.DB)
+	if configuration == nil {
+		return intents.Ambiguous("merchant configuration unavailable for verify")
+	}
+	mid := billing.MerchantID(rc.MerchantID)
+	account, ok, err := configuration.CustodianScopeByID(ctx, mid, rc.CardVaultID)
+	if err != nil || !ok {
+		return intents.Ambiguous("retired custodian account unavailable for verify")
+	}
+	tenant := account.AccountID
+	if desc.Hosted {
+		tenant, ok = strings.CutSuffix(account.AccountID, "/"+mid.UUID().String())
+		if !ok {
+			return intents.Ambiguous("retired hosted custodian tenant invalid")
+		}
+	}
+	cfg, err := configuration.CustodianConfig(ctx, mid, rc.CardVaultID)
+	if err != nil || cfg.AccountID != tenant {
+		return intents.Ambiguous("retired custodian config unavailable or mismatched for verify")
+	}
+	client, err := ClientForMerchant(ctx, controls.View{DB: h.DB}, mid, Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: h.Methods.CustodianTransport(rc.Custodian)})
+	if err != nil {
+		return intents.Ambiguous("retired custodian client unavailable: " + err.Error())
+	}
+	tenantID, err := client.TenantID(ctx)
+	if err != nil || tenantID != tenant {
+		return intents.Ambiguous("retired custodian tenant mismatch for verify")
+	}
+	if _, err := client.GetToken(ctx, p.RailMethodRef); err != nil {
+		if IsNotFound(err) {
+			return intents.CompleteRetiredCredentialDelete(ctx, h.DB, in, p, h.Clock.Now(), map[string]any{"verified_absent": true, "vendor_method_id": p.RailMethodRef})
+		}
+		return intents.Ambiguous("retired custodian readback failed: " + err.Error())
+	}
+	return intents.Retryable("retired custodian token still present; retry removal through write controls")
 }

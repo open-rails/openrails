@@ -49,7 +49,13 @@ func (d direct) Publish(ctx context.Context, batch []notify.Publication, _ ...pg
 func (d direct) send(ctx context.Context, p notify.Publication) error {
 	s := d.s
 	del, ok := notice.DeliveryOf(ctx)
-	if !ok || !del.Send || del.ReadOnly {
+	if !ok {
+		return nil
+	}
+	if del.ReadOnly {
+		return ErrHeld
+	}
+	if !del.Send {
 		return nil
 	}
 	mid, _ := merchant.Require(ctx)

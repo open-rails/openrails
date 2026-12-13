@@ -366,6 +366,7 @@ function ProductFigures({
 export function KpiViz({
   result,
   spark,
+  subtitle,
   currency: fallback,
   psp,
   filters,
@@ -375,6 +376,7 @@ export function KpiViz({
 }: {
   result: MetricsResult
   spark?: MetricsResult
+  subtitle?: string | null
   currency?: string
   psp?: string
   filters?: Record<string, string[]> | null
@@ -459,6 +461,15 @@ export function KpiViz({
           words={words}
           registry={registry}
         />
+        {subtitle ? (
+          <span
+            className="shrink-0 truncate text-[0.6875rem] leading-tight text-muted-foreground tabular-nums"
+            data-kpi-subtitle=""
+            title={subtitle}
+          >
+            {subtitle}
+          </span>
+        ) : null}
         {drawn ? (
           <Sparkline
             data={drawn.data}
@@ -509,6 +520,15 @@ export function KpiViz({
         tone={unmonitored ? undefined : tone}
         more={!lines ? result.rows.length - 1 : 0}
       />
+      {subtitle && !unmonitored ? (
+        <span
+          className="shrink-0 truncate text-[0.6875rem] leading-tight text-muted-foreground tabular-nums"
+          data-kpi-subtitle=""
+          title={subtitle}
+        >
+          {subtitle}
+        </span>
+      ) : null}
       {boundKind ? (
         <span
           className="shrink-0 truncate text-[0.6875rem] leading-tight text-muted-foreground"

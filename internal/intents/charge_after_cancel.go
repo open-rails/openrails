@@ -120,6 +120,23 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *gen.Billing
 	if err != nil {
 		return nil, err
 	}
+	key := RefundIdempotencyKey(payment.ID, fraudWarningRefundKey)
+	if existing, gerr := NewStore(d).GetByIdempotencyKey(ctx, key); gerr == nil {
+		switch existing.Status {
+		case StatusDiscarded:
+			// Operator explicitly discarded this staged fraud-warning refund.
+			return nil, nil
+		case StatusSuperseded, StatusExpired:
+			// Revivable: proceed to re-check remaining amount and enqueue.
+		default:
+			if p, perr := DecodeRefundPayload(existing); perr == nil && p.ReservationID != uuid.Nil {
+				resID := p.ReservationID
+				return &resID, nil
+			}
+		}
+	} else if !errors.Is(gerr, pgx.ErrNoRows) {
+		return nil, gerr
+	}
 	// A charge no refund can reach (no money moved at the rail, a usage
 	// invoice's settlement, a rail that refunds nothing, no provider target)
 	// has nothing to refund; what it paid for still ends.
@@ -140,7 +157,6 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *gen.Billing
 			return nil, nil
 		}
 	}
-	key := RefundIdempotencyKey(payment.ID, fraudWarningRefundKey)
 	queued, reservation, err := queueFullRefund(ctx, d, mid.UUID(), payment, key, fraudWarningRefundKey, "the issuer reported fraud", billing.RefundFraudWarning,
 		map[string]any{"fraud_warning": true}, timeutil.FirstClock(clock))
 	if err != nil || queued == "" {

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/retention"
@@ -127,31 +128,27 @@ func (w *CardRetentionWorker) checkMerchantGate(ctx context.Context, mid uuid.UU
 		return st.remaining > 0, nil
 	}
 	st.checked = true
-	if w.Controls.DB == nil {
-		st.stopped = true
-		stats.HeldMerchants++
-		return false, nil
-	}
-	c, err := w.Controls.Get(ctx, mid)
-	if err != nil {
-		st.stopped = true
-		stats.HeldMerchants++
-		return false, nil
-	}
-	held, err := holds.Check(ctx, w.DB.Gen(ctx), c, holds.Work{
+	// Stage-first: merchant write posture (readonly/limited) and destructive_armed
+	// do NOT prevent staging due erasures into billing.actions — the outbox
+	// executor holds them cleanly on hold.controls so Ops › Provider Outbox is a
+	// truthful preview. Open breaker holds (retention-only breaker) and daily
+	// caps still halt staging.
+	openHolds, err := holds.Open(ctx, w.DB.Gen(ctx), holds.Work{
 		Merchant: mid,
 		Write:    true,
 		System:   true,
 		Armed:    true,
 		Breaker:  holds.BreakerCardRetention,
-	}, now)
+	})
 	if err != nil {
 		return false, err
 	}
-	if held.Held() {
-		st.stopped = true
-		stats.HeldMerchants++
-		return false, nil
+	for _, f := range openHolds {
+		if f.ExpiresAt == nil || now.Before(*f.ExpiresAt) {
+			st.stopped = true
+			stats.HeldMerchants++
+			return false, nil
+		}
 	}
 	limit := int64(retention.CardRetentionDailyCap)
 	if w.Admissions != nil {
@@ -479,14 +476,22 @@ func (w *CardRetentionWorker) processMerchantRetired(ctx context.Context, mid uu
 				}
 			}
 		case payments.CardRetentionErase:
+			if existing, gerr := q.GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{
+				MerchantID:     mid,
+				IdempotencyKey: intents.RetiredCredentialDeleteKey(rc.ID),
+			}); gerr == nil && existing.Status != intents.StatusSuperseded && existing.Status != intents.StatusExpired {
+				if existing.Status == intents.StatusSucceeded {
+					if _, merr := q.MarkRetiredCredentialErased(ctx, gen.MarkRetiredCredentialErasedParams{
+						MerchantID: mid, ID: rc.ID, ErasedBy: string(payments.ErasureByRetention), Now: now,
+					}); merr != nil {
+						return merr
+					}
+				}
+				continue
+			}
 			err := w.Retired.EraseRetiredCredential(ctx, rc, dec.BillingEntryOnly)
 			switch {
 			case err == nil:
-				if _, err := q.MarkRetiredCredentialErased(ctx, gen.MarkRetiredCredentialErasedParams{
-					MerchantID: mid, ID: rc.ID, ErasedBy: string(payments.ErasureByRetention), Now: now,
-				}); err != nil {
-					return err
-				}
 				st.attempted++
 				st.remaining--
 				stats.ErasedRetired++

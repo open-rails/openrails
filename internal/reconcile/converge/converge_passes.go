@@ -554,12 +554,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		out = append(out, f)
 	}
 
-	dupSubs, err := q.ConDuplicateSubscriptions(ctx, gen.ConDuplicateSubscriptionsParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
-	if err != nil {
-		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
-	}
-	markTruncated(ctx, len(dupSubs), KindDuplicateSub)
-	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs, now)
+	dups, err := p.duplicateSubFindings(ctx, scope, now)
 	if err != nil {
 		return nil, err
 	}
@@ -571,6 +566,24 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	}
 	out = append(out, drift...)
 	return out, nil
+}
+
+// duplicateSubFindings runs the read-only duplicate-subscription consistency
+// scan for scope, emitting surface-only KindDuplicateSub findings (zero PSP,
+// subscription, or access mutations).
+func (p *conPass) duplicateSubFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
+	q := p.e.DB.Gen(ctx)
+	mid := scope.Merchant.UUID()
+	dupSubs, err := q.ConDuplicateSubscriptions(ctx, gen.ConDuplicateSubscriptionsParams{
+		MerchantID: mid,
+		CustomerID: scope.Customer,
+		RowLimit:   convergeScanCap,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
+	}
+	markTruncated(ctx, len(dupSubs), KindDuplicateSub)
+	return duplicateSubscriptionFindings(ctx, q, mid, dupSubs, now)
 }
 
 // ownershipPurchaseRow is one leg of a duplicate-ownership group as the

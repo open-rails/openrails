@@ -27,11 +27,11 @@ type CustomerConvergeArgs struct {
 
 func (CustomerConvergeArgs) Kind() string { return KindCustomerConverge }
 
-// InsertOpts gives convergence River's lowest priority: a bulk import or
-// pull queues one per customer, and charges, renewals and provider reads
-// waiting in the queue run first.
+// InsertOpts routes customer convergence to QueueConverge at River's lowest
+// priority so bulk import bursts never contend with billing workers and live
+// subscription converges run ahead of customer converges.
 func (CustomerConvergeArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, Priority: 4, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: QueueConverge, Priority: 4, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // maxConvergeChain bounds the follow-ups behind running jobs.

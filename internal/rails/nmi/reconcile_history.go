@@ -992,11 +992,26 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 	}
 	// Without NMI's start, its earliest approved charge dates it.
 	start := terms.StartedAt
+	startStated := terms.StartedAt != nil
 	if start == nil {
 		if first == nil {
 			return uuid.Nil, "NMI's record states no start and no approved charge dates it", nil
 		}
 		start = first
+	}
+	if start.After(now) {
+		// NMI Recurring v5 start_date is the first scheduled recurring billing
+		// date, not subscription signup. For a delayed-start schedule whose
+		// start_date is still in the future, derive started_at from the
+		// earliest approved charge, else one billing cycle before start_date
+		// clamped to <= now.
+		startStated = false
+		if first != nil && !first.After(now) {
+			start = first
+		} else {
+			derived := delayedStartOrigin(*start, terms.IntervalDays, terms.IntervalMonths, price, now)
+			start = &derived
+		}
 	}
 	var id uuid.UUID
 	if live {
@@ -1006,7 +1021,7 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		}
 		res, err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, reconcile.MaterializeSubscriptionAction{Provider: reconcile.ProviderNMI, PspID: psp,
 			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
-			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: terms.StartedAt != nil})
+			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: startStated})
 		if err != nil {
 			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
 		}
@@ -1048,6 +1063,34 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		}
 	}
 	return id, "", nil
+}
+
+// delayedStartOrigin derives a past-or-present started_at for an active NMI
+// delayed-start schedule whose declared start_date is still in the future: one
+// billing cycle before start_date when that falls at or before now, else now.
+func delayedStartOrigin(startDate time.Time, intervalDays, intervalMonths int, price *models.Price, now time.Time) time.Time {
+	hours, months := intervalDays*24, intervalMonths
+	if hours <= 0 && months <= 0 && price != nil {
+		if h := price.ProviderBillingInterval(); h != nil && *h > 0 {
+			hours = *h
+		}
+		if m := price.ProviderBillingMonths(); m != nil && *m > 0 {
+			months = *m
+		}
+	}
+	var origin time.Time
+	switch {
+	case months > 0:
+		origin = calendarutil.AddMonths(startDate.UTC(), -months)
+	case hours > 0:
+		origin = startDate.UTC().Add(-time.Duration(hours) * time.Hour)
+	default:
+		return now.UTC()
+	}
+	if origin.After(now) {
+		return now.UTC()
+	}
+	return origin.UTC()
 }
 
 // spans reports whether the subscription's life spans at: from its start to

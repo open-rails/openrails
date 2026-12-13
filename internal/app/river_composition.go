@@ -10,6 +10,18 @@ import (
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
+// defaultRiverQueues returns the worker limits OpenRails registers for every
+// River queue not explicitly overridden by the caller.
+func defaultRiverQueues() map[string]int {
+	return map[string]int{
+		river.QueueDefault:             riverDefaultQueueMaxWorkers,
+		riverjobs.QueueBilling:         riverBillingQueueMaxWorkers,
+		riverjobs.QueueConverge:        riverConvergeQueueMaxWorkers,
+		riverjobs.QueuePSPImport:       riverPSPImportQueueMaxWorkers,
+		riverjobs.QueueProviderRefresh: riverProviderRefreshQueueMaxWorkers,
+	}
+}
+
 // riverJobs is OpenRails' own River composition: its workers, queues and
 // periodic jobs, and the binding of its producers to the client. Every
 // process on the billing database registers the same set: River's leader
@@ -35,12 +47,7 @@ func (r *Runtime) riverJobs() riverhelpers.Contribution {
 		if cfg.Queues == nil {
 			cfg.Queues = map[string]river.QueueConfig{}
 		}
-		for name, count := range map[string]int{
-			river.QueueDefault:             riverDefaultQueueMaxWorkers,
-			riverjobs.QueueBilling:         riverBillingQueueMaxWorkers,
-			riverjobs.QueuePSPImport:       riverPSPImportQueueMaxWorkers,
-			riverjobs.QueueProviderRefresh: riverProviderRefreshQueueMaxWorkers,
-		} {
+		for name, count := range defaultRiverQueues() {
 			if _, set := cfg.Queues[name]; !set {
 				cfg.Queues[name] = river.QueueConfig{MaxWorkers: count}
 			}

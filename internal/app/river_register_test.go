@@ -150,3 +150,11 @@ func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
 	require.Contains(t, registered, intents.TypePriceMigrationPush)
 	require.Contains(t, registered, intents.TypePriceMigrationRelease)
 }
+
+func TestDefaultRiverQueuesIsolateConvergeFromBilling(t *testing.T) {
+	queues := defaultRiverQueues()
+	require.Equal(t, riverBillingQueueMaxWorkers, queues[riverjobs.QueueBilling])
+	require.Equal(t, riverConvergeQueueMaxWorkers, queues[riverjobs.QueueConverge])
+	require.Greater(t, queues[riverjobs.QueueConverge], 0)
+	require.Less(t, queues[riverjobs.QueueConverge], queues[riverjobs.QueueBilling])
+}

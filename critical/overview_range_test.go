@@ -240,7 +240,7 @@ func rangeTiles(t *testing.T) {
 	require.NoError(t, err)
 	monthlyMembers, otherMembers := "kpi-members:"+productOf(t, a, plan), "kpi-members:"+productOf(t, a, other)
 	titles := map[string]string{"kpi-mrr": "MRR", monthlyMembers: "Members · range-monthly", otherMembers: "Members · range-other",
-		"kpi-new-customers":   "New customers",
+		"kpi-new-customers":   "New sales",
 		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR"}
 	for id, title := range titles {
 		w := widget(t, board.Widgets, id)
@@ -264,7 +264,7 @@ func rangeTiles(t *testing.T) {
 	}
 	month, week := &billing.MetricsRange{Last: "30d"}, &billing.MetricsRange{Last: "7d"}
 	now, before := over("kpi-new-customers", month)
-	require.EqualValues(t, 2, whole(t, now["subscriber_movements"]), "Alice and Bob")
+	require.EqualValues(t, 3, whole(t, now["subscriber_movements"]), "Alice and Bob (brand new) plus Carol (returning)")
 	require.EqualValues(t, 1, whole(t, before["subscriber_movements"]), "Carol's first start, the 30 days before")
 	reactivation := func(r *billing.MetricsRange) (map[string]any, map[string]any) {
 		return compared(t, a.alpha, billing.QueryMetricsParams{
@@ -309,5 +309,5 @@ func rangeTiles(t *testing.T) {
 	dayOf := func(s *billing.Subscription) string { return s.StartedAt.UTC().Truncate(day).Format(time.RFC3339) }
 	require.Equal(t, map[string]map[string]int64{dayOf(alice): {"new": 1}, dayOf(back): {"reactivation": 1}, dayOf(bob): {"new": 1}}, byDay)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
-	require.EqualValues(t, 2, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))
+	require.EqualValues(t, 3, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))
 }

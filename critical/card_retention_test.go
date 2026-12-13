@@ -217,12 +217,14 @@ func TestCardRetention(t *testing.T) {
 		require.Zero(t, st.ErasedCards)
 		require.Zero(t, st.ErasedRetired)
 
-		// Day +8: superseded Basis Theory token erases; closed/compromised/expired stay unerased.
+		// Day +8: superseded Basis Theory token stages into billing.actions and erases on drain;
+		// closed/compromised/expired stay unerased.
 		a.clock.Advance(2 * 24 * time.Hour)
 		st, err = worker.Pass(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, 1, st.ErasedRetired)
 		require.Zero(t, st.ErasedCards)
+		require.Equal(t, 1, drainPendingMethodDeletes(t, a))
 		var rcErasedAt *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(),
 			"SELECT erased_at FROM "+pgx.Identifier{a.schema, "retired_credentials"}.Sanitize()+" WHERE merchant_id = $1 AND rail_method_ref = $2",
@@ -435,24 +437,27 @@ func TestCardRetention(t *testing.T) {
 			return nil
 		}))
 
-		// Advance +31 days while merchant is STILL readonly / disarmed: sweep must defer without erasing.
+		// Set daily cap to 2 before running under readonly / disarmed: sweep
+		// stages up to the cap into billing.actions, parks cleanly on
+		// hold.controls without touching the vault, and holds the 3rd for cap.
+		limits := destructive.DefaultLimits
+		limits.CardRetentionPerDay = 2
+		rt.DestructiveAdmissions.SetLimits(limits)
+
+		// Advance +31 days while merchant is STILL readonly / disarmed: stages
+		// 2 due erasures into billing.actions, but 0 execute against the vault.
 		a.clock.Advance(31 * 24 * time.Hour)
 		armRetentionMerchant(t, a, ops.ProviderWritesReadOnly, false)
 		worker := rt.CardRetentionWorker(a.clock)
 		st, err := worker.Pass(t.Context())
 		require.NoError(t, err)
-		require.Zero(t, st.ErasedCards, "readonly/disarmed merchant must defer retention")
-		require.Equal(t, 1, st.HeldMerchants)
+		require.Equal(t, 2, st.ErasedCards, "readonly/disarmed merchant stages up to daily cap into billing.actions")
+		require.Equal(t, 1, st.CappedMerchants)
+		require.Zero(t, drainPendingMethodDeletes(t, a), "readonly/disarmed must hold staged method_delete actions parked")
+		require.Len(t, journal.core.Vaults(), 3, "readonly/disarmed must not delete any vaulted card")
 
-		// Set daily cap to 2 and arm full + destructive_armed: exactly 2 erase, 3rd waits for next day.
-		limits := destructive.DefaultLimits
-		limits.CardRetentionPerDay = 2
-		rt.DestructiveAdmissions.SetLimits(limits)
+		// Arm full + destructive_armed: the 2 staged erasures now execute cleanly; 3rd waits for next day.
 		armRetentionMerchant(t, a, ops.ProviderWritesFull, true)
-
-		st, err = worker.Pass(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, 2, st.ErasedCards, "daily cap must allow 2 erasures and hold the 3rd")
 		require.Equal(t, 2, drainPendingMethodDeletes(t, a))
 
 		// Re-running immediately is idempotent and respects the 2/day cap.

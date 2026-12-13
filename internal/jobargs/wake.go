@@ -40,8 +40,23 @@ type SubscriptionConvergeArgs struct {
 
 func (SubscriptionConvergeArgs) Kind() string { return KindSubscriptionConverge }
 
+func (a SubscriptionConvergeArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:      a.queue(),
+		Priority:   a.priority(),
+		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates},
+	}
+}
+
 func (a SubscriptionConvergeArgs) follow(id int64) WakeArgs { a.After = id; return a }
 func (a SubscriptionConvergeArgs) ref() string              { return a.SubscriptionReference }
+func (a SubscriptionConvergeArgs) queue() string            { return QueueConverge }
+func (a SubscriptionConvergeArgs) priority() int {
+	if a.EventType != "" {
+		return 2
+	}
+	return 3
+}
 
 // ProviderObjectObserveArgs identifies one provider catalog object to read.
 type ProviderObjectObserveArgs struct {
@@ -58,12 +73,16 @@ func (ProviderObjectObserveArgs) Kind() string { return KindProviderObjectObserv
 
 func (a ProviderObjectObserveArgs) follow(id int64) WakeArgs { a.After = id; return a }
 func (a ProviderObjectObserveArgs) ref() string              { return a.ObjectKind + " " + a.Ref }
+func (ProviderObjectObserveArgs) queue() string              { return Queue }
+func (ProviderObjectObserveArgs) priority() int              { return 2 }
 
 // WakeArgs are a wake job's arguments.
 type WakeArgs interface {
 	river.JobArgs
 	follow(after int64) WakeArgs
 	ref() string
+	queue() string
+	priority() int
 }
 
 // WakeInserter is where a wake is inserted.
@@ -106,7 +125,8 @@ func EnqueueWake(ctx context.Context, ins WakeInserter, args WakeArgs, debounce 
 		debounce = WakeDebounce
 	}
 	opts := &river.InsertOpts{
-		Queue:       Queue,
+		Queue:       args.queue(),
+		Priority:    args.priority(),
 		ScheduledAt: time.Now().Add(debounce),
 		UniqueOpts:  river.UniqueOpts{ByArgs: true, ByState: UniqueStates},
 	}

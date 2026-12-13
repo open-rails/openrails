@@ -552,6 +552,13 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				initialImportBeforeHotWindow = shouldDeferInitialImportReads(syncRows[0], imported, now)
 			}
 		}
+		// While Phase 2a hot-window history is still running on an initial
+		// import, defer historical ended import rows (both in ended-only passes
+		// and trailing behind live mismatches in mixed passes) so live rows
+		// finish and trigger openrails.psp_history immediately without probing
+		// thousands of already-ended rows first.
+		var pausedEndedImport bool
+		full, pausedEndedImport = filterPausedEndedImport(full, initialImportBeforeHotWindow)
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
 		bootstrap := len(full) > bootstrapRows
@@ -628,23 +635,6 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			}
 			roster = append(roster, read...)
 			rows = rows[n:]
-		}
-		// While Phase 2a hot-window history is still running on an initial
-		// import and no live preparatory rows remain, pause background ended
-		// import draining so openrails.psp_history gets the provider's full
-		// pacing budget instead of competing with thousands of historical probes.
-		pausedEndedImport := false
-		if !unread && backoff == nil && credsRefused == nil && hadFull && !hadLiveFull && initialImportBeforeHotWindow {
-			nonImported := make([]gen.ListDuePSPReadsRow, 0, len(full))
-			for _, row := range full {
-				if !row.Imported {
-					nonImported = append(nonImported, row)
-				}
-			}
-			if len(nonImported) < len(full) {
-				pausedEndedImport = true
-				full = nonImported
-			}
 		}
 		// Phase 1 (streaming bootstrap): when the reader supports incremental
 		// roster streaming, settle matched live preparatory rows page-by-page
@@ -792,6 +782,9 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 							imported = imported || row.Imported
 						}
 					}
+					var pausedRefreshed bool
+					full, pausedRefreshed = filterPausedEndedImport(full, initialImportBeforeHotWindow)
+					pausedEndedImport = pausedEndedImport || pausedRefreshed
 					runFull = len(full) > 0
 				}
 			}
@@ -868,7 +861,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			}
 			return nil
 		}
-		if pausedEndedImport {
+		if pausedEndedImport && len(full) == 0 {
 			if v.DB.RiverProducerBound() {
 				if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := v.DB.NewWithPgxTx(tx).InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
@@ -973,6 +966,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					}
 				}
 			}
+			if pausedEndedImport {
+				if floor := now.Add(pausedEndedReadsSnooze); next != nil && next.Before(floor) {
+					next = &floor
+				}
+			}
 			if !hadLiveFull {
 				_, err := txdb.InsertRiverJobTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
 				return err
@@ -981,6 +979,25 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		})
 	})
 	return finalizeReadQueuedOutcome(backoff, next, err, v.Clock.Now())
+}
+
+// filterPausedEndedImport removes historical ended import rows while Phase 2a
+// hot-window history is incomplete, keeping live rows and explicit non-import
+// requested reads so live mismatches finish and start psp_history immediately.
+func filterPausedEndedImport(rows []gen.ListDuePSPReadsRow, deferEnded bool) ([]gen.ListDuePSPReadsRow, bool) {
+	if !deferEnded || len(rows) == 0 {
+		return rows, false
+	}
+	kept := make([]gen.ListDuePSPReadsRow, 0, len(rows))
+	paused := false
+	for _, row := range rows {
+		if row.Ended && row.Imported {
+			paused = true
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept, paused
 }
 
 func finalizeReadQueuedOutcome(backoff, next *time.Time, err error, now time.Time) (*time.Duration, error) {
@@ -1843,7 +1860,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 	}
 	var start *time.Time
-	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt) {
+	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt, now) {
 		start = read.Terms.StartedAt
 	}
 	var txns []RemoteTransaction

@@ -19,6 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // nmiDenialMaxAttempts bounds retries of explicit NMI auth refusals before an
@@ -101,7 +103,40 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 		}
 		return intents.Relevance{}, err
 	}
-	return pauseRelevance(intent, p, sub), nil
+	if rel := pauseRelevance(intent, p, sub); !rel.Applicable {
+		return rel, nil
+	}
+	if h.DB != nil && intent.PspID != nil {
+		q := h.DB.Gen(ctx)
+		ps, psErr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+			MerchantID:         intent.MerchantID,
+			PspID:              *intent.PspID,
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: p.RailSubscriptionID,
+		})
+		if psErr != nil && !db.IsNotFound(psErr) {
+			return intents.Relevance{}, psErr
+		}
+		if psErr == nil {
+			switch ps.Status {
+			case "canceled", "absent":
+				return intents.SupersededBy("provider schedule is already " + ps.Status), nil
+			case "paused", "active":
+				earlier, eErr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
+					MerchantID:     intent.MerchantID,
+					SubscriptionID: *intent.SubscriptionID,
+					BeforeID:       intent.ID,
+				})
+				if eErr != nil {
+					return intents.Relevance{}, eErr
+				}
+				if !earlier && ((p.Paused && ps.Status == "paused") || (!p.Paused && ps.Status == "active")) {
+					return intents.SupersededBy("provider schedule is already " + ps.Status), nil
+				}
+			}
+		}
+	}
+	return intents.StillRelevant(), nil
 }
 
 // pauseRelevance is whether the pause (or resume) p still applies to sub.
@@ -156,7 +191,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	} else if earlier {
 		return intents.Parked("an earlier pause or resume of the schedule is still running")
 	}
-	if outcome, settled, err := h.settled(ctx, client, p); err != nil {
+	if outcome, settled, err := h.settled(ctx, client, intent, p); err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
 			return nmiAuthDenialOutcome(intent.Attempts, "nmi read before the update", err)
 		}
@@ -175,6 +210,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	if err := client.SetRecurringSubscriptionPaused(ctx, p.RailSubscriptionID, p.Paused); err != nil {
 		return h.classifyPauseWriteError(ctx, client, intent, p, err)
 	}
+	h.mirrorPauseState(ctx, intent, p.RailSubscriptionID, p.Paused, false)
 	return intents.Succeeded(map[string]any{"rail_subscription_id": p.RailSubscriptionID, "paused": p.Paused})
 }
 
@@ -192,7 +228,7 @@ func (h *NMISchedulePauseHandler) classifyPauseWriteError(ctx context.Context, c
 		// Deterministic permanent Direct Post refusal: re-read once to settle a
 		// race. If the re-read itself fails, stay Ambiguous so the verifier
 		// resolves it; only fail terminally once confirmed unsettled.
-		outcome, settled, serr := h.settled(ctx, client, p)
+		outcome, settled, serr := h.settled(ctx, client, intent, p)
 		if serr != nil {
 			return intents.Ambiguous("update_subscription paused_subscription refused; status check failed: " + serr.Error())
 		}
@@ -219,7 +255,7 @@ func (h *NMISchedulePauseHandler) Verify(ctx context.Context, intent gen.Billing
 	if err != nil || !ok || client == nil {
 		return intents.Ambiguous(fmt.Sprintf("nmi rail not armed for provider %q; cannot verify", intent.Rail))
 	}
-	outcome, settled, err := h.settled(ctx, client, p)
+	outcome, settled, err := h.settled(ctx, client, intent, p)
 	if err != nil {
 		return intents.Ambiguous("nmi read failed: " + err.Error())
 	}
@@ -231,18 +267,48 @@ func (h *NMISchedulePauseHandler) Verify(ctx context.Context, intent gen.Billing
 
 // settled is what a read alone answers: the flag already as wanted, or a
 // schedule NMI no longer holds (nothing charges; nothing to resume).
-func (h *NMISchedulePauseHandler) settled(ctx context.Context, client *nmiint.NMIClient, p intents.NMISchedulePausePayload) (intents.Outcome, bool, error) {
+func (h *NMISchedulePauseHandler) settled(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, p intents.NMISchedulePausePayload) (intents.Outcome, bool, error) {
 	sub, found, err := client.GetSubscription(ctx, p.RailSubscriptionID)
 	if err != nil {
 		return intents.Outcome{}, false, err
 	}
 	switch {
 	case !found && p.Paused:
+		h.mirrorPauseState(ctx, intent, p.RailSubscriptionID, true, true)
 		return intents.Succeeded(map[string]any{"rail_subscription_id": p.RailSubscriptionID, "verified_absent": true}), true, nil
 	case !found:
+		h.mirrorPauseState(ctx, intent, p.RailSubscriptionID, false, true)
 		return intents.TerminalWithEvidence("NMI no longer holds the schedule; nothing to resume", map[string]any{"rail_subscription_id": p.RailSubscriptionID, "found": false}), true, nil
 	case sub.Paused() == p.Paused:
+		h.mirrorPauseState(ctx, intent, p.RailSubscriptionID, p.Paused, false)
 		return intents.Succeeded(map[string]any{"rail_subscription_id": p.RailSubscriptionID, "paused": p.Paused, "verified": true}), true, nil
 	}
 	return intents.Outcome{}, false, nil
+}
+
+// mirrorPauseState keeps billing.provider_schedules aligned with confirmed NMI
+// pause/resume/absent outcomes so subsequent staging and relevance checks see
+// current schedule status without waiting for the next roster pull.
+func (h *NMISchedulePauseHandler) mirrorPauseState(ctx context.Context, intent gen.BillingAction, railSubscriptionID string, paused, absent bool) {
+	if h.DB == nil || intent.PspID == nil {
+		return
+	}
+	now := timeutil.FirstClock(h.Clock).Now().UTC()
+	if absent {
+		_ = reconcile.MarkProviderScheduleAbsent(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailNMI, railSubscriptionID, now, reconcile.ObservationSourceAction)
+		return
+	}
+	status := "active"
+	if paused {
+		status = "paused"
+	}
+	_ = h.DB.Gen(ctx).UpsertProviderSchedule(ctx, gen.UpsertProviderScheduleParams{
+		MerchantID:         intent.MerchantID,
+		PspID:              *intent.PspID,
+		Rail:               string(models.RailNMI),
+		RailSubscriptionID: railSubscriptionID,
+		Status:             status,
+		ObservedAt:         now,
+		ObservationSource:  string(reconcile.ObservationSourceAction),
+	})
 }

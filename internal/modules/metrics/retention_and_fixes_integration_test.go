@@ -787,3 +787,119 @@ func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
 		require.Equal(t, int64(0), byDayState[day]["stable"], "%s: first-period subscribers must not classify as 'stable'", day)
 	}
 }
+
+// TestNewSalesBrandNewVsReturningAndDuplicateExclusionPG verifies that New Sales
+// (subscriber_movements filtered to movement IN ('new', 'reactivation')) counts
+// brand-new first-ever acquisitions separately from returning (reactivated after
+// a gap) acquisitions and excludes active-overlap duplicate subscriptions.
+func TestNewSalesBrandNewVsReturningAndDuplicateExclusionPG(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	env := newParityEnv(t)
+	ctx := env.mctx
+	mid := env.mid.UUID()
+
+	oct1 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	nov1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	nov20 := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	dec1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	dec5 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+	custNew := uuid.Must(uuid.NewV7())
+	custReturning := uuid.Must(uuid.NewV7())
+	custOverlapDup := uuid.Must(uuid.NewV7())
+
+	err := env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		for _, c := range []uuid.UUID{custNew, custReturning, custOverlapDup} {
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid, c); err != nil {
+				return err
+			}
+		}
+		insertSubAndLevel := func(custID uuid.UUID, status string, startedAt time.Time, endedAt *time.Time, returned bool) {
+			subID, itemID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+			var er *string
+			if status == "ended" {
+				s := "user"
+				er = &s
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, started_at, ended_at, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'stripe','provider',true,$9,$10,$11,$10,$10)`,
+				mid, subID, custID, env.pspID, env.prodA, env.priceA, status, er, "sub_"+subID.String(), startedAt, endedAt)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
+				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,true,1,$7,$7)`,
+				mid, itemID, subID, custID, env.prodA, env.priceA, startedAt)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
+				merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
+				currency, product_id, price_id, mrr_before, mrr, cause, imported, returned
+			) VALUES ($1,$2,$3,$4,'level',$5,$6,'USD',$7,$8,0,10000000,'subscribed',false,$9)`,
+				mid, subID, itemID, custID, startedAt, uuid.New(), env.prodA, env.priceA, returned)
+			require.NoError(t, err)
+			if endedAt != nil {
+				_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
+					merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
+					action, end_reason, decided_at, ends_at
+				) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$4)`,
+					mid, subID, custID, *endedAt, uuid.New())
+				require.NoError(t, err)
+			}
+		}
+
+		// 1. Brand-new customer starts first subscription on Dec 1.
+		insertSubAndLevel(custNew, "active", dec1, nil, false)
+
+		// 2. Returning customer had a prior ended subscription Oct 1..Nov 1, then reactivated on Dec 5 after a gap.
+		insertSubAndLevel(custReturning, "ended", oct1, &nov1, false)
+		insertSubAndLevel(custReturning, "active", dec5, nil, true)
+
+		// 3. Existing active customer (started Oct 1) adds an overlapping duplicate subscription on Dec 5:
+		// classified as expansion (logo_delta=0), NOT brand new and NOT returning.
+		insertSubAndLevel(custOverlapDup, "active", oct1, nil, false)
+		insertSubAndLevel(custOverlapDup, "active", dec5, nil, false)
+
+		_, err := tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at) VALUES ($1, $2, NULL, $3)`,
+			mid, env.pspID, now)
+		return err
+	})
+	require.NoError(t, err)
+
+	_, err = mrrhistory.BackfillMerchant(ctx, env.db.DataPool(), mid)
+	require.NoError(t, err)
+	require.NoError(t, mrrhistory.AdvanceCheckpoints(ctx, env.db.DataPool(), mid))
+
+	env.db.SetMerchantConfig(stubForecastMerchantConfig{})
+	svc := NewService(env.db)
+
+	// Headline total over Nov 20..Dec 13: 1 brand new + 1 returning = 2 (active-overlap duplicate excluded).
+	totalPlan, verr := ValidateAt(&Query{
+		Measures: []string{"subscriber_movements"},
+		Filters:  map[string][]string{"movement": {"new", "reactivation"}},
+		Range:    &QueryRange{From: nov20.Format("2006-01-02"), To: now.Format("2006-01-02")},
+	}, now)
+	require.Nil(t, verr)
+	totalRes, err := svc.Execute(ctx, totalPlan)
+	require.NoError(t, err)
+	require.Len(t, totalRes.Rows, 1)
+	require.Equal(t, int64(2), totalRes.Rows[0][0])
+
+	// Brand-new vs returning split.
+	splitPlan, verr := ValidateAt(&Query{
+		Measures: []string{"subscriber_movements"},
+		By:       []string{"movement"},
+		Filters:  map[string][]string{"movement": {"new", "reactivation"}},
+		Range:    &QueryRange{From: nov20.Format("2006-01-02"), To: now.Format("2006-01-02")},
+	}, now)
+	require.Nil(t, verr)
+	splitRes, err := svc.Execute(ctx, splitPlan)
+	require.NoError(t, err)
+
+	byKind := map[string]int64{}
+	for _, r := range splitRes.Rows {
+		byKind[r[0].(string)] = r[1].(int64)
+	}
+	require.Equal(t, int64(1), byKind["new"], "brand-new customer must count as new")
+	require.Equal(t, int64(1), byKind["reactivation"], "returning customer after gap must count as reactivation")
+	require.Zero(t, byKind["expansion"], "active-overlap duplicate must not appear in new sales")
+}

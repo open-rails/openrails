@@ -69,7 +69,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 			kpi("kpi-cash", "Cash collected", "cash", nil),
 		}
 		top = append(top, memberTiles()...)
-		top = append(top, kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}))
+		top = append(top, charted(kpi("kpi-new-customers", "New sales", "subscriber_movements", map[string][]string{"movement": {"new", "reactivation"}}), NewSalesByKind))
 		l.section("overview", "Overview", top)
 		l.section("forecast", "Forecast", []Widget{ExpectedRenewals(), ExpectedNewSales()})
 		return l.widgets
@@ -86,7 +86,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		}
 		top = append(top, memberTiles()...)
 		top = append(top,
-			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
+			charted(kpi("kpi-new-customers", "New sales", "subscriber_movements", map[string][]string{"movement": {"new", "reactivation"}}), NewSalesByKind),
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "committed_nrr", nil),
@@ -256,6 +256,12 @@ var ForecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "sch
 // NewSalesForecastMeasures are the new-sales forecast tile's: the projected
 // figure, then the daily rate and 30-day linear trend it assumes.
 var NewSalesForecastMeasures = []string{"expected_new_sales", "expected_new_sales_daily_rate", "expected_new_sales_trend"}
+
+// NewSalesByKind is what the New sales tile draws when expanded: daily
+// acquisitions split into brand-new customers and returning (reactivated)
+// customers.
+var NewSalesByKind = ops.DashboardChart{Measures: []string{"subscriber_movements"}, By: []string{"movement"},
+	Filters: map[string][]string{"movement": {"new", "reactivation"}}, Label: "New sales: brand new and returning"}
 
 // VoluntaryCancels is what the voluntary churn tile draws each day: the
 // customers' and the merchant's cancel decisions on the day they were made,

@@ -6,8 +6,51 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
+
+// DisputeCancelActive reports whether rawDisputeID still names an active
+// non-won chargeback or actionable fraud warning requiring a dispute-staged
+// provider_cancel to remain relevant before local subscription cancellation.
+func DisputeCancelActive(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rawDisputeID string) (bool, string, error) {
+	rawDisputeID = strings.TrimSpace(rawDisputeID)
+	if rawDisputeID == "" || q == nil {
+		return false, "", nil
+	}
+	var disputeID uuid.UUID
+	if parsed, err := billing.ParseDisputeID(rawDisputeID); err == nil && !parsed.IsZero() {
+		disputeID = parsed.UUID()
+	} else if parsedUUID, err := uuid.Parse(rawDisputeID); err == nil && parsedUUID != uuid.Nil {
+		disputeID = parsedUUID
+	} else {
+		return false, "invalid dispute reference on provider cancel", nil
+	}
+	row, err := q.GetDispute(ctx, gen.GetDisputeParams{MerchantID: merchantID, ID: disputeID})
+	if err != nil {
+		if db.IsNotFound(err) {
+			return false, "triggering dispute no longer exists", nil
+		}
+		return false, "", err
+	}
+	switch row.Kind {
+	case string(billing.DisputeChargeback):
+		if row.Status == string(billing.DisputeWon) {
+			return false, "triggering chargeback dispute was won", nil
+		}
+		return true, "", nil
+	case string(billing.DisputeFraudWarning):
+		if row.Actionable == nil || !*row.Actionable {
+			return false, "triggering fraud warning is no longer actionable", nil
+		}
+		return true, "", nil
+	default:
+		return false, "triggering dispute kind does not require cancellation", nil
+	}
+}
 
 // TypeProviderCancel is the rail-agnostic subscription stop operation;
 // intent.Rail selects the rail adapter (nmi, stripe, ccbill).

@@ -23,6 +23,9 @@ import (
 type CCBillCancelPayload struct {
 	UserID             string `json:"user_id"`
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	// DisputeID names the dispute (dsp_…) that staged this cancel while payment
+	// protection was held by controls.
+	DisputeID string `json:"dispute_id,omitempty"`
 }
 
 // CCBillCancelIdempotencyKey: the logical identity of "the remote cancel of

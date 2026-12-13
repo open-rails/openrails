@@ -14,9 +14,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -89,6 +92,20 @@ func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 		return intents.Relevance{}, err
 	}
 	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
+		var payload intents.StripeCancelPayload
+		_ = json.Unmarshal(intent.Payload, &payload)
+		if h.DB != nil && payload.DisputeID != "" {
+			active, reason, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, payload.DisputeID)
+			if derr != nil {
+				return intents.Relevance{}, derr
+			}
+			if active {
+				return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
+			}
+			if reason != "" {
+				return intents.SupersededBy(reason), nil
+			}
+		}
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s)", sub.Status)), nil
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
@@ -130,24 +147,40 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		return h.stopped(ctx, intent, psid, stripeCancelEvidence(psid, rec, false))
 	}
 
+	var payload intents.StripeCancelPayload
+	_ = json.Unmarshal(intent.Payload, &payload)
+
 	method, form, op := http.MethodDelete, url.Values(nil), "end"
 	if sub != nil {
 		chargeback := sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback
-		switch {
-		case (sub.CancelAtPeriodEnd || chargeback) && (rec.Status == "active" || rec.Status == "trialing"):
+		if (sub.CancelAtPeriodEnd || chargeback || payload.Reversible) && (rec.Status == "active" || rec.Status == "trialing") {
 			method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
-		case sub.CancelAtPeriodEnd:
-			ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
-					At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
-				})
+		}
+	}
+	if method == http.MethodDelete && h.DB != nil && intents.WaitsOnArmingForImmediateDelete(intent) {
+		c, cerr := (controls.View{DB: h.DB}).Get(ctx, intent.MerchantID)
+		if cerr != nil {
+			return intents.ParkedBeforeEffect("merchant controls unreadable; refusing immediate Stripe delete: " + cerr.Error())
+		}
+		if !c.DestructiveArmed {
+			return intents.BeforeEffect(intents.Blocked(holds.Control(
+				intent.MerchantID,
+				incidents.ControlDisarmed,
+				holds.DisarmedPrefix+intent.MerchantID.String()+": immediate Stripe subscription delete waits on destructive arming",
+			)))
+		}
+	}
+	if method == http.MethodDelete && sub != nil && sub.CancelAtPeriodEnd {
+		ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
+				At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
 			})
-			if err != nil {
-				return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
-			}
-			if len(ended) == 0 {
-				return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
-			}
+		})
+		if err != nil {
+			return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
+		}
+		if len(ended) == 0 {
+			return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
 		}
 	}
 	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)

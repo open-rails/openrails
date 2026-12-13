@@ -249,6 +249,9 @@ type bulkKey struct{}
 // every other request of the account and wait longer for their turn.
 func Bulk(ctx context.Context) context.Context { return context.WithValue(ctx, bulkKey{}, true) }
 
+// IsBulk reports whether ctx carries the bulk pacing marker.
+func IsBulk(ctx context.Context) bool { return isBulk(ctx) }
+
 func isBulk(ctx context.Context) bool { b, _ := ctx.Value(bulkKey{}).(bool); return b }
 
 // pacer is the client's account pacing: merchant, gateway and account, so a

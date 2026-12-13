@@ -102,6 +102,9 @@ func DeletedMethod(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeMethodDelete || in.Status != StatusSucceeded {
 		return uuid.Nil, uuid.Nil, invalid
 	}
+	if IsRetiredCredentialDelete(in) {
+		return uuid.Nil, uuid.Nil, ValidateArchivedRetiredCredentialDelete(in)
+	}
 	adapter, ok := methodDeleteCodec(in.Rail)
 	if !ok {
 		return uuid.Nil, uuid.Nil, invalid
@@ -130,6 +133,10 @@ func deletedMethodActorMatches(in gen.BillingAction, customer uuid.UUID) bool {
 func DecodeMethodDeleteRequest(in gen.BillingAction) error {
 	if in.IntentType != TypeMethodDelete {
 		return errors.New("not a payment-method removal")
+	}
+	if IsRetiredCredentialDelete(in) {
+		_, err := DecodeRetiredCredentialDelete(in)
+		return err
 	}
 	adapter, ok := methodDeleteCodec(in.Rail)
 	if !ok {

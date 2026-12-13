@@ -294,9 +294,31 @@ func TestStepHistoryActiveMembersFirstCatchUp(t *testing.T) {
 		require.GreaterOrEqual(t, pricedAccess, 1, "active hydrated sub must project product_access immediately")
 
 		var pricedMRR int
+		var pricedImported bool
+		var pricedOccurredAt time.Time
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
 			mid.UUID(), subPriced).Scan(&pricedMRR))
-		require.GreaterOrEqual(t, pricedMRR, 1, "priced hydrated sub must restate mrr_log")
+		require.Equal(t, 1, pricedMRR, "priced hydrated sub must restate a single imported mrr_log level row")
+		require.NoError(t, pool.QueryRow(ctx, `SELECT imported, occurred_at FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level' LIMIT 1`,
+			mid.UUID(), subPriced).Scan(&pricedImported, &pricedOccurredAt))
+		require.True(t, pricedImported, "ACTIVEMEMBERS hydration must write an imported mrr_log row, never a live cutoff row")
+		require.True(t, pricedOccurredAt.UTC().Equal(signupPriced), "mrr_log level must be backdated to started_at (%s), got %s", signupPriced, pricedOccurredAt.UTC())
+
+		var queuedMRR int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM billing.mrr_recompute_queue WHERE merchant_id = $1 AND customer_id = $2`,
+			mid.UUID(), custPriced).Scan(&queuedMRR))
+		require.GreaterOrEqual(t, queuedMRR, 1, "priced hydrated sub must enqueue mrr_recompute_queue")
+
+		var renewedMRR int
+		var renewedImported bool
+		var renewedOccurredAt time.Time
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level'`,
+			mid.UUID(), subRenewed).Scan(&renewedMRR))
+		require.Equal(t, 1, renewedMRR, "already-started priced sub hydrated by ACTIVEMEMBERS must restate mrr_log even when startChanged and bounded are false")
+		require.NoError(t, pool.QueryRow(ctx, `SELECT imported, occurred_at FROM billing.mrr_log WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'level' LIMIT 1`,
+			mid.UUID(), subRenewed).Scan(&renewedImported, &renewedOccurredAt))
+		require.True(t, renewedImported, "already-started priced sub must keep imported=true mrr_log")
+		require.True(t, renewedOccurredAt.UTC().Equal(earlierKnownStart), "already-started priced sub mrr_log must backdate to started_at (%s), got %s", earlierKnownStart, renewedOccurredAt.UTC())
 
 		// 2. subUnpriced: started_at + bounded period + provider_read_at stamped on Slot #1 (price still NULL until Slot #2 REBILL).
 		gotUnpriced, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subUnpriced})

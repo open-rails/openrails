@@ -97,6 +97,20 @@ func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 		return intents.Relevance{}, err
 	}
 	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
+		var payload intents.CCBillCancelPayload
+		_ = json.Unmarshal(intent.Payload, &payload)
+		if h.DB != nil && payload.DisputeID != "" {
+			active, reason, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, payload.DisputeID)
+			if derr != nil {
+				return intents.Relevance{}, derr
+			}
+			if active {
+				return intents.StillRelevant(), nil
+			}
+			if reason != "" {
+				return intents.SupersededBy(reason), nil
+			}
+		}
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s) — reactivated", sub.Status)), nil
 	}
 	return intents.StillRelevant(), nil

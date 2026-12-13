@@ -219,11 +219,17 @@ func (m *batchMemo) execute(ctx context.Context, plan *Plan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := m.figures(ctx, plan)
+	figuresFn := m.figures
+	if k.hasUndatedHeld(plan) {
+		figuresFn = func(ctx context.Context, p *Plan) (*Result, error) {
+			return m.s.executeWithCatchUp(ctx, p, m.catchUpOf)
+		}
+	}
+	res, err := figuresFn(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	return m.s.finalizeFreshness(ctx, plan, k, res, m.figures)
+	return m.s.finalizeFreshness(ctx, plan, k, res, figuresFn)
 }
 
 func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.MetricsPage, queries []billing.MetricsBatchQuery,
@@ -325,25 +331,38 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		if err != nil {
 			return nil, err
 		}
+		figuresFn := memo.figures
 		res := clone(cachedRes)
+		if k.hasUndatedHeld(plan) {
+			// Match Service.Execute: never serve or write cached pre-sync figures
+			// while an affecting PSP is still undated.
+			figuresFn = func(ctx context.Context, p *Plan) (*Result, error) {
+				return s.executeWithCatchUp(ctx, p, memo.catchUpOf)
+			}
+			res = nil
+		}
 		if res == nil {
-			res, err = memo.figures(ctx, plan)
+			res, err = figuresFn(ctx, plan)
 			if err != nil {
 				return nil, err
 			}
 		}
-		return s.finalizeFreshness(ctx, plan, k, res, memo.figures)
+		return s.finalizeFreshness(ctx, plan, k, res, figuresFn)
 	}
 	executeJobCTE := func(ctx context.Context, plan *Plan) (*Result, error) {
 		k, err := memo.knownOf(ctx, plan)
 		if err != nil {
 			return nil, err
 		}
-		res, err := memo.figuresCTE(ctx, plan)
+		figuresFn := memo.figuresCTE
+		if k.hasUndatedHeld(plan) {
+			figuresFn = s.executeCTE
+		}
+		res, err := figuresFn(ctx, plan)
 		if err != nil {
 			return nil, err
 		}
-		return s.finalizeFreshness(ctx, plan, k, res, memo.figuresCTE)
+		return s.finalizeFreshness(ctx, plan, k, res, figuresFn)
 	}
 
 	var mid uuid.UUID
@@ -513,8 +532,10 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 	go func() {
 		defer deliverWG.Done()
 		for rj := range ready {
-			if ttl := s.cacheTTL(rj.job.plan, mid, true); ttl > 0 {
-				s.cache.putTTL(ctx, cacheKey(schema, mid, rj.job.plan), rj.res, ttl)
+			if !rj.k.hasUndatedHeld(rj.job.plan) {
+				if ttl := s.cacheTTL(rj.job.plan, mid, true); ttl > 0 {
+					s.cache.putTTL(ctx, cacheKey(schema, mid, rj.job.plan), rj.res, ttl)
+				}
 			}
 			if !needsFreshnessCut(rj.job.plan, rj.k) {
 				res, err := s.finalizeFreshness(ctx, rj.job.plan, rj.k, rj.res, memo.figures)

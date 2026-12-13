@@ -87,9 +87,9 @@ type PSPHistoryArgs struct {
 
 func (PSPHistoryArgs) Kind() string { return KindPSPHistory }
 
-// InsertOpts: one job per PSP.
+// InsertOpts: one job per PSP at highest priority on the billing queue.
 func (PSPHistoryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: Queue, Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // PSPVaultHydrationArgs names one PSP and optional pagination cursor for a
@@ -105,9 +105,10 @@ type PSPVaultHydrationArgs struct {
 
 func (PSPVaultHydrationArgs) Kind() string { return KindPSPVaultHydration }
 
-// InsertOpts: one job per (merchant, psp, cursor) on the billing queue.
+// InsertOpts: one job per (merchant, psp, cursor) on the billing queue below
+// Phase 1/2a reads and history.
 func (PSPVaultHydrationArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: Queue, Priority: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // IncompleteVaultHydration reports whether a PSP had background vault hydration
@@ -143,9 +144,10 @@ type PSPResidualSweepArgs struct {
 
 func (PSPResidualSweepArgs) Kind() string { return KindPSPResidualSweep }
 
-// InsertOpts: one job per (merchant, psp, after_id) on the billing queue.
+// InsertOpts: one job per (merchant, psp, after_id) on the billing queue below
+// Phase 1/2a reads and history.
 func (PSPResidualSweepArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: Queue, Priority: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // IncompleteResidualSweep reports whether a PSP had a Phase 3 post-history
@@ -227,10 +229,10 @@ type PSPCatchUpArgs struct {
 
 func (PSPCatchUpArgs) Kind() string { return KindPSPCatchUp }
 
-// InsertOpts coalesces a PSP's catch-ups while one is outstanding, on the
-// billing queue.
+// InsertOpts coalesces a PSP's catch-ups while one is outstanding, at highest
+// priority on the billing queue.
 func (PSPCatchUpArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: Queue, Priority: 1, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // PSPReadsArgs names the PSP whose due rows a job reads.
@@ -244,9 +246,10 @@ type PSPReadsArgs struct {
 
 func (PSPReadsArgs) Kind() string { return KindPSPReads }
 
-// InsertOpts: one job per PSP, so its reads keep one pace.
+// InsertOpts: one job per PSP at highest priority on the billing queue, so its
+// reads keep one pace and never wait behind lower-priority sweeps.
 func (PSPReadsArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+	return river.InsertOpts{Queue: Queue, Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
 // WakePSPReads runs the PSP's reads job now, in the transaction q runs in: one

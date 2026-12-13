@@ -1385,3 +1385,186 @@ func TestComputeCustomerAccess_OrderIndependence(t *testing.T) {
 		require.True(t, bySrc["line-2"].EndsAt.Equal(t1.Add(40*24*time.Hour)))
 	})
 }
+
+func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T) {
+	importDay := time.Date(2026, 12, 13, 0, 36, 42, 0, time.UTC)
+	prodID := uuid.New()
+
+	t.Run("hourly billing cycle derives period_end minus one cycle instead of import day", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2025, 2, 20, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2027, 1, 11, 0, 0, 0, 0, time.UTC)
+		wantStart := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC) // periodEnd - 720h
+		hours := 720
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+			BillingIntervalHours:          &hours,
+		}
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(wantStart), "got %v, want %v (not import day %v)", subs[0].StartsAt, wantStart, importDay)
+		require.NotNil(t, subs[0].EndsAt)
+		require.True(t, subs[0].EndsAt.Equal(periodEnd))
+
+		// An existing stale import-day unbacked row is replaced cleanly, and
+		// subsequent recomputes on later days are idempotent zero-diff no-ops.
+		staleImportRowID := uuid.New()
+		staleImportRow := ExistingAccessRow{
+			ID:            staleImportRowID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      importDay,
+			EndsAt:        &periodEnd,
+			GrantedEndsAt: &periodEnd,
+		}
+		repaired := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{staleImportRow},
+			Now:           importDay,
+		})
+		repairedSubs := findWindows(repaired, models.AccessSourceSubscription)
+		require.Len(t, repairedSubs, 1)
+		require.True(t, repairedSubs[0].StartsAt.Equal(wantStart))
+		diffRepair := PlanAccessDiff([]ExistingAccessRow{staleImportRow}, repaired, importDay)
+		require.Equal(t, []uuid.UUID{staleImportRowID}, diffRepair.SoftDeletes)
+
+		goodRowID := uuid.New()
+		goodRow := ExistingAccessRow{
+			ID:            goodRowID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      wantStart,
+			EndsAt:        &periodEnd,
+			GrantedEndsAt: &periodEnd,
+		}
+		nextDay := importDay.Add(24 * time.Hour)
+		steady := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{goodRow},
+			Now:           nextDay,
+		})
+		steadySubs := findWindows(steady, models.AccessSourceSubscription)
+		require.Len(t, steadySubs, 1)
+		require.NotNil(t, steadySubs[0].ExistingID)
+		require.Equal(t, goodRowID, *steadySubs[0].ExistingID)
+		require.True(t, steadySubs[0].StartsAt.Equal(wantStart))
+	})
+
+	t.Run("monthly billing cycle backs off one calendar month", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		wantStart := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+		months := 1
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+			BillingIntervalMonths:         &months,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(wantStart), "got %v, want %v", subs[0].StartsAt, wantStart)
+	})
+
+	t.Run("clamps derived start up to started_at for newly subscribed customers", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2027, 1, 11, 0, 0, 0, 0, time.UTC) // -720h = Dec 12 00:00, earlier than startedAt
+		hours := 720
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+			BillingIntervalHours:          &hours,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(startedAt), "got %v, want startedAt %v", subs[0].StartsAt, startedAt)
+	})
+
+	t.Run("falls back to started_at when billing interval is unknown", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2026, 11, 15, 11, 4, 41, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(startedAt), "got %v, want startedAt %v", subs[0].StartsAt, startedAt)
+	})
+
+	t.Run("caps derived start at now when period end is more than one cycle ahead", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2027, 2, 15, 0, 0, 0, 0, time.UTC) // -720h = Jan 16 > Dec 13
+		hours := 720
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+			BillingIntervalHours:          &hours,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(importDay), "got %v, want min(end-cycle, now) = %v", subs[0].StartsAt, importDay)
+	})
+}

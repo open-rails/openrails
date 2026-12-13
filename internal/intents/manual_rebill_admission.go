@@ -68,6 +68,7 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 	replayed := false
 	nearNextBill := false
 	duplicateSibling := false
+	notRetryable := false
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()
 	mid, err := merchant.Require(ctx)
@@ -192,6 +193,46 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 						}
 					}
 				}
+				// Supersede a previously parked unsubmitted system rebill if the
+				// subscription is now canceled at period end, its provider
+				// schedule is absent/canceled/paused, or its cycle is already paid.
+				staleReason := ""
+				if sub.CancelAtPeriodEnd {
+					staleReason = "manual rebill skipped: subscription is canceled at period end"
+				} else if psStatus, psErr := providerScheduleRebillBlocked(ctx, d, mid.UUID(), sub, false); psErr != nil {
+					return psErr
+				} else if psStatus != "" {
+					staleReason = "manual rebill skipped: provider schedule is " + psStatus
+				} else if activePayload, decErr := subscriptions.DecodeManualRebillPayload(active); decErr == nil {
+					if paid, pErr := rebillPaymentAlreadyObserved(ctx, d, mid.UUID(), activePayload); pErr != nil {
+						return pErr
+					} else if paid {
+						staleReason = "manual rebill skipped: renewal cycle payment already observed"
+					}
+				}
+				if staleReason != "" {
+					n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+						MerchantID: mid.UUID(),
+						ID:         active.ID,
+						Reason:     staleReason,
+					})
+					if serr != nil {
+						return serr
+					}
+					if n == 1 {
+						if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+							MerchantID: mid.UUID(),
+							ActionID:   active.ID,
+							Status:     StatusSuperseded,
+							Reason:     &staleReason,
+							Now:        &now,
+						}); cerr != nil {
+							return cerr
+						}
+						notRetryable = true
+						return nil
+					}
+				}
 				accepted = active
 				return nil
 			}
@@ -277,6 +318,9 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 	if err == nil && nearNextBill {
 		return gen.BillingAction{}, false, ErrRebillNearNextBill
 	}
+	if err == nil && notRetryable {
+		return gen.BillingAction{}, false, ErrRebillNotRetryable
+	}
 	return accepted, replayed, err
 }
 
@@ -307,8 +351,13 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	retryable := sub.Status == models.StatusPastDue && (!sub.IsAwaitingMethod() || customer)
+	retryable := sub.Status == models.StatusPastDue && !sub.CancelAtPeriodEnd && (!sub.IsAwaitingMethod() || customer)
 	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && c.NextAttemptAt != nil && c.NextAttemptAt.After(now)) {
+		return quote, ErrRebillNotRetryable
+	}
+	if blockedStatus, err := providerScheduleRebillBlocked(ctx, d, mid.UUID(), sub, customer); err != nil {
+		return quote, err
+	} else if blockedStatus != "" {
 		return quote, ErrRebillNotRetryable
 	}
 	hasSibling, err := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
@@ -413,6 +462,11 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 		return quote, fmt.Errorf("rebill: %w", err)
 	}
 	p := subscriptions.ManualRebillPayload{Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Renewal: terms, PaymentMethodID: method.ID, Instrument: instrument, Rail: string(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID, InvoiceID: caseInvoiceID, OrderReference: orderRef, Attempt: ordinal, FailureCount: failures, AmountMinor: minor}
+	if paid, err := rebillPaymentAlreadyObserved(ctx, d, mid.UUID(), p); err != nil {
+		return quote, err
+	} else if paid {
+		return quote, ErrRebillNotRetryable
+	}
 	policy, err := subscriptions.DunningPolicy(ctx, d)
 	if err != nil {
 		return quote, err
@@ -436,6 +490,33 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 		return quote, ErrRebillNotRetryable
 	}
 	return rebillQuote{payload: p, method: method, windowEnd: windowEnd}, nil
+}
+
+func providerScheduleRebillBlocked(ctx context.Context, d *db.DB, merchantID uuid.UUID, sub *models.Subscription, customer bool) (string, error) {
+	if sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "" || sub.PspID == uuid.Nil {
+		return "", nil
+	}
+	ps, err := d.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+		MerchantID:         merchantID,
+		PspID:              sub.PspID,
+		Rail:               string(sub.Rail),
+		RailSubscriptionID: sub.RailSubscriptionID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	switch ps.Status {
+	case "absent", "canceled":
+		return ps.Status, nil
+	case "paused":
+		if !customer {
+			return ps.Status, nil
+		}
+	}
+	return "", nil
 }
 
 func sameOptionalID(a, b *uuid.UUID) bool {

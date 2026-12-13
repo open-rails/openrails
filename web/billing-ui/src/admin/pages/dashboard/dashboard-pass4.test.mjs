@@ -1119,4 +1119,161 @@ describe("Dashboard Pass-4 fixes", () => {
       "net_change",
     ])
   })
+
+  it("computes and renders the New Sales brand-new vs returning split subtitle and hides it at zero", () => {
+    const newSalesQ = {
+      measures: ["subscriber_movements"],
+      filters: { movement: ["new", "reactivation"] },
+      range: { last: "30d" },
+      compare: "previous_period",
+    }
+    assert.equal(libMod.isNewSalesTileQuery("kpi", newSalesQ), true)
+    assert.equal(
+      libMod.isNewSalesTileQuery("kpi", {
+        measures: ["subscribers_gained"],
+        range: { last: "30d" },
+      }),
+      true
+    )
+    assert.equal(
+      libMod.isNewSalesTileQuery("kpi", {
+        measures: ["subscriber_movements"],
+        filters: { movement: ["new"] },
+        range: { last: "30d" },
+      }),
+      false
+    )
+    assert.equal(libMod.isNewSalesTileQuery("bar", newSalesQ), false)
+
+    const splitQ = libMod.newSalesSplitQuery("kpi", newSalesQ)
+    assert.deepEqual(splitQ, {
+      measures: ["subscriber_movements"],
+      filters: { movement: ["new", "reactivation"] },
+      by: ["movement"],
+      range: { last: "30d" },
+      compare: undefined,
+    })
+
+    // Standard split: 142 brand new (38%) + 232 returning (62%) = 374.
+    const split = libMod.newSalesSplit({
+      range: { from: "2026-11-13T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+      columns: [
+        { name: "movement", kind: "dimension" },
+        { name: "subscriber_movements", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["new", 142],
+        ["reactivation", 232],
+      ],
+    })
+    assert.deepEqual(split, {
+      brandNew: 142,
+      returning: 232,
+      total: 374,
+      brandNewPct: 38,
+      returningPct: 62,
+    })
+    const formatted = libMod.formatNewSalesSplit(split)
+    assert.equal(formatted, "38% brand new (142) · 62% returning (232)")
+
+    // Zero total cleanly suppresses the percentage subtitle.
+    const zeroSplit = libMod.newSalesSplit({
+      range: { from: "2026-11-13T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+      columns: [
+        { name: "movement", kind: "dimension" },
+        { name: "subscriber_movements", kind: "measure", unit: "count" },
+      ],
+      rows: [],
+    })
+    assert.equal(libMod.formatNewSalesSplit(zeroSplit), null)
+
+    // KpiViz renders subtitle when non-empty and omits data-kpi-subtitle when null.
+    const renderKpi = (element) => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      try {
+        return renderToStaticMarkup(
+          React.createElement(
+            QueryClientProvider,
+            { client: qc },
+            React.createElement(
+              adminContextMod.AdminContext.Provider,
+              {
+                value: {
+                  host: {},
+                  services: {
+                    adminQueries: {
+                      disputePrograms: () => ({
+                        queryKey: ["dispute-programs"],
+                        queryFn: async () => ({ data: [] }),
+                      }),
+                    },
+                  },
+                },
+              },
+              element
+            )
+          )
+        )
+      } finally {
+        qc.clear()
+      }
+    }
+    const reg = makeRegistry({
+      subscriber_movements: {
+        name: "subscriber_movements",
+        class: "additive",
+        unit: "count",
+        direction: "up_is_good",
+        description: "Changes in paying subscribers.",
+        dimensions: ["currency", "movement", "product_id", "product_group"],
+      },
+    })
+    const kpiResult = {
+      range: { from: "2026-11-13T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+      columns: [
+        { name: "subscriber_movements", kind: "measure", unit: "count" },
+      ],
+      rows: [[374]],
+      compare_rows: [[320]],
+    }
+    const withSubtitleHtml = renderKpi(
+      React.createElement(kpiMod.KpiViz, {
+        result: kpiResult,
+        subtitle: formatted,
+        registry: reg,
+      })
+    )
+    assert.ok(withSubtitleHtml.includes("data-kpi-subtitle"))
+    assert.ok(
+      withSubtitleHtml.includes("38% brand new (142) · 62% returning (232)")
+    )
+
+    const zeroHtml = renderKpi(
+      React.createElement(kpiMod.KpiViz, {
+        result: { ...kpiResult, rows: [[0]] },
+        subtitle: null,
+        registry: reg,
+      })
+    )
+    assert.equal(zeroHtml.includes("data-kpi-subtitle"), false)
+
+    // tileInfo describes New Sales with brand-new + returning split.
+    const info = infoMod.tileInfo(
+      {
+        id: "kpi-new-customers",
+        title: "New sales",
+        viz: "kpi",
+        query: newSalesQ,
+        grid: { x: 9, y: 1, w: 3, h: 3 },
+      },
+      kpiResult,
+      reg
+    )
+    assert.ok(
+      info.what.includes("brand-new") && info.what.includes("returning"),
+      `unexpected info.what: ${info.what}`
+    )
+  })
 })

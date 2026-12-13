@@ -193,12 +193,14 @@ export function SubscriptionsPage() {
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
       header: "Customer",
+      meta: { cellClassName: "max-w-40" },
       cell: ({ row }) => (
         <CustomerName contact={row.original.customer_contact} />
       ),
     },
     {
       header: "Product",
+      meta: { cellClassName: "max-w-36 truncate" },
       cell: ({ row }) =>
         row.original.product?.display_name ?? (
           <span className="text-muted-foreground">Unknown product</span>
@@ -206,9 +208,10 @@ export function SubscriptionsPage() {
     },
     {
       header: "Amount",
+      meta: { cellClassName: "max-w-32 whitespace-normal" },
       cell: ({ row }) =>
         row.original.terms ? (
-          <span className="tabular-nums" data-amount="">
+          <span className="tabular-nums whitespace-nowrap" data-amount="">
             {formatMonthly(row.original.terms)}
           </span>
         ) : row.original.status === "ended" ||
@@ -225,6 +228,7 @@ export function SubscriptionsPage() {
     },
     {
       header: "Status",
+      meta: { cellClassName: "max-w-52 whitespace-normal" },
       cell: ({ row }) => <SubscriptionStatus sub={row.original} dunning />,
     },
     {
@@ -249,12 +253,13 @@ export function SubscriptionsPage() {
     },
     {
       header: "Billed by",
+      meta: { cellClassName: "max-w-32 truncate" },
       cell: ({ row }) => {
         const key = pspKey.get(row.original.psp_id)
+        const text = `${railLabel(row.original.rail)}${key ? ` · ${key}` : ""}`
         return (
-          <span className="text-muted-foreground">
-            {railLabel(row.original.rail)}
-            {key ? ` · ${key}` : ""}
+          <span className="text-muted-foreground" title={text}>
+            {text}
           </span>
         )
       },

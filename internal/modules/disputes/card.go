@@ -163,12 +163,14 @@ func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		if _, ok := intents.ProviderCancelType(sub); !ok || sub.Rail != models.RailNMI || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 			continue
 		}
-		queued, err := intents.NMIDeleteQueued(ctx, d, sub)
-		if err != nil {
-			return err
-		}
-		if queued {
-			continue
+		if sub.Status == models.StatusEnded {
+			queued, err := intents.NMIDeleteQueued(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			if queued {
+				continue
+			}
 		}
 		if err := endSubscription(ctx, d, lc, id, models.EndReasonChargeback, true, cause, stops); err != nil {
 			return err

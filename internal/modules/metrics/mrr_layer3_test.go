@@ -203,3 +203,37 @@ func TestCohortMRRUsesGrossStartingCohortMRR(t *testing.T) {
 	require.True(t, ok, "per-product subscribers cohort query should stay on Layer-3")
 	require.Contains(t, l3Sub.sql, "g.sub_size AS m_cohort_members")
 }
+
+func TestNewSalesSubscriberMovementsRollupPlan(t *testing.T) {
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	leaves := []*Measure{measureByName["subscriber_movements"]}
+
+	// 1. Headline total: movement IN ('new', 'reactivation'), not grouped by movement.
+	totalPlan, verr := ValidateAt(&Query{
+		Measures: []string{"subscriber_movements"},
+		Filters:  map[string][]string{"movement": {"new", "reactivation"}},
+		Range:    &QueryRange{From: "2026-11-13", To: "2026-12-13"},
+	}, now)
+	require.Nil(t, verr)
+	totalStmt, ok, err := compileMRRFlowsRollup(totalPlan, mid, leaves)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, totalStmt.sql, "(v.delta <> 0 OR v.logo_delta <> 0)")
+	require.Contains(t, totalStmt.sql, "COALESCE(SUM(x.logo_delta), 0)::bigint AS m_subscriber_movements")
+	require.NotContains(t, totalStmt.sql, "AS dim_movement")
+
+	// 2. Brand-new vs returning split: grouped by movement.
+	splitPlan, verr := ValidateAt(&Query{
+		Measures: []string{"subscriber_movements"},
+		By:       []string{"movement"},
+		Filters:  map[string][]string{"movement": {"new", "reactivation"}},
+		Range:    &QueryRange{From: "2026-11-13", To: "2026-12-13"},
+	}, now)
+	require.Nil(t, verr)
+	splitStmt, ok, err := compileMRRFlowsRollup(splitPlan, mid, leaves)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, splitStmt.sql, "x.kind AS dim_movement")
+	require.Contains(t, splitStmt.sql, "COALESCE(SUM(x.logo_delta), 0)::bigint AS m_subscriber_movements")
+}

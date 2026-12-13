@@ -18,10 +18,7 @@ import {
 import type { Incident } from "#orck/wire"
 import { timeAgo } from "#orba/lib/format"
 import { useMerchantConfig, useMetrics } from "#orba/lib/capabilities"
-import {
-  INCIDENT_TRIAGE_QUERY,
-  parseIncidentTriage,
-} from "#orba/pages/incidents/model"
+import { parseIncidentTriage } from "#orba/pages/incidents/model"
 import {
   humanizeIncidentText,
   incidentListSubtitle,
@@ -128,7 +125,7 @@ export function NotificationBell() {
     adminQueries.notifications(merchantConfig)
   )
   const { data: triageResult } = useQuery({
-    ...adminQueries.widgetMetrics(INCIDENT_TRIAGE_QUERY),
+    ...adminQueries.incidentTriage(),
     enabled: merchantConfig && metrics,
   })
   const triage = React.useMemo(
@@ -141,13 +138,14 @@ export function NotificationBell() {
   const totalCount =
     more && triage && triage.needsPerson > count ? triage.needsPerson : count
   const showPlus = more && !(triage && triage.needsPerson > count)
-  const reread = React.useCallback(
-    () =>
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.notifications(),
-      }),
-    [queryClient, queryKeys]
-  )
+  const reread = React.useCallback(() => {
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.notifications(),
+    })
+    void queryClient.invalidateQueries({
+      queryKey: [...queryKeys.ops(), "incidents", "triage"],
+    })
+  }, [queryClient, queryKeys])
   const rereadRef = React.useRef(reread)
   React.useEffect(() => {
     rereadRef.current = reread

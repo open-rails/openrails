@@ -44,18 +44,28 @@ export function isQueryLoading(query: {
   )
 }
 
-export function parseChargesByPSP(result?: MetricsResult): Map<string, number> {
-  const out = new Map<string, number>()
+export function parseChargesByPSP(
+  result?: MetricsResult
+): Map<string, number | null> {
+  const out = new Map<string, number | null>()
   if (!result) return out
   const pspCol = result.columns.findIndex((c) => c.name === "psp")
   const countCol = result.columns.findIndex((c) => c.name === "payments")
   if (pspCol < 0 || countCol < 0) return out
   for (const row of result.rows) {
     const pspId = typeof row[pspCol] === "string" ? row[pspCol] : ""
+    if (!pspId) continue
     const raw = row[countCol]
+    if (raw == null) {
+      // Freshness-gated / undated PSP: preserve null so the UI renders "—"
+      // instead of coercing null to 0 charges.
+      if (!out.has(pspId)) out.set(pspId, null)
+      continue
+    }
     const n = typeof raw === "number" ? raw : Number(raw)
-    if (pspId && Number.isFinite(n)) {
-      out.set(pspId, (out.get(pspId) ?? 0) + n)
+    if (Number.isFinite(n)) {
+      const prev = out.get(pspId)
+      out.set(pspId, (typeof prev === "number" ? prev : 0) + n)
     }
   }
   return out

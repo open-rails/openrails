@@ -27,7 +27,11 @@ export function CustomerName({
       </span>
     )
   return (
-    <span className="truncate" title={email} data-customer-name={label}>
+    <span
+      className="inline-block max-w-full truncate align-bottom"
+      title={email ?? label}
+      data-customer-name={label}
+    >
       {label}
     </span>
   )
