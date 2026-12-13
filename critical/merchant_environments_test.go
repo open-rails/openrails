@@ -88,7 +88,7 @@ func TestMerchantEnvironments(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		fleetUSD := func() int64 {
-			rows, err := database.GenDirectory().FleetRevenueByCurrency(ctx, gen.FleetRevenueByCurrencyParams{Since: start})
+			rows, err := database.GenDirectory().FleetRevenueByCurrency(ctx, gen.FleetRevenueByCurrencyParams{Since: start, AsOf: a.clock.Now().Add(time.Minute)})
 			require.NoError(t, err)
 			for _, r := range rows {
 				if r.Currency == "USD" {

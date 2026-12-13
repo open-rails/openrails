@@ -278,7 +278,20 @@ func (r *Reads) namedProducts(ctx context.Context, merchant billing.MerchantID, 
 		a, ok := got[key]
 		switch {
 		case !ok:
-			return nil, readFailure(ctx, err)
+			failErr := readFailure(ctx, err)
+			// Request-wide 4xx errors belong to the batch call, not to individual
+			// items; clear any per-key failure backoff recorded by the cache so
+			// subsequent valid reads of those keys succeed immediately.
+			if refusal(failErr) != nil {
+				missing := make([]itemKey, 0, len(keys))
+				for _, k := range keys {
+					if _, present := got[k]; !present {
+						missing = append(missing, k)
+					}
+				}
+				r.products.Invalidate(missing...)
+			}
+			return nil, failErr
 		case a.refusal != nil:
 			refusal := *a.refusal
 			return nil, &refusal
@@ -361,11 +374,22 @@ func productBatch(params billing.ProductListParams) (by string, values []string,
 		if params.PageRequest != (billing.PageRequest{}) || len(params.Keys) > 0 || params.Archived != nil || params.TierGroup != "" || len(params.Entitlements) > 0 || params.ForSale != nil {
 			return "", nil, false
 		}
+		if len(params.IDs) == 0 {
+			return "", nil, false
+		}
 		for _, id := range params.IDs {
+			if id.IsZero() {
+				return "", nil, false
+			}
 			values = append(values, id.String())
 		}
 		by = "ids"
 	case len(params.Keys) > 0 && params.Cursor == "" && params.Limit >= 0 && params.Limit <= billing.MaxPageLimit:
+		for _, k := range params.Keys {
+			if strings.TrimSpace(k) == "" {
+				return "", nil, false
+			}
+		}
 		values, by = slices.Clone(params.Keys), "keys"
 	default:
 		return "", nil, false
@@ -416,12 +440,10 @@ func (r *Reads) loadProducts(ctx context.Context, keys []itemKey) (map[itemKey]a
 		if err == nil {
 			err = DecodeJSON(body, &page)
 		}
-		if status := refusal(err); status != nil {
-			for _, item := range items {
-				out[item] = answer{refusal: status}
-			}
-			continue
-		} else if err != nil {
+		// Never cache request-wide 4xx errors onto individual product keys:
+		// per-item absence arrives as 200 with omitted items, whereas a 4xx
+		// refusal belongs to the caller's batch request alone.
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}

@@ -3,6 +3,14 @@
 SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
                WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text)::boolean AS found;
 
+-- name: ListExistingNotificationFacts :many
+-- Batch lookup of notification fact IDs already recorded on the merchant's
+-- event log; erased facts still own their deduplication identity.
+SELECT id
+FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = ANY(sqlc.arg(ids)::text[]);
+
 -- name: TransactionStartedAt :one
 -- When the transaction began: a fact's time when its caller names none.
 SELECT transaction_timestamp()::timestamptz AS started_at;

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -50,13 +51,18 @@ type FleetTimeseriesResult struct {
 // self-billing book); zero excludes nothing. weeks outside 4..52 is refused
 // (billing.ErrInvalid).
 func (c *ControlPlane) FleetTimeseries(ctx context.Context, exclude billing.MerchantID, weeks int) (*FleetTimeseriesResult, error) {
+	return c.fleetTimeseriesAt(ctx, exclude, weeks, time.Now().UTC())
+}
+
+func (c *ControlPlane) fleetTimeseriesAt(ctx context.Context, exclude billing.MerchantID, weeks int, asOf time.Time) (*FleetTimeseriesResult, error) {
 	if weeks < 4 || weeks > 52 {
 		return nil, invalidRange("weeks", 4, 52)
 	}
 	if c == nil || c.pool == nil {
 		return nil, errors.New("controlplane: pgx pool unavailable for fleet timeseries")
 	}
-	since := time.Now().UTC().AddDate(0, 0, -7*(weeks-1))
+	asOf = asOf.UTC()
+	since := asOf.AddDate(0, 0, -7*(weeks-1))
 	var excludeArg *uuid.UUID
 	if !exclude.IsZero() {
 		id := exclude.UUID()
@@ -64,57 +70,63 @@ func (c *ControlPlane) FleetTimeseries(ctx context.Context, exclude billing.Merc
 	}
 
 	// The aggregates over merchant-owned tables (payments, subscriptions) return
-	// counts only. The week list touches no table, and billing.merchants is the
-	// global directory.
+	// counts only, inside one read-only REPEATABLE READ snapshot bounded by asOf.
+	// The week list touches no table, and billing.merchants is the global directory.
 	//
-	// Canonical week list from Postgres so bucket alignment can never drift
-	// from the aggregates' date_trunc semantics.
-	q := gen.New(c.pool)
-	weekStarts, err := q.FleetWeeks(ctx, since)
-	if err != nil {
-		return nil, fmt.Errorf("fleet timeseries: weeks: %w", err)
-	}
+	// Canonical week list from Postgres anchored to the same asOf instant so
+	// bucket alignment and upper bounds can never drift from the aggregates.
 	out := &FleetTimeseriesResult{Weeks: weeks}
-	index := map[time.Time]int{}
-	for _, week := range weekStarts {
-		week = week.UTC()
-		index[week] = len(out.Points)
-		out.Points = append(out.Points, FleetWeeklyPoint{WeekStart: week})
-	}
-	assign := func(week time.Time, set func(point *FleetWeeklyPoint)) {
-		if i, ok := index[week.UTC()]; ok {
-			set(&out.Points[i])
+	err := c.pool.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		weekStarts, err := q.FleetWeeks(ctx, gen.FleetWeeksParams{Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet timeseries: weeks: %w", err)
 		}
-	}
+		index := map[time.Time]int{}
+		for _, week := range weekStarts {
+			week = week.UTC()
+			index[week] = len(out.Points)
+			out.Points = append(out.Points, FleetWeeklyPoint{WeekStart: week})
+		}
+		assign := func(week time.Time, set func(point *FleetWeeklyPoint)) {
+			if i, ok := index[week.UTC()]; ok {
+				set(&out.Points[i])
+			}
+		}
 
-	newMerchants, err := q.FleetWeeklyNewMerchants(ctx, gen.FleetWeeklyNewMerchantsParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet timeseries: new merchants: %w", err)
-	}
-	for _, r := range newMerchants {
-		assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.NewMerchants = r.Merchants })
-	}
-	active, err := q.FleetWeeklyActiveMerchants(ctx, gen.FleetWeeklyActiveMerchantsParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet timeseries: active merchants: %w", err)
-	}
-	for _, r := range active {
-		assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.ActiveMerchants = r.Merchants })
-	}
-	canceled, err := q.FleetWeeklyCanceledSubscriptions(ctx, gen.FleetWeeklyCanceledSubscriptionsParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet timeseries: canceled subscriptions: %w", err)
-	}
-	for _, r := range canceled {
-		assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.CanceledSubscriptions = r.Cancellations })
-	}
+		newMerchants, err := q.FleetWeeklyNewMerchants(ctx, gen.FleetWeeklyNewMerchantsParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet timeseries: new merchants: %w", err)
+		}
+		for _, r := range newMerchants {
+			assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.NewMerchants = r.Merchants })
+		}
+		active, err := q.FleetWeeklyActiveMerchants(ctx, gen.FleetWeeklyActiveMerchantsParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet timeseries: active merchants: %w", err)
+		}
+		for _, r := range active {
+			assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.ActiveMerchants = r.Merchants })
+		}
+		canceled, err := q.FleetWeeklyCanceledSubscriptions(ctx, gen.FleetWeeklyCanceledSubscriptionsParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet timeseries: canceled subscriptions: %w", err)
+		}
+		for _, r := range canceled {
+			assign(r.WeekStart, func(p *FleetWeeklyPoint) { p.CanceledSubscriptions = r.Cancellations })
+		}
 
-	volume, err := q.FleetWeeklyVolume(ctx, gen.FleetWeeklyVolumeParams{ExcludeMerchantID: excludeArg, Since: since})
+		volume, err := q.FleetWeeklyVolume(ctx, gen.FleetWeeklyVolumeParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet timeseries: volume: %w", err)
+		}
+		for _, v := range volume {
+			out.Volume = append(out.Volume, FleetWeeklyVolume{WeekStart: v.WeekStart.UTC(), Currency: v.Currency, Payments: v.Payments, SettledAmount: v.SettledAmount})
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("fleet timeseries: volume: %w", err)
-	}
-	for _, v := range volume {
-		out.Volume = append(out.Volume, FleetWeeklyVolume{WeekStart: v.WeekStart.UTC(), Currency: v.Currency, Payments: v.Payments, SettledAmount: v.SettledAmount})
+		return nil, err
 	}
 	return out, nil
 }

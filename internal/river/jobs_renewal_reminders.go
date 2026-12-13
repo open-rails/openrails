@@ -12,6 +12,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -34,6 +35,10 @@ type RenewalRemindersWorker struct {
 	Merchants func() *merchants.Service
 	Clock     clockwork.Clock
 	Log       *slog.Logger
+
+	// onCandidateTx, when non-nil in tests, is invoked right before opening a
+	// per-subscription MerchantTx for a candidate subscription.
+	onCandidateTx func(uuid.UUID)
 }
 
 func (w RenewalRemindersWorker) Pass(ctx context.Context) error {
@@ -86,33 +91,75 @@ func (w RenewalRemindersWorker) remindMerchant(ctx context.Context, lc *subscrip
 	if horizonLead <= 0 {
 		return nil
 	}
-	horizon := now.Add(horizonLead)
+	annualHorizon := now
+	if annualLead > 0 {
+		annualHorizon = now.Add(annualLead)
+	}
+	generalHorizon := now
+	if generalLead > 0 {
+		generalHorizon = now.Add(generalLead)
+	}
 	after := uuid.Nil
 	for {
-		ids, err := w.DB.Gen(ctx).ListUpcomingRenewalCandidates(ctx, gen.ListUpcomingRenewalCandidatesParams{
-			MerchantID: mid,
-			Now:        now,
-			Horizon:    horizon,
-			AfterID:    after,
-			RowLimit:   renewalRemindersBatch,
+		candidates, err := w.DB.Gen(ctx).ListUpcomingRenewalCandidates(ctx, gen.ListUpcomingRenewalCandidatesParams{
+			MerchantID:     mid,
+			Now:            now,
+			AnnualHorizon:  annualHorizon,
+			GeneralHorizon: generalHorizon,
+			AfterID:        after,
+			RowLimit:       renewalRemindersBatch,
 		})
 		if err != nil {
 			return fmt.Errorf("renewal reminders: list candidates: %w", err)
 		}
-		for _, id := range ids {
+		if len(candidates) == 0 {
+			return nil
+		}
+		eventIDs := make([]string, 0, len(candidates))
+		candidateEventID := make(map[uuid.UUID]string, len(candidates))
+		for _, c := range candidates {
+			if c.CurrentPeriodEndsAt == nil {
+				continue
+			}
+			evID := billingfact.EventID(subscriptions.RenewalReminderNoticeID(c.ID, c.CurrentPeriodEndsAt.UTC()))
+			eventIDs = append(eventIDs, evID)
+			candidateEventID[c.ID] = evID
+		}
+		existing := make(map[string]struct{}, len(eventIDs))
+		if len(eventIDs) > 0 {
+			found, err := w.DB.Gen(ctx).ListExistingNotificationFacts(ctx, gen.ListExistingNotificationFactsParams{
+				MerchantID: mid,
+				Ids:        eventIDs,
+			})
+			if err != nil {
+				return fmt.Errorf("renewal reminders: list existing facts: %w", err)
+			}
+			for _, id := range found {
+				existing[id] = struct{}{}
+			}
+		}
+		for _, c := range candidates {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if evID, ok := candidateEventID[c.ID]; ok {
+				if _, already := existing[evID]; already {
+					continue
+				}
+			}
+			if w.onCandidateTx != nil {
+				w.onCandidateTx(c.ID)
+			}
 			if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := lc.RemindUpcomingRenewal(ctx, w.DB.NewWithPgxTx(tx), id, now, annualLead, generalLead)
+				_, err := lc.RemindUpcomingRenewal(ctx, w.DB.NewWithPgxTx(tx), c.ID, now, annualLead, generalLead)
 				return err
 			}); err != nil {
-				return fmt.Errorf("renewal reminders: %s: %w", id, err)
+				return fmt.Errorf("renewal reminders: %s: %w", c.ID, err)
 			}
 		}
-		if len(ids) < renewalRemindersBatch {
+		if len(candidates) < renewalRemindersBatch {
 			return nil
 		}
-		after = ids[len(ids)-1]
+		after = candidates[len(candidates)-1].ID
 	}
 }

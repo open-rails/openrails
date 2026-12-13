@@ -194,13 +194,11 @@ func publish(v, branch, note string, tags []string) error {
 	if note != "" {
 		message += ": " + note
 	}
-	refs := []string{head + ":refs/heads/master"}
-	for _, tag := range tags {
-		if err := cmd("", "git", "tag", "-s", "-a", tag, "-m", strings.Replace(tag, v, message, 1), head); err != nil {
-			return err
-		}
-		refs = append(refs, "refs/tags/"+tag)
+	tagRefs, err := createSignedTags(cmd, v, message, head, tags)
+	if err != nil {
+		return err
 	}
+	refs := append([]string{head + ":refs/heads/master"}, tagRefs...)
 	if err := cmd("", "git", append([]string{"push", "--atomic", "origin"}, refs...)...); err != nil {
 		_ = cmd("", "git", append([]string{"tag", "-d"}, tags...)...)
 		return errors.New("push refused; tags removed locally")
@@ -208,6 +206,22 @@ func publish(v, branch, note string, tags []string) error {
 	// The release branch and worktree stay, with their qualification receipts.
 	fmt.Printf("release: %s at %s\n", strings.Join(tags, ", "), head[:9])
 	return nil
+}
+
+func createSignedTags(runCmd func(dir, name string, args ...string) error, v, message, head string, tags []string) ([]string, error) {
+	created := make([]string, 0, len(tags))
+	refs := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if err := runCmd("", "git", "tag", "-s", "-a", tag, "-m", strings.Replace(tag, v, message, 1), head); err != nil {
+			if len(created) > 0 {
+				_ = runCmd("", "git", append([]string{"tag", "-d"}, created...)...)
+			}
+			return nil, err
+		}
+		created = append(created, tag)
+		refs = append(refs, "refs/tags/"+tag)
+	}
+	return refs, nil
 }
 
 func cmd(dir, name string, args ...string) error {

@@ -170,3 +170,30 @@ func TestDeclareKeysTestEnvironmentBySelector(t *testing.T) {
 	require.NotContains(t, standalone.configs, "alpha")
 	require.Equal(t, embedded.configs["alpha:test"], standalone.configs["alpha:test"])
 }
+
+func TestMerchantNeedsSettle(t *testing.T) {
+	live1 := parseLiveReplicaConfigs([]gen.BillingReplica{
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"fp1","alpha:test":"fp-test"}`), MerchantConfigDefault: "undeclared"},
+	})
+	live2Agree := parseLiveReplicaConfigs([]gen.BillingReplica{
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"fp1","alpha:test":"fp-test"}`), MerchantConfigDefault: "undeclared"},
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"fp1","alpha:test":"fp-test"}`), MerchantConfigDefault: "undeclared"},
+	})
+	live2DifferLive := parseLiveReplicaConfigs([]gen.BillingReplica{
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"fp1"}`), MerchantConfigDefault: "undeclared"},
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"fp2"}`), MerchantConfigDefault: "undeclared"},
+	})
+	live2FallbackAgree := parseLiveReplicaConfigs([]gen.BillingReplica{
+		{ID: uuid.New(), MerchantConfigs: []byte(`{}`), MerchantConfigDefault: "vault:kv/prod"},
+		{ID: uuid.New(), MerchantConfigs: []byte(`{"alpha":"vault:kv/prod"}`), MerchantConfigDefault: "vault:kv/prod"},
+	})
+
+	require.False(t, merchantNeedsSettle("", nil, "alpha", "live", false))
+	require.False(t, merchantNeedsSettle("", live1, "alpha", "live", false))
+	require.True(t, merchantNeedsSettle("", live1, "alpha", "live", true), "open incident must always settle")
+	require.False(t, merchantNeedsSettle("", live2Agree, "alpha", "live", false))
+	require.False(t, merchantNeedsSettle("", live2Agree, "alpha", "test", false))
+	require.False(t, merchantNeedsSettle("", live2FallbackAgree, "alpha", "live", false))
+	require.True(t, merchantNeedsSettle("", live2DifferLive, "alpha", "live", false))
+	require.True(t, merchantNeedsSettle("Redis", live2Agree, "alpha", "live", false), "deployment disagreement must settle merchants")
+}

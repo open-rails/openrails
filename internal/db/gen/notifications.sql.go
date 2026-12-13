@@ -106,6 +106,40 @@ func (q *Queries) GetNotificationFactForDelivery(ctx context.Context, arg GetNot
 	return i, err
 }
 
+const listExistingNotificationFacts = `-- name: ListExistingNotificationFacts :many
+SELECT id
+FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid
+  AND id = ANY($2::text[])
+`
+
+type ListExistingNotificationFactsParams struct {
+	MerchantID uuid.UUID
+	Ids        []string
+}
+
+// Batch lookup of notification fact IDs already recorded on the merchant's
+// event log; erased facts still own their deduplication identity.
+func (q *Queries) ListExistingNotificationFacts(ctx context.Context, arg ListExistingNotificationFactsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listExistingNotificationFacts, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNoticeChanges = `-- name: ListNoticeChanges :many
 SELECT id, event_type, data FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text

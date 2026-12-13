@@ -101,9 +101,12 @@ Each meter: `event_name` is `event_type`; `default_aggregation.formula` is `aggr
 
 Meters keep OpenMeter v3's fields: `key`, `event_type`, `aggregation`, `value_property` and `dimensions`, JSONPath included (`$.usage.tokens`). From v1, camelCase becomes snake_case, `groupBy` becomes `dimensions` and `SUM` becomes `sum`; a feature's meter filters become the metered price's `filter`.
 
+## Correcting events
+
+To correct a usage event while its billing period is still open (before its usage invoice is issued), use `PUT /v1/usage/events/{id}` (`Usage().AmendEvent`) to replace mutable fields or `POST /v1/usage/events/{id}/void` (`Usage().VoidEvent`) to cancel it, each with an `Idempotency-Key` (`openrails.WithIdempotencyKey`). Events in closed billing periods cannot be amended or voided.
+
 ## Not offered
 
 - Negative values: a total below what posted never credits.
-- Cancelling or amending an event.
 - `max`, `unique_count` and `latest` as billed aggregations; `avg`.
 - Listing raw events: read usage reports (`GET /v1/customers/{customer_id}/usage`).

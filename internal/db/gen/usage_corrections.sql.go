@@ -402,6 +402,47 @@ func (q *Queries) InsertUsageEventCorrection(ctx context.Context, arg InsertUsag
 	return i, err
 }
 
+const listStaleNonterminalUsageBackfillJobs = `-- name: ListStaleNonterminalUsageBackfillJobs :many
+SELECT merchant_id, id
+FROM billing.usage_backfill_jobs
+WHERE status IN ('queued', 'running')
+  AND COALESCE(started_at, created_at) < $1::timestamptz
+ORDER BY COALESCE(started_at, created_at), merchant_id, id
+LIMIT $2::int
+`
+
+type ListStaleNonterminalUsageBackfillJobsParams struct {
+	Cutoff   time.Time
+	RowLimit int32
+}
+
+type ListStaleNonterminalUsageBackfillJobsRow struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// CROSS-MERCHANT: nonterminal usage backfill jobs older than cutoff for
+// orphan reconciliation against River.
+func (q *Queries) ListStaleNonterminalUsageBackfillJobs(ctx context.Context, arg ListStaleNonterminalUsageBackfillJobsParams) ([]ListStaleNonterminalUsageBackfillJobsRow, error) {
+	rows, err := q.db.Query(ctx, listStaleNonterminalUsageBackfillJobs, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaleNonterminalUsageBackfillJobsRow
+	for rows.Next() {
+		var i ListStaleNonterminalUsageBackfillJobsRow
+		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const startUsageBackfillJob = `-- name: StartUsageBackfillJob :one
 UPDATE billing.usage_backfill_jobs
 SET status = 'running',

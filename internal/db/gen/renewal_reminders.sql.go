@@ -65,35 +65,75 @@ func (q *Queries) ListRenewalReminderMerchants(ctx context.Context, arg ListRene
 }
 
 const listUpcomingRenewalCandidates = `-- name: ListUpcomingRenewalCandidates :many
-SELECT s.id
+SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
+LEFT JOIN billing.prices ep
+  ON ep.merchant_id = s.merchant_id
+ AND ep.id = CASE
+       WHEN s.pending_price_id IS NOT NULL AND s.pending_effective_at <= s.current_period_ends_at
+       THEN s.pending_price_id
+       ELSE s.price_id
+     END
+CROSS JOIN LATERAL (
+  SELECT
+    CASE WHEN ep.id IS NOT NULL THEN ep.billing_interval_months ELSE NULLIF(s.terms_cadence_months, 0) END AS months,
+    CASE WHEN ep.id IS NOT NULL THEN ep.billing_interval_hours ELSE NULLIF(s.terms_cadence_hours, 0) END AS hours
+) eff
+CROSS JOIN LATERAL (
+  SELECT
+    CASE
+      WHEN COALESCE(eff.months, 0) > 0 THEN eff.months >= 12
+      WHEN COALESCE(eff.hours, 0) > 0 THEN eff.hours >= 8760
+      ELSE s.current_period_starts_at IS NOT NULL
+        AND EXTRACT(EPOCH FROM (s.current_period_ends_at - s.current_period_starts_at)) >= 31536000
+    END AS is_annual
+) cadence
 WHERE s.merchant_id = $1::uuid
   AND s.status = 'active'
   AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
   AND NOT s.cancel_at_period_end
   AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $2::timestamptz
-  AND s.current_period_ends_at <= $3::timestamptz
-  AND s.id > $4::uuid
+  AND s.current_period_ends_at <= GREATEST($3::timestamptz, $4::timestamptz)
+  AND (
+    (cadence.is_annual
+      AND s.current_period_ends_at <= $3::timestamptz
+      AND (s.current_period_starts_at IS NULL OR s.current_period_starts_at < s.current_period_ends_at - ($3::timestamptz - $2::timestamptz)))
+    OR
+    (NOT cadence.is_annual
+      AND s.current_period_ends_at <= $4::timestamptz
+      AND (s.current_period_starts_at IS NULL OR s.current_period_starts_at < s.current_period_ends_at - ($4::timestamptz - $2::timestamptz)))
+  )
+  AND s.id > $5::uuid
 ORDER BY s.id
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListUpcomingRenewalCandidatesParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-	Horizon    time.Time
-	AfterID    uuid.UUID
-	RowLimit   int32
+	MerchantID     uuid.UUID
+	Now            time.Time
+	AnnualHorizon  time.Time
+	GeneralHorizon time.Time
+	AfterID        uuid.UUID
+	RowLimit       int32
+}
+
+type ListUpcomingRenewalCandidatesRow struct {
+	ID                  uuid.UUID
+	CurrentPeriodEndsAt *time.Time
 }
 
 // One merchant's active, verified, renewing subscriptions whose
-// current_period_ends_at falls in (now, horizon], a page after the cursor.
-func (q *Queries) ListUpcomingRenewalCandidates(ctx context.Context, arg ListUpcomingRenewalCandidatesParams) ([]uuid.UUID, error) {
+// current_period_ends_at falls inside their applicable reminder window
+// (annual-or-longer cadence vs opt-in shorter-term cadence), a page after the
+// cursor. Respects pending plan changes due at or before renewal and falls
+// back to observed period length when neither price nor provider cadence is set.
+func (q *Queries) ListUpcomingRenewalCandidates(ctx context.Context, arg ListUpcomingRenewalCandidatesParams) ([]ListUpcomingRenewalCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listUpcomingRenewalCandidates,
 		arg.MerchantID,
 		arg.Now,
-		arg.Horizon,
+		arg.AnnualHorizon,
+		arg.GeneralHorizon,
 		arg.AfterID,
 		arg.RowLimit,
 	)
@@ -101,13 +141,13 @@ func (q *Queries) ListUpcomingRenewalCandidates(ctx context.Context, arg ListUpc
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListUpcomingRenewalCandidatesRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListUpcomingRenewalCandidatesRow
+		if err := rows.Scan(&i.ID, &i.CurrentPeriodEndsAt); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

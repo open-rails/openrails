@@ -95,3 +95,13 @@ SET status = sqlc.arg(status)::text,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND status IN ('queued', 'running');
+
+-- CROSS-MERCHANT: nonterminal usage backfill jobs older than cutoff for
+-- orphan reconciliation against River.
+-- name: ListStaleNonterminalUsageBackfillJobs :many
+SELECT merchant_id, id
+FROM billing.usage_backfill_jobs
+WHERE status IN ('queued', 'running')
+  AND COALESCE(started_at, created_at) < sqlc.arg(cutoff)::timestamptz
+ORDER BY COALESCE(started_at, created_at), merchant_id, id
+LIMIT sqlc.arg(row_limit)::int;

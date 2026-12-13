@@ -138,7 +138,10 @@ func (q *Queries) ListLiveReplicas(ctx context.Context) ([]BillingReplica, error
 }
 
 const listReplicaSetMerchants = `-- name: ListReplicaSetMerchants :many
-SELECT m.id, m.slug FROM billing.merchants m
+SELECT m.id, m.slug, m.environment,
+    EXISTS (SELECT 1 FROM billing.incidents f
+        WHERE f.merchant_id = m.id AND f.type = $1::text AND f.state = 'open')::boolean AS has_open_incident
+FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND (
     m.slug IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')
     OR (m.environment = 'test' AND (m.slug || ':test') IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute'))
@@ -148,8 +151,10 @@ ORDER BY m.slug
 `
 
 type ListReplicaSetMerchantsRow struct {
-	ID   uuid.UUID
-	Slug string
+	ID              uuid.UUID
+	Slug            string
+	Environment     string
+	HasOpenIncident bool
 }
 
 // The merchants the live replicas declare, and the ones a replica-set finding
@@ -163,7 +168,12 @@ func (q *Queries) ListReplicaSetMerchants(ctx context.Context, type_ string) ([]
 	var items []ListReplicaSetMerchantsRow
 	for rows.Next() {
 		var i ListReplicaSetMerchantsRow
-		if err := rows.Scan(&i.ID, &i.Slug); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Environment,
+			&i.HasOpenIncident,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

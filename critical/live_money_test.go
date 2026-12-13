@@ -49,7 +49,7 @@ func liveMoneyOnly(t *testing.T) {
 		return n
 	}
 	fleetUSD := func() int64 {
-		rows, err := database.GenDirectory().FleetRevenueByCurrency(t.Context(), gen.FleetRevenueByCurrencyParams{Since: start})
+		rows, err := database.GenDirectory().FleetRevenueByCurrency(t.Context(), gen.FleetRevenueByCurrencyParams{Since: start, AsOf: a.clock.Now().Add(time.Minute)})
 		require.NoError(t, err)
 		for _, r := range rows {
 			if r.Currency == "USD" {
@@ -86,7 +86,7 @@ func liveMoneyOnly(t *testing.T) {
 	}
 	// railHealth is the fleet's rail health: each rail's attempts and chargebacks.
 	railHealth := func() map[string][3]int64 {
-		rows, err := database.GenDirectory().FleetRailHealth(t.Context(), gen.FleetRailHealthParams{Since: start})
+		rows, err := database.GenDirectory().FleetRailHealth(t.Context(), gen.FleetRailHealthParams{Since: start, AsOf: a.clock.Now().Add(time.Minute)})
 		require.NoError(t, err)
 		out := map[string][3]int64{}
 		for _, r := range rows {

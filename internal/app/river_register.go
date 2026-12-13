@@ -80,10 +80,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	cleanupConfig := riverjobs.DefaultCleanupConfig()
 	if err := addWorker(workers, &riverjobs.CleanupExpiredDataWorker{
-		DB:     r.DB,
-		Clock:  clock,
-		Config: cleanupConfig,
-		Log:    r.Log,
+		DB:          r.DB,
+		RiverSchema: r.riverSchema(),
+		Clock:       clock,
+		Config:      cleanupConfig,
+		Log:         r.Log,
 	}); err != nil {
 		return fmt.Errorf("add cleanup expired data worker: %w", err)
 	}

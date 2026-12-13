@@ -80,18 +80,21 @@ SELECT count(*)::bigint AS total,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
-              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live)))))::bigint AS first_revenue,
+              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
+              AND pay.occurred_at <= $1::timestamptz)))::bigint AS first_revenue,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
               AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
-              AND pay.occurred_at >= $1::timestamptz)))::bigint AS active_revenue
+              AND pay.occurred_at >= $2::timestamptz
+              AND pay.occurred_at <= $1::timestamptz)))::bigint AS active_revenue
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.environment = 'live'
-  AND ($2::uuid IS NULL OR m.id <> $2::uuid)
+  AND ($3::uuid IS NULL OR m.id <> $3::uuid)
 `
 
 type FleetMerchantFunnelParams struct {
+	AsOf              time.Time
 	Since             time.Time
 	ExcludeMerchantID *uuid.UUID
 }
@@ -107,7 +110,7 @@ type FleetMerchantFunnelRow struct {
 // exclude_merchant_id excludes nothing. Money counts when it moved on a live
 // PSP or on none: a test PSP's sale is never fleet revenue.
 func (q *Queries) FleetMerchantFunnel(ctx context.Context, arg FleetMerchantFunnelParams) (FleetMerchantFunnelRow, error) {
-	row := q.db.QueryRow(ctx, fleetMerchantFunnel, arg.Since, arg.ExcludeMerchantID)
+	row := q.db.QueryRow(ctx, fleetMerchantFunnel, arg.AsOf, arg.Since, arg.ExcludeMerchantID)
 	var i FleetMerchantFunnelRow
 	err := row.Scan(
 		&i.Total,
@@ -125,18 +128,18 @@ WITH charges AS (
            count(*) FILTER (WHERE a.outcome <> 'approved') AS refused
       FROM billing.payment_attempts a
       JOIN billing.merchants m ON m.id = a.merchant_id AND m.environment = 'live'
-     WHERE a.attempted_at >= $1::timestamptz AND a.kind <> 'verify'
+     WHERE a.attempted_at >= $1::timestamptz AND a.attempted_at <= $2::timestamptz AND a.kind <> 'verify'
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = a.merchant_id AND lp.id = a.psp_id AND lp.live)
-       AND ($2::uuid IS NULL OR a.merchant_id <> $2::uuid)
+       AND ($3::uuid IS NULL OR a.merchant_id <> $3::uuid)
      GROUP BY a.rail
 ), disputes AS (
     SELECT p.rail AS r, count(*) AS n
       FROM billing.payments p
       JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
-     WHERE p.occurred_at >= $1::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
+     WHERE p.occurred_at >= $1::timestamptz AND p.occurred_at <= $2::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live)
-       AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
+       AND ($3::uuid IS NULL OR p.merchant_id <> $3::uuid)
      GROUP BY p.rail
 )
 SELECT COALESCE(c.r, d.r)::text AS rail, COALESCE(c.ok, 0)::bigint AS succeeded,
@@ -148,6 +151,7 @@ ORDER BY 1
 
 type FleetRailHealthParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -160,7 +164,7 @@ type FleetRailHealthRow struct {
 
 // Per-rail approved and declined charge attempts and chargebacks in the window.
 func (q *Queries) FleetRailHealth(ctx context.Context, arg FleetRailHealthParams) ([]FleetRailHealthRow, error) {
-	rows, err := q.db.Query(ctx, fleetRailHealth, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetRailHealth, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -191,13 +195,15 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= $1::timestamptz
-  AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
+  AND p.occurred_at <= $2::timestamptz
+  AND ($3::uuid IS NULL OR p.merchant_id <> $3::uuid)
 GROUP BY p.currency
 ORDER BY p.currency
 `
 
 type FleetRevenueByCurrencyParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -209,7 +215,7 @@ type FleetRevenueByCurrencyRow struct {
 
 // Settled sale volume per currency in the window. Sale rows only.
 func (q *Queries) FleetRevenueByCurrency(ctx context.Context, arg FleetRevenueByCurrencyParams) ([]FleetRevenueByCurrencyRow, error) {
-	rows, err := q.db.Query(ctx, fleetRevenueByCurrency, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetRevenueByCurrency, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -235,12 +241,14 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', $1::timestamptz, 'UTC')
-  AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
+  AND p.occurred_at <= $2::timestamptz
+  AND ($3::uuid IS NULL OR p.merchant_id <> $3::uuid)
 GROUP BY 1
 `
 
 type FleetWeeklyActiveMerchantsParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -251,7 +259,7 @@ type FleetWeeklyActiveMerchantsRow struct {
 
 // Weekly count of distinct merchants with a settled sale; a count, never the list.
 func (q *Queries) FleetWeeklyActiveMerchants(ctx context.Context, arg FleetWeeklyActiveMerchantsParams) ([]FleetWeeklyActiveMerchantsRow, error) {
-	rows, err := q.db.Query(ctx, fleetWeeklyActiveMerchants, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetWeeklyActiveMerchants, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -277,12 +285,14 @@ JOIN billing.merchants m ON m.id = s.merchant_id AND m.environment = 'live'
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND s.canceled_at >= date_trunc('week', $1::timestamptz, 'UTC')
-  AND ($2::uuid IS NULL OR s.merchant_id <> $2::uuid)
+  AND s.canceled_at <= $2::timestamptz
+  AND ($3::uuid IS NULL OR s.merchant_id <> $3::uuid)
 GROUP BY 1
 `
 
 type FleetWeeklyCanceledSubscriptionsParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -293,7 +303,7 @@ type FleetWeeklyCanceledSubscriptionsRow struct {
 
 // Weekly subscription cancellations: the churn proxy on the fleet trend chart.
 func (q *Queries) FleetWeeklyCanceledSubscriptions(ctx context.Context, arg FleetWeeklyCanceledSubscriptionsParams) ([]FleetWeeklyCanceledSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, fleetWeeklyCanceledSubscriptions, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetWeeklyCanceledSubscriptions, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,12 +327,14 @@ SELECT date_trunc('week', created_at, 'UTC')::timestamptz AS week_start, count(*
 FROM billing.merchants
 WHERE deleted_at IS NULL AND status = 'active' AND environment = 'live'
   AND created_at >= date_trunc('week', $1::timestamptz, 'UTC')
-  AND ($2::uuid IS NULL OR id <> $2::uuid)
+  AND created_at <= $2::timestamptz
+  AND ($3::uuid IS NULL OR id <> $3::uuid)
 GROUP BY 1
 `
 
 type FleetWeeklyNewMerchantsParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -332,7 +344,7 @@ type FleetWeeklyNewMerchantsRow struct {
 }
 
 func (q *Queries) FleetWeeklyNewMerchants(ctx context.Context, arg FleetWeeklyNewMerchantsParams) ([]FleetWeeklyNewMerchantsRow, error) {
-	rows, err := q.db.Query(ctx, fleetWeeklyNewMerchants, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetWeeklyNewMerchants, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -359,13 +371,15 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', $1::timestamptz, 'UTC')
-  AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
+  AND p.occurred_at <= $2::timestamptz
+  AND ($3::uuid IS NULL OR p.merchant_id <> $3::uuid)
 GROUP BY 1, 2
 ORDER BY 1, 2
 `
 
 type FleetWeeklyVolumeParams struct {
 	Since             time.Time
+	AsOf              time.Time
 	ExcludeMerchantID *uuid.UUID
 }
 
@@ -378,7 +392,7 @@ type FleetWeeklyVolumeRow struct {
 
 // Weekly settled sale volume per currency. Sale rows only.
 func (q *Queries) FleetWeeklyVolume(ctx context.Context, arg FleetWeeklyVolumeParams) ([]FleetWeeklyVolumeRow, error) {
-	rows, err := q.db.Query(ctx, fleetWeeklyVolume, arg.Since, arg.ExcludeMerchantID)
+	rows, err := q.db.Query(ctx, fleetWeeklyVolume, arg.Since, arg.AsOf, arg.ExcludeMerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -403,13 +417,18 @@ func (q *Queries) FleetWeeklyVolume(ctx context.Context, arg FleetWeeklyVolumePa
 }
 
 const fleetWeeks = `-- name: FleetWeeks :many
-SELECT generate_series(date_trunc('week', $1::timestamptz, 'UTC'), date_trunc('week', now(), 'UTC'), interval '168 hours')::timestamptz AS week_start
+SELECT generate_series(date_trunc('week', $1::timestamptz, 'UTC'), date_trunc('week', $2::timestamptz, 'UTC'), interval '168 hours')::timestamptz AS week_start
 `
+
+type FleetWeeksParams struct {
+	Since time.Time
+	AsOf  time.Time
+}
 
 // Canonical week list so bucket alignment matches the aggregates' date_trunc:
 // UTC weeks, whatever the session's zone.
-func (q *Queries) FleetWeeks(ctx context.Context, since time.Time) ([]time.Time, error) {
-	rows, err := q.db.Query(ctx, fleetWeeks, since)
+func (q *Queries) FleetWeeks(ctx context.Context, arg FleetWeeksParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, fleetWeeks, arg.Since, arg.AsOf)
 	if err != nil {
 		return nil, err
 	}

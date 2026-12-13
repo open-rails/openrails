@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -65,13 +66,18 @@ type FleetAnalytics struct {
 // never counts as fleet processing volume); zero means exclude nothing.
 // windowDays outside 1..365 is refused (billing.ErrInvalid).
 func (c *ControlPlane) FleetAnalytics(ctx context.Context, exclude billing.MerchantID, windowDays int) (*FleetAnalytics, error) {
+	return c.fleetAnalyticsAt(ctx, exclude, windowDays, time.Now().UTC())
+}
+
+func (c *ControlPlane) fleetAnalyticsAt(ctx context.Context, exclude billing.MerchantID, windowDays int, asOf time.Time) (*FleetAnalytics, error) {
 	if windowDays < 1 || windowDays > 365 {
 		return nil, invalidRange("windowDays", 1, 365)
 	}
 	if c == nil || c.pool == nil {
 		return nil, errors.New("controlplane: pgx pool unavailable for fleet analytics")
 	}
-	since := time.Now().UTC().AddDate(0, 0, -windowDays)
+	asOf = asOf.UTC()
+	since := asOf.AddDate(0, 0, -windowDays)
 	var excludeArg *uuid.UUID
 	if !exclude.IsZero() {
 		id := exclude.UUID()
@@ -79,40 +85,47 @@ func (c *ControlPlane) FleetAnalytics(ctx context.Context, exclude billing.Merch
 	}
 
 	// Every aggregate below reads merchant-owned tables (payments,
-	// subscriptions, prices, psps) and returns counts and sums only.
+	// subscriptions, prices, psps) inside one read-only REPEATABLE READ
+	// snapshot bounded by asOf and returns counts and sums only.
 	out := &FleetAnalytics{WindowDays: windowDays}
-	q := gen.New(c.pool)
-	funnel, err := q.FleetMerchantFunnel(ctx, gen.FleetMerchantFunnelParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet analytics: merchant funnel: %w", err)
-	}
-	out.Merchants.Total, out.Merchants.Armed = funnel.Total, funnel.Armed
-	out.Merchants.FirstRevenue, out.Merchants.ActiveRevenue = funnel.FirstRevenue, funnel.ActiveRevenue
+	err := c.pool.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		funnel, err := q.FleetMerchantFunnel(ctx, gen.FleetMerchantFunnelParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet analytics: merchant funnel: %w", err)
+		}
+		out.Merchants.Total, out.Merchants.Armed = funnel.Total, funnel.Armed
+		out.Merchants.FirstRevenue, out.Merchants.ActiveRevenue = funnel.FirstRevenue, funnel.ActiveRevenue
 
-	// Sale rows only: refund/chargeback mirror rows share status='completed'
-	// (with negative amounts + reversal_kind set) and must not count as sales.
-	revenue, err := q.FleetRevenueByCurrency(ctx, gen.FleetRevenueByCurrencyParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet analytics: revenue: %w", err)
-	}
-	for _, r := range revenue {
-		out.Revenue = append(out.Revenue, FleetCurrencyRevenue{Currency: r.Currency, Payments: r.Payments, SettledAmount: r.SettledAmount})
-	}
+		// Sale rows only: refund/chargeback mirror rows share status='completed'
+		// (with negative amounts + reversal_kind set) and must not count as sales.
+		revenue, err := q.FleetRevenueByCurrency(ctx, gen.FleetRevenueByCurrencyParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet analytics: revenue: %w", err)
+		}
+		for _, r := range revenue {
+			out.Revenue = append(out.Revenue, FleetCurrencyRevenue{Currency: r.Currency, Payments: r.Payments, SettledAmount: r.SettledAmount})
+		}
 
-	rails, err := q.FleetRailHealth(ctx, gen.FleetRailHealthParams{ExcludeMerchantID: excludeArg, Since: since})
-	if err != nil {
-		return nil, fmt.Errorf("fleet analytics: rail health: %w", err)
-	}
-	for _, r := range rails {
-		out.Rails = append(out.Rails, FleetRailHealth{Rail: r.Rail, Succeeded: r.Succeeded, Failed: r.Failed, Chargebacks: r.Chargebacks})
-	}
+		rails, err := q.FleetRailHealth(ctx, gen.FleetRailHealthParams{ExcludeMerchantID: excludeArg, Since: since, AsOf: asOf})
+		if err != nil {
+			return fmt.Errorf("fleet analytics: rail health: %w", err)
+		}
+		for _, r := range rails {
+			out.Rails = append(out.Rails, FleetRailHealth{Rail: r.Rail, Succeeded: r.Succeeded, Failed: r.Failed, Chargebacks: r.Chargebacks})
+		}
 
-	mrr, err := q.FleetMRRByCurrency(ctx, excludeArg)
+		mrr, err := q.FleetMRRByCurrency(ctx, excludeArg)
+		if err != nil {
+			return fmt.Errorf("fleet analytics: mrr: %w", err)
+		}
+		for _, r := range mrr {
+			out.MRR = append(out.MRR, FleetMRR{Currency: r.Currency, Subscriptions: r.Subscriptions, MonthlyAmount: r.MonthlyAmount})
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("fleet analytics: mrr: %w", err)
-	}
-	for _, r := range mrr {
-		out.MRR = append(out.MRR, FleetMRR{Currency: r.Currency, Subscriptions: r.Subscriptions, MonthlyAmount: r.MonthlyAmount})
+		return nil, err
 	}
 	return out, nil
 }

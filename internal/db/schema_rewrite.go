@@ -236,6 +236,32 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	return p.rw.ownedTx(tx, p.river), nil
 }
 
+// BeginTx opens a schema-aware transaction with opts.
+func (p *Pool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.handle().BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return p.rw.ownedTx(tx, p.river), nil
+}
+
+// ReadOnlySnapshot runs fn in a read-only REPEATABLE READ transaction so every
+// query in fn reads one consistent PostgreSQL snapshot.
+func (p *Pool) ReadOnlySnapshot(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if p == nil {
+		return errors.New("db: ReadOnlySnapshot on nil Pool")
+	}
+	tx, err := p.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := fn(transactionContext(ctx), tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // MerchantTx runs hand-written pool queries inside a transaction scoped in ctx
 // to the target merchant. Use this for direct Pool stores that touch
 // merchant-owned tables but do not have a *DB.

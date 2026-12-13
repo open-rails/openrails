@@ -10,12 +10,14 @@ SELECT count(*)::bigint AS total,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
-              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live)))))::bigint AS first_revenue,
+              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
+              AND pay.occurred_at <= sqlc.arg(as_of)::timestamptz)))::bigint AS first_revenue,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
               AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
-              AND pay.occurred_at >= sqlc.arg(since)::timestamptz)))::bigint AS active_revenue
+              AND pay.occurred_at >= sqlc.arg(since)::timestamptz
+              AND pay.occurred_at <= sqlc.arg(as_of)::timestamptz)))::bigint AS active_revenue
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.environment = 'live'
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR m.id <> sqlc.narg(exclude_merchant_id)::uuid);
@@ -28,6 +30,7 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= sqlc.arg(since)::timestamptz
+  AND p.occurred_at <= sqlc.arg(as_of)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY p.currency
 ORDER BY p.currency;
@@ -40,7 +43,7 @@ WITH charges AS (
            count(*) FILTER (WHERE a.outcome <> 'approved') AS refused
       FROM billing.payment_attempts a
       JOIN billing.merchants m ON m.id = a.merchant_id AND m.environment = 'live'
-     WHERE a.attempted_at >= sqlc.arg(since)::timestamptz AND a.kind <> 'verify'
+     WHERE a.attempted_at >= sqlc.arg(since)::timestamptz AND a.attempted_at <= sqlc.arg(as_of)::timestamptz AND a.kind <> 'verify'
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = a.merchant_id AND lp.id = a.psp_id AND lp.live)
        AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR a.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
      GROUP BY a.rail
@@ -48,7 +51,7 @@ WITH charges AS (
     SELECT p.rail AS r, count(*) AS n
       FROM billing.payments p
       JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
-     WHERE p.occurred_at >= sqlc.arg(since)::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
+     WHERE p.occurred_at >= sqlc.arg(since)::timestamptz AND p.occurred_at <= sqlc.arg(as_of)::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live)
        AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
@@ -95,13 +98,14 @@ ORDER BY 1;
 -- Canonical week list so bucket alignment matches the aggregates' date_trunc:
 -- UTC weeks, whatever the session's zone.
 -- name: FleetWeeks :many
-SELECT generate_series(date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC'), date_trunc('week', now(), 'UTC'), interval '168 hours')::timestamptz AS week_start;
+SELECT generate_series(date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC'), date_trunc('week', sqlc.arg(as_of)::timestamptz, 'UTC'), interval '168 hours')::timestamptz AS week_start;
 
 -- name: FleetWeeklyNewMerchants :many
 SELECT date_trunc('week', created_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS merchants
 FROM billing.merchants
 WHERE deleted_at IS NULL AND status = 'active' AND environment = 'live'
   AND created_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
+  AND created_at <= sqlc.arg(as_of)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;
 
@@ -113,6 +117,7 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
+  AND p.occurred_at <= sqlc.arg(as_of)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;
 
@@ -124,6 +129,7 @@ JOIN billing.merchants m ON m.id = s.merchant_id AND m.environment = 'live'
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND s.canceled_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
+  AND s.canceled_at <= sqlc.arg(as_of)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;
 
@@ -136,6 +142,7 @@ JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
+  AND p.occurred_at <= sqlc.arg(as_of)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1, 2
 ORDER BY 1, 2;

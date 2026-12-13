@@ -26,6 +26,10 @@ import (
 // write posture says and is critical; each resolves once they agree. It
 // returns what differs deployment-wide ("" when nothing).
 func Check(ctx context.Context, d *db.DB) (string, error) {
+	return check(ctx, d, nil)
+}
+
+func check(ctx context.Context, d *db.DB, onMerchantTx func(uuid.UUID)) (string, error) {
 	q := d.GenDirectory()
 	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
 		return "", fmt.Errorf("delete stale replicas: %w", err)
@@ -48,10 +52,17 @@ func Check(ctx context.Context, d *db.DB) (string, error) {
 	if err != nil {
 		return deployment, fmt.Errorf("replica set merchants: %w", err)
 	}
+	parsedLive := parseLiveReplicaConfigs(live)
 	var errs []error
 	for _, m := range merchants {
+		if !merchantNeedsSettle(set.Disagreement, parsedLive, m.Slug, m.Environment, m.HasOpenIncident) {
+			continue
+		}
 		mid := billing.MerchantID(m.ID)
 		err := d.RunInMerchantScope(ctx, mid, "replica set finding", func(ctx context.Context) error {
+			if onMerchantTx != nil {
+				onMerchantTx(m.ID)
+			}
 			return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return settle(ctx, gen.New(tx), m.ID, m.Slug, live)
 			})
@@ -61,6 +72,57 @@ func Check(ctx context.Context, d *db.DB) (string, error) {
 		}
 	}
 	return deployment, errors.Join(errs...)
+}
+
+type liveReplicaConfig struct {
+	configs  map[string]string
+	fallback string
+	invalid  bool
+}
+
+func parseLiveReplicaConfigs(live []gen.BillingReplica) []liveReplicaConfig {
+	out := make([]liveReplicaConfig, len(live))
+	for i, r := range live {
+		var configs map[string]string
+		invalid := len(r.MerchantConfigs) > 0 && json.Unmarshal(r.MerchantConfigs, &configs) != nil
+		out[i] = liveReplicaConfig{configs: configs, fallback: r.MerchantConfigDefault, invalid: invalid}
+	}
+	return out
+}
+
+func effectiveMerchantConfig(r liveReplicaConfig, slug, env string) string {
+	if env == string(billing.MerchantEnvironmentTest) {
+		if c, ok := r.configs[slug+":test"]; ok {
+			return c
+		}
+	}
+	if c, ok := r.configs[slug]; ok {
+		return c
+	}
+	return r.fallback
+}
+
+// merchantNeedsSettle reports whether merchant (slug, env) requires an
+// authoritative per-merchant settle transaction. Healthy merchants with no open
+// incident, no deployment-wide holding disagreement, and either <= 1 live
+// replica or identical effective config across all live replicas are skipped.
+func merchantNeedsSettle(deploymentDisagreement string, live []liveReplicaConfig, slug, env string, hasOpenIncident bool) bool {
+	if hasOpenIncident || deploymentDisagreement != "" {
+		return true
+	}
+	if len(live) <= 1 {
+		return false
+	}
+	if live[0].invalid {
+		return true
+	}
+	first := effectiveMerchantConfig(live[0], slug, env)
+	for _, r := range live[1:] {
+		if r.invalid || effectiveMerchantConfig(r, slug, env) != first {
+			return true
+		}
+	}
+	return false
 }
 
 // Versions names differing OpenRails versions (” when they agree).

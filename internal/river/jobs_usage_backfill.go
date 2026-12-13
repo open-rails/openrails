@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,13 +22,19 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-const usageBackfillUnavailableHold = 30 * time.Second
+const (
+	usageBackfillUnavailableHold      = 30 * time.Second
+	usageBackfillFailureRecordTimeout = 10 * time.Second
+	usageBackfillOrphanBatch          = 100
+	usageBackfillOrphanErrorMessage   = "usage backfill job orphaned: background job discarded, cancelled, or missing"
+)
 
 // UsageBackfillWorker ingests asynchronous usage backfill batches recorded in
 // billing.usage_backfill_jobs in bounded chunks, snoozing while the event
@@ -49,16 +56,19 @@ func (w *UsageBackfillWorker) Work(ctx context.Context, job *river.Job[jobargs.U
 	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.BackfillID == uuid.Nil {
 		return river.JobCancel(errors.New("usage backfill: merchant_id and backfill_id are required"))
 	}
+	mid := billing.MerchantID(job.Args.MerchantID)
+	clock := timeutil.FirstClock(w.Clock)
+
 	store := w.DB.EventStore()
 	if store == nil {
-		return river.JobCancel(eventstore.Required("usage"))
+		err := eventstore.Required("usage")
+		w.recordFailure(ctx, mid.UUID(), job.Args.BackfillID, string(billing.UsageBackfillFailed), err.Error(), clock.Now().UTC())
+		return river.JobCancel(err)
 	}
 	if errors.Is(store.Availability(), eventstore.ErrUnavailable) {
 		return river.JobSnooze(usageBackfillUnavailableHold)
 	}
-	mid := billing.MerchantID(job.Args.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
-	clock := timeutil.FirstClock(w.Clock)
 	now := clock.Now().UTC()
 
 	var done bool
@@ -90,6 +100,11 @@ func (w *UsageBackfillWorker) Work(ctx context.Context, job *river.Job[jobargs.U
 		}
 		return err
 	}); err != nil {
+		status := string(billing.UsageBackfillQueued)
+		if isFinalBackfillAttempt(job) {
+			status = string(billing.UsageBackfillFailed)
+		}
+		w.recordFailure(ctx, mid.UUID(), job.Args.BackfillID, status, err.Error(), clock.Now().UTC())
 		return err
 	}
 	if done {
@@ -119,11 +134,7 @@ func (w *UsageBackfillWorker) Work(ctx context.Context, job *river.Job[jobargs.U
 			if errors.Is(err, eventstore.ErrUnavailable) {
 				return river.JobSnooze(usageBackfillUnavailableHold)
 			}
-			status := string(billing.UsageBackfillRunning)
-			if job.Attempt >= job.MaxAttempts {
-				status = string(billing.UsageBackfillFailed)
-			}
-			w.recordFailure(ctx, mid.UUID(), job.Args.BackfillID, status, err.Error(), clock.Now().UTC())
+			w.recordAttemptFailure(ctx, job, mid.UUID(), err, clock.Now().UTC())
 			return err
 		}
 		totalAccepted += accepted
@@ -136,10 +147,11 @@ func (w *UsageBackfillWorker) Work(ctx context.Context, job *river.Job[jobargs.U
 	slices.SortFunc(allRefused, func(a, b billing.UsageEventRefusal) int { return cmp.Compare(a.Index, b.Index) })
 	refusedJSON, err := json.Marshal(allRefused)
 	if err != nil {
+		w.recordAttemptFailure(ctx, job, mid.UUID(), err, clock.Now().UTC())
 		return err
 	}
 	finishedAt := clock.Now().UTC()
-	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := gen.New(tx).CompleteUsageBackfillJob(ctx, gen.CompleteUsageBackfillJobParams{
 			MerchantID:     mid.UUID(),
 			ID:             job.Args.BackfillID,
@@ -152,14 +164,40 @@ func (w *UsageBackfillWorker) Work(ctx context.Context, job *river.Job[jobargs.U
 			return nil
 		}
 		return err
-	})
+	}); err != nil {
+		w.recordAttemptFailure(ctx, job, mid.UUID(), err, clock.Now().UTC())
+		return err
+	}
+	return nil
+}
+
+func isFinalBackfillAttempt(job *river.Job[jobargs.UsageBackfillArgs]) bool {
+	if job == nil {
+		return true
+	}
+	maxAttempts := job.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = jobargs.UsageBackfillMaxAttempts
+	}
+	return job.Attempt >= maxAttempts
+}
+
+func (w *UsageBackfillWorker) recordAttemptFailure(ctx context.Context, job *river.Job[jobargs.UsageBackfillArgs], merchantID uuid.UUID, err error, now time.Time) {
+	status := string(billing.UsageBackfillRunning)
+	if isFinalBackfillAttempt(job) {
+		status = string(billing.UsageBackfillFailed)
+	}
+	w.recordFailure(ctx, merchantID, job.Args.BackfillID, status, err.Error(), now)
 }
 
 func (w *UsageBackfillWorker) recordFailure(ctx context.Context, merchantID, backfillID uuid.UUID, status, errMsg string, now time.Time) {
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
 	}
-	_ = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageBackfillFailureRecordTimeout)
+	defer cancel()
+	fctx = merchant.WithID(fctx, billing.MerchantID(merchantID))
+	if err := w.DB.MerchantTx(fctx, func(ctx context.Context, tx pgx.Tx) error {
 		return gen.New(tx).FailUsageBackfillJob(ctx, gen.FailUsageBackfillJobParams{
 			MerchantID: merchantID,
 			ID:         backfillID,
@@ -167,5 +205,112 @@ func (w *UsageBackfillWorker) recordFailure(ctx context.Context, merchantID, bac
 			LastError:  errMsg,
 			Now:        now,
 		})
+	}); err != nil {
+		logx.Or(w.Log).ErrorContext(fctx, "usage backfill: failed to record failure status", logx.Err(err),
+			"merchant_id", merchantID, "backfill_id", backfillID, "target_status", status)
+	}
+}
+
+// ReconcileOrphanedUsageBackfillJobs marks nonterminal usage_backfill_jobs rows
+// older than the usage backfill job timeout as failed when no active River job
+// (available, pending, retryable, running, or scheduled) exists for them. This
+// ensures discarded, cancelled, or missing River jobs never permanently wedge
+// merchant archive export or idempotent retries.
+func ReconcileOrphanedUsageBackfillJobs(ctx context.Context, d *db.DB, riverSchema string, now time.Time, log *slog.Logger) (int64, error) {
+	if d == nil || strings.TrimSpace(riverSchema) == "" {
+		return 0, nil
+	}
+	cutoff := now.Add(-Timeout(jobargs.KindUsageBackfill))
+	stale, err := d.GenDirectory().ListStaleNonterminalUsageBackfillJobs(ctx, gen.ListStaleNonterminalUsageBackfillJobsParams{
+		Cutoff:   cutoff,
+		RowLimit: usageBackfillOrphanBatch,
 	})
+	if err != nil || len(stale) == 0 {
+		return 0, err
+	}
+	riverTable := pgx.Identifier{riverSchema, "river_job"}.Sanitize()
+	exists, err := d.GenDirectory().RiverQueueTableExists(ctx, riverTable)
+	if err != nil || exists == nil || !*exists {
+		return 0, err
+	}
+	ids := make([]string, len(stale))
+	for i, row := range stale {
+		ids[i] = row.ID.String()
+	}
+	type jobKey struct {
+		merchantID string
+		backfillID string
+	}
+	active := make(map[jobKey]struct{}, len(stale))
+	rows, err := d.Pool().Query(ctx, `
+		SELECT args->>'merchant_id', args->>'backfill_id'
+		FROM `+riverTable+`
+		WHERE kind = $1
+		  AND state IN ('available', 'pending', 'retryable', 'running', 'scheduled')
+		  AND (args->>'backfill_id') = ANY($2::text[])`,
+		jobargs.KindUsageBackfill, ids)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile orphaned usage backfill jobs: query river_job: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var midStr, bidStr *string
+		if err := rows.Scan(&midStr, &bidStr); err != nil {
+			return 0, fmt.Errorf("reconcile orphaned usage backfill jobs: scan river_job: %w", err)
+		}
+		if midStr != nil && bidStr != nil {
+			active[jobKey{merchantID: *midStr, backfillID: *bidStr}] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("reconcile orphaned usage backfill jobs: %w", err)
+	}
+
+	logger := logx.Or(log)
+	var reconciled int64
+	var errs error
+	for _, row := range stale {
+		if _, ok := active[jobKey{merchantID: row.MerchantID.String(), backfillID: row.ID.String()}]; ok {
+			continue
+		}
+		err := d.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "reconcile orphaned usage backfill", func(mctx context.Context) error {
+			return d.MerchantTx(mctx, func(tctx context.Context, tx pgx.Tx) error {
+				q := gen.New(tx)
+				cur, err := q.GetUsageBackfillJob(tctx, gen.GetUsageBackfillJobParams{
+					MerchantID: row.MerchantID,
+					ID:         row.ID,
+				})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if cur.Status != string(billing.UsageBackfillQueued) && cur.Status != string(billing.UsageBackfillRunning) {
+					return nil
+				}
+				errMsg := usageBackfillOrphanErrorMessage
+				if cur.LastError != nil && strings.TrimSpace(*cur.LastError) != "" {
+					errMsg = *cur.LastError
+				}
+				if err := q.FailUsageBackfillJob(tctx, gen.FailUsageBackfillJobParams{
+					MerchantID: row.MerchantID,
+					ID:         row.ID,
+					Status:     string(billing.UsageBackfillFailed),
+					LastError:  errMsg,
+					Now:        now,
+				}); err != nil {
+					return err
+				}
+				reconciled++
+				return nil
+			})
+		})
+		if err != nil {
+			logger.ErrorContext(ctx, "usage backfill: failed to reconcile orphaned job", logx.Err(err),
+				"merchant_id", row.MerchantID, "backfill_id", row.ID)
+			errs = errors.Join(errs, err)
+		}
+	}
+	return reconciled, errs
 }

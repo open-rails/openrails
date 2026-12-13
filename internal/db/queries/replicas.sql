@@ -51,7 +51,10 @@ ORDER BY 1;
 -- name: ListReplicaSetMerchants :many
 -- The merchants the live replicas declare, and the ones a replica-set finding
 -- is open on.
-SELECT m.id, m.slug FROM billing.merchants m
+SELECT m.id, m.slug, m.environment,
+    EXISTS (SELECT 1 FROM billing.incidents f
+        WHERE f.merchant_id = m.id AND f.type = sqlc.arg(type)::text AND f.state = 'open')::boolean AS has_open_incident
+FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND (
     m.slug IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')
     OR (m.environment = 'test' AND (m.slug || ':test') IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute'))
