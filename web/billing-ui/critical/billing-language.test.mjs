@@ -252,6 +252,7 @@ let jaMessages
 let zhMessages
 let deMessages
 let CheckoutPayment
+let useCollectJS
 let localeBundles
 
 const savedGlobals = {}
@@ -301,6 +302,7 @@ before(async () => {
   ;({ zh: zhMessages } = await ssr.ssrLoadModule("/src/locales/zh.ts"))
   ;({ de: deMessages } = await ssr.ssrLoadModule("/src/locales/de.ts"))
   ;({ CheckoutPayment } = await ssr.ssrLoadModule("/src/invoice-payment.tsx"))
+  ;({ useCollectJS } = await ssr.ssrLoadModule("/src/lib/collect.ts"))
   localeBundles = {}
   for (const code of ["en", "de", "es", "ja", "ko", "zh"]) {
     const bundle = await ssr.ssrLoadModule(`/src/locales/${code}.ts`)
@@ -937,6 +939,82 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
           }
         }
       }
+    }
+  })
+
+  it("names the card fields and shows their errors in the page's language", async () => {
+    // A stand-in for the gateway script: it records the configuration and
+    // reports the fields as the real one does.
+    let configured
+    class FakeScript extends globalThis.HTMLElement {}
+    globalThis.HTMLScriptElement = FakeScript
+    const script = new FakeScript("script", globalThis.document)
+    script.id = "openrails-collectjs"
+    script.src = "https://secure.nmi.test/token/Collect.js"
+    globalThis.document.head.appendChild(script)
+    globalThis.document.querySelector = () => null
+    globalThis.window.CollectJS = {
+      configure(config) {
+        configured = config
+        config.fieldsAvailableCallback()
+      },
+      startPaymentRequest() {},
+    }
+    function Probe() {
+      const collect = useCollectJS({
+        enabled: true,
+        active: true,
+        tokenizationKey: "tok_test",
+        scriptURL: script.src,
+        selectors: { number: "#n", expiry: "#e", cvv: "#c" },
+      })
+      return React.createElement(
+        "span",
+        null,
+        Object.values(collect.fieldErrors).join("|")
+      )
+    }
+    try {
+      for (const code of ["en", "de"]) {
+        const bundle = localeBundles[code]
+        const mounted = await mount(
+          React.createElement(
+            BillingProvider,
+            { clientSecret: "test", messages: bundle },
+            React.createElement(Probe)
+          )
+        )
+        assert.deepEqual(
+          Object.values(configured.fields).map((field) => field.title),
+          [
+            bundle.cardForm.cardNumber,
+            bundle.cardForm.expiryDate,
+            bundle.cardForm.securityCode,
+          ]
+        )
+        await act(async () => {
+          configured.validationCallback(
+            "ccnumber",
+            false,
+            "Card number is invalid"
+          )
+          configured.validationCallback("ccexp", false, "Field is empty")
+          configured.validationCallback("cvv", false, "CVV is invalid")
+        })
+        const v = bundle.cardForm.validation
+        assert.equal(
+          mounted.container.textContent,
+          [v.invalidCardNumber, v.invalidExpiry, v.invalidSecurityCode].join(
+            "|"
+          )
+        )
+        await mounted.unmount()
+      }
+    } finally {
+      script.parentNode?.removeChild(script)
+      delete globalThis.window.CollectJS
+      delete globalThis.HTMLScriptElement
+      delete globalThis.document.querySelector
     }
   })
 

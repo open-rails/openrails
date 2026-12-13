@@ -339,6 +339,8 @@ export const en = {
       "The payment result is not confirmed. Retry to check the same payment.",
     checkCardDetails: "Check your card details and try again.",
     fieldsLoadError: "Card fields failed to load",
+    expiryDate: "Expiration date",
+    securityCode: "Card security code",
     validation: {
       fullNameRequired: "Full name is required",
       fullNameTooLong: "Full name is too long",
@@ -346,6 +348,9 @@ export const en = {
       postalCodeTooLong: "Postal code is too long",
       fieldRequired: "{label} is required",
       invalidZipCode: "Enter a valid ZIP code",
+      invalidCardNumber: "Enter a valid card number",
+      invalidExpiry: "Enter a valid expiry date",
+      invalidSecurityCode: "Enter a valid security code",
     },
   },
   history: {

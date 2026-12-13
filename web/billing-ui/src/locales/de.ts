@@ -590,6 +590,8 @@ export const de: BillingUiMessageBundle = {
       "Das Zahlungsergebnis ist nicht bestätigt. Versuche es erneut, um dieselbe Zahlung zu prüfen.",
     checkCardDetails: "Prüfe deine Kartendaten und versuche es erneut.",
     fieldsLoadError: "Die Kartenfelder konnten nicht geladen werden",
+    expiryDate: "Ablaufdatum",
+    securityCode: "Kartenprüfnummer",
     validation: {
       fullNameRequired: "Vollständiger Name ist erforderlich",
       fullNameTooLong: "Vollständiger Name ist zu lang",
@@ -597,6 +599,9 @@ export const de: BillingUiMessageBundle = {
       postalCodeTooLong: "Postleitzahl ist zu lang",
       fieldRequired: "{label} ist erforderlich",
       invalidZipCode: "Gib eine gültige Postleitzahl ein",
+      invalidCardNumber: "Gib eine gültige Kartennummer ein",
+      invalidExpiry: "Gib ein gültiges Ablaufdatum ein",
+      invalidSecurityCode: "Gib eine gültige Prüfziffer ein",
     },
   },
 }

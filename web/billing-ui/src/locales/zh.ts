@@ -535,6 +535,8 @@ export const zh: BillingUiMessageBundle = {
     platformPaymentUnconfirmed: "尚未确认付款结果。请重试以确认同一笔付款。",
     checkCardDetails: "请检查您的银行卡信息后重试。",
     fieldsLoadError: "银行卡输入框加载失败",
+    expiryDate: "到期日期",
+    securityCode: "银行卡安全码",
     validation: {
       fullNameRequired: "请输入姓名",
       fullNameTooLong: "姓名过长",
@@ -542,6 +544,9 @@ export const zh: BillingUiMessageBundle = {
       postalCodeTooLong: "邮政编码过长",
       fieldRequired: "请输入{label}",
       invalidZipCode: "请输入有效的邮政编码",
+      invalidCardNumber: "请输入有效的卡号",
+      invalidExpiry: "请输入有效的有效期",
+      invalidSecurityCode: "请输入有效的安全码",
     },
   },
 }
