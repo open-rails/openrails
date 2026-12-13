@@ -124,18 +124,23 @@ func (s *ProviderCancelScheduler) HoldNMISchedule(ctx context.Context, sub *mode
 		case "canceled", "absent":
 			_, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "provider schedule is already "+ps.Status)
 			return err
-		case "paused", "active":
-			underway, uerr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
-				MerchantID:     scope.UUID(),
-				SubscriptionID: sub.ID,
-				BeforeID:       uuid.Max,
-			})
-			if uerr != nil {
-				return uerr
-			}
-			if !underway && ((paused && ps.Status == "paused") || (!paused && ps.Status == "active")) {
-				_, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "provider schedule is already "+ps.Status)
-				return err
+		case "paused":
+			// Only skip a redundant pause when cached state is already paused;
+			// never skip a resume (paused=false) on cached "active" because NMI
+			// Account Updater can pause schedules out-of-band.
+			if paused {
+				underway, uerr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
+					MerchantID:     scope.UUID(),
+					SubscriptionID: sub.ID,
+					BeforeID:       uuid.Max,
+				})
+				if uerr != nil {
+					return uerr
+				}
+				if !underway {
+					_, err := s.store.SupersedeBySubject(ctx, TypeNMISchedulePause, sub.ID, "provider schedule is already "+ps.Status)
+					return err
+				}
 			}
 		}
 	}

@@ -552,16 +552,16 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				initialImportBeforeHotWindow = shouldDeferInitialImportReads(syncRows[0], imported, now)
 			}
 		}
-		// While Phase 2a hot-window history is still running on an initial
-		// import, defer historical ended import rows (both in ended-only passes
-		// and trailing behind live mismatches in mixed passes) so live rows
-		// finish and trigger openrails.psp_history immediately without probing
-		// thousands of already-ended rows first.
-		var pausedEndedImport bool
-		full, pausedEndedImport = filterPausedEndedImport(full, initialImportBeforeHotWindow)
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
 		bootstrap := len(full) > bootstrapRows
+		// While Phase 2a hot-window history is still running on a large initial
+		// import (or once only ended import rows remain), defer historical ended
+		// import rows so live rows finish and trigger openrails.psp_history
+		// immediately without probing thousands of already-ended rows first.
+		deferEndedImport := initialImportBeforeHotWindow && (bootstrap || !hadLiveFull)
+		var pausedEndedImport bool
+		full, pausedEndedImport = filterPausedEndedImport(full, deferEndedImport)
 		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, bootstrap, imported)
 		if reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP's rail has no reader; its rows wait", "psp_id", psp, "rail", provider)
@@ -783,7 +783,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 						}
 					}
 					var pausedRefreshed bool
-					full, pausedRefreshed = filterPausedEndedImport(full, initialImportBeforeHotWindow)
+					full, pausedRefreshed = filterPausedEndedImport(full, deferEndedImport)
 					pausedEndedImport = pausedEndedImport || pausedRefreshed
 					runFull = len(full) > 0
 				}

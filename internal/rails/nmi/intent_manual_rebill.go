@@ -133,10 +133,6 @@ func (h *ManualRebillHandler) CheckRelevance(ctx context.Context, in gen.Billing
 			switch ps.Status {
 			case "absent", "canceled":
 				return intents.SupersededBy("provider schedule is " + ps.Status), nil
-			case "paused":
-				if p.Initiator != charge.InitiatorCustomer {
-					return intents.SupersededBy("provider schedule is paused"), nil
-				}
 			}
 		}
 	}

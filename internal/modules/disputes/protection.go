@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -71,9 +72,10 @@ func (s *Service) ApplyProtection(ctx context.Context, args jobargs.DisputeRespo
 	return s.resolveWaiting(ctx)
 }
 
-// stageHeldProtection stages concrete provider_cancel and fraud-warning refund
-// actions into billing.actions while payment protection is held by controls,
-// without mutating subscriptions under ReadOnly / BookArmed=false.
+// stageHeldProtection stages concrete provider_cancel (and under non-limited
+// posture, fraud-warning refund) actions into billing.actions while payment
+// protection is held by controls, without mutating subscriptions or payments
+// under ReadOnly / Limited / BookArmed=false.
 func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDispute) error {
 	if dispute.PaymentID == nil {
 		return nil
@@ -86,8 +88,9 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 		return fmt.Errorf("load payment for held dispute protection: %w", err)
 	}
 	now := s.now()
+	limited := (controls.View{DB: s.DB}).Posture(ctx, dispute.MerchantID).Limited()
 	if dispute.Kind == string(billing.DisputeFraudWarning) {
-		if dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
+		if !limited && dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
 			refunds, rerr := merchantconfig.FraudWarningRefunds(ctx, s.DB)
 			if rerr != nil {
 				return fmt.Errorf("read fraud warning refund setting: %w", rerr)

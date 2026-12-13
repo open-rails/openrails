@@ -1470,14 +1470,19 @@ func matchExistingSubForPaidPeriod(existing []ExistingAccessRow, matched map[uui
 	return ExistingAccessRow{}, false
 }
 
-// derivedPeriodStart infers a current-period start when the provider stated a
-// period end (e.g. next_billing_at) without a period start. It backs off one
-// billing cycle from end, bounded below by started_at so access never predates
-// the subscription and above by now, avoiding an import-day cliff spike.
+// derivedPeriodStart infers a current-period start for declared book imports
+// when the provider stated a period end (e.g. next_billing_at) without a period
+// start. It backs off one billing cycle from end, bounded below by started_at so
+// access never predates the subscription and above by now, avoiding an
+// import-day cliff spike. Undeclared provider schedules (BookAsOf == nil) keep
+// starts_at = now so unverified history is never fabricated into access tenure.
 // known reports whether the start is deterministic (independent of now).
 func derivedPeriodStart(sub *SubscriptionFact, it SubscriptionItemFact, end, now time.Time) (time.Time, bool) {
-	end = end.UTC()
 	now = now.UTC()
+	if sub == nil || sub.BookAsOf == nil {
+		return now, false
+	}
+	end = end.UTC()
 	if span := itemPeriodSpan(sub, it); span > 0 {
 		candidate := end.Add(-span)
 		if sub.StartedAt != nil && !sub.StartedAt.IsZero() {

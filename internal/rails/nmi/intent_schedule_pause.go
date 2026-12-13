@@ -121,17 +121,19 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 			switch ps.Status {
 			case "canceled", "absent":
 				return intents.SupersededBy("provider schedule is already " + ps.Status), nil
-			case "paused", "active":
-				earlier, eErr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
-					MerchantID:     intent.MerchantID,
-					SubscriptionID: *intent.SubscriptionID,
-					BeforeID:       intent.ID,
-				})
-				if eErr != nil {
-					return intents.Relevance{}, eErr
-				}
-				if !earlier && ((p.Paused && ps.Status == "paused") || (!p.Paused && ps.Status == "active")) {
-					return intents.SupersededBy("provider schedule is already " + ps.Status), nil
+			case "paused":
+				if p.Paused {
+					earlier, eErr := q.SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{
+						MerchantID:     intent.MerchantID,
+						SubscriptionID: *intent.SubscriptionID,
+						BeforeID:       intent.ID,
+					})
+					if eErr != nil {
+						return intents.Relevance{}, eErr
+					}
+					if !earlier {
+						return intents.SupersededBy("provider schedule is already " + ps.Status), nil
+					}
 				}
 			}
 		}

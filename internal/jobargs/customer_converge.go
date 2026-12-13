@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -61,7 +62,25 @@ func QueueCustomerConverge(ctx context.Context, d *db.DB, merchant billing.Merch
 		}
 		args.After = res.Job.ID
 	}
-	return fmt.Errorf("queue customer convergence: %d jobs already running for customer %s", maxConvergeChain, customer)
+	// Under burst concurrency for one customer, coalesce into one shortly-
+	// scheduled convergence pass instead of failing the caller's transaction.
+	args.After = -1
+	opts.ScheduledAt = time.Now().Add(250 * time.Millisecond)
+	res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("queue customer convergence: %w", err)
+	}
+	if res != nil && res.UniqueSkippedAsDuplicate && res.Job != nil && res.Job.State == rivertype.JobStateRunning {
+		args.After = res.Job.ID
+		_, err = d.InsertRiverJobTx(ctx, tx, args, &opts)
+		if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return fmt.Errorf("queue customer convergence: %w", err)
+		}
+	}
+	return nil
 }
 
 // maxEmailSharers bounds the customers one end queues by a shared email.

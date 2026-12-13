@@ -84,7 +84,26 @@ func QueueDisputeMonitor(ctx context.Context, d *db.DB, merchant, psp uuid.UUID)
 		}
 		args.After = res.Job.ID
 	}
-	return fmt.Errorf("queue dispute monitor: jobs already running for PSP %s", psp)
+	// Under burst checkout concurrency while a threshold incident is open,
+	// coalesce into one shortly-scheduled monitor pass instead of failing local
+	// checkout completion after the PSP charge already succeeded.
+	args.After = -1
+	opts.ScheduledAt = time.Now().Add(250 * time.Millisecond)
+	res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("queue dispute monitor: %w", err)
+	}
+	if res != nil && res.UniqueSkippedAsDuplicate && res.Job != nil && res.Job.State == rivertype.JobStateRunning {
+		args.After = res.Job.ID
+		_, err = d.InsertRiverJobTx(ctx, tx, args, &opts)
+		if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return fmt.Errorf("queue dispute monitor: %w", err)
+		}
+	}
+	return nil
 }
 
 // QueueDisputeMonitorIfFlagged queues the PSP's evaluation when one of its
@@ -123,7 +142,23 @@ func QueueDisputeProtection(ctx context.Context, d *db.DB, merchant, id uuid.UUI
 		}
 		args.After = res.Job.ID
 	}
-	return fmt.Errorf("queue payment protection: jobs already running for case %s", id)
+	args.After = -1
+	opts.ScheduledAt = time.Now().Add(250 * time.Millisecond)
+	res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("queue payment protection: %w", err)
+	}
+	if res != nil && res.UniqueSkippedAsDuplicate && res.Job != nil && res.Job.State == rivertype.JobStateRunning {
+		args.After = res.Job.ID
+		_, err = d.InsertRiverJobTx(ctx, tx, args, &opts)
+		if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return fmt.Errorf("queue payment protection: %w", err)
+		}
+	}
+	return nil
 }
 
 // WakeDisputeResponses tells the payment protection worker to queue held steps

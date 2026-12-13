@@ -192,14 +192,26 @@ func TestOutboxAuditHoldNMIScheduleCustomerReasonAndDedup(t *testing.T) {
 	require.NotNil(t, resumeRow.OriginReason)
 	require.Equal(t, NMISchedulePauseReason(false), *resumeRow.OriginReason)
 
-	// Mirror provider_schedules as active: resume must skip staging when no pause is in_flight.
+	// Mirror provider_schedules as active: resume (paused=false) MUST STILL stage
+	// because NMI Account Updater can pause schedules out-of-band without our
+	// cached provider_schedules row reflecting it yet.
 	_, err = f.db.DataPool().Exec(ctx, `
 		UPDATE `+f.schema+`.provider_schedules SET status = 'active' WHERE merchant_id = $1 AND rail_subscription_id = 'nmi-sub-audit-1'
 	`, f.mid)
 	require.NoError(t, err)
 	require.NoError(t, sched.HoldNMISchedule(ctx, sub, false, "card-2", f.now.Add(3*time.Minute)))
-	_, err = NewStore(f.db).GetByIdempotencyKey(ctx, NMISchedulePauseIdempotencyKey(f.subID, false, "card-2"))
-	require.ErrorIs(t, err, pgx.ErrNoRows, "already-active schedule must not stage redundant paused=false action")
+	resumeActiveRow, err := NewStore(f.db).GetByIdempotencyKey(ctx, NMISchedulePauseIdempotencyKey(f.subID, false, "card-2"))
+	require.NoError(t, err)
+	require.Equal(t, NMISchedulePauseReason(false), *resumeActiveRow.OriginReason)
+
+	// Mirror provider_schedules as canceled: resume must skip staging.
+	_, err = f.db.DataPool().Exec(ctx, `
+		UPDATE `+f.schema+`.provider_schedules SET status = 'canceled' WHERE merchant_id = $1 AND rail_subscription_id = 'nmi-sub-audit-1'
+	`, f.mid)
+	require.NoError(t, err)
+	require.NoError(t, sched.HoldNMISchedule(ctx, sub, false, "card-3", f.now.Add(4*time.Minute)))
+	_, err = NewStore(f.db).GetByIdempotencyKey(ctx, NMISchedulePauseIdempotencyKey(f.subID, false, "card-3"))
+	require.ErrorIs(t, err, pgx.ErrNoRows, "canceled schedule must not stage paused=false action")
 }
 
 func TestOutboxAuditProviderCancelDedup(t *testing.T) {
@@ -256,8 +268,9 @@ func TestOutboxAuditManualRebillStagingGuards(t *testing.T) {
 		f.mid, f.subID)
 	require.NoError(t, err)
 
-	// 2. provider_schedules in absent/canceled/paused must refuse scheduled staging.
-	for _, st := range []string{"absent", "canceled", "paused"} {
+	// 2. provider_schedules in absent/canceled must refuse scheduled staging
+	// (paused remains rebillable so dunning/ACU recovery can collect while resume runs).
+	for _, st := range []string{"absent", "canceled"} {
 		_, err = f.db.DataPool().Exec(ctx, `
 			INSERT INTO `+f.schema+`.provider_schedules (
 				merchant_id, psp_id, rail, rail_subscription_id, status, observed_at, observation_source

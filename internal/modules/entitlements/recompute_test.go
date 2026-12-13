@@ -1407,6 +1407,7 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 			CurrentPeriodEndsAt:           &periodEnd,
 			ProviderAccessDefaultSnapshot: true,
 			BillingIntervalHours:          &hours,
+			BookAsOf:                      &importDay,
 		}
 
 		got := ComputeCustomerAccess(RecomputeInput{
@@ -1482,6 +1483,7 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 			CurrentPeriodEndsAt:           &periodEnd,
 			ProviderAccessDefaultSnapshot: true,
 			BillingIntervalMonths:         &months,
+			BookAsOf:                      &importDay,
 		}
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},
@@ -1490,6 +1492,32 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 		subs := findWindows(got, models.AccessSourceSubscription)
 		require.Len(t, subs, 1)
 		require.True(t, subs[0].StartsAt.Equal(wantStart), "got %v, want %v", subs[0].StartsAt, wantStart)
+	})
+
+	t.Run("keeps starts_at at now for undeclared schedules without BookAsOf", func(t *testing.T) {
+		subID := uuid.New()
+		startedAt := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		months := 1
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     &startedAt,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+			BillingIntervalMonths:         &months,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(importDay), "undeclared schedule must start when recorded: got %v, want %v", subs[0].StartsAt, importDay)
 	})
 
 	t.Run("clamps derived start up to started_at for newly subscribed customers", func(t *testing.T) {
@@ -1508,6 +1536,7 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 			CurrentPeriodEndsAt:           &periodEnd,
 			ProviderAccessDefaultSnapshot: true,
 			BillingIntervalHours:          &hours,
+			BookAsOf:                      &importDay,
 		}
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},
@@ -1532,6 +1561,7 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 			CurrentPeriodStartsAt:         nil,
 			CurrentPeriodEndsAt:           &periodEnd,
 			ProviderAccessDefaultSnapshot: true,
+			BookAsOf:                      &importDay,
 		}
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},
@@ -1558,6 +1588,7 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 			CurrentPeriodEndsAt:           &periodEnd,
 			ProviderAccessDefaultSnapshot: true,
 			BillingIntervalHours:          &hours,
+			BookAsOf:                      &importDay,
 		}
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},

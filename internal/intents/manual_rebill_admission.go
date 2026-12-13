@@ -511,10 +511,6 @@ func providerScheduleRebillBlocked(ctx context.Context, d *db.DB, merchantID uui
 	switch ps.Status {
 	case "absent", "canceled":
 		return ps.Status, nil
-	case "paused":
-		if !customer {
-			return ps.Status, nil
-		}
 	}
 	return "", nil
 }
