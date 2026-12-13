@@ -63,6 +63,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	now := engine.Now()
 	postures := controls.View{DB: w.DB}
 	failed := apperr.NewTally("merchants")
+	observedAccessEnded := make(map[uuid.UUID]struct{})
 	after := uuid.Nil
 	healthTypes := append(converge.HealthTypes(), incidents.InvariantViolation)
 	for {
@@ -78,7 +79,9 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 			id := billing.MerchantID(mid)
 			if err := w.DB.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 				if postures.Posture(ctx, mid).ReadOnly() {
-					return nil
+					observedAccessEnded[mid] = struct{}{}
+					_, err := engine.ObserveAccessEnded(ctx, id)
+					return err
 				}
 				_, healthErr := engine.Health(ctx, id)
 				_, invErr := invariants.EvaluateAndTrip(ctx, w.DB, mid, now)
@@ -92,7 +95,71 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 		}
 		after = page[len(page)-1]
 	}
-	return errors.Join(failed.Err(), observeStillBilling(ctx, w.DB, w.Clock))
+	return errors.Join(
+		failed.Err(),
+		observeReadOnlyAccessEnded(ctx, w.DB, w.Clock, observedAccessEnded),
+		stagePausedEndedNMICancels(ctx, w.DB, now),
+		observeStillBilling(ctx, w.DB, w.Clock),
+	)
+}
+
+// observeReadOnlyAccessEnded runs ObserveAccessEnded for active readonly
+// merchants not already visited in the 25h health loop so recently closed
+// last-access windows within AccessEndedLookback are still captured and held.
+func observeReadOnlyAccessEnded(ctx context.Context, database *db.DB, clock clockwork.Clock, visited map[uuid.UUID]struct{}) error {
+	activeIDs, err := database.GenDirectory().ListActiveMerchantIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("readonly access-ended observe: list active merchants: %w", err)
+	}
+	engine := converge.NewConvergeEngine(database, clock)
+	postures := controls.View{DB: database}
+	failed := apperr.NewTally("readonly_access_ended_merchants")
+	for _, mid := range activeIDs {
+		if _, done := visited[mid]; done {
+			continue
+		}
+		id := billing.MerchantID(mid)
+		if err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+			if !postures.Posture(ctx, mid).ReadOnly() {
+				return nil
+			}
+			_, err := engine.ObserveAccessEnded(ctx, id)
+			return err
+		}); err != nil {
+			failed.Add(mid.String(), fmt.Errorf("readonly access-ended observe: %w", err))
+		}
+	}
+	return failed.Err()
+}
+
+// stagePausedEndedNMICancels stages idempotent provider_cancel actions for
+// already-ended NMI subscriptions whose mirrored provider schedule is paused.
+func stagePausedEndedNMICancels(ctx context.Context, database *db.DB, now time.Time) error {
+	failed := apperr.NewTally("paused_ended_nmi_merchants")
+	after := uuid.Nil
+	for {
+		page, err := database.GenDirectory().ListPausedEndedNMIMerchants(ctx, gen.ListPausedEndedNMIMerchantsParams{
+			AfterMerchantID: after,
+			MerchantLimit:   healthMerchantPage,
+		})
+		if err != nil {
+			return errors.Join(failed.Err(), fmt.Errorf("paused-ended nmi cancel: list merchants: %w", err))
+		}
+		for _, mid := range page {
+			id := billing.MerchantID(mid)
+			if err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+				_, err := reconcile.StagePausedEndedNMICancels(ctx, database, mid, now)
+				return err
+			}); err != nil {
+				failed.Add(mid.String(), fmt.Errorf("paused-ended nmi cancel: %w", err))
+			}
+		}
+		if len(page) < healthMerchantPage {
+			break
+		}
+		after = page[len(page)-1]
+	}
+	return failed.Err()
 }
 
 // observeStillBilling runs provider-vs-local drift and duplicate-subscription

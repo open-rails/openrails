@@ -334,6 +334,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			return out, fmt.Errorf("converge subscription %s: charges after cancel: %w", sub.ID, err)
 		}
 	}
+	if beforeStatus == models.StatusEnded && sub.Status == models.StatusEnded && snapshotSchedulePaused(sub, snap) {
+		if _, err := StagePausedEndedNMICancel(ctx, database, sub, now); err != nil {
+			return out, fmt.Errorf("converge subscription %s: stage paused ended cancel: %w", sub.ID, err)
+		}
+	}
 	return out, nil
 }
 

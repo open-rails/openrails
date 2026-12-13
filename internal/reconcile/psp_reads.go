@@ -1340,6 +1340,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			// the terms the read states: its charges then land in their cycles.
 			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
 		}
+		if read.Err == nil && !read.Unheld && !liveStatus(sub.Status) && readSchedulePaused(sub, read) {
+			if _, err := StagePausedEndedNMICancel(ctx, v.DB, sub, now); err != nil {
+				read.Err = err
+			}
+		}
 		if read.Err != nil {
 			if !IsWrongAccount(read.Err) {
 				failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)

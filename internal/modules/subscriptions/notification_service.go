@@ -174,13 +174,14 @@ func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n
 	if err != nil {
 		return err
 	}
-	access, err := database.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
+	q := database.Gen(ctx)
+	access, err := q.SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
 		MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: n.Data.SubscriptionID.UUID().String(), AtTime: n.CreatedAt,
 	})
 	if err != nil {
 		return err
 	}
-	if access.Retained || access.ClosedAt.IsZero() {
+	if access.Retained {
 		n.EventType = models.NotificationSubscriptionCanceled
 		n.Data.AccessEnded = false
 		n.Data.EndedAt = nil
@@ -190,7 +191,34 @@ func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n
 		}
 		return nil
 	}
+	if access.ClosedAt.IsZero() {
+		if n.Data.AccessEnded && !n.Data.ProductID.IsZero() {
+			live, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+				MerchantID: mid.UUID(),
+				CustomerID: n.CustomerID,
+				ProductID:  n.Data.ProductID.UUID(),
+				AtTime:     n.CreatedAt,
+			})
+			if err != nil {
+				return err
+			}
+			if !live {
+				if n.Data.EndedAt == nil {
+					at := n.CreatedAt.UTC()
+					n.Data.EndedAt = &at
+				}
+				return nil
+			}
+		}
+		n.EventType = models.NotificationSubscriptionCanceled
+		n.Data.AccessEnded = false
+		n.Data.EndedAt = nil
+		return nil
+	}
 	at := access.ClosedAt.UTC()
-	n.Data.AccessEnded, n.Data.EndedAt = true, &at
+	if !n.Data.AccessEnded || n.Data.EndedAt == nil || !n.Data.EndedAt.After(at) {
+		n.Data.EndedAt = &at
+	}
+	n.Data.AccessEnded = true
 	return nil
 }

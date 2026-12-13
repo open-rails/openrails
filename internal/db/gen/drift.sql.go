@@ -1438,3 +1438,177 @@ func (q *Queries) ListDriftUnlinkedProviderSchedules(ctx context.Context, arg Li
 	}
 	return items, nil
 }
+
+const listPausedEndedNMIMerchants = `-- name: ListPausedEndedNMIMerchants :many
+SELECT m.id
+FROM billing.merchants m
+WHERE m.status = 'active'
+  AND m.deleted_at IS NULL
+  AND m.id > $1::uuid
+  AND EXISTS (
+      SELECT 1
+      FROM billing.subscriptions s
+      JOIN billing.provider_schedules ps
+        ON ps.merchant_id = s.merchant_id
+       AND ps.psp_id = s.psp_id
+       AND ps.rail_subscription_key = s.rail_subscription_key
+      WHERE s.merchant_id = m.id
+        AND s.deleted_at IS NULL
+        AND s.status = 'ended'
+        AND s.collection_policy = 'nmi_schedule'
+        AND s.rail = 'nmi'
+        AND s.rail_subscription_id IS NOT NULL
+        AND ps.status = 'paused'
+        AND NOT EXISTS (
+            SELECT 1
+            FROM billing.actions a
+            WHERE a.merchant_id = s.merchant_id
+              AND a.intent_type = 'provider_cancel'
+              AND a.rail = 'nmi'
+              AND a.psp_id = s.psp_id
+              AND (
+                  a.subscription_id = s.id
+                  OR a.payload->>'rail_subscription_id' = s.rail_subscription_id
+              )
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded', 'discarded')
+        )
+  )
+ORDER BY m.id
+LIMIT $2::int
+`
+
+type ListPausedEndedNMIMerchantsParams struct {
+	AfterMerchantID uuid.UUID
+	MerchantLimit   int32
+}
+
+// CROSS-MERCHANT: active merchants that have at least one already-ended NMI
+// schedule subscription whose mirrored provider schedule is still paused with
+// no live, succeeded, or discarded provider_cancel action yet.
+func (q *Queries) ListPausedEndedNMIMerchants(ctx context.Context, arg ListPausedEndedNMIMerchantsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPausedEndedNMIMerchants, arg.AfterMerchantID, arg.MerchantLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPausedEndedNMISubscriptions = `-- name: ListPausedEndedNMISubscriptions :many
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.dunning_state, s.end_reason
+FROM billing.subscriptions s
+JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
+WHERE s.merchant_id = $1::uuid
+  AND s.deleted_at IS NULL
+  AND s.status = 'ended'
+  AND s.collection_policy = 'nmi_schedule'
+  AND s.rail = 'nmi'
+  AND s.rail_subscription_id IS NOT NULL
+  AND ps.status = 'paused'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.actions a
+      WHERE a.merchant_id = s.merchant_id
+        AND a.intent_type = 'provider_cancel'
+        AND a.rail = 'nmi'
+        AND a.psp_id = s.psp_id
+        AND (
+            a.subscription_id = s.id
+            OR a.payload->>'rail_subscription_id' = s.rail_subscription_id
+        )
+        AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded', 'discarded')
+  )
+ORDER BY s.id
+LIMIT $2::int
+`
+
+type ListPausedEndedNMISubscriptionsParams struct {
+	MerchantID uuid.UUID
+	RowLimit   int32
+}
+
+// Already-ended NMI schedule subscriptions whose mirrored provider schedule is
+// still paused and that have no live, succeeded, or discarded provider_cancel
+// action for that schedule yet.
+func (q *Queries) ListPausedEndedNMISubscriptions(ctx context.Context, arg ListPausedEndedNMISubscriptionsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listPausedEndedNMISubscriptions, arg.MerchantID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.DunningState,
+			&i.EndReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

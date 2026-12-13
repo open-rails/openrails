@@ -381,3 +381,79 @@ func TestDirectRollbackAcrossHourBoundaryDoesNotPolluteNextHour(t *testing.T) {
 	nextCount, _ := abuse.Count(ctx, key, 1, RateWindow)
 	require.EqualValues(t, RateCap+1, nextCount, "13:00 window must have exactly RateCap sends, not RateCap-1")
 }
+
+func TestReadOnlyAccessEndedHeldThenDeliveredPastMaxWaitToPublisher(t *testing.T) {
+	pg := newDeliverTestPG(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	subID := billing.SubscriptionID(uuid.New())
+	prodID := billing.ProductID(uuid.New())
+	endedAt := now.Add(-(MaxWait + 2*time.Hour))
+	payload, err := json.Marshal(models.NotificationData{
+		SubscriptionID: subID,
+		ProductID:      prodID,
+		ProductName:    "VIP",
+		Reason:         "access_ended",
+		AccessEnded:    true,
+		EndedAt:        &endedAt,
+	})
+	require.NoError(t, err)
+
+	eventID := "ntf_" + uuid.NewString()
+	customerID := pg.seedCustomerAndFact(t, eventID, string(models.NotificationSubscriptionEnded), payload, MaxWait+2*time.Hour)
+	clock := clockwork.NewFakeClockAt(now)
+	args := notice.Args{
+		MerchantID: pg.mid,
+		EventID:    eventID,
+		ReadOnly:   true,
+		Livemode:   true,
+	}
+
+	// Put merchant into writes = readonly.
+	_, err = pg.db.DataPool().Exec(t.Context(), `UPDATE billing.merchants SET writes = 'readonly' WHERE id = $1`, pg.mid)
+	require.NoError(t, err)
+
+	pub := &capturingPublisher{}
+	pubSvc := &Service{
+		DB: pg.db,
+		Destinations: notificationinbox.NewChannels(staticChannels{ch: &config.NotificationChannel{
+			Publisher: pub,
+			Addresses: func(string) bool { return true },
+			Endpoint:  notificationinbox.HostEndpoint,
+		}}, nil, nil),
+		Profiles: merchantconfig.NewStore(pg.db),
+		Clock:    clock,
+		Log:      pg.logger,
+	}
+	sender := &capturingSender{}
+	directSvc := &Service{
+		DB:           pg.db,
+		Email:        sender,
+		Destinations: notificationinbox.NewChannels(staticChannels{ch: nil}, nil, nil),
+		Recipients: identity.Notifier{
+			Host: staticContacts{email: "alice@example.com"},
+			Kept: identity.Kept{DB: pg.db},
+		},
+		Profiles: merchantconfig.NewStore(pg.db),
+		Clock:    clock,
+		Log:      pg.logger,
+	}
+
+	// While readonly, both publisher and direct hold the ongoing access-ended notice via ErrHeld.
+	require.ErrorIs(t, pubSvc.Deliver(t.Context(), args), ErrHeld)
+	require.Empty(t, pub.published)
+	require.ErrorIs(t, directSvc.Deliver(t.Context(), args), ErrHeld)
+	require.Empty(t, sender.sent)
+
+	// Flip writes -> full: publishing destination delivers even past MaxWait, while Direct
+	// completes cleanly without sending unsolicited direct email for a readonly-recorded fact.
+	_, err = pg.db.DataPool().Exec(t.Context(), `UPDATE billing.merchants SET writes = 'full' WHERE id = $1`, pg.mid)
+	require.NoError(t, err)
+
+	require.NoError(t, pubSvc.Deliver(t.Context(), args))
+	require.Len(t, pub.published, 1)
+	require.Equal(t, customerID.String(), pub.published[0].RecipientID)
+	require.Equal(t, Category(string(models.NotificationSubscriptionEnded)), pub.published[0].Kind)
+
+	require.NoError(t, directSvc.Deliver(t.Context(), args))
+	require.Empty(t, sender.sent)
+}

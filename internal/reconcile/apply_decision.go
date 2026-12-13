@@ -412,6 +412,18 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if len(effects) == 0 && subscriptions.SnapshotOf(cur) == before {
 			return nil
 		}
+		hadLiveAccess := false
+		if before.Status != lifecycle.Ended && cur.Status == models.StatusEnded && cur.ProductID != uuid.Nil {
+			hadLiveAccess, err = txdb.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+				MerchantID: cur.MerchantID,
+				CustomerID: cur.CustomerID,
+				ProductID:  cur.ProductID,
+				AtTime:     now,
+			})
+			if err != nil {
+				return fmt.Errorf("apply decision: check prior access %s: %w", cur.ID, err)
+			}
+		}
 		var from, to *models.Product
 		if _, renewed := ev.(lifecycle.RenewalPaid); renewed {
 			if from, to, err = lc.ApplyScheduledTier(ctx, txdb, cur); err != nil {
@@ -464,6 +476,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if err := lc.EnsureRenewalGrace(ctx, txdb, cur); err != nil {
 			return fmt.Errorf("apply decision: recompute access %s: %w", cur.ID, err)
 		}
+		if hadLiveAccess && before.Status != lifecycle.Ended && cur.Status == models.StatusEnded && cur.ProductID != uuid.Nil {
+			if err := recordDecisionAccessEnded(ctx, txdb, cur, d, now); err != nil {
+				return fmt.Errorf("apply decision: record access ended %s: %w", cur.ID, err)
+			}
+		}
 		*sub, applied = *cur, true
 		return nil
 	})
@@ -478,6 +495,70 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 
 // errDecisionMoved rolls back a decision whose row another writer moved.
 var errDecisionMoved = errors.New("apply decision: the subscription moved")
+
+// recordDecisionAccessEnded records an ongoing subscription_ended notice
+// (AccessEnded: true) when a decision ends the customer's last live access to
+// cur.ProductID. Deduplicated per product via SubscriptionEndedNotificationExistsSince
+// so ApplyEffects and converge's NOTIFY pass never double-emit.
+func recordDecisionAccessEnded(ctx context.Context, txdb *db.DB, cur *models.Subscription, d Decision, now time.Time) error {
+	q := txdb.Gen(ctx)
+	stillLive, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+		MerchantID: cur.MerchantID,
+		CustomerID: cur.CustomerID,
+		ProductID:  cur.ProductID,
+		AtTime:     now,
+	})
+	if err != nil || stillLive {
+		return err
+	}
+	productID := billing.ProductID(cur.ProductID)
+	endedAt := now.UTC()
+	already, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
+		MerchantID: cur.MerchantID,
+		CustomerID: cur.CustomerID,
+		ProductID:  productID.String(),
+		Since:      endedAt,
+	})
+	if err != nil || already {
+		return err
+	}
+	reason := decisionAccessEndedReason(cur, d)
+	return subscriptions.CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
+		ID:         uuidutil.DerivedV7(endedAt, cur.CustomerID, "access-ended:"+productID.String()+":"+endedAt.Format(time.RFC3339Nano)),
+		CustomerID: cur.CustomerID,
+		EventType:  models.NotificationSubscriptionEnded,
+		CreatedAt:  now,
+		Data: models.NotificationData{
+			Reason:             string(reason),
+			EndedAt:            &endedAt,
+			AccessEnded:        true,
+			ProductID:          productID,
+			Source:             "reconcile_decision",
+			SubscriptionID:     billing.SubscriptionID(cur.ID),
+			Rail:               billing.Rail(cur.Rail),
+			RailSubscriptionID: cur.RailSubscriptionID,
+		},
+	})
+}
+
+func decisionAccessEndedReason(cur *models.Subscription, d Decision) subscriptions.SubscriptionEndReason {
+	switch {
+	case d.Certainty == collection.CertaintyResumeCutoff:
+		return subscriptions.SubscriptionEndReasonExpired
+	case d.Certainty == collection.CertaintyNonRetryableDecline:
+		return subscriptions.SubscriptionEndReasonNonRecoverable
+	case cur.EndReason != nil:
+		switch *cur.EndReason {
+		case models.EndReasonDunningExhausted, models.EndReasonUnpaidCutoff:
+			return subscriptions.SubscriptionEndReasonExpired
+		case models.EndReasonChargeback:
+			return subscriptions.SubscriptionEndReasonChargeback
+		case models.EndReasonRefund:
+			return subscriptions.SubscriptionEndReasonRefund
+		}
+	}
+	return subscriptions.SubscriptionEndReasonAccessEnded
+}
 
 func paidThroughOf(sub *models.Subscription) time.Time {
 	if sub.CurrentPeriodEndsAt == nil {

@@ -760,3 +760,76 @@ WHERE m.status = 'active'
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
+
+-- name: ListPausedEndedNMISubscriptions :many
+-- Already-ended NMI schedule subscriptions whose mirrored provider schedule is
+-- still paused and that have no live, succeeded, or discarded provider_cancel
+-- action for that schedule yet.
+SELECT s.*
+FROM billing.subscriptions s
+JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.status = 'ended'
+  AND s.collection_policy = 'nmi_schedule'
+  AND s.rail = 'nmi'
+  AND s.rail_subscription_id IS NOT NULL
+  AND ps.status = 'paused'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.actions a
+      WHERE a.merchant_id = s.merchant_id
+        AND a.intent_type = 'provider_cancel'
+        AND a.rail = 'nmi'
+        AND a.psp_id = s.psp_id
+        AND (
+            a.subscription_id = s.id
+            OR a.payload->>'rail_subscription_id' = s.rail_subscription_id
+        )
+        AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded', 'discarded')
+  )
+ORDER BY s.id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListPausedEndedNMIMerchants :many
+-- CROSS-MERCHANT: active merchants that have at least one already-ended NMI
+-- schedule subscription whose mirrored provider schedule is still paused with
+-- no live, succeeded, or discarded provider_cancel action yet.
+SELECT m.id
+FROM billing.merchants m
+WHERE m.status = 'active'
+  AND m.deleted_at IS NULL
+  AND m.id > sqlc.arg(after_merchant_id)::uuid
+  AND EXISTS (
+      SELECT 1
+      FROM billing.subscriptions s
+      JOIN billing.provider_schedules ps
+        ON ps.merchant_id = s.merchant_id
+       AND ps.psp_id = s.psp_id
+       AND ps.rail_subscription_key = s.rail_subscription_key
+      WHERE s.merchant_id = m.id
+        AND s.deleted_at IS NULL
+        AND s.status = 'ended'
+        AND s.collection_policy = 'nmi_schedule'
+        AND s.rail = 'nmi'
+        AND s.rail_subscription_id IS NOT NULL
+        AND ps.status = 'paused'
+        AND NOT EXISTS (
+            SELECT 1
+            FROM billing.actions a
+            WHERE a.merchant_id = s.merchant_id
+              AND a.intent_type = 'provider_cancel'
+              AND a.rail = 'nmi'
+              AND a.psp_id = s.psp_id
+              AND (
+                  a.subscription_id = s.id
+                  OR a.payload->>'rail_subscription_id' = s.rail_subscription_id
+              )
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded', 'discarded')
+        )
+  )
+ORDER BY m.id
+LIMIT sqlc.arg(merchant_limit)::int;

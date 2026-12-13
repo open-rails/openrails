@@ -291,6 +291,18 @@ func (e *ConvergeEngine) ObserveDuplicateSubscriptions(ctx context.Context, merc
 	}, nil, []Kind{KindDuplicateSub})
 }
 
+// ObserveAccessEnded runs the NOTIFY pass over AccessEndedLookback to record
+// subscription_ended (AccessEnded: true) notices for recently closed last-access
+// windows without mutating PSPs, subscriptions, or product_access. Safe under
+// writes = readonly: notices are recorded on the event log and held in
+// openrails.customer_notice until writes leave readonly.
+func (e *ConvergeEngine) ObserveAccessEnded(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
+	scope := Scope{Merchant: merchantID}
+	return e.run(ctx, scope, func(context.Context) ([]ConvergeFinding, error) {
+		return nil, nil
+	}, &notifyPass{e: e, lookback: accessEndedLookback}, nil)
+}
+
 // run persists and remediates what collect reports, then what notify finds
 // on the converged state, and closes the open standing findings of the scope
 // it no longer reports.
