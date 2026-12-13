@@ -132,6 +132,31 @@ func (g CreditNotes) List(ctx context.Context, params billing.CreditNoteListPara
 	return paged[billing.CreditNoteListParams, billing.CreditNote](ctx, g.c, "GET /v1/credit-notes", &params, &params.Cursor)
 }
 
+// DuplicateResolutions manages duplicate-billing credit resolutions and
+// operator-approved credit-to-refund conversions.
+type DuplicateResolutions struct{ c *Client }
+
+// DuplicateResolutions is the handle's duplicate-resolution operations.
+func (c *Client) DuplicateResolutions() DuplicateResolutions { return DuplicateResolutions{c} }
+
+// List lists duplicate-billing credit resolutions newest first.
+func (g DuplicateResolutions) List(ctx context.Context, params billing.DuplicateResolutionListParams) iter.Seq2[billing.DuplicateResolution, error] {
+	return paged[billing.DuplicateResolutionListParams, billing.DuplicateResolution](ctx, g.c, "GET /v1/duplicate-resolutions", &params, &params.Cursor)
+}
+
+// Get reads one duplicate-billing credit resolution with live remaining credit
+// and 180-day refundable preview.
+func (g DuplicateResolutions) Get(ctx context.Context, id billing.DuplicateResolutionID) (*billing.DuplicateResolution, error) {
+	return call[*billing.DuplicateResolution](ctx, g.c, "GET /v1/duplicate-resolutions/{id}", []string{id.String()}, "", nil)
+}
+
+// ConvertToRefund atomically debits remaining unspent credit and queues cash
+// refunds newest-first for eligible duplicate charges within 180 days.
+func (g DuplicateResolutions) ConvertToRefund(ctx context.Context, id billing.DuplicateResolutionID, params billing.ConvertDuplicateResolutionToRefundParams, opts ...CallOption) (*billing.DuplicateResolutionRefundResult, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.DuplicateResolutionRefundResult](ctx, g.c, "POST /v1/duplicate-resolutions/{id}/convert-to-refund", []string{id.String()}, key, params)
+}
+
 // Payments is money received and refunded.
 type Payments struct{ c *Client }
 

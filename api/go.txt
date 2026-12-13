@@ -15,6 +15,7 @@ pkg openrails, method (*Client) Checkouts() Checkouts
 pkg openrails, method (*Client) CreditNotes() CreditNotes
 pkg openrails, method (*Client) Customers() Customers
 pkg openrails, method (*Client) Discounts() Discounts
+pkg openrails, method (*Client) DuplicateResolutions() DuplicateResolutions
 pkg openrails, method (*Client) Entitlements() Entitlements
 pkg openrails, method (*Client) Events() eventlog.Reader
 pkg openrails, method (*Client) Invoices() Invoices
@@ -99,6 +100,9 @@ pkg openrails, method (Discounts) List(context.Context, billing.DiscountListPara
 pkg openrails, method (Discounts) ListCodes(context.Context, billing.DiscountCodeListParams) iter.Seq2[billing.DiscountCode, error]
 pkg openrails, method (Discounts) Update(context.Context, billing.DiscountID, billing.UpdateDiscountParams) (*billing.Discount, error)
 pkg openrails, method (Discounts) UpdateCode(context.Context, billing.DiscountCodeID, billing.UpdateDiscountCodeParams) (*billing.DiscountCode, error)
+pkg openrails, method (DuplicateResolutions) ConvertToRefund(context.Context, billing.DuplicateResolutionID, billing.ConvertDuplicateResolutionToRefundParams, ...CallOption) (*billing.DuplicateResolutionRefundResult, error)
+pkg openrails, method (DuplicateResolutions) Get(context.Context, billing.DuplicateResolutionID) (*billing.DuplicateResolution, error)
+pkg openrails, method (DuplicateResolutions) List(context.Context, billing.DuplicateResolutionListParams) iter.Seq2[billing.DuplicateResolution, error]
 pkg openrails, method (Entitlements) Check(context.Context, billing.CheckEntitlementsParams) (*billing.EntitlementCheck, error)
 pkg openrails, method (Entitlements) CreateGrant(context.Context, billing.CreateEntitlementGrantParams, ...CallOption) (*billing.EntitlementGrant, error)
 pkg openrails, method (Entitlements) Grant(context.Context, []billing.CreateEntitlementGrantParams, ...CallOption) ([]billing.EntitlementGrant, error)
@@ -172,6 +176,7 @@ pkg openrails, type Client struct
 pkg openrails, type CreditNotes struct
 pkg openrails, type Customers struct
 pkg openrails, type Discounts struct
+pkg openrails, type DuplicateResolutions struct
 pkg openrails, type EntitlementCheckCacheOptions struct
 pkg openrails, type EntitlementCheckCacheOptions struct, Disabled bool
 pkg openrails, type EntitlementCheckCacheOptions struct, MaxAge time.Duration
