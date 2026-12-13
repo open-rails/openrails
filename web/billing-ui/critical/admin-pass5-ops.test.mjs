@@ -499,8 +499,10 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
     assert.equal(holdHtml.includes(">manual_rebill<"), false)
   })
 
-  it("humanizes Outbox reasons, links Controls now to provider-access, and paginates large queues", async () => {
+  it("humanizes Outbox reasons, links Controls now to provider-access, paginates via server cursor, and warns on in-flight/uncertain actions", async () => {
     const outbox = await ssr.ssrLoadModule("/src/admin/pages/ops/pending-actions.tsx")
+    const wire = await ssr.ssrLoadModule("/src/wire.ts")
+    assert.equal(wire.MAX_BATCH_ITEMS, 100)
     assert.equal(
       outbox.humanizeOutboxReason("resumed recurring recovery, budget day 2026-12-11"),
       "Resumed dunning retry (2026-12-11)"
@@ -509,17 +511,32 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
       outbox.humanizeOutboxReason("terminal lifecycle outcome; the provider schedule must stop billing"),
       "Subscription ended — stop recurring billing at provider"
     )
-    const manyItems = Array.from({ length: 30 }, (_, i) => ({
+    const pendingOnlyBanner = outbox.outboxStatusBanner([{ status: "pending" }])
+    assert.equal(pendingOnlyBanner.warning, null)
+    assert.equal(
+      pendingOnlyBanner.summary.includes("Nothing here has been sent to a provider."),
+      false
+    )
+    const riskyBanner = outbox.outboxStatusBanner([
+      { status: "pending" },
+      { status: "in_flight" },
+      { status: "unknown_needs_verify" },
+    ])
+    assert.ok(riskyBanner.warning)
+    assert.match(riskyBanner.warning, /1 action is currently in flight/)
+    assert.match(riskyBanner.warning, /1 action has an uncertain outcome/)
+
+    const pageItems = Array.from({ length: 25 }, (_, i) => ({
       id: `act_${String(i).padStart(4, "0")}`,
       source: "action",
       category: "charge",
       kind: "manual_rebill",
-      status: "pending",
+      status: i === 0 ? "unknown_needs_verify" : "pending",
       approved: false,
-      can_approve: true,
-      can_discard: true,
+      can_approve: i !== 0,
+      can_discard: i !== 0,
       requires_destructive_confirm: false,
-      blockers: ["readonly"],
+      blockers: ["writes_readonly"],
       at: "2026-12-11T00:00:00Z",
       customer_id: `cus_${i}`,
       subscription_id: `sub_${i}`,
@@ -536,14 +553,18 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
         qc.setQueryData(services.adminQueries.pendingActions().queryKey, {
           at: "2026-12-11T00:00:00Z",
           controls: { writes: "readonly", destructive_armed: false, book_armed: true },
-          totals: [],
-          items: manyItems,
+          totals: [{ category: "charge", count: 30, currency: "USD", amount: "690.00" }],
+          items: pageItems,
+          has_more: true,
+          next_cursor: "cur_page_2",
         })
       },
     })
     assert.ok(html.includes("/admin/billing/settings/psps#provider-access"))
     assert.ok(html.includes('data-testid="outbox-pagination"'))
     assert.ok(html.includes("Showing 1–25 of 30"))
+    assert.ok(html.includes('data-testid="outbox-in-flight-warning"'))
+    assert.equal(html.includes("Nothing here has been sent to a provider."), false)
     assert.ok(html.includes(">Resumed dunning retry (2026-12-11)<"))
     assert.equal(html.includes(">resumed recurring recovery, budget day"), false)
   })

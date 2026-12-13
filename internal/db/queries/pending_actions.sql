@@ -51,8 +51,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 RETURNING *;
 
 -- name: ListPendingActionItems :many
--- Lists a merchant's live/held billing.actions directly from indexed columns
--- (without decoding JSONB payloads), reporting whether the action currently
+-- Lists one cursor page of a merchant's live/held billing.actions directly
+-- from indexed columns (without decoding JSONB payloads), ordered by
+-- (next_attempt_at, id) ascending and reporting whether the action currently
 -- holds a live direct-collection lock.
 SELECT sqlc.embed(i),
        (i.collection_bound_at IS NOT NULL)::boolean AS has_live_collection
@@ -60,6 +61,23 @@ FROM billing.actions i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND (sqlc.narg(category)::text IS NULL OR i.category = sqlc.narg(category)::text)
-  AND i.id > sqlc.arg(after_id)::uuid
-ORDER BY i.id
+  AND (
+      sqlc.narg(after_next_attempt_at)::timestamptz IS NULL
+      OR (i.next_attempt_at, i.id) > (sqlc.narg(after_next_attempt_at)::timestamptz, sqlc.narg(after_id)::uuid)
+  )
+ORDER BY i.next_attempt_at ASC, i.id ASC
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: CountPendingActionCategories :many
+-- Aggregates a merchant's live/held billing.actions across all pages by
+-- category and (for priced charges) currency, returning item counts and native
+-- amount totals independently of pagination or category filters.
+SELECT i.category,
+       CASE WHEN i.category = 'charge' AND i.amount IS NOT NULL AND i.currency IS NOT NULL THEN i.currency ELSE NULL END AS currency,
+       COUNT(*)::bigint AS item_count,
+       COALESCE(SUM(CASE WHEN i.category = 'charge' AND i.amount IS NOT NULL AND i.currency IS NOT NULL THEN i.amount ELSE NULL END), 0)::bigint AS total_amount
+FROM billing.actions i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
+GROUP BY 1, 2
+ORDER BY 1, 2 NULLS LAST;

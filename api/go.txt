@@ -972,6 +972,8 @@ pkg openrails/billing, const PendingActionCharge PendingActionCategory = "charge
 pkg openrails/billing, const PendingActionProviderWrite PendingActionCategory = "provider_write"
 pkg openrails/billing, const PendingActionReconcile PendingActionCategory = "reconcile"
 pkg openrails/billing, const PendingActionSourceAction PendingActionSource = "action"
+pkg openrails/billing, const PendingActionsDefaultLimit untyped int = 100
+pkg openrails/billing, const PendingActionsMaxLimit untyped int = 200
 pkg openrails/billing, const PlatformCardVault untyped string = "platform"
 pkg openrails/billing, const PortalFailureCSPBlocked PortalFailureReason = "csp_blocked"
 pkg openrails/billing, const PortalFailureCaptchaFailed PortalFailureReason = "captcha_failed"
@@ -4330,10 +4332,13 @@ pkg openrails/billing, type PendingActionTotal struct, Currency *catalog.Currenc
 pkg openrails/billing, type PendingActions struct
 pkg openrails/billing, type PendingActions struct, At time.Time `json:"at"`
 pkg openrails/billing, type PendingActions struct, Controls PendingActionControls `json:"controls"`
+pkg openrails/billing, type PendingActions struct, HasMore bool `json:"has_more"`
 pkg openrails/billing, type PendingActions struct, Items []PendingActionItem `json:"items"`
+pkg openrails/billing, type PendingActions struct, NextCursor *string `json:"next_cursor"`
 pkg openrails/billing, type PendingActions struct, Totals []PendingActionTotal `json:"totals"`
 pkg openrails/billing, type PendingActionsParams struct
 pkg openrails/billing, type PendingActionsParams struct, Category *PendingActionCategory `form:"category"`
+pkg openrails/billing, type PendingActionsParams struct, embedded PageRequest
 pkg openrails/billing, type Permission string
 pkg openrails/billing, type PortalFailureDriver string
 pkg openrails/billing, type PortalFailureReason string

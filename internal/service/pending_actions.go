@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,13 +18,21 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-const pendingActionsPage = 500
+// PendingActionsPageSize bounds one GET /v1/pending-actions page so responses
+// stay well under the Go client's 1 MiB response cap.
+var PendingActionsPageSize = pagination.Size{
+	Default: billing.PendingActionsDefaultLimit,
+	Max:     billing.PendingActionsMaxLimit,
+}
 
-// ListPendingActions reads the merchant's live/held durable action queue
-// directly from billing.actions (without decoding JSONB payloads).
+// ListPendingActions reads one cursor page of the merchant's live/held durable
+// action queue directly from billing.actions (without decoding JSONB payloads),
+// ordered by (next_attempt_at, id) ascending, alongside merchant-wide category
+// totals computed independently of the current page or category filter.
 func (s *Service) ListPendingActions(ctx context.Context, params billing.PendingActionsParams) (*billing.PendingActions, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -44,6 +51,14 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		c := string(*params.Category)
 		catFilter = &c
 	}
+	limit, err := PendingActionsPageSize.Limit(params.PageRequest)
+	if err != nil {
+		return nil, err
+	}
+	afterAt, afterID, err := pagination.After(params.Cursor)
+	if err != nil {
+		return nil, err
+	}
 
 	now := s.now().UTC().Truncate(time.Microsecond)
 	q := s.rt.DB.Gen(ctx)
@@ -52,54 +67,49 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		return nil, fmt.Errorf("pending actions: load controls: %w", err)
 	}
 
-	items := []billing.PendingActionItem{}
-	methods := map[uuid.UUID]*billing.PendingActionPaymentMethod{}
-
-	// Live/held billing.actions rows (read directly from indexed columns).
-	after := uuid.Nil
-	for {
-		rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
-			MerchantID: mid.UUID(),
-			Category:   catFilter,
-			AfterID:    after,
-			RowLimit:   pendingActionsPage,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("pending actions: list actions: %w", err)
-		}
-		for _, r := range rows {
-			item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, methods)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, item)
-		}
-		if len(rows) < pendingActionsPage {
-			break
-		}
-		after = rows[len(rows)-1].BillingAction.ID
-	}
-
-	order := map[billing.PendingActionCategory]int{}
-	for i, c := range billing.PendingActionCategories() {
-		order[c] = i
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if order[a.Category] != order[b.Category] {
-			return order[a.Category] < order[b.Category]
-		}
-		if !a.At.Equal(b.At) {
-			return a.At.Before(b.At)
-		}
-		return a.ID < b.ID
+	rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
+		MerchantID:         mid.UUID(),
+		Category:           catFilter,
+		AfterNextAttemptAt: afterAt,
+		AfterID:            afterID,
+		RowLimit:           PendingActionsPageSize.Fetch(limit),
 	})
+	if err != nil {
+		return nil, fmt.Errorf("pending actions: list actions: %w", err)
+	}
+
+	cut := pagination.Cut(rows, limit, func(r gen.ListPendingActionItemsRow) any {
+		return pagination.TimeID{
+			At: r.BillingAction.NextAttemptAt.UTC(),
+			ID: r.BillingAction.ID,
+		}
+	})
+
+	items := make([]billing.PendingActionItem, 0, len(cut.Items))
+	methods := map[uuid.UUID]*billing.PendingActionPaymentMethod{}
+	for _, r := range cut.Items {
+		item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, methods)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
 
 	s.populatePendingActionContacts(ctx, items)
 
-	totals, err := pendingActionTotals(items)
+	summaryRows, err := q.CountPendingActionCategories(ctx, mid.UUID())
+	if err != nil {
+		return nil, fmt.Errorf("pending actions: count categories: %w", err)
+	}
+	totals, err := pendingActionTotalsFromSummary(summaryRows)
 	if err != nil {
 		return nil, err
+	}
+
+	var nextCursor *string
+	if cut.Next != "" {
+		next := cut.Next
+		nextCursor = &next
 	}
 
 	return &billing.PendingActions{
@@ -109,8 +119,10 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 			DestructiveArmed: current.DestructiveArmed,
 			BookArmed:        current.BookArmed,
 		},
-		Items:  items,
-		Totals: totals,
+		Items:      items,
+		HasMore:    cut.HasMore || cut.Next != "",
+		NextCursor: nextCursor,
+		Totals:     totals,
 	}, nil
 }
 
@@ -418,29 +430,27 @@ func pendingActionBlockers(ctx context.Context, in gen.BillingAction, c controls
 	return out
 }
 
-func pendingActionTotals(items []billing.PendingActionItem) ([]billing.PendingActionTotal, error) {
+func pendingActionTotalsFromSummary(rows []gen.CountPendingActionCategoriesRow) ([]billing.PendingActionTotal, error) {
 	counts := map[billing.PendingActionCategory]int{}
 	type accum struct {
 		count  int
 		amount int64
 	}
 	charged := map[catalog.Currency]*accum{}
-	for _, it := range items {
-		if it.Category == billing.PendingActionCharge && it.Currency != nil && it.Amount != nil {
-			t := charged[*it.Currency]
+	for _, r := range rows {
+		cat := billing.PendingActionCategory(r.Category)
+		if cat == billing.PendingActionCharge && r.Currency != nil && *r.Currency != "" {
+			cur := catalog.Currency(*r.Currency)
+			t := charged[cur]
 			if t == nil {
 				t = &accum{}
-				charged[*it.Currency] = t
+				charged[cur] = t
 			}
-			t.count++
-			n, err := moneyutil.ParseMoney(string(*it.Currency), *it.Amount)
-			if err != nil {
-				return nil, err
-			}
-			t.amount += n
+			t.count += int(r.ItemCount)
+			t.amount += r.TotalAmount
 			continue
 		}
-		counts[it.Category]++
+		counts[cat] += int(r.ItemCount)
 	}
 	out := []billing.PendingActionTotal{}
 	currencies := make([]catalog.Currency, 0, len(charged))

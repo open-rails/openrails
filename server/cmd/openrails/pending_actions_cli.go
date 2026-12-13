@@ -27,12 +27,13 @@ import (
 // newMerchantPendingActionsCmd inspects, approves, or discards a merchant's
 // concrete staged/held actions queue.
 func newMerchantPendingActionsCmd() *cobra.Command {
-	var slug, format, category, source, by, reason string
+	var slug, format, category, source, by, reason, cursor string
 	var approveIDs, discardIDs []string
+	var limit int
 	var destructiveConfirmed bool
 
 	cmd := &cobra.Command{
-		Use:   "pending-actions --merchant NAME [--format table|json] [--category CAT] [--approve id1,id2] [--discard id1,id2]",
+		Use:   "pending-actions --merchant NAME [--format table|json] [--category CAT] [--limit N] [--cursor CUR] [--approve id1,id2] [--discard id1,id2]",
 		Short: "Inspect, approve, or discard a merchant's staged pending actions",
 		Long: "Reads the merchant's concrete staged/held action queue directly from billing.actions. " +
 			"Use --approve to pre-approve or wake selected system actions (never bypasses readonly or a disarmed book) " +
@@ -139,7 +140,12 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 				return printPendingActionOutcome(cmd.OutOrStdout(), format, "discarded", discarded, res.Skipped)
 			}
 
-			var params billing.PendingActionsParams
+			params := billing.PendingActionsParams{
+				PageRequest: billing.PageRequest{
+					Limit:  limit,
+					Cursor: strings.TrimSpace(cursor),
+				},
+			}
 			if strings.TrimSpace(category) != "" {
 				cat := billing.PendingActionCategory(strings.TrimSpace(category))
 				params.Category = &cat
@@ -161,6 +167,8 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("merchant")
 	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
 	cmd.Flags().StringVar(&category, "category", "", "filter by category: charge, reconcile, provider_write")
+	cmd.Flags().IntVar(&limit, "limit", 0, fmt.Sprintf("max items per page (default %d, max %d)", billing.PendingActionsDefaultLimit, billing.PendingActionsMaxLimit))
+	cmd.Flags().StringVar(&cursor, "cursor", "", "cursor from a previous page's next_cursor")
 	cmd.Flags().StringSliceVar(&approveIDs, "approve", nil, "comma-separated pending action IDs to approve")
 	cmd.Flags().StringSliceVar(&discardIDs, "discard", nil, "comma-separated pending action IDs to discard")
 	cmd.Flags().StringVar(&source, "source", "action", "item source for --discard: action")
@@ -266,7 +274,12 @@ func writePendingActionsTable(w io.Writer, out *billing.PendingActions) error {
 			}
 			fmt.Fprintf(ttw, "%s\t%s\t%d\t%s\n", t.Category, cur, t.Count, amt)
 		}
-		return ttw.Flush()
+		if err := ttw.Flush(); err != nil {
+			return err
+		}
+	}
+	if out.HasMore && out.NextCursor != nil && *out.NextCursor != "" {
+		fmt.Fprintf(w, "\nNext cursor: %s\n", *out.NextCursor)
 	}
 	return nil
 }

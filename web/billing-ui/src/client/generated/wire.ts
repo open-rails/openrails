@@ -7,6 +7,9 @@ export type ListPage<T> = {
   next_cursor: string | null
 }
 
+// Maximum items or ids accepted in one batch request (billing.MaxBatchItems).
+export const MAX_BATCH_ITEMS = 100
+
 export type AccessTenure = {
   as_of: string
   seconds: Record<string, number> | null
@@ -2892,6 +2895,8 @@ export type PendingActions = {
   at: string
   controls: PendingActionControls
   items: PendingActionItem[]
+  has_more: boolean
+  next_cursor: string | null
   totals: PendingActionTotal[]
 }
 

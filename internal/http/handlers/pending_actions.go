@@ -3,6 +3,7 @@ package handlers
 import (
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // ListPendingActions handles GET /v1/pending-actions.
@@ -15,6 +16,11 @@ func ListPendingActions(r *httprequest.Request) {
 	if !r.BindQuery(&params) {
 		return
 	}
+	page, ok := r.PageOf(service.PendingActionsPageSize)
+	if !ok {
+		return
+	}
+	params.PageRequest = page
 	out, err := svc.ListPendingActions(r.Request.Context(), params)
 	if err != nil {
 		writeRefusal(r, err, "list pending actions failed")

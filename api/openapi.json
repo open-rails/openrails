@@ -21453,7 +21453,7 @@
           "merchant_config"
         ],
         "operationId": "ListPendingActions",
-        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions, along with current controls, per-item blockers and capabilities, and totals by category and currency.",
+        "description": "ListPendingActions returns one cursor page of the merchant's concrete staged/held actions across billing.actions, ordered by (next_attempt_at, id), along with current controls, per-item blockers and capabilities, and merchant-wide totals by category and currency.",
         "parameters": [
           {
             "name": "category",
@@ -21465,6 +21465,20 @@
                 "provider_write",
                 "reconcile"
               ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -21503,6 +21517,7 @@
           "root": "root:pending-actions:read"
         },
         "x-openrails-errors": [
+          "invalid_cursor",
           "invalid_query",
           "service_unavailable"
         ],
@@ -37230,6 +37245,19 @@
               "$ref": "#/components/schemas/PendingActionItem"
             }
           },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "totals": {
             "type": "array",
             "items": {
@@ -37241,6 +37269,8 @@
           "at",
           "controls",
           "items",
+          "has_more",
+          "next_cursor",
           "totals"
         ]
       },

@@ -40,6 +40,11 @@ import {
   usePendingActions,
   usePendingActionsUpdates,
 } from "#orba/lib/capabilities"
+import {
+  PAGE_SIZES,
+  useCursorPages,
+  type CursorPages,
+} from "#orba/lib/cursor-pages"
 import { errorText } from "#orba/lib/error-text"
 import {
   customerLabel,
@@ -48,6 +53,7 @@ import {
   formatNativeAmount,
   shortId,
 } from "#orba/lib/format"
+import { MAX_BATCH_ITEMS } from "#orck/wire"
 import type {
   CustomerContact,
   PendingActionControls,
@@ -173,6 +179,80 @@ export function approveModalDescription(
   return "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved."
 }
 
+// outboxStatusBanner produces status-accurate operator copy distinguishing
+// queued/unsent rows from in-flight, outcome-uncertain, and retrying actions.
+export function outboxStatusBanner(
+  items: Pick<PendingActionItem, "status">[]
+): { summary: string; warning: string | null } {
+  let inFlight = 0
+  let needsVerify = 0
+  let retryable = 0
+  for (const it of items) {
+    if (it.status === "in_flight") inFlight++
+    else if (it.status === "unknown_needs_verify") needsVerify++
+    else if (it.status === "failed_retryable") retryable++
+  }
+
+  const warningParts: string[] = []
+  if (inFlight > 0) {
+    warningParts.push(
+      `${inFlight.toLocaleString()} ${inFlight === 1 ? "action is" : "actions are"} currently in flight`
+    )
+  }
+  if (needsVerify > 0) {
+    warningParts.push(
+      `${needsVerify.toLocaleString()} ${needsVerify === 1 ? "action has" : "actions have"} an uncertain outcome (needs verification)`
+    )
+  }
+
+  const warning =
+    warningParts.length > 0
+      ? `Some actions on this page may already have reached a provider: ${warningParts.join(" and ")}. They cannot be discarded until settled.`
+      : null
+
+  if (warning) {
+    return {
+      summary:
+        "Queued (pending) actions have not been sent to a provider yet; in-flight, needs-verification, and retryable actions have already been attempted.",
+      warning,
+    }
+  }
+  if (retryable > 0) {
+    return {
+      summary:
+        "Queued (pending) actions have not been sent to a provider yet; failed-retryable actions already had a prior attempt and are waiting to retry.",
+      warning: null,
+    }
+  }
+  return {
+    summary:
+      "Queued (pending) actions have not been sent to a provider yet. Actions that are in flight, awaiting verification, or retrying will be flagged here.",
+    warning: null,
+  }
+}
+
+// categoryCountsFromTotals computes merchant-wide category tab counts from
+// server-computed totals independently of the active page or category filter.
+export function categoryCountsFromTotals(
+  totals: PendingActions["totals"] | undefined,
+  fallbackItems: Pick<PendingActionItem, "category">[]
+): Record<string, number> {
+  const map: Record<string, number> = { all: 0 }
+  for (const c of CATEGORY_ORDER) map[c] = 0
+  if (totals && totals.length > 0) {
+    for (const t of totals) {
+      map[t.category] = (map[t.category] ?? 0) + t.count
+      map.all += t.count
+    }
+    return map
+  }
+  map.all = fallbackItems.length
+  for (const it of fallbackItems) {
+    map[it.category] = (map[it.category] ?? 0) + 1
+  }
+  return map
+}
+
 export function PendingActionsPage() {
   return usePendingActions() ? <PendingActionsView /> : null
 }
@@ -182,8 +262,16 @@ function PendingActionsView() {
   const config = useMerchantConfig()
   const canReadSupport = useAdminArea()
   const canManage = usePendingActionsUpdates()
+  const [category, setCategory] = React.useState<"all" | Category>("all")
+  const pages = useCursorPages(category, 25)
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
-  const pending = useQuery(adminQueries.pendingActions())
+  const pending = useQuery(
+    adminQueries.pendingActions({
+      category: category === "all" ? undefined : category,
+      limit: pages.size,
+      cursor: pages.cursor || undefined,
+    })
+  )
   const psp = (id: string | null) =>
     id ? (psps?.data.find((p) => p.id === id)?.key ?? shortId(id, 12)) : "—"
 
@@ -212,8 +300,12 @@ function PendingActionsView() {
       <PendingActionsSection
         pending={pending.data}
         loading={pending.isPending}
+        fetching={pending.isFetching}
         error={pending.error}
         canManage={canManage}
+        category={category}
+        onCategoryChange={setCategory}
+        pages={pages}
         psp={psp}
       />
     </div>
@@ -286,25 +378,32 @@ type ModalMode = "approve" | "discard" | null
 function PendingActionsSection({
   pending,
   loading,
+  fetching,
   error,
   canManage,
+  category,
+  onCategoryChange,
+  pages,
   psp,
 }: {
   pending?: PendingActions
   loading: boolean
+  fetching: boolean
   error: Error | null
   canManage: boolean
+  category: "all" | Category
+  onCategoryChange: (next: "all" | Category) => void
+  pages: CursorPages
   psp: (id: string | null) => string
 }) {
   const { id: adminId } = useAdminUI()
   const { adminMutations } = useAdminServices()
   const queryClient = useQueryClient()
 
-  const [category, setCategory] = React.useState<"all" | Category>("all")
   const [search, setSearch] = React.useState("")
-  const [page, setPage] = React.useState(0)
-  const [pageSize, setPageSize] = React.useState<25 | 50>(25)
-  const [selected, setSelected] = React.useState<Set<string>>(() => new Set())
+  const [selected, setSelected] = React.useState<
+    Map<string, PendingActionItem>
+  >(() => new Map())
   const [modal, setModal] = React.useState<ModalMode>(null)
   const [reason, setReason] = React.useState("")
   const [destructiveConfirmed, setDestructiveConfirmed] = React.useState(false)
@@ -318,14 +417,18 @@ function PendingActionsSection({
     adminMutations.discardPendingActions(queryClient)
   )
 
-  const allItems = React.useMemo(() => pending?.items ?? [], [pending?.items])
+  const pageItems = React.useMemo<PendingActionRow[]>(
+    () => pending?.items ?? [],
+    [pending?.items]
+  )
+  const totals = React.useMemo(() => pending?.totals ?? [], [pending?.totals])
+  const hasMore = Boolean(pending?.has_more || pending?.next_cursor)
+  const nextCursor = pending?.next_cursor ?? null
 
-  const counts = React.useMemo(() => {
-    const map: Record<string, number> = { all: allItems.length }
-    for (const c of CATEGORY_ORDER) map[c] = 0
-    for (const it of allItems) map[it.category] = (map[it.category] ?? 0) + 1
-    return map
-  }, [allItems])
+  const counts = React.useMemo(
+    () => categoryCountsFromTotals(totals, pageItems),
+    [totals, pageItems]
+  )
 
   const visibleCategories = React.useMemo(
     () =>
@@ -338,17 +441,10 @@ function PendingActionsSection({
     [counts, category]
   )
 
-  const categoryItems = React.useMemo<PendingActionRow[]>(
-    () =>
-      category === "all"
-        ? allItems
-        : allItems.filter((it) => it.category === category),
-    [allItems, category]
-  )
   const trimmedSearch = search.trim().toLowerCase()
   const items = React.useMemo<PendingActionRow[]>(() => {
-    if (!trimmedSearch) return categoryItems
-    return categoryItems.filter((it) => {
+    if (!trimmedSearch) return pageItems
+    return pageItems.filter((it) => {
       const pspName = it.psp_id ? psp(it.psp_id) : (it.rail ?? "")
       const contact = it.customer_contact
       const haystack = [
@@ -369,15 +465,35 @@ function PendingActionsSection({
         .toLowerCase()
       return haystack.includes(trimmedSearch)
     })
-  }, [categoryItems, trimmedSearch, psp])
+  }, [pageItems, trimmedSearch, psp])
 
-  const pageCount = Math.max(1, Math.ceil(items.length / pageSize))
-  const safePage = Math.min(page, pageCount - 1)
-  const pageStart = safePage * pageSize
-  const pagedItems = React.useMemo(
-    () => items.slice(pageStart, pageStart + pageSize),
-    [items, pageStart, pageSize]
+  const statusBanner = React.useMemo(
+    () => outboxStatusBanner(pageItems),
+    [pageItems]
   )
+
+  // Keep selected items fresh when the current page reloads, dropping any
+  // refreshed rows that are no longer selectable.
+  React.useEffect(() => {
+    if (pageItems.length === 0) return
+    setSelected((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Map(prev)
+      for (const it of pageItems) {
+        const key = itemKey(it)
+        if (!next.has(key)) continue
+        if (!it.can_approve && !it.can_discard) {
+          next.delete(key)
+          changed = true
+        } else if (next.get(key) !== it) {
+          next.set(key, it)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [pageItems])
 
   const hasAnyAmount = React.useMemo(
     () => items.some((it) => it.amount !== null && Boolean(it.currency)),
@@ -391,12 +507,14 @@ function PendingActionsSection({
     [items]
   )
 
-  // Scope selection strictly to currently visible items so switching tabs or
-  // filtering never leaves stale out-of-category items selected.
   const selectedItems = React.useMemo(
-    () => items.filter((it) => selected.has(itemKey(it))),
-    [items, selected]
+    () => Array.from(selected.values()),
+    [selected]
   )
+  const selectedCount = selectedItems.length
+  const remainingCapacity = Math.max(0, MAX_BATCH_ITEMS - selectedCount)
+  const batchLimitReached = remainingCapacity === 0
+
   const approvableSelected = selectedItems.filter(
     (it) => it.source === "action" && it.can_approve
   )
@@ -405,33 +523,38 @@ function PendingActionsSection({
     (it) => it.requires_destructive_confirm
   )
 
-  const MAX_BATCH_ITEMS = 500
-  const visibleSelectable = pagedItems.filter(
+  const visibleSelectable = items.filter(
     (it) => it.can_approve || it.can_discard
   )
-  const visibleBatch = visibleSelectable.slice(0, MAX_BATCH_ITEMS)
   const allVisibleSelected =
-    visibleBatch.length > 0 &&
-    visibleBatch.every((it) => selected.has(itemKey(it)))
+    visibleSelectable.length > 0 &&
+    visibleSelectable.every((it) => selected.has(itemKey(it)))
+  const someVisibleSelected = visibleSelectable.some((it) =>
+    selected.has(itemKey(it))
+  )
 
-  const toggleItem = (key: string) => {
+  const toggleItem = (it: PendingActionItem) => {
+    const key = itemKey(it)
     setSelected((prev) => {
-      const next = new Set(prev)
+      const next = new Map(prev)
       if (next.has(key)) next.delete(key)
-      else if (next.size < MAX_BATCH_ITEMS) next.add(key)
+      else if (next.size < MAX_BATCH_ITEMS) next.set(key, it)
       return next
     })
   }
 
   const toggleAllVisible = () => {
     setSelected((prev) => {
-      const next = new Set(prev)
-      if (allVisibleSelected) {
-        for (const it of visibleBatch) next.delete(itemKey(it))
+      const next = new Map(prev)
+      if (
+        allVisibleSelected ||
+        (next.size >= MAX_BATCH_ITEMS && someVisibleSelected)
+      ) {
+        for (const it of visibleSelectable) next.delete(itemKey(it))
       } else {
-        for (const it of visibleBatch) {
+        for (const it of visibleSelectable) {
           if (next.size >= MAX_BATCH_ITEMS) break
-          next.add(itemKey(it))
+          next.set(itemKey(it), it)
         }
       }
       return next
@@ -475,8 +598,9 @@ function PendingActionsSection({
           `Discarded ${res.discarded.length}${res.skipped.length ? ` (skipped ${res.skipped.length})` : ""}.`
         )
       }
-      setSelected(new Set())
+      setSelected(new Map())
       setModal(null)
+      pages.first()
     } catch (err) {
       setActionError(errorText(err).text)
     }
@@ -487,18 +611,35 @@ function PendingActionsSection({
     (modal === "approve" && approvableSelected.length === 0) ||
     (modal === "discard" && discardableSelected.length === 0)
 
+  const pageStart = pages.page * pages.size
+  const activeTotal = counts[category] ?? 0
+  const showPagination = pages.page > 0 || hasMore
+
   return (
     <section className="flex flex-col gap-3">
       {pending && (
-        <p className="text-xs text-muted-foreground">
-          Nothing here has been sent to a provider. As of{" "}
-          {formatDate(pending.at)}.
-        </p>
+        <div className="flex flex-col gap-1.5">
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="outbox-status-banner"
+          >
+            {statusBanner.summary} As of {formatDate(pending.at)}.
+          </p>
+          {statusBanner.warning && (
+            <p
+              role="alert"
+              data-testid="outbox-in-flight-warning"
+              className="rounded-md border border-held/40 bg-held-surface px-3 py-2 text-xs text-held"
+            >
+              {statusBanner.warning}
+            </p>
+          )}
+        </div>
       )}
 
-      {pending && pending.totals.length > 0 && (
+      {pending && totals.length > 0 && (
         <div className={STAT_TILES_4}>
-          {pending.totals.map((t) => (
+          {totals.map((t) => (
             <Card key={`${t.category}-${t.currency ?? ""}`}>
               <CardHeader className="pb-1">
                 <CardTitle className="text-xs font-medium text-muted-foreground">
@@ -525,9 +666,8 @@ function PendingActionsSection({
         <Tabs
           value={category}
           onValueChange={(v) => {
-            setCategory(v as "all" | Category)
-            setSelected(new Set())
-            setPage(0)
+            onCategoryChange(v as "all" | Category)
+            setSelected(new Map())
           }}
         >
           <TabsList className="h-auto flex-wrap">
@@ -542,8 +682,19 @@ function PendingActionsSection({
           </TabsList>
         </Tabs>
 
-        {canManage && selectedItems.length > 0 && (
+        {canManage && selectedCount > 0 && (
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="outbox-batch-capacity"
+              className={`text-xs tabular-nums ${batchLimitReached ? "font-medium text-held" : "text-muted-foreground"}`}
+            >
+              {selectedCount.toLocaleString()} /{" "}
+              {MAX_BATCH_ITEMS.toLocaleString()} selected (
+              {batchLimitReached
+                ? "batch limit reached"
+                : `${remainingCapacity.toLocaleString()} remaining`}
+              )
+            </span>
             <Button
               size="sm"
               variant="default"
@@ -564,7 +715,7 @@ function PendingActionsSection({
               size="sm"
               variant="ghost"
               disabled={submitting}
-              onClick={() => setSelected(new Set())}
+              onClick={() => setSelected(new Map())}
             >
               Clear selection
             </Button>
@@ -572,18 +723,20 @@ function PendingActionsSection({
         )}
       </div>
 
-      {allItems.length > 0 && (
+      {(pageItems.length > 0 || trimmedSearch.length > 0 || counts.all > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Input
             type="search"
             aria-label="Filter outbox items"
             className="h-8 w-full max-w-sm"
             value={search}
-            placeholder="Filter by customer, subscription, kind, PSP, or reason..."
+            placeholder={
+              showPagination
+                ? "Filter this page by customer, subscription, kind, PSP, or reason..."
+                : "Filter by customer, subscription, kind, PSP, or reason..."
+            }
             onChange={(e) => {
               setSearch(e.target.value)
-              setSelected(new Set())
-              setPage(0)
             }}
           />
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -591,14 +744,17 @@ function PendingActionsSection({
             <select
               id={adminId("outbox-page-size")}
               className="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
-              value={pageSize}
+              value={pages.size}
               onChange={(e) => {
-                setPageSize(Number(e.target.value) === 50 ? 50 : 25)
-                setPage(0)
+                const next = Number(e.target.value)
+                pages.setSize(PAGE_SIZES.includes(next) ? next : 25)
               }}
             >
-              <option value={25}>25</option>
-              <option value={50}>50</option>
+              {PAGE_SIZES.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -626,7 +782,7 @@ function PendingActionsSection({
       ) : !items.length ? (
         <p className="text-sm text-muted-foreground">
           {trimmedSearch
-            ? "No queued items match this filter."
+            ? "No items on this page match this filter."
             : category === "all"
               ? "No outbound provider writes are queued."
               : "No queued items in this category."}
@@ -643,7 +799,10 @@ function PendingActionsSection({
                         type="checkbox"
                         aria-label="Select all visible"
                         checked={allVisibleSelected}
-                        disabled={visibleSelectable.length === 0}
+                        disabled={
+                          visibleSelectable.length === 0 ||
+                          (batchLimitReached && !someVisibleSelected)
+                        }
                         onChange={toggleAllVisible}
                       />
                     </TableHead>
@@ -666,86 +825,94 @@ function PendingActionsSection({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {pagedItems.map((it) => {
-                const key = itemKey(it)
-                const selectable = it.can_approve || it.can_discard
-                return (
-                  <TableRow key={key} data-category={it.category}>
-                    {canManage && (
-                      <TableCell className="w-8">
-                        <input
-                          type="checkbox"
-                          aria-label="Select item"
-                          checked={selected.has(key)}
-                          disabled={!selectable}
-                          onChange={() => toggleItem(key)}
+                {items.map((it) => {
+                  const key = itemKey(it)
+                  const selectable = it.can_approve || it.can_discard
+                  const isSelected = selected.has(key)
+                  const disabled =
+                    !selectable || (!isSelected && batchLimitReached)
+                  return (
+                    <TableRow key={key} data-category={it.category}>
+                      {canManage && (
+                        <TableCell className="w-8">
+                          <input
+                            type="checkbox"
+                            aria-label="Select item"
+                            checked={isSelected}
+                            disabled={disabled}
+                            title={
+                              !isSelected && batchLimitReached
+                                ? `Batch limit of ${MAX_BATCH_ITEMS} items reached`
+                                : undefined
+                            }
+                            onChange={() => toggleItem(it)}
+                          />
+                        </TableCell>
+                      )}
+                      <TableCell className="text-xs whitespace-nowrap tabular-nums">
+                        {formatDate(it.at)}
+                      </TableCell>
+                      <TableCell className="text-xs whitespace-nowrap">
+                        <span className="font-medium" title={it.kind}>
+                          {kindLabel(it.kind)}
+                        </span>
+                        <span
+                          className="block font-mono text-muted-foreground"
+                          title={it.id}
+                        >
+                          {compactId(it.id)}
+                        </span>
+                      </TableCell>
+                      <TableCell className="max-w-52 whitespace-normal">
+                        <div className="flex flex-wrap gap-1">
+                          <Badge variant="secondary">
+                            {statusLabel(it.status)}
+                          </Badge>
+                          {it.approved && (
+                            <Badge variant="secondary" className={openTone}>
+                              Preapproved
+                            </Badge>
+                          )}
+                          {it.blockers.map((b) => (
+                            <Badge
+                              key={b}
+                              variant="secondary"
+                              className={heldTone}
+                            >
+                              {statusLabel(b)}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-44 truncate text-xs">
+                        <CustomerLink
+                          id={it.customer_id}
+                          contact={it.customer_contact}
                         />
                       </TableCell>
-                    )}
-                    <TableCell className="text-xs whitespace-nowrap tabular-nums">
-                      {formatDate(it.at)}
-                    </TableCell>
-                    <TableCell className="text-xs whitespace-nowrap">
-                      <span className="font-medium" title={it.kind}>
-                        {kindLabel(it.kind)}
-                      </span>
-                      <span
-                        className="block font-mono text-muted-foreground"
-                        title={it.id}
-                      >
-                        {compactId(it.id)}
-                      </span>
-                    </TableCell>
-                    <TableCell className="max-w-52 whitespace-normal">
-                      <div className="flex flex-wrap gap-1">
-                        <Badge variant="secondary">
-                          {statusLabel(it.status)}
-                        </Badge>
-                        {it.approved && (
-                          <Badge variant="secondary" className={openTone}>
-                            Preapproved
-                          </Badge>
-                        )}
-                        {it.blockers.map((b) => (
-                          <Badge
-                            key={b}
-                            variant="secondary"
-                            className={heldTone}
-                          >
-                            {statusLabel(b)}
-                          </Badge>
-                        ))}
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-w-44 truncate text-xs">
-                      <CustomerLink
-                        id={it.customer_id}
-                        contact={it.customer_contact}
-                      />
-                    </TableCell>
-                    <TableCell className="font-mono text-xs whitespace-nowrap">
-                      <RecordLink
-                        kind="subscriptions"
-                        id={it.subscription_id}
-                      />
-                    </TableCell>
-                    {hasAnyAmount && (
-                      <TableCell className="text-xs whitespace-nowrap tabular-nums">
-                        {money(it.amount, it.currency)}
+                      <TableCell className="font-mono text-xs whitespace-nowrap">
+                        <RecordLink
+                          kind="subscriptions"
+                          id={it.subscription_id}
+                        />
                       </TableCell>
-                    )}
-                    {hasAnyMethod && (
+                      {hasAnyAmount && (
+                        <TableCell className="text-xs whitespace-nowrap tabular-nums">
+                          {money(it.amount, it.currency)}
+                        </TableCell>
+                      )}
+                      {hasAnyMethod && (
+                        <TableCell className="text-xs whitespace-nowrap">
+                          {it.payment_method?.last4
+                            ? formatCard(it.payment_method)
+                            : it.payment_method?.wallet
+                              ? shortId(it.payment_method.wallet, 10)
+                              : "—"}
+                        </TableCell>
+                      )}
                       <TableCell className="text-xs whitespace-nowrap">
-                        {it.payment_method?.last4
-                          ? formatCard(it.payment_method)
-                          : it.payment_method?.wallet
-                            ? shortId(it.payment_method.wallet, 10)
-                            : "—"}
+                        {it.psp_id ? psp(it.psp_id) : (it.rail ?? "—")}
                       </TableCell>
-                    )}
-                    <TableCell className="text-xs whitespace-nowrap">
-                      {it.psp_id ? psp(it.psp_id) : (it.rail ?? "—")}
-                    </TableCell>
                       <TableCell
                         className="min-w-44 text-xs [overflow-wrap:anywhere] whitespace-normal"
                         title={it.reason ?? undefined}
@@ -758,33 +925,41 @@ function PendingActionsSection({
               </TableBody>
             </Table>
           </div>
-          {items.length > pageSize && (
+          {showPagination && (
             <div
               className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
               data-testid="outbox-pagination"
             >
-              <span>
-                Showing {(pageStart + 1).toLocaleString()}–
-                {Math.min(pageStart + pageSize, items.length).toLocaleString()}{" "}
-                of {items.length.toLocaleString()}
+              <span className="tabular-nums">
+                {trimmedSearch
+                  ? `Showing ${items.length.toLocaleString()} matching on page ${pages.page + 1}`
+                  : `Showing ${(pageStart + 1).toLocaleString()}–${(pageStart + items.length).toLocaleString()}${activeTotal >= pageStart + items.length ? ` of ${activeTotal.toLocaleString()}` : ""}`}
               </span>
               <div className="flex items-center gap-2">
+                {pages.page > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={fetching}
+                    onClick={pages.first}
+                  >
+                    First
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={safePage === 0}
-                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  disabled={pages.page === 0 || fetching}
+                  onClick={pages.previous}
                 >
                   Previous
                 </Button>
-                <span className="tabular-nums">
-                  Page {safePage + 1} of {pageCount}
-                </span>
+                <span className="tabular-nums">Page {pages.page + 1}</span>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={safePage + 1 >= pageCount}
-                  onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+                  disabled={!hasMore || !nextCursor || fetching}
+                  onClick={() => nextCursor && pages.next(nextCursor)}
                 >
                   Next
                 </Button>
@@ -810,7 +985,7 @@ function PendingActionsSection({
             <DialogDescription>
               {modal === "approve"
                 ? approveModalDescription(pending?.controls)
-                : "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing."}
+                : "Discarding permanently cancels unsent queued provider writes and prevents them from re-queuing. In-flight or outcome-uncertain actions cannot be discarded."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={submitModal} className="grid gap-4">

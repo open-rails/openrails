@@ -116,6 +116,53 @@ func (q *Queries) ApprovePendingAction(ctx context.Context, arg ApprovePendingAc
 	return i, err
 }
 
+const countPendingActionCategories = `-- name: CountPendingActionCategories :many
+SELECT i.category,
+       CASE WHEN i.category = 'charge' AND i.amount IS NOT NULL AND i.currency IS NOT NULL THEN i.currency ELSE NULL END AS currency,
+       COUNT(*)::bigint AS item_count,
+       COALESCE(SUM(CASE WHEN i.category = 'charge' AND i.amount IS NOT NULL AND i.currency IS NOT NULL THEN i.amount ELSE NULL END), 0)::bigint AS total_amount
+FROM billing.actions i
+WHERE i.merchant_id = $1::uuid
+  AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
+GROUP BY 1, 2
+ORDER BY 1, 2 NULLS LAST
+`
+
+type CountPendingActionCategoriesRow struct {
+	Category    string
+	Currency    *string
+	ItemCount   int64
+	TotalAmount int64
+}
+
+// Aggregates a merchant's live/held billing.actions across all pages by
+// category and (for priced charges) currency, returning item counts and native
+// amount totals independently of pagination or category filters.
+func (q *Queries) CountPendingActionCategories(ctx context.Context, merchantID uuid.UUID) ([]CountPendingActionCategoriesRow, error) {
+	rows, err := q.db.Query(ctx, countPendingActionCategories, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountPendingActionCategoriesRow
+	for rows.Next() {
+		var i CountPendingActionCategoriesRow
+		if err := rows.Scan(
+			&i.Category,
+			&i.Currency,
+			&i.ItemCount,
+			&i.TotalAmount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingActionItems = `-- name: ListPendingActionItems :many
 SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at,
        (i.collection_bound_at IS NOT NULL)::boolean AS has_live_collection
@@ -123,16 +170,20 @@ FROM billing.actions i
 WHERE i.merchant_id = $1::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND ($2::text IS NULL OR i.category = $2::text)
-  AND i.id > $3::uuid
-ORDER BY i.id
-LIMIT $4::int
+  AND (
+      $3::timestamptz IS NULL
+      OR (i.next_attempt_at, i.id) > ($3::timestamptz, $4::uuid)
+  )
+ORDER BY i.next_attempt_at ASC, i.id ASC
+LIMIT $5::int
 `
 
 type ListPendingActionItemsParams struct {
-	MerchantID uuid.UUID
-	Category   *string
-	AfterID    uuid.UUID
-	RowLimit   int32
+	MerchantID         uuid.UUID
+	Category           *string
+	AfterNextAttemptAt *time.Time
+	AfterID            *uuid.UUID
+	RowLimit           int32
 }
 
 type ListPendingActionItemsRow struct {
@@ -140,13 +191,15 @@ type ListPendingActionItemsRow struct {
 	HasLiveCollection bool
 }
 
-// Lists a merchant's live/held billing.actions directly from indexed columns
-// (without decoding JSONB payloads), reporting whether the action currently
+// Lists one cursor page of a merchant's live/held billing.actions directly
+// from indexed columns (without decoding JSONB payloads), ordered by
+// (next_attempt_at, id) ascending and reporting whether the action currently
 // holds a live direct-collection lock.
 func (q *Queries) ListPendingActionItems(ctx context.Context, arg ListPendingActionItemsParams) ([]ListPendingActionItemsRow, error) {
 	rows, err := q.db.Query(ctx, listPendingActionItems,
 		arg.MerchantID,
 		arg.Category,
+		arg.AfterNextAttemptAt,
 		arg.AfterID,
 		arg.RowLimit,
 	)

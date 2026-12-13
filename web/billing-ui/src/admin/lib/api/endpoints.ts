@@ -34,6 +34,7 @@ import type {
   Payment,
   PaymentAttempt,
   PaymentMethod,
+  PendingActionItem,
   PendingActions,
   Price,
   PriceKeyMovement,
@@ -86,6 +87,12 @@ export interface IncidentFilter {
   needs_person?: boolean
   acknowledged?: boolean
   include_snoozed?: boolean
+}
+
+export interface PendingActionsQuery {
+  category?: PendingActionItem["category"]
+  limit?: number
+  cursor?: string
 }
 
 // --- Customers ---
@@ -751,8 +758,18 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Pending actions ---
 
-  const getPendingActions = (signal?: AbortSignal) =>
-    api<PendingActions>("/pending-actions", { signal })
+  const getPendingActions = (
+    params: PendingActionsQuery = {},
+    signal?: AbortSignal
+  ) =>
+    api<PendingActions>("/pending-actions", {
+      query: {
+        category: params.category,
+        limit: params.limit,
+        cursor: params.cursor || undefined,
+      },
+      signal,
+    })
 
   const approvePendingActions = (body: ApprovePendingActionsParams) =>
     api<ApprovePendingActionsResult>("/pending-actions/approve", {

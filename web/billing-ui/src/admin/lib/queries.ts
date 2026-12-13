@@ -12,6 +12,7 @@ import {
   type DisputeFilters,
   type IncidentFilter,
   type PaymentFilters,
+  type PendingActionsQuery,
   type SubscriptionFilters,
 } from "#orba/lib/api/endpoints"
 import type {
@@ -616,12 +617,27 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load the incident's items" },
       }),
-    pendingActions: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "pending-actions"],
-        queryFn: ({ signal }) => getPendingActions(signal),
+    pendingActions: (params: PendingActionsQuery = {}) => {
+      const normalized = {
+        category: params.category ?? null,
+        limit: params.limit ?? 25,
+        cursor: params.cursor || null,
+      }
+      return queryOptions({
+        queryKey: [...queryKeys.ops(), "pending-actions", normalized],
+        queryFn: ({ signal }) =>
+          getPendingActions(
+            {
+              category: params.category,
+              limit: normalized.limit,
+              cursor: params.cursor || undefined,
+            },
+            signal
+          ),
+        placeholderData: keepPreviousData,
         meta: { errorAction: "Load pending actions" },
-      }),
+      })
+    },
     incidentTriage: () =>
       queryOptions({
         queryKey: [...queryKeys.ops(), "incidents", "triage"],

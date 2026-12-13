@@ -10,9 +10,9 @@ import (
 // and per-action approve/discard controls.
 var pendingActionsRoutes = []Route{
 	{Method: GET, Path: "/v1/pending-actions", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListPendingActions", Level: LevelRead, Permission: needPendingActionsRead,
-		Doc: "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions, " +
-			"along with current controls, per-item blockers and capabilities, and totals by category and currency.",
-		Query: billing.PendingActionsParams{}, Responses: []Reply{{200, billing.PendingActions{}}}, Errors: codes("invalid_query", "service_unavailable"), Handler: h(handlers.ListPendingActions), Service: (*service.Service).ListPendingActions},
+		Doc: "ListPendingActions returns one cursor page of the merchant's concrete staged/held actions across billing.actions, " +
+			"ordered by (next_attempt_at, id), along with current controls, per-item blockers and capabilities, and merchant-wide totals by category and currency.",
+		Query: billing.PendingActionsParams{}, Responses: []Reply{{200, billing.PendingActions{}}}, Errors: codes("invalid_cursor", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPendingActions), Service: (*service.Service).ListPendingActions},
 	{Method: POST, Path: "/v1/pending-actions/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApprovePendingActions", Level: LevelUpdate, Permission: needPendingActions,
 		Doc: "ApprovePendingActions records operator approval on named waiting system actions. Per-action approval NEVER bypasses readonly writes or a disarmed book; " +
 			"under readonly it records pre-approval only. Under limited writes it wakes only the approved actions immediately (and with destructive_confirmed=true records a single-action destructive admission to clear disarmed for that action alone).",

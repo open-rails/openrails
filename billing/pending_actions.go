@@ -55,8 +55,17 @@ const (
 	PendingActionSourceAction PendingActionSource = "action"
 )
 
-// PendingActionsParams filters GET /v1/pending-actions.
+// PendingActionsDefaultLimit and PendingActionsMaxLimit bound one
+// GET /v1/pending-actions page so responses stay well under the Go client's
+// 1 MiB response cap.
+const (
+	PendingActionsDefaultLimit = 100
+	PendingActionsMaxLimit     = 200
+)
+
+// PendingActionsParams filters and pages GET /v1/pending-actions.
 type PendingActionsParams struct {
+	PageRequest
 	Category *PendingActionCategory `form:"category"`
 }
 
@@ -116,13 +125,16 @@ type PendingActionTotal struct {
 	Amount   *catalog.Decimal      `json:"amount"`
 }
 
-// PendingActions is the merchant's live/held staged action queue across
-// billing.actions.
+// PendingActions is one cursor page of the merchant's live/held staged action
+// queue across billing.actions, alongside current controls and merchant-wide
+// category totals.
 type PendingActions struct {
-	At       time.Time             `json:"at"`
-	Controls PendingActionControls `json:"controls"`
-	Items    []PendingActionItem   `json:"items"`
-	Totals   []PendingActionTotal  `json:"totals"`
+	At         time.Time             `json:"at"`
+	Controls   PendingActionControls `json:"controls"`
+	Items      []PendingActionItem   `json:"items"`
+	HasMore    bool                  `json:"has_more"`
+	NextCursor *string               `json:"next_cursor"`
+	Totals     []PendingActionTotal  `json:"totals"`
 }
 
 // PendingActionRef identifies one staged pending action by its ID and backing source.

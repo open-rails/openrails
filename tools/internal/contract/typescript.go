@@ -81,6 +81,10 @@ export type ListPage<T> = {
   next_cursor: string | null
 }
 `)
+	fmt.Fprintf(&b, `
+// Maximum items or ids accepted in one batch request (billing.MaxBatchItems).
+export const MAX_BATCH_ITEMS = %d
+`, billing.MaxBatchItems)
 	for _, o := range m.sortedObjects() {
 		fmt.Fprintf(&b, "\nexport type %s = {\n", o.name)
 		for _, f := range o.fields {
