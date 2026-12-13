@@ -33,10 +33,18 @@ type State =
   | { kind: "ready"; config: PublicConfig; customer: CustomerConfig; payable: Payable }
 
 // Paid, or with the provider (Stripe redirects on a complete session even
-// while an asynchronous payment settles): the customer goes back to the
-// merchant, who fulfils on invoice.paid, never on this redirect.
+// while an asynchronous payment settles): standalone pages send the customer
+// back to the merchant, who fulfils on invoice.paid, never on this redirect.
+// Embedded pages keep CheckoutPayment/InvoicePayment mounted while processing
+// so it keeps polling until the payment completes or declines to retry.
+const completed = (payable: Payable) =>
+  payable.status === "paid" || payable.status === "complete"
+
 const settled = (payable: Payable) =>
-  payable.status === "paid" || payable.status === "complete" || payable.payment.status === "processing"
+  completed(payable) || payable.payment.status === "processing"
+
+const pageSettled = (payable: Payable, isEmbedded: boolean) =>
+  isEmbedded ? completed(payable) : settled(payable)
 
 const isCheckout = (payable: Payable): payable is CheckoutSession => "invoice_id" in payable
 
@@ -48,7 +56,7 @@ export const language = navigator.languages.find((tag) =>
 
 // An embedded payment page runs in the merchant's frame; opened on its own it
 // behaves as a hosted one.
-const framed = window.parent !== window
+const isFramed = () => window.parent !== window
 
 // tellFrame posts to the page framing this one, only on the merchant's
 // registered origins (never "*").
@@ -66,6 +74,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     [secret]
   )
   const [state, setState] = useState<State>(() => (secret ? { kind: "loading" } : { kind: "ended", reason: "not_found" }))
+  const framed = isFramed()
   const embedded = state.kind === "ready" && framed && state.payable.embedded
   const surface: PortalFailureSurface = state.kind === "ready" ? (embedded ? "embedded" : "pay_url") : framed ? "embedded" : "pay_url"
   const surfaceRef = useRef(surface)
@@ -141,6 +150,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
   const done = (payable: Payable) => {
     if (!isCheckout(payable) && !payable.pay_url_expires_at) return
     if (embedded) {
+      if (!completed(payable)) return
       setFinished(payable)
       const identity = isCheckout(payable)
         ? { checkout_session_id: payable.id, invoice_id: payable.invoice_id }
@@ -153,7 +163,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     else setFinished(payable)
   }
   useEffect(() => {
-    if (state.kind === "ready" && settled(state.payable)) done(state.payable)
+    if (state.kind === "ready" && pageSettled(state.payable, embedded)) done(state.payable)
   }, [state])
   // The frame follows the page's height.
   useEffect(() => {
@@ -186,7 +196,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     >
       {payable.status === "void" || payable.status === "expired" ? (
         <Notice reason={payable.status} />
-      ) : settled(payable) || finished ? (
+      ) : pageSettled(payable, embedded) || finished ? (
         <p className="muted" role="status">
           {leaving
             ? merchant.display_name

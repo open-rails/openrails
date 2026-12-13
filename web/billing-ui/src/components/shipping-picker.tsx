@@ -17,27 +17,52 @@ import { useMessages } from "#orck/i18n/context"
 import { formatShippingOptionLabel } from "#orck/lib/shipping"
 import { cn } from "cn"
 
+const CURRENT_ADDRESS_VALUE = "__current__"
 const NEW_ADDRESS_VALUE = "__new__"
 
-function addressSummary(addr: ShippingAddress): string {
+const norm = (value?: string | null) => (value ?? "").trim()
+
+function addressLinesSummary(addr: {
+  line1: string
+  line2?: string | null
+  city?: string | null
+  state?: string | null
+  postal_code?: string | null
+  country: string
+  phone?: string | null
+}): string {
   return [
-    addr.recipient_name,
     addr.line1,
     addr.line2,
     [addr.city, addr.state, addr.postal_code].filter(Boolean).join(" "),
     addr.country,
+    addr.phone,
   ]
     .filter(Boolean)
     .join(", ")
 }
 
-function savedMatchesShipping(saved: CustomerAddress, current?: ShippingAddress | null): boolean {
+function addressSummary(addr: ShippingAddress): string {
+  return [addr.recipient_name, addressLinesSummary(addr)]
+    .filter(Boolean)
+    .join(", ")
+}
+
+function savedMatchesShipping(
+  saved: CustomerAddress,
+  current?: ShippingAddress | null
+): boolean {
   if (!current) return false
   return (
-    saved.address.line1 === current.line1 &&
-    (saved.address.city ?? "") === current.city &&
-    (saved.address.postal_code ?? "") === (current.postal_code ?? "") &&
-    saved.address.country.toUpperCase() === current.country.toUpperCase()
+    norm(saved.recipient_name) === norm(current.recipient_name) &&
+    norm(saved.phone) === norm(current.phone) &&
+    norm(saved.address.line1) === norm(current.line1) &&
+    norm(saved.address.line2) === norm(current.line2) &&
+    norm(saved.address.city) === norm(current.city) &&
+    norm(saved.address.state) === norm(current.state) &&
+    norm(saved.address.postal_code) === norm(current.postal_code) &&
+    norm(saved.address.country).toUpperCase() ===
+      norm(current.country).toUpperCase()
   )
 }
 
@@ -59,9 +84,12 @@ export function ShippingPicker({
   onBusyChange,
 }: ShippingPickerProps) {
   const m = useMessages()
-  const [savedAddresses, setSavedAddresses] = React.useState<CustomerAddress[]>([])
-  const [addressChoice, setAddressChoice] = React.useState<string>(NEW_ADDRESS_VALUE)
-  const [editingAddress, setEditingAddress] = React.useState<boolean>(!session.shipping_address)
+  const [savedState, setSavedState] = React.useState<{
+    customerId: string | null
+    items: CustomerAddress[]
+  }>({ customerId: null, items: [] })
+  const [pendingChoice, setPendingChoice] = React.useState<string | null>(null)
+  const [editingAddress, setEditingAddress] = React.useState<boolean>(() => !session.shipping_address)
   const [busy, setBusy] = React.useState(false)
   const [shipError, setShipError] = React.useState<string>()
 
@@ -76,32 +104,73 @@ export function ShippingPicker({
   const [country, setCountry] = React.useState(session.shipping_address?.country ?? "US")
   const [phone, setPhone] = React.useState(session.shipping_address?.phone ?? "")
 
+  const hasSessionAddressRef = React.useRef(Boolean(session.shipping_address))
+  React.useEffect(() => {
+    hasSessionAddressRef.current = Boolean(session.shipping_address)
+  }, [session.shipping_address])
+
+  const syncFormFromAddress = React.useCallback((addr?: ShippingAddress | null) => {
+    setRecipientName(addr?.recipient_name ?? "")
+    setLine1(addr?.line1 ?? "")
+    setLine2(addr?.line2 ?? "")
+    setCity(addr?.city ?? "")
+    setStateCode(addr?.state ?? "")
+    setPostalCode(addr?.postal_code ?? "")
+    setCountry(addr?.country ?? "US")
+    setPhone(addr?.phone ?? "")
+  }, [])
+
   React.useEffect(() => {
     onBusyChange?.(busy)
   }, [busy, onBusyChange])
 
   // Load saved addresses for signed-in customers; silently ignore on pre-login PayURLs.
   React.useEffect(() => {
-    if (!session.customer_id) return
+    const customerId = session.customer_id
+    if (!customerId) return
     const abort = new AbortController()
     client
       .listAddresses(abort.signal)
       .then((res) => {
         if (abort.signal.aborted) return
-        setSavedAddresses(res.data)
-        if (res.data.length > 0) {
-          const matched =
-            res.data.find((a) => savedMatchesShipping(a, session.shipping_address)) ??
-            res.data.find((a) => a.default)
-          if (matched) {
-            setAddressChoice(matched.id)
-            setEditingAddress(false)
-          }
+        setSavedState({ customerId, items: res.data })
+        // Auto-select a saved default only when the session has no address yet.
+        if (!hasSessionAddressRef.current && res.data.some((a) => a.default)) {
+          setEditingAddress(false)
         }
       })
       .catch(() => undefined)
     return () => abort.abort()
-  }, [client, session.customer_id, session.shipping_address])
+  }, [client, session.customer_id])
+
+  const savedAddresses = React.useMemo(
+    () =>
+      session.customer_id && savedState.customerId === session.customer_id
+        ? savedState.items
+        : [],
+    [savedState, session.customer_id]
+  )
+
+  const matchedSaved = React.useMemo(
+    () =>
+      session.shipping_address
+        ? savedAddresses.find((a) =>
+            savedMatchesShipping(a, session.shipping_address)
+          )
+        : undefined,
+    [savedAddresses, session.shipping_address]
+  )
+  const defaultSaved = React.useMemo(
+    () => savedAddresses.find((a) => a.default),
+    [savedAddresses]
+  )
+  const hasUnmatchedCurrent = Boolean(session.shipping_address && !matchedSaved)
+  const confirmedChoice = session.shipping_address
+    ? (matchedSaved?.id ?? CURRENT_ADDRESS_VALUE)
+    : (defaultSaved?.id ?? NEW_ADDRESS_VALUE)
+  const addressChoice = editingAddress
+    ? NEW_ADDRESS_VALUE
+    : (pendingChoice ?? confirmedChoice)
 
   const patchSession = async (
     input: Parameters<BillingClient["updateCheckoutSession"]>[1]
@@ -115,17 +184,22 @@ export function ShippingPicker({
     } catch (cause) {
       setShipError(m.error(cause))
     } finally {
+      setPendingChoice(null)
       setBusy(false)
     }
   }
 
   const handleSavedAddressChange = (next: string) => {
-    setAddressChoice(next)
+    setShipError(undefined)
     if (next === NEW_ADDRESS_VALUE) {
+      syncFormFromAddress(session.shipping_address)
       setEditingAddress(true)
       return
     }
     setEditingAddress(false)
+    if (next === CURRENT_ADDRESS_VALUE) return
+    if (matchedSaved?.id === next) return
+    setPendingChoice(next)
     void patchSession({ shipping_address_id: next })
   }
 
@@ -166,7 +240,10 @@ export function ShippingPicker({
               type="button"
               className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
               disabled={isDisabled}
-              onClick={() => setEditingAddress(true)}
+              onClick={() => {
+                syncFormFromAddress(session.shipping_address)
+                setEditingAddress(true)
+              }}
             >
               {m.t("shipping.change")}
             </button>
@@ -183,18 +260,41 @@ export function ShippingPicker({
             aria-label={m.t("shipping.savedAddresses")}
             className="grid gap-1.5"
           >
+            {hasUnmatchedCurrent && session.shipping_address ? (
+              <Label
+                htmlFor={`${idPrefix}-addr-current`}
+                data-testid="shipping-current-address"
+                className={cn(
+                  "flex cursor-pointer items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-sm select-none",
+                  addressChoice === CURRENT_ADDRESS_VALUE &&
+                    "border-border bg-muted/40 font-medium text-foreground",
+                  isDisabled && "cursor-default opacity-70"
+                )}
+              >
+                <RadioGroupItem
+                  id={`${idPrefix}-addr-current`}
+                  value={CURRENT_ADDRESS_VALUE}
+                  className="mt-0.5"
+                />
+                <span className="grid min-w-0 flex-1 gap-0.5">
+                  {session.shipping_address.recipient_name ? (
+                    <span className="truncate text-[13.5px] text-foreground">
+                      {session.shipping_address.recipient_name}
+                    </span>
+                  ) : null}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {addressLinesSummary(session.shipping_address)}
+                  </span>
+                </span>
+              </Label>
+            ) : null}
             {savedAddresses.map((saved) => {
               const id = `${idPrefix}-addr-${saved.id}`
               const active = addressChoice === saved.id
-              const lineSummary = [
-                saved.address.line1,
-                saved.address.city,
-                saved.address.state,
-                saved.address.postal_code,
-                saved.address.country,
-              ]
-                .filter(Boolean)
-                .join(", ")
+              const lineSummary = addressLinesSummary({
+                ...saved.address,
+                phone: saved.phone,
+              })
               return (
                 <Label
                   key={saved.id}
@@ -231,7 +331,7 @@ export function ShippingPicker({
             </Label>
           </RadioGroup>
         ) : session.shipping_address && !editingAddress ? (
-          <p className="text-[13px] text-muted-foreground">
+          <p data-testid="shipping-current-address" className="text-[13px] text-muted-foreground">
             {addressSummary(session.shipping_address)}
           </p>
         ) : null}

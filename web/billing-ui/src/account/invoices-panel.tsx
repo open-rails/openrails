@@ -49,6 +49,7 @@ function shortInvoiceId(id: string): string {
 
 function invoiceAmountDue(invoice: Invoice): string | null {
   if (invoice.usage?.amount_due !== undefined) return invoice.usage.amount_due
+  if (invoice.amount_due != null) return invoice.amount_due
   if (invoice.status === "open") return invoice.total
   return null
 }
@@ -318,7 +319,6 @@ export function InvoicesPanel({
               >
                 <InvoicePayment
                   invoiceId={paying.id}
-                  invoice={paying}
                   returnUrl={returnUrl}
                   savedPaymentMethods={savedPaymentMethods}
                   wallets={wallets}

@@ -40,6 +40,26 @@ import {
   type BillingVersions,
 } from "./context"
 
+let nextClientIdentity = 0
+const clientIdentities = new WeakMap<BillingClient, number>()
+
+function clientIdentity(client: BillingClient): number {
+  let id = clientIdentities.get(client)
+  if (id === undefined) {
+    id = ++nextClientIdentity
+    clientIdentities.set(client, id)
+  }
+  return id
+}
+
+function encodeSessionKey(
+  sessionKey: string | number | null | undefined
+): string {
+  if (sessionKey === undefined) return "u"
+  if (sessionKey === null) return "n"
+  return `${typeof sessionKey}:${String(sessionKey)}`
+}
+
 export interface BillingProviderProps {
   /**
    * The customer's client: hooks and the account panels read it, and a
@@ -61,6 +81,14 @@ export interface BillingProviderProps {
   fetchClientSecret?: ClientSecretFetcher
   /** OpenRails API base URL used with `clientSecret` or `fetchClientSecret`. Default `"/billing/v1"`. */
   baseUrl?: string
+  /**
+   * Non-secret identifier for the active signed-in customer session (for
+   * example your app's user ID, or `null` when signed out). Changing
+   * `sessionKey` discards any cached session secret, creates a fresh client,
+   * resets resource versions, and remounts child billing state so data from a
+   * previous account cannot carry across an account switch.
+   */
+  sessionKey?: string | number | null
   /**
    * The deployment's configuration as `GET /config` answers it, from the
    * host's own page response (Go: `Engine.PublicConfig`, or the server's
@@ -106,6 +134,7 @@ export function BillingProvider({
   clientSecret,
   fetchClientSecret,
   baseUrl,
+  sessionKey,
   config,
   customerConfig,
   onChange,
@@ -126,6 +155,67 @@ export function BillingProvider({
       "BillingProvider: pass either client or clientSecret/fetchClientSecret, not both"
     )
   }
+
+  const { messages: loadedLocale } = useBillingMessages(language)
+  const normalizedLanguageTag =
+    language?.trim().replaceAll("_", "-") || undefined
+  const effectiveLocale = locale?.trim() || normalizedLanguageTag
+  const translator = useMemo(() => {
+    const overrides = messages
+      ? Array.isArray(messages)
+        ? messages
+        : [messages as BillingUiMessageBundle]
+      : []
+    const bundles = loadedLocale ? [loadedLocale, ...overrides] : overrides
+    return createTranslator(resolveMessages(bundles), t, effectiveLocale)
+  }, [loadedLocale, messages, t, effectiveLocale])
+  const ui = useMemo(
+    () => ({ appearance, locale: effectiveLocale, navigate, nonce }),
+    [appearance, effectiveLocale, navigate, nonce]
+  )
+
+  return (
+    <UiContext.Provider value={ui}>
+      <MessagesContext.Provider value={translator}>
+        <SessionBoundary
+          key={encodeSessionKey(sessionKey)}
+          client={client}
+          clientSecret={clientSecret}
+          fetchClientSecret={fetchClientSecret}
+          baseUrl={baseUrl}
+          effectiveLocale={effectiveLocale}
+          config={config}
+          customerConfig={customerConfig}
+          onChange={onChange}
+        >
+          {children}
+        </SessionBoundary>
+      </MessagesContext.Provider>
+    </UiContext.Provider>
+  )
+}
+
+function SessionBoundary({
+  client,
+  clientSecret,
+  fetchClientSecret,
+  baseUrl,
+  effectiveLocale,
+  config,
+  customerConfig,
+  onChange,
+  children,
+}: {
+  client?: BillingClient
+  clientSecret?: string
+  fetchClientSecret?: ClientSecretFetcher
+  baseUrl?: string
+  effectiveLocale?: string
+  config?: PublicConfig
+  customerConfig?: CustomerConfig
+  onChange?: (change: BillingChange) => void
+  children?: ReactNode
+}) {
   const hasFetchClientSecret = fetchClientSecret !== undefined
   const [secretSlot] = useState(() => {
     let current: ClientSecretFetcher | undefined = fetchClientSecret
@@ -169,23 +259,6 @@ export function BillingProvider({
     return undefined
   }, [client, clientSecret, hasFetchClientSecret, baseUrl, secretSlot])
 
-  const { messages: loadedLocale } = useBillingMessages(language)
-  const normalizedLanguageTag =
-    language?.trim().replaceAll("_", "-") || undefined
-  const effectiveLocale = locale?.trim() || normalizedLanguageTag
-  const translator = useMemo(() => {
-    const overrides = messages
-      ? Array.isArray(messages)
-        ? messages
-        : [messages as BillingUiMessageBundle]
-      : []
-    const bundles = loadedLocale ? [loadedLocale, ...overrides] : overrides
-    return createTranslator(resolveMessages(bundles), t, effectiveLocale)
-  }, [loadedLocale, messages, t, effectiveLocale])
-  const ui = useMemo(
-    () => ({ appearance, locale: effectiveLocale, navigate, nonce }),
-    [appearance, effectiveLocale, navigate, nonce]
-  )
   // The language its components show is the language its requests ask
   // for, from the first request on (child effects run before parent effects).
   // Bound via a pure view so render never mutates the caller's client.
@@ -193,23 +266,17 @@ export function BillingProvider({
     () => resolvedClient?.withLanguage(effectiveLocale),
     [resolvedClient, effectiveLocale]
   )
+  if (!resolvedClient || !scopedClient) return <>{children}</>
   return (
-    <UiContext.Provider value={ui}>
-      <MessagesContext.Provider value={translator}>
-        {scopedClient ? (
-          <ClientProvider
-            client={scopedClient}
-            config={config}
-            customerConfig={customerConfig}
-            onChange={onChange}
-          >
-            {children}
-          </ClientProvider>
-        ) : (
-          children
-        )}
-      </MessagesContext.Provider>
-    </UiContext.Provider>
+    <ClientProvider
+      key={clientIdentity(resolvedClient)}
+      client={scopedClient}
+      config={config}
+      customerConfig={customerConfig}
+      onChange={onChange}
+    >
+      {children}
+    </ClientProvider>
   )
 }
 

@@ -57,6 +57,14 @@ const billing = createBillingClient({
 A `fetch` that adds a DPoP proof (auth-ui's `dpopFetch`) binds the token to the
 browser's key. Requests omit credentials; any origin may call.
 
+If your app can switch signed-in accounts without a full page reload, pass a non-secret `sessionKey` (for example `sessionKey={user?.id ?? null}`, or key the provider itself with `key={user?.id ?? "signed-out"}`) on `<BillingProvider>` so cached session secrets, resource versions, and mounted hook state reset cleanly when the active customer changes:
+
+```tsx
+<BillingProvider sessionKey={user?.id ?? null} fetchClientSecret={fetchBillingSecret}>
+  <App />
+</BillingProvider>
+```
+
 ## Buying
 
 The browser never reads the catalog: your server reads the products it sells

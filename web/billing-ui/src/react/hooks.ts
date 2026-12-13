@@ -40,7 +40,7 @@ import {
   useOptionalBillingContext,
   type CancellationFeedback,
 } from "./context"
-import { useRemote } from "./remote"
+import { remoteScopeId, useRemote } from "./remote"
 
 const MAX_CANCEL_REASON_RUNES = 500
 
@@ -132,7 +132,8 @@ export function useSubscriptions(
   const limit = options.limit ?? 100
   const remote = useRemote(
     `${status}|${limit}|${versions.subscriptions}`,
-    (signal) => client.listSubscriptions({ status, limit, signal })
+    (signal) => client.listSubscriptions({ status, limit, signal }),
+    client
   )
   const [pending, mark] = usePending<SubscriptionAction>()
   const { replace } = remote
@@ -310,7 +311,8 @@ export function useChangeOptions(
     (signal) =>
       subscriptionId
         ? client.listSubscriptionChangeOptions(subscriptionId, signal)
-        : Promise.resolve(null)
+        : Promise.resolve(null),
+    client
   )
   return {
     options: remote.data?.data ?? null,
@@ -337,8 +339,10 @@ export interface PaymentMethodsState {
 
 export function usePaymentMethods(): PaymentMethodsState {
   const { client, versions, notify } = useBillingContext()
-  const remote = useRemote(`${versions.paymentMethods}`, (signal) =>
-    client.listPaymentMethods({ signal })
+  const remote = useRemote(
+    `${versions.paymentMethods}`,
+    (signal) => client.listPaymentMethods({ signal }),
+    client
   )
   const [pending, mark] = usePending<PaymentMethodAction>()
   const [adding, setAdding] = useState(false)
@@ -446,7 +450,7 @@ export function usePayments(options: PaymentsOptions = {}): PaymentsState {
   const { client, versions } = useBillingContext()
   const pageSize = options.pageSize ?? 20
   // cursors[i] reads page i of this filter; page 0 is the newest payments.
-  const filter = `${pageSize}|${options.rail ?? ""}`
+  const filter = `${remoteScopeId(client)}|${pageSize}|${options.rail ?? ""}`
   const [state, setState] = useState({
     filter,
     cursors: [null] as (string | null)[],
@@ -476,7 +480,8 @@ export function usePayments(options: PaymentsOptions = {}): PaymentsState {
         for (const o of bills.data) invoices[o.id] = o
       }
       return { ...page, invoices }
-    }
+    },
+    client
   )
   const data = remote.data
   const nextCursor = data?.next_cursor ?? null
@@ -526,7 +531,8 @@ export function useUsageSeries(
       versions.usage,
     ].join("|"),
     (signal) =>
-      client.getUsageSeries({ currency, interval, timezone, groupBy, from, to, signal })
+      client.getUsageSeries({ currency, interval, timezone, groupBy, from, to, signal }),
+    client
   )
   return {
     series: remote.data,
@@ -540,10 +546,12 @@ function useCursorList<T extends { id: string }>(
   filterKey: string,
   versionKey: string,
   enabled: boolean,
-  loadPage: (cursor: string | null, signal: AbortSignal) => Promise<ListPage<T>>
+  loadPage: (cursor: string | null, signal: AbortSignal) => Promise<ListPage<T>>,
+  scope?: object
 ) {
   const [nonce, setNonce] = useState(0)
-  const request = enabled ? `${filterKey}|${versionKey}|${nonce}` : null
+  const scopedFilterKey = `${remoteScopeId(scope)}|${filterKey}`
+  const request = enabled ? `${scopedFilterKey}|${versionKey}|${nonce}` : null
   const [state, setState] = useState<{
     filterKey: string | null
     request: string | null
@@ -584,7 +592,7 @@ function useCursorList<T extends { id: string }>(
         if (!ctl.signal.aborted && requestRef.current === request) {
           nextCursorRef.current = page.next_cursor
           setState({
-            filterKey,
+            filterKey: scopedFilterKey,
             request,
             items: page.data,
             nextCursor: page.next_cursor,
@@ -595,10 +603,10 @@ function useCursorList<T extends { id: string }>(
       (err: unknown) => {
         if (!ctl.signal.aborted && requestRef.current === request) {
           setState((s) => ({
-            filterKey,
+            filterKey: scopedFilterKey,
             request,
-            items: s.filterKey === filterKey ? s.items : null,
-            nextCursor: s.filterKey === filterKey ? s.nextCursor : null,
+            items: s.filterKey === scopedFilterKey ? s.items : null,
+            nextCursor: s.filterKey === scopedFilterKey ? s.nextCursor : null,
             error: toBillingError(err),
           }))
         }
@@ -608,7 +616,7 @@ function useCursorList<T extends { id: string }>(
       ctl.abort()
       moreCtlRef.current?.abort()
     }
-  }, [filterKey, request])
+  }, [scopedFilterKey, request])
 
   const loadMore = useCallback(async () => {
     const activeRequest = requestRef.current
@@ -653,12 +661,14 @@ function useCursorList<T extends { id: string }>(
   const replaceItems = useCallback(
     (update: (items: T[]) => T[]) =>
       setState((s) =>
-        s.items === null ? s : { ...s, items: update(s.items) }
+        s.filterKey === scopedFilterKey && s.items !== null
+          ? { ...s, items: update(s.items) }
+          : s
       ),
-    []
+    [scopedFilterKey]
   )
 
-  const sameFilter = state.filterKey === filterKey
+  const sameFilter = state.filterKey === scopedFilterKey
   const loading = enabled && state.request !== request
   const items = enabled ? (sameFilter ? state.items : null) : []
   const nextCursor =
@@ -722,7 +732,8 @@ export function useInvoices(options: InvoicesOptions = {}): InvoicesState {
         limit,
         cursor,
         signal,
-      })
+      }),
+    client
   )
   return {
     invoices: list.items,
@@ -752,7 +763,8 @@ export function useAccount(): AccountState {
   const { client, versions, notify } = useBillingContext()
   const remote = useRemote(
     `${versions.wallet}|${versions.paymentMethods}`,
-    (signal) => client.getAccount(signal)
+    (signal) => client.getAccount(signal),
+    client
   )
   const [pending, setPending] = useState<Readonly<Record<string, boolean>>>({})
   const { replace } = remote
@@ -830,7 +842,8 @@ export function useCreditTransactions(
     `${versions.wallet}`,
     Boolean(currency),
     (cursor, signal) =>
-      client.listCreditTransactions({ currency, limit, cursor, signal })
+      client.listCreditTransactions({ currency, limit, cursor, signal }),
+    client
   )
   return {
     transactions: list.items,
@@ -871,7 +884,8 @@ export function useMandates(options: MandatesOptions = {}): MandatesState {
     `${limit}`,
     `${versions.mandates}`,
     true,
-    (cursor, signal) => client.listMandates({ limit, cursor, signal })
+    (cursor, signal) => client.listMandates({ limit, cursor, signal }),
+    client
   )
   const [pending, mark] = usePending<MandateAction>()
   const { replaceItems } = list
@@ -1038,7 +1052,8 @@ export function useCustomerDiscounts(
     (signal) =>
       enabled
         ? client.listDiscounts({ status, limit, signal })
-        : Promise.resolve({ data: [], next_cursor: null, has_more: false })
+        : Promise.resolve({ data: [], next_cursor: null, has_more: false }),
+    client
   )
   return {
     discounts: enabled ? (remote.data?.data ?? null) : null,
@@ -1078,24 +1093,32 @@ export function useOptionalBuyerPricingContext(options?: {
   const discountVersion = ctx?.versions.discounts ?? 0
   const walletVersion = ctx?.versions.wallet ?? 0
 
-  const [discounts, setDiscounts] = useState<CustomerDiscount[] | null>(null)
-  const [creditBalances, setCreditBalances] = useState<CreditBalance[] | null>(
-    null
-  )
+  const clientScope = ctx?.client ?? null
+  const [discountsState, setDiscountsState] = useState<{
+    client: object | null
+    data: CustomerDiscount[] | null
+  }>({ client: null, data: null })
+  const [balancesState, setBalancesState] = useState<{
+    client: object | null
+    data: CreditBalance[] | null
+  }>({ client: null, data: null })
 
   useEffect(() => {
     if (!ctx || !fetchDiscounts) return
+    const activeClient = ctx.client
     const ctl = new AbortController()
-    ctx.client
+    activeClient
       .listDiscounts({ status: "active", limit: 100, signal: ctl.signal })
       .then(
         (page) => {
-          if (!ctl.signal.aborted) setDiscounts(page.data)
+          if (!ctl.signal.aborted) {
+            setDiscountsState({ client: activeClient, data: page.data })
+          }
         },
         (err: unknown) => {
           if (ctl.signal.aborted) return
           if (isBillingError(err) && err.status === 401) {
-            setDiscounts([])
+            setDiscountsState({ client: activeClient, data: [] })
           }
         }
       )
@@ -1104,20 +1127,31 @@ export function useOptionalBuyerPricingContext(options?: {
 
   useEffect(() => {
     if (!ctx || !fetchBalances) return
+    const activeClient = ctx.client
     const ctl = new AbortController()
-    ctx.client.getAccount(ctl.signal).then(
+    activeClient.getAccount(ctl.signal).then(
       (account) => {
-        if (!ctl.signal.aborted) setCreditBalances(account.credit_balances)
+        if (!ctl.signal.aborted) {
+          setBalancesState({
+            client: activeClient,
+            data: account.credit_balances,
+          })
+        }
       },
       (err: unknown) => {
         if (ctl.signal.aborted) return
         if (isBillingError(err) && err.status === 401) {
-          setCreditBalances([])
+          setBalancesState({ client: activeClient, data: [] })
         }
       }
     )
     return () => ctl.abort()
   }, [ctx, fetchBalances, walletVersion])
+
+  const discounts =
+    discountsState.client === clientScope ? discountsState.data : null
+  const creditBalances =
+    balancesState.client === clientScope ? balancesState.data : null
 
   return {
     discounts: discountsOverride ?? (fetchDiscounts ? discounts : null),

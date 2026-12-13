@@ -10,6 +10,7 @@ import {
   type BillingAppearance,
 } from "./appearance"
 import type { BillingClient } from "./client/client"
+import { isBillingError } from "./client/errors"
 import type { CheckoutSession, Attribution } from "./client/types"
 import { AppliedDiscountRow } from "./components/applied-discount-row"
 import { PayButton } from "./components/pay-button"
@@ -19,6 +20,7 @@ import { formatAmount, isZeroDecimal } from "./lib/money"
 import { CheckoutPayment } from "./invoice-payment"
 import { useCurrencyScales } from "./react/config"
 import { useBillingContext } from "./react/context"
+import { remoteScopeId } from "./react/remote"
 import { cn } from "cn"
 import { useBillingStyles } from "./styles"
 
@@ -37,19 +39,45 @@ export interface CartProps {
   className?: string
 }
 
+// A freeze whose answer never arrived may still have been committed on the
+// server: keep its idempotency key and frozen request payload so a retry
+// recovers the open checkout session instead of emptying the cart.
+const UNANSWERED = new Set(["idempotency_key_in_use"])
+const unanswered = (cause: unknown) =>
+  !isBillingError(cause) ||
+  cause.type === "local" ||
+  cause.status >= 500 ||
+  UNANSWERED.has(cause.code)
+
+interface FreezeRequest {
+  draftId: string
+  expectedRevision: number
+  expectedTotal: string
+  attribution?: Attribution
+  idempotencyKey: string
+}
+
 /** The customer's cart: their draft checkout session. Requires `BillingProvider`. */
-export function Cart({
-  client: given,
+export function Cart({ client: given, ...props }: CartProps) {
+  const context = useBillingContext()
+  const client = given ?? context.client
+  return <CartBody key={remoteScopeId(client)} client={client} {...props} />
+}
+
+function CartBody({
+  client,
   onCheckout,
   onSettled,
   attribution,
   appearance,
   className,
-}: CartProps) {
+}: Omit<CartProps, "client"> & { client: BillingClient }) {
   useBillingStyles()
   const m = useMessages()
-  const context = useBillingContext()
-  const client = given ?? context.client
+  const mRef = React.useRef(m)
+  React.useEffect(() => {
+    mRef.current = m
+  })
   const scales = useCurrencyScales()
   // undefined while loading; null when the customer has no draft.
   const [draft, setDraft] = React.useState<CheckoutSession | null>()
@@ -58,18 +86,19 @@ export function Cart({
   const [busy, setBusy] = React.useState(false)
   // A retry for the same cart freezes it once.
   const [key, setKey] = React.useState(() => crypto.randomUUID())
+  const [pendingFreeze, setPendingFreeze] = React.useState<FreezeRequest>()
 
   React.useEffect(() => {
     const abort = new AbortController()
     client
       .getDraftCheckoutSession(abort.signal)
       .then(setDraft, (cause: unknown) => {
-        if (!abort.signal.aborted) setError(m.error(cause))
+        if (!abort.signal.aborted) setError(mRef.current.error(cause))
       })
     return () => abort.abort()
-  }, [client, m])
+  }, [client])
 
-  // A refused change reads the draft again: another device may have changed,
+  // A refused edit reads the draft again: another device may have changed,
   // checked out or emptied it.
   const act = async (work: () => Promise<void>) => {
     if (busy) return
@@ -79,6 +108,7 @@ export function Cart({
       await work()
     } catch (cause) {
       setError(m.error(cause))
+      setPendingFreeze(undefined)
       setKey(crypto.randomUUID())
       setDraft(await client.getDraftCheckoutSession().catch(() => draft))
     } finally {
@@ -115,23 +145,40 @@ export function Cart({
 
   const remove = (priceId: string) =>
     act(async () => {
+      setPendingFreeze(undefined)
       setDraft(await client.setDraftLine(priceId, { quantity: 0 }))
       setKey(crypto.randomUUID())
     })
 
-  const purchase = () =>
-    act(async () => {
-      if (!draft) return
-      const result = await client.createCheckoutSession({
-        draftId: draft.id,
-        expectedRevision: draft.revision,
-        expectedTotal: draft.amount_due ?? draft.total,
-        ...(attribution ? { attribution } : {}),
-        idempotencyKey: key,
-      })
+  const purchase = async () => {
+    if (busy || !draft) return
+    const request: FreezeRequest = pendingFreeze ?? {
+      draftId: draft.id,
+      expectedRevision: draft.revision,
+      expectedTotal: draft.amount_due ?? draft.total,
+      ...(attribution ? { attribution } : {}),
+      idempotencyKey: key,
+    }
+    setBusy(true)
+    setError(undefined)
+    try {
+      const result = await client.createCheckoutSession(request)
+      setPendingFreeze(undefined)
       setSession(result)
       onCheckout?.(result)
-    })
+    } catch (cause) {
+      setError(m.error(cause))
+      if (unanswered(cause)) {
+        setPendingFreeze(request)
+      } else {
+        setPendingFreeze(undefined)
+        setKey(crypto.randomUUID())
+        setDraft(await client.getDraftCheckoutSession().catch(() => draft))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div
@@ -226,8 +273,10 @@ export function Cart({
             disabled={busy}
             onClick={() =>
               void act(async () => {
+                setPendingFreeze(undefined)
                 await client.deleteDraftCheckoutSession()
                 setDraft(null)
+                setKey(crypto.randomUUID())
               })
             }
           >
