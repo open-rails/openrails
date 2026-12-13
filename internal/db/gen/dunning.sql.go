@@ -42,6 +42,117 @@ func (q *Queries) CloseSubscriptionCase(ctx context.Context, arg CloseSubscripti
 	return err
 }
 
+const getSubscriptionCaseAt = `-- name: GetSubscriptionCaseAt :one
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation FROM billing.invoices
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+  AND origin = 'subscription'
+  AND subscription_bill_kind = 'renewal'
+  AND collection_owner = $3::text
+  AND period_starts_at = $4::timestamptz
+  AND status = 'open'
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type GetSubscriptionCaseAtParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionID  uuid.UUID
+	CollectionOwner string
+	DueAt           time.Time
+}
+
+// The open renewal invoice of a subscription's due at a specific period start,
+// read without taking a lock.
+func (q *Queries) GetSubscriptionCaseAt(ctx context.Context, arg GetSubscriptionCaseAtParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, getSubscriptionCaseAt,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.CollectionOwner,
+		arg.DueAt,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.CollectionID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+		&i.Subtotal,
+		&i.DiscountAmount,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.DiscountSnapshot,
+		&i.FinalizedAt,
+		&i.Metadata,
+		&i.CreditedAmount,
+		&i.TaxAmount,
+		&i.TaxInclusiveAmount,
+		&i.TaxProvider,
+		&i.TaxCalculationID,
+		&i.ExternalTaxTransactionID,
+		&i.ExternalTaxVoidReversalID,
+		&i.TaxAddress,
+		&i.TaxExempt,
+		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
+	)
+	return i, err
+}
+
 const listDunningReplans = `-- name: ListDunningReplans :many
 SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation FROM billing.invoices
 WHERE merchant_id = $1::uuid AND status = 'open'

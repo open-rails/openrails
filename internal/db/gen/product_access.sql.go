@@ -929,7 +929,7 @@ func (q *Queries) ListCustomerSubscriptionItemsForAccess(ctx context.Context, ar
 }
 
 const listCustomerSubscriptionsForAccess = `-- name: ListCustomerSubscriptionsForAccess :many
-SELECT s.id, s.product_id, s.quantity, s.status, s.dunning_state,
+SELECT s.id, s.product_id, s.quantity, s.status,
        s.collection_policy, s.cancel_at_period_end, s.end_reason,
        s.started_at, s.current_period_starts_at, s.current_period_ends_at,
        s.canceled_at, s.ended_at, s.provider_read_at,
@@ -970,7 +970,6 @@ type ListCustomerSubscriptionsForAccessRow struct {
 	ProductID                     uuid.UUID
 	Quantity                      *int32
 	Status                        string
-	DunningState                  *string
 	CollectionPolicy              string
 	CancelAtPeriodEnd             bool
 	EndReason                     *string
@@ -1006,7 +1005,6 @@ func (q *Queries) ListCustomerSubscriptionsForAccess(ctx context.Context, arg Li
 			&i.ProductID,
 			&i.Quantity,
 			&i.Status,
-			&i.DunningState,
 			&i.CollectionPolicy,
 			&i.CancelAtPeriodEnd,
 			&i.EndReason,

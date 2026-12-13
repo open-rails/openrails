@@ -322,7 +322,7 @@ func TestOrderPermutationLiveRecordVsRestate(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 					env.mid.UUID(), subID, apr1); err != nil {
 					return err
 				}
@@ -539,7 +539,7 @@ func TestOrderPermutationEndedFirstVsPricedFirst(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 					env.mid.UUID(), subID, feb1); err != nil {
 					return err
 				}

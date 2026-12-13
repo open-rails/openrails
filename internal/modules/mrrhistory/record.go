@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 // MRR causes: why a subscription's MRR changed. A level row carries one of
@@ -61,9 +63,11 @@ func CancelCause(endReason *string) string {
 var ErrNoTransaction = errors.New("mrr: a subscription's MRR is written in the transaction of its change")
 
 // Who made a change: the origin, actor and, for a cancel, the staff
-// member's or system's reason.
+// member's or system's reason. DunningChanged forces risk-reason re-evaluation
+// when a past_due subscription's derived dunning_state changed across the write.
 type Who struct {
 	Origin, Actor, Reason string
+	DunningChanged        bool
 }
 
 type restateKey struct{}
@@ -87,10 +91,46 @@ func forRestate(ctx context.Context) bool { v, _ := ctx.Value(restateKey{}).(boo
 // dated them. Nothing is written at an end: reads take it from the cancel
 // row.
 func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, who Who) error {
-	if s == nil || old != nil && !factsDiffer(old, s) && who.Reason == "" {
+	if s == nil || old != nil && !factsDiffer(old, s) && !who.DunningChanged && who.Reason == "" {
 		return nil
 	}
 	return record(ctx, q, old, s, s.UpdatedAt, who)
+}
+
+// RecordDunningRisk updates billing.mrr_log's risk reason for a past_due
+// subscription whose derived dunning_state changed on billing.invoices without
+// a billing.subscriptions row write.
+func RecordDunningRisk(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, dunningState string, at time.Time) error {
+	if s == nil || s.DeletedAt != nil || s.Status == "ended" || s.CancelAtPeriodEnd {
+		return nil
+	}
+	if _, ok := q.DBTX().(pgx.Tx); !ok {
+		return ErrNoTransaction
+	}
+	if at.IsZero() {
+		at = s.UpdatedAt
+	}
+	latest, err := q.LatestMRRLog(ctx, gen.LatestMRRLogParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	if err != nil {
+		return fmt.Errorf("mrr: read %s's risk facts: %w", s.ID, err)
+	}
+	var lastRisk *gen.LatestMRRLogRow
+	for i := range latest {
+		if latest[i].Kind == "risk" {
+			lastRisk = &latest[i]
+		}
+	}
+	reason := riskReasonForDunning(s.Status, dunningState)
+	var was *string
+	if lastRisk != nil {
+		was = lastRisk.RiskReason
+	}
+	if sameString(reason, was) {
+		return nil
+	}
+	r := newRow(s, "risk", at)
+	r.RiskReason = reason
+	return appendRows(ctx, q, s.MerchantID, notBefore([]logRow{r}, latest))
 }
 
 // RecordUnverifiedRisk enters or exits the 'unverified' risk case in
@@ -115,7 +155,7 @@ func RecordUnverifiedRisk(ctx context.Context, q *gen.Queries, merchant uuid.UUI
 		if s.DeletedAt != nil || s.Status == "ended" || s.CancelAtPeriodEnd {
 			continue
 		}
-		if riskReason(s) != nil {
+		if s.Status == "past_due" {
 			continue
 		}
 		latest, err := q.LatestMRRLog(ctx, gen.LatestMRRLogParams{MerchantID: merchant, SubscriptionID: s.ID})
@@ -196,7 +236,9 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 	if r, ok := cancelRow(s, lastCancel, who); ok {
 		rows = append(rows, r)
 	}
-	if r, ok := riskRow(s, lastRisk); ok {
+	if r, ok, err := riskRow(ctx, q, s, lastRisk); err != nil {
+		return err
+	} else if ok {
 		rows = append(rows, r)
 	}
 	return appendRows(ctx, q, s.MerchantID, notBefore(rows, latest))
@@ -421,7 +463,7 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || !sameString(o.DunningState, n.DunningState) || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
 		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.EndReason, n.EndReason) ||
 		!sameTime(o.CanceledAt, n.CanceledAt)
@@ -607,37 +649,65 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 	return r
 }
 
-// riskReason is why s's MRR is at risk from its status: past due or needing
-// a payment method; nil when healthy. Unverified/inconclusive provider reads
-// are evaluated from live psp_reads state in RiskNowSQL.
-func riskReason(s *gen.BillingSubscription) *string {
+// riskReasonForDunning maps status and derived dunning_state to an MRR risk reason.
+func riskReasonForDunning(status, dunningState string) *string {
 	switch {
-	case s.Status == "past_due" && s.DunningState != nil && *s.DunningState == "awaiting_method":
+	case status == "past_due" && dunningState == string(models.DunningStateAwaitingMethod):
 		return text("needs_payment_method")
-	case s.Status == "past_due":
+	case status == "past_due":
 		return text("past_due")
 	}
 	return nil
 }
 
+// riskReason is why s's MRR is at risk from its status and open renewal invoice:
+// past due or needing a payment method; nil when healthy. Unverified/inconclusive
+// provider reads are evaluated from live psp_reads state in RiskNowSQL.
+func riskReason(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) (*string, error) {
+	if s.Status != "past_due" {
+		return nil, nil
+	}
+	var c collection.Case
+	var hasCase bool
+	if s.CurrentPeriodEndsAt != nil && (s.CollectionPolicy == string(models.CollectionPolicyEngine) || s.CollectionPolicy == string(models.CollectionPolicyNMISchedule)) {
+		inv, err := q.GetSubscriptionCaseAt(ctx, gen.GetSubscriptionCaseAtParams{
+			MerchantID:      s.MerchantID,
+			SubscriptionID:  s.ID,
+			CollectionOwner: s.CollectionPolicy,
+			DueAt:           s.CurrentPeriodEndsAt.UTC(),
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("mrr: read %s's dunning case: %w", s.ID, err)
+		}
+		if err == nil {
+			c, hasCase = collection.CaseOf(inv)
+		}
+	}
+	ds := collection.DeriveDunningState(models.SubscriptionStatus(s.Status), models.CollectionPolicy(s.CollectionPolicy), c, hasCase)
+	return riskReasonForDunning(s.Status, string(ds)), nil
+}
+
 // riskRow is the risk row a write makes when its reason changed. Canceled
 // at its period end it keeps its reason until its MRR ends, and a pruned
 // one adds none to keep.
-func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, bool) {
+func riskRow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, bool, error) {
 	if s.DeletedAt != nil || s.Status == "ended" || s.CancelAtPeriodEnd {
-		return logRow{}, false
+		return logRow{}, false, nil
 	}
-	reason := riskReason(s)
+	reason, err := riskReason(ctx, q, s)
+	if err != nil {
+		return logRow{}, false, err
+	}
 	var was *string
 	if prev != nil {
 		was = prev.RiskReason
 	}
 	if sameString(reason, was) {
-		return logRow{}, false
+		return logRow{}, false, nil
 	}
 	r := newRow(s, "risk", s.UpdatedAt)
 	r.RiskReason = reason
-	return r, true
+	return r, true, nil
 }
 
 // logRow is an mrr_log row as its writer encodes it; ord is its place in

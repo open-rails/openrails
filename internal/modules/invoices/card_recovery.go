@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -30,7 +31,14 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err != nil {
 			return err
 		}
-		if sub.CustomerID != invoice.CustomerID || sub.PspID != paid.PSPID || sub.CollectionPolicy != models.CollectionPolicyEngine || !sub.IsAwaitingMethod() || sub.PaymentMethodID != nil {
+		if sub.CustomerID != invoice.CustomerID || sub.PspID != paid.PSPID || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.Status != models.StatusPastDue || sub.PaymentMethodID != nil {
+			continue
+		}
+		c, hasCase, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
+		}
+		if collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) != models.DunningStateAwaitingMethod {
 			continue
 		}
 		history, err := q.HasSubscriptionMandate(ctx, gen.HasSubscriptionMandateParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, SubscriptionID: sub.ID})
@@ -44,9 +52,9 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 			Rail: paid.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: paid.lineage(), AcceptedAt: now}); err != nil {
 			return err
 		}
-		if sub.CurrentPeriodEndsAt.After(now) {
-			// This invoice already paid for the current period. Keeping its card
-			// completes enrollment; it is not an overdue renewal.
+		if !hasCase {
+			// This invoice already paid for the current period and no renewal
+			// invoice has opened yet. Keeping its card completes enrollment.
 			_, err = subscriptions.Transition(sub, lifecycle.Reinstate{PeriodStart: *sub.CurrentPeriodStartsAt, PeriodEnd: *sub.CurrentPeriodEndsAt}, now)
 		} else {
 			err = subscriptions.ReplaceMethod(ctx, d, sub, now)

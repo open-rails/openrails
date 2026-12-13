@@ -244,9 +244,9 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, started_at, ended_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'nmi', 'nmi_schedule', true, $12, $13)`,
-				mid.UUID(), subID, custID, prodID, price, status, dunningState, endReason, started, ended, periodEnd, railRef, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, end_reason, started_at, ended_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'nmi', 'nmi_schedule', true, $11, $12)`,
+				mid.UUID(), subID, custID, prodID, price, status, endReason, started, ended, periodEnd, railRef, pspID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
 				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
@@ -391,7 +391,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx,
 		`UPDATE `+schema+`.subscriptions
-		 SET status = 'active', dunning_state = NULL, current_period_starts_at = $2, current_period_ends_at = $3
+		 SET status = 'active', current_period_starts_at = $2, current_period_ends_at = $3
 		 WHERE merchant_id = $1 AND id = ANY($4::uuid[])`,
 		mid.UUID(), now.Add(-10*24*time.Hour), now.Add(20*24*time.Hour), []uuid.UUID{subLiveActive, subLivePastDue})
 	require.NoError(t, err)

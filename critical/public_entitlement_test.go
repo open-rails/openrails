@@ -842,7 +842,7 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 				service := entitlements.NewEntitlementService(database, a.clock)
 				window := subscriptionAccessWindow(t, a, service, sub, start, end)
 				// Retained source drift is deliberate fixture state, not the normal chargeback writer.
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='ended', dunning_state=NULL, end_reason='chargeback', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='ended', end_reason='chargeback', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				if removed {
 					// Another writer closed the windows as the boundary does.
@@ -1011,7 +1011,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				if tc.status == "ended" {
 					canceledAt, endedAt = &bound, &bound
 				}
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, dunning_state=NULL, provider_read_at=CASE WHEN $2 THEN NULL ELSE provider_read_at END, end_reason=$3, canceled_at=$4, ended_at=$5, row_version=row_version+1 WHERE merchant_id=$6 AND id=$7", tc.status, tc.unread, tc.endReason, canceledAt, endedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, provider_read_at=CASE WHEN $2 THEN NULL ELSE provider_read_at END, end_reason=$3, canceled_at=$4, ended_at=$5, row_version=row_version+1 WHERE merchant_id=$6 AND id=$7", tc.status, tc.unread, tc.endReason, canceledAt, endedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				enableLifecycleMaintenance(t, a)
 				customer := sub.CustomerID.UUID()

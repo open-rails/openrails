@@ -186,6 +186,26 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 			return mrrhistory.Record(ctx, q, &old[0], &written[0], mrrhistory.Who{})
 		}))
 	}
+	// Open a retrying renewal invoice for the subscription's current period end so
+	// derived dunning_state is 'retrying' (risk_reason = 'past_due') rather than
+	// 'awaiting_method' when status becomes 'past_due'.
+	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO billing.invoices (
+				merchant_id, customer_id, subscription_id, number, origin, subscription_bill_kind,
+				collection_owner, status, payment_status, collection_method, currency, subtotal, total,
+				period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines,
+				finalized_at, created_at, updated_at
+			) SELECT
+				s.merchant_id, s.customer_id, s.id, 999901, 'subscription', 'renewal',
+				s.collection_policy, 'open', 'requires_payment_method', 'charge_automatically', 'USD', 10000000, 10000000,
+				s.current_period_ends_at, s.current_period_ends_at + interval '7 days', s.current_period_ends_at, 1, 0,
+				$3, $3, $3
+			FROM billing.subscriptions s
+			WHERE s.merchant_id = $1 AND s.id = $2`,
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(), declined)
+		return err
+	}))
 	write(declined, "status = 'past_due'")
 	write(repriced, "price_id = $4::uuid", twentyID)
 	write(recovered, "status = 'active'")
@@ -303,7 +323,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 		return []uuid.UUID{insert(tx, live, "s57-live-addon", specs[1], true, addedOn)}
 	}, nil)
 	tracked(func(tx pgx.Tx) []uuid.UUID {
-		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $4,"+
+		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $4,"+
 			" row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
 		require.NoError(t, err)
 		return []uuid.UUID{member}
@@ -617,7 +637,7 @@ func lateStampedWritesLandInOrder(t *testing.T) {
 	write(base.Add(1*time.Hour), "quantity = 3")
 	write(base.Add(4*time.Hour), "quantity = 1")
 	decided, ends, amended := base.Add(6*time.Hour), base.Add(20*24*time.Hour), base.Add(15*24*time.Hour)
-	write(decided, "status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $4, ended_at = $5", decided, ends)
+	write(decided, "status = 'ended', end_reason = 'user', canceled_at = $4, ended_at = $5", decided, ends)
 	write(base.Add(5*time.Hour), "ended_at = $4", amended)
 	w.clock.Advance(7 * time.Hour)
 

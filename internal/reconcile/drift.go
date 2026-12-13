@@ -429,7 +429,7 @@ func DiffProviderEnded(
 			CollectionPolicy:    r.CollectionPolicy,
 			RailSubscriptionID:  models.DerefStr(r.RailSubscriptionID),
 			LocalStatus:         r.LocalStatus,
-			DunningState:        models.DerefStr(r.DunningState),
+			DunningState:        r.DunningState,
 			CancelAtPeriodEnd:   r.CancelAtPeriodEnd,
 			CurrentPeriodEndsAt: r.CurrentPeriodEndsAt,
 			HasActiveAccess:     r.HasActiveAccess,

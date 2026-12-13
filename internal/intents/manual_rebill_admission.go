@@ -351,7 +351,8 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	retryable := sub.Status == models.StatusPastDue && !sub.CancelAtPeriodEnd && (!sub.IsAwaitingMethod() || customer)
+	awaiting := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod
+	retryable := sub.Status == models.StatusPastDue && !sub.CancelAtPeriodEnd && (!awaiting || customer)
 	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && c.NextAttemptAt != nil && c.NextAttemptAt.After(now)) {
 		return quote, ErrRebillNotRetryable
 	}

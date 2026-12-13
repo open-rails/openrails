@@ -35,7 +35,7 @@ type subRow struct{ sub gen.BillingSubscription }
 func (r subRow) Scan(dest ...any) error {
 	s := r.sub
 	// Populate the fields GetSubscriptionByID scans (matching column order in subscriptions.sql.go).
-	// We only need DunningState, EndReason, EndedAt; scan pointers by index via reflection-free assignment
+	// We only need EndReason and EndedAt; scan pointers by index via reflection-free assignment
 	// by verifying the exact count against gen.BillingSubscription.
 	vals := []any{
 		s.ID, s.PriceID, s.ProductID, s.Status, s.Rail, s.CollectionPolicy, s.CardSubscription,
@@ -46,7 +46,7 @@ func (r subRow) Scan(dest ...any) error {
 		s.CheckoutSessionID, s.ProviderReadAt, s.TermsSource, s.TermsPriceID, s.TermsAmount,
 		s.TermsCurrency, s.TermsCadenceHours, s.TermsCadenceMonths, s.TermsAnchorAt, s.TermsDueAt,
 		s.RailState, s.PendingFromPriceID, s.PendingPriceID, s.PendingQuantity, s.PendingEffectiveAt,
-		s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt, s.CancelAtPeriodEnd, s.DunningState, s.EndReason,
+		s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt, s.CancelAtPeriodEnd, s.EndReason,
 	}
 	if len(dest) != len(vals) {
 		return fmt.Errorf("GetSubscriptionByID column count changed: got %d, want %d", len(dest), len(vals))

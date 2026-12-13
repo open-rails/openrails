@@ -118,7 +118,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				delete(held, key) // pruned meanwhile
 				continue
 			}
-			sub.Status, sub.DunningState, sub.CancelAtPeriodEnd, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.DunningState, c.CancelAtPeriodEnd, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
+			sub.Status, sub.CancelAtPeriodEnd, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.CancelAtPeriodEnd, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
 			held[key] = sub
 		}
 	}
@@ -683,7 +683,6 @@ type landRow struct {
 	AccessDurationHoursSnapshot   *int32     `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
 	Status                        string     `json:"status"`
-	DunningState                  *string    `json:"dunning_state"`
 	CancelAtPeriodEnd             bool       `json:"cancel_at_period_end"`
 	CurrentPeriodEndsAt           *time.Time `json:"current_period_ends_at"`
 	StartedAt                     *time.Time `json:"started_at"`
@@ -754,7 +753,6 @@ func updateParamsFromSub(s gen.BillingSubscription, now time.Time) gen.UpdateSub
 		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
 		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                        s.Status,
-		DunningState:                  s.DunningState,
 		CancelAtPeriodEnd:             s.CancelAtPeriodEnd,
 		StartedAt:                     s.StartedAt,
 		EndedAt:                       s.EndedAt,
@@ -822,14 +820,13 @@ func newLandRow(ord int, f subFact, asOf, now time.Time) landRow {
 				canceledAt = &at
 			}
 			r.Status = string(models.StatusActive)
-			r.DunningState = nil
 			r.CancelAtPeriodEnd = true
 			r.CurrentPeriodEndsAt = end.EndedAt
 			r.EndedAt = nil
 			r.CanceledAt = canceledAt
 			r.EndReason = &end.EndReason
 		} else {
-			r.Status, r.DunningState, r.EndedAt, r.CanceledAt, r.EndReason = string(models.StatusEnded), nil, end.EndedAt, end.CanceledAt, &end.EndReason
+			r.Status, r.EndedAt, r.CanceledAt, r.EndReason = string(models.StatusEnded), end.EndedAt, end.CanceledAt, &end.EndReason
 		}
 	}
 	return r
@@ -1070,7 +1067,6 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		}
 		params := updateParamsFromSub(full, l.now)
 		params.Status = string(models.StatusActive)
-		params.DunningState = nil
 		params.CancelAtPeriodEnd = false
 		params.CurrentPeriodEndsAt = nil
 		params.EndedAt = nil
@@ -1122,7 +1118,6 @@ func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow,
 		er := r.end.EndReason
 		params := updateParamsFromSub(full, l.now)
 		params.Status = string(models.StatusEnded)
-		params.DunningState = nil
 		params.CancelAtPeriodEnd = false
 		params.EndedAt = r.end.EndedAt
 		params.CanceledAt = r.end.CanceledAt

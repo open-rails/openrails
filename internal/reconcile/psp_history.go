@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A PSP's transaction history is read once, after its import's subscriptions
@@ -1156,11 +1157,16 @@ func ensureActiveDunningCaseWindow(ctx context.Context, database *db.DB, subID u
 			if caseEnd.After(nowUTC.Add(24*time.Hour)) || (caseEnd.After(nowUTC) && !c.NextAttemptAt.Before(nowUTC)) {
 				return nil
 			}
+			fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
 			c.ResumedAt = &nowUTC
 			if c.NextAttemptAt.Before(nowUTC) {
 				c.NextAttemptAt = &nowUTC
 			}
-			return subscriptions.SaveCase(ctx, txdb, sub.MerchantID, c, nowUTC)
+			if err := subscriptions.SaveCase(ctx, txdb, sub.MerchantID, c, nowUTC); err != nil {
+				return err
+			}
+			toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
+			return subscriptions.RecordCasePhaseChange(ctx, txdb, sub, fromDunning, toDunning, nowUTC, subscriptionlog.By(ctx, "dunning_window_resumed"))
 		default:
 			return nil
 		}

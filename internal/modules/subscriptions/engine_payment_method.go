@@ -353,12 +353,18 @@ func (s *SubscriptionLifecycleService) verifyRecurring(ctx context.Context, veri
 // selection preserves its existing state and retry schedule.
 func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.DB, sub *models.Subscription, methodID uuid.UUID, lineage *charge.Mandate, now time.Time, resumeDunning bool) error {
 	paidEnrollment := false
-	if resumeDunning && sub.IsAwaitingMethod() && sub.CurrentPeriodEndsAt.After(now) {
-		history, err := d.Gen(ctx).HasSubscriptionMandate(ctx, gen.HasSubscriptionMandateParams{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID})
+	if resumeDunning && sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Status == models.StatusPastDue {
+		_, hasCase, err := LockCase(ctx, d, sub)
 		if err != nil {
 			return err
 		}
-		paidEnrollment = !history
+		if !hasCase {
+			history, err := d.Gen(ctx).HasSubscriptionMandate(ctx, gen.HasSubscriptionMandateParams{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID})
+			if err != nil {
+				return err
+			}
+			paidEnrollment = !history
+		}
 	}
 	if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), payments.MandateAgreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: methodID, PSPID: sub.PspID, Rail: string(sub.Rail),
 		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: now}, now); err != nil {

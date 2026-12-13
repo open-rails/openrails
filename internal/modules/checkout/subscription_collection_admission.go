@@ -446,11 +446,11 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	if hasSibling {
 		return quote, ErrEngineCollectionDuplicateSibling
 	}
-	c, _, err := subscriptions.CaseFor(ctx, d, sub)
+	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
 	if err != nil {
 		return quote, err
 	}
-	if !subscriptions.EngineCollectionDue(sub, c.NextAttemptAt, admittedAt, customer != uuid.Nil) {
+	if !subscriptions.EngineCollectionDue(sub, c, hasCase, admittedAt, customer != uuid.Nil) {
 		return quote, ErrEngineCollectionNotDue
 	}
 	quote.declines = c.Declines

@@ -564,15 +564,14 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	// with current_period_ends_at = futureEnd and ended_at IS NULL, while past-ended mid-gap
 	// cancel lands ended with ended_at = midGapEnd.
 	var futStatus string
-	var futDunningState, futEndReason *string
+	var futEndReason *string
 	var futCAPE bool
 	var futPeriodEnd, futEndedAt, futCanceledAt *time.Time
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT status, dunning_state, cancel_at_period_end, current_period_ends_at, ended_at, canceled_at, end_reason
+		`SELECT status, cancel_at_period_end, current_period_ends_at, ended_at, canceled_at, end_reason
 		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_future_cancel'`,
-		mid.UUID()).Scan(&futStatus, &futDunningState, &futCAPE, &futPeriodEnd, &futEndedAt, &futCanceledAt, &futEndReason))
+		mid.UUID()).Scan(&futStatus, &futCAPE, &futPeriodEnd, &futEndedAt, &futCanceledAt, &futEndReason))
 	require.Equal(t, "active", futStatus)
-	require.Nil(t, futDunningState)
 	require.True(t, futCAPE)
 	require.NotNil(t, futPeriodEnd)
 	require.True(t, futPeriodEnd.Equal(futureEnd))
@@ -642,15 +641,13 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NotContains(t, res2.Reasons, "sub-future-cancel")
 
 	var liveNowStatus string
-	var liveNowDunningState *string
 	var liveNowCAPE bool
 	var liveNowPeriodEnd, liveNowEndedAt *time.Time
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT status, dunning_state, cancel_at_period_end, current_period_ends_at, ended_at
+		`SELECT status, cancel_at_period_end, current_period_ends_at, ended_at
 		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_live_asof'`,
-		mid.UUID()).Scan(&liveNowStatus, &liveNowDunningState, &liveNowCAPE, &liveNowPeriodEnd, &liveNowEndedAt))
+		mid.UUID()).Scan(&liveNowStatus, &liveNowCAPE, &liveNowPeriodEnd, &liveNowEndedAt))
 	require.Equal(t, "active", liveNowStatus)
-	require.Nil(t, liveNowDunningState)
 	require.True(t, liveNowCAPE)
 	require.NotNil(t, liveNowPeriodEnd)
 	require.True(t, liveNowPeriodEnd.Equal(futureEnd))

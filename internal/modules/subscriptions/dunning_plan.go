@@ -261,13 +261,12 @@ func buildDunningSummary(
 		mrr := models.DerefInt64(row.MonthlyMrr)
 		recoverable.Add(1, row.Currency, mrr)
 
-		dunningState := models.DerefStr(row.DunningState)
 		waitingMethod := row.WaitingMethod != nil && *row.WaitingMethod
+		hasCurrentCase := row.HasCurrentCase != nil && *row.HasCurrentCase
 		lastDeclineAction := models.DerefStr(row.LastDeclineAction)
-		resumedUnattempted := dunningState == string(models.DunningStateResumedBacklog) ||
-			(row.ResumedUnattempted != nil && *row.ResumedUnattempted)
-		waitingCard := dunningState == string(models.DunningStateAwaitingMethod) ||
-			waitingMethod ||
+		resumedUnattempted := row.ResumedUnattempted != nil && *row.ResumedUnattempted
+		waitingCard := waitingMethod ||
+			(!hasCurrentCase && row.CollectionPolicy == string(models.CollectionPolicyEngine)) ||
 			(lastDeclineAction == string(decline.FixPaymentMethod) && (row.NextCollectionAttemptAt == nil || resumedUnattempted))
 
 		if waitingCard {

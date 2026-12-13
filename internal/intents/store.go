@@ -214,11 +214,11 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			if err := payments.RecheckMandate(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
 				return err
 			}
-			c, _, err := subscriptions.LockCase(ctx, d, sub)
+			c, hasCase, err := subscriptions.LockCase(ctx, d, sub)
 			if err != nil {
 				return err
 			}
-			if !subscriptions.EngineCollectionDue(sub, c.NextAttemptAt, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
+			if !subscriptions.EngineCollectionDue(sub, c, hasCase, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
 				return errors.New("engine admission is not a due obligation")
 			}
 			failures := c.Declines

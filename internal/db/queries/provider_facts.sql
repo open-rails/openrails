@@ -98,11 +98,6 @@ SET status = CASE
         THEN 'ended'
         ELSE s.status
     END,
-    dunning_state = CASE
-        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
-        THEN NULL
-        ELSE s.dunning_state
-    END,
     cancel_at_period_end = CASE
         WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
         THEN false

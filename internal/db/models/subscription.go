@@ -187,9 +187,10 @@ type Subscription struct {
 	// write from an older image is refused.
 	RowVersion int64 `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
-	loaded          Lifecycle
-	decision        string
-	historyDecision string
+	loaded             Lifecycle
+	loadedDunningState DunningState
+	decision           string
+	historyDecision    string
 	// cancelReason is a staff member's or the system's reason for the cancel
 	// being saved: its cancel decision keeps it (mrr_log).
 	cancelReason string
@@ -281,7 +282,6 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 // it was, so it never makes a staff cancel decided on it stale.
 type Lifecycle struct {
 	status                 SubscriptionStatus
-	dunningState           DunningState
 	cancelAtPeriodEnd      bool
 	periodStart, periodEnd time.Time
 	endReason              EndReason
@@ -291,9 +291,6 @@ type Lifecycle struct {
 // Lifecycle is s's lifecycle state.
 func (s *Subscription) Lifecycle() Lifecycle {
 	f := Lifecycle{status: s.Status, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
-	if s.DunningState != nil {
-		f.dunningState = *s.DunningState
-	}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
 	}
@@ -316,6 +313,17 @@ func (s *Subscription) Lifecycle() Lifecycle {
 // an insert or a saved decision.
 func (s *Subscription) RememberLifecycle() {
 	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.Lifecycle(), "", "", ""
+	s.RememberDunningState()
+}
+
+// RememberDunningState records the derived dunning_state as observed on read or
+// after a saved phase transition.
+func (s *Subscription) RememberDunningState() {
+	if s.DunningState != nil {
+		s.loadedDunningState = *s.DunningState
+	} else {
+		s.loadedDunningState = ""
+	}
 }
 
 // StoppedBilling reports whether the lifecycle being saved ends a
@@ -329,8 +337,9 @@ func (s *Subscription) StoppedBilling() bool {
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 
-// LoadedDunningState is the dunning_state as persisted when the lifecycle was remembered.
-func (s *Subscription) LoadedDunningState() DunningState { return s.loaded.dunningState }
+// LoadedDunningState is the derived dunning_state as observed when the
+// subscription was loaded.
+func (s *Subscription) LoadedDunningState() DunningState { return s.loadedDunningState }
 
 // LoadedCancelAtPeriodEnd is whether cancel_at_period_end was set when the
 // lifecycle was remembered.

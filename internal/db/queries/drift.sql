@@ -16,7 +16,10 @@ SELECT s.id,
        s.collection_policy,
        s.rail_subscription_id,
        s.status AS local_status,
-       s.dunning_state,
+       COALESCE(billing.derive_dunning_state(
+           s.status, s.collection_policy, dc.id IS NOT NULL,
+           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+       ), '')::text AS dunning_state,
        s.cancel_at_period_end,
        s.current_period_starts_at,
        s.current_period_ends_at,
@@ -47,6 +50,20 @@ JOIN billing.provider_schedules ps
 JOIN billing.products prod
   ON prod.merchant_id = s.merchant_id
  AND prod.id = s.product_id
+LEFT JOIN LATERAL (
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+      FROM billing.invoices i
+     WHERE s.status = 'past_due'
+       AND i.merchant_id = s.merchant_id
+       AND i.subscription_id = s.id
+       AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = s.collection_policy
+       AND i.period_starts_at = s.current_period_ends_at
+       AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1
+) dc ON true
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'

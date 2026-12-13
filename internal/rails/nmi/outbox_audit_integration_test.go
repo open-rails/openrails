@@ -102,7 +102,21 @@ func TestNMIOutboxAuditRelevanceFixes(t *testing.T) {
 
 	// U3: NMISchedulePauseHandler.CheckRelevance supersedes when provider_schedules already matches.
 	pauseHandler := NewNMISchedulePauseHandler(database, nil, clk)
-	_, err = database.DataPool().Exec(ctx, `UPDATE `+schema+`.subscriptions SET status = 'past_due', dunning_state = 'awaiting_method' WHERE merchant_id = $1 AND id = $2`, mid, subID)
+	_, err = database.DataPool().Exec(ctx, `UPDATE `+schema+`.subscriptions SET status = 'past_due' WHERE merchant_id = $1 AND id = $2`, mid, subID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO `+schema+`.invoices (
+			merchant_id, customer_id, subscription_id, number, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, collection_method, currency, subtotal, total,
+			period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines,
+			dunning_wait, dunning_ends_at, finalized_at, created_at, updated_at
+		) SELECT
+			s.merchant_id, s.customer_id, s.id, 7701, 'subscription', 'renewal',
+			'nmi_schedule', 'open', 'requires_payment_method', 'charge_automatically', 'USD', 10000000, 10000000,
+			s.current_period_ends_at, s.current_period_ends_at + interval '30 days', s.current_period_ends_at,
+			1, 0, 'payment_method', $3, $4, $4, $4
+		FROM `+schema+`.subscriptions s
+		WHERE s.merchant_id = $1 AND s.id = $2`, mid, subID, now.Add(15*24*time.Hour), now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `INSERT INTO `+schema+`.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status, observed_at, observation_source) VALUES ($1, $2, 'nmi', 'nmi-sub-1', 'paused', $3, 'probe')`, mid, pspID, now)
 	require.NoError(t, err)

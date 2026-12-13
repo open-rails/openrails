@@ -44,7 +44,11 @@ func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now 
 		}
 		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
 	}
-	return SaveCase(ctx, d, sub.MerchantID, c, now)
+	if err := SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+		return err
+	}
+	sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
+	return nil
 }
 
 // forgetAdvice drops the network advice the card no longer charged drew,
@@ -78,7 +82,11 @@ func ForgetAdvice(ctx context.Context, d *db.DB, sub *models.Subscription) error
 		}
 		c.NextAttemptAt = &next
 	}
-	return SaveCase(ctx, d, sub.MerchantID, c, sub.UpdatedAt)
+	if err := SaveCase(ctx, d, sub.MerchantID, c, sub.UpdatedAt); err != nil {
+		return err
+	}
+	sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
+	return nil
 }
 
 // WakeForReplacedMethod applies ReplaceMethod to every delinquent membership

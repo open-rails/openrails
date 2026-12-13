@@ -122,9 +122,9 @@ func TestManualRebillExactInvoiceStampAndReadOnlyStaging(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO `+schema+`.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, 'nmi-ro-1', 720, $8, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-ro-1', 720, $8, $8, $9, $10)
 	`, subID, mid, custID, prodID, priceID, pmID, pspID, prior, periodA, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `

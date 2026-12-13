@@ -406,15 +406,9 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		// Provider-discovered subscriptions land their opening MRR via Restate
 		// (imported=true) rather than a live Record level so later history reads
 		// can replace provisional start dates and terms cleanly.
-		var dunningState *string
-		if a.Status == models.StatusPastDue {
-			s := string(models.DunningStateRetrying)
-			dunningState = &s
-		}
 		rows, err := subscriptionlog.Materialize(mrrhistory.ForRestate(ctx), q, subscriptionlog.By(ctx, ""), gen.ReconcileMaterializeSubscriptionParams{
 			MerchantID:         tid.UUID(),
 			Status:             string(a.Status),
-			DunningState:       dunningState,
 			Rail:               a.Rail,
 			RailSubscriptionID: a.RailSubscriptionID,
 			PeriodStartsAt:     a.PeriodStartsAt,

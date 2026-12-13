@@ -1557,7 +1557,13 @@ func (h *simHarness) attemptCutoffCustomerRetries(day int, now time.Time) {
 		   AND s.deleted_at IS NULL
 		   AND s.status = 'past_due'
 		   AND s.collection_policy = 'nmi_schedule'
-		   AND COALESCE(s.dunning_state, '') <> 'awaiting_method'
+		   AND NOT EXISTS (
+		       SELECT 1 FROM `+pgx.Identifier{h.schema, "invoices"}.Sanitize()+` i
+		       WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+		         AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+		         AND i.collection_owner = s.collection_policy AND i.period_starts_at = s.current_period_ends_at
+		         AND i.status = 'open' AND i.dunning_wait = 'payment_method'
+		   )
 		   AND s.terms_due_at IS NOT NULL
 		   AND s.terms_due_at <= $3
 		   AND s.terms_due_at > $2
@@ -1607,8 +1613,19 @@ func (h *simHarness) processAwaitingMethodCardUpdates(day int, now time.Time) {
 		var dunningState *string
 		var updatedAt time.Time
 		err := h.pool.QueryRow(h.t.Context(),
-			`SELECT status, dunning_state, updated_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+`
-			 WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+pgx.Identifier{h.schema, "derive_dunning_state"}.Sanitize()+`(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines),
+			        s.updated_at
+			 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+pgx.Identifier{h.schema, "invoices"}.Sanitize()+` i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &dunningState, &updatedAt)
 		require.NoError(h.t, err)
 		if status != "past_due" || dunningState == nil || *dunningState != "awaiting_method" {
@@ -1808,8 +1825,19 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 				var dunningState, ref *string
 				var pStart, pEnd, termsDue *time.Time
 				_ = h.pool.QueryRow(ctx,
-					`SELECT status, dunning_state, rail_subscription_id, current_period_starts_at, current_period_ends_at, terms_due_at
-					 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2::uuid`,
+					`SELECT s.status,
+					        `+pgx.Identifier{h.schema, "derive_dunning_state"}.Sanitize()+`(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines),
+					        s.rail_subscription_id, s.current_period_starts_at, s.current_period_ends_at, s.terms_due_at
+					 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` s
+					 LEFT JOIN LATERAL (
+					     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+					       FROM `+pgx.Identifier{h.schema, "invoices"}.Sanitize()+` i
+					      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+					        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+					        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+					      ORDER BY i.created_at, i.id LIMIT 1
+					 ) dc ON true
+					 WHERE s.merchant_id = $1 AND s.id = $2::uuid`,
 					h.mid.UUID(), sid).Scan(&status, &dunningState, &ref, &pStart, &pEnd, &termsDue)
 				var cohort cohortKind
 				if ref != nil {
@@ -2202,11 +2230,10 @@ func TestLiveSimulation90DayNMIFullWrites(t *testing.T) {
 			continue
 		}
 		var status string
-		var dunningState *string
 		var endsAt *time.Time
 		require.NoError(t, h.pool.QueryRow(ctx,
-			`SELECT status, dunning_state, current_period_ends_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
-			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &dunningState, &endsAt))
+			`SELECT status, current_period_ends_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
+			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &endsAt))
 		require.Equal(t, "active", status, "A2: annual sub %s must remain active (no CertaintyResumeCutoff cancel)", m.SubID)
 		require.NotNil(t, endsAt)
 		require.True(t, endsAt.After(h.clock.Now()), "A2: annual sub %s must have future current_period_ends_at", m.SubID)

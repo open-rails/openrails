@@ -127,7 +127,18 @@ WITH due AS (
     SELECT s.id, s.customer_id, s.psp_id, s.rail, 'engine'::text, s.current_period_ends_at,
            (pr.amount * COALESCE(s.quantity, 1))::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END),
-           CASE WHEN s.status = 'past_due' AND s.dunning_state = 'awaiting_method' THEN 'method_unusable'
+           CASE WHEN s.status = 'past_due'
+                     AND (EXISTS (SELECT 1 FROM billing.invoices i
+                                   WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+                                     AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+                                     AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+                                     AND i.status = 'open' AND i.dunning_wait = 'payment_method')
+                          OR NOT EXISTS (SELECT 1 FROM billing.invoices i
+                                          WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+                                            AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+                                            AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+                                            AND i.status = 'open'))
+                THEN 'method_unusable'
                 WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
                               WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
                                 AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
@@ -153,7 +164,20 @@ WITH due AS (
        AND (sqlc.narg(due_until)::timestamptz IS NULL OR s.current_period_ends_at < sqlc.narg(due_until)::timestamptz)
        AND (sqlc.narg(after_at)::timestamptz IS NULL
             OR (s.current_period_ends_at, s.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
-       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.dunning_state = 'awaiting_method')) AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end
+       AND (s.status = 'active'
+            OR (s.status = 'past_due'
+                AND (EXISTS (SELECT 1 FROM billing.invoices i
+                              WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+                                AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+                                AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+                                AND i.status = 'open' AND i.dunning_wait = 'payment_method')
+                     OR NOT EXISTS (SELECT 1 FROM billing.invoices i
+                                     WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+                                       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+                                       AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+                                       AND i.status = 'open'))))
+       AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz - make_interval(secs => LEAST(sqlc.arg(solana_deadline_seconds)::float8, sqlc.arg(engine_deadline_seconds)::float8))
        AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END) <= sqlc.arg(now)::timestamptz
        AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a

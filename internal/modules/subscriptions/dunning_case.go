@@ -17,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -49,8 +51,43 @@ func SaveCase(ctx context.Context, d *db.DB, merchantID uuid.UUID, c collection.
 	return nil
 }
 
+// RecordCasePhaseChange writes a pure dunning-phase transition onto
+// subscription_changes, mrr_log, and host_events (and resolves an open card
+// update notice when leaving awaiting_method) inside the same transaction as
+// SaveCase when billing.subscriptions itself is not written.
+func RecordCasePhaseChange(ctx context.Context, d *db.DB, sub *models.Subscription, fromDunning, toDunning models.DunningState, now time.Time, by subscriptionlog.Attribution) error {
+	if sub == nil || sub.Status != models.StatusPastDue || fromDunning == toDunning {
+		return nil
+	}
+	q := d.Gen(ctx)
+	row, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
+	if err != nil {
+		return fmt.Errorf("read subscription %s for dunning phase change: %w", sub.ID, err)
+	}
+	if err := subscriptionlog.RecordDunningPhaseChange(ctx, q, &row, fromDunning, toDunning, now, by); err != nil {
+		return err
+	}
+	if toDunning != "" {
+		ds := toDunning
+		sub.DunningState = &ds
+	} else {
+		sub.DunningState = nil
+	}
+	sub.RememberDunningState()
+	if fromDunning == models.DunningStateAwaitingMethod && toDunning != models.DunningStateAwaitingMethod {
+		if err := notificationinbox.Resolve(ctx, q, sub.CustomerID, now, notice.Subscription(sub.ID, noticeCard)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CasesOf is the dunning case of each of subs that has one, by subscription.
 func CasesOf(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs ...*models.Subscription) (map[uuid.UUID]collection.Case, error) {
+	return casesOfWith(ctx, d.Gen(ctx), merchantID, subs...)
+}
+
+func casesOfWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subs ...*models.Subscription) (map[uuid.UUID]collection.Case, error) {
 	ids := make([]uuid.UUID, 0, len(subs))
 	for _, s := range subs {
 		if s != nil && (s.CollectionPolicy == models.CollectionPolicyEngine || s.CollectionPolicy == models.CollectionPolicyNMISchedule) {
@@ -61,7 +98,7 @@ func CasesOf(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs ...*model
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := d.Gen(ctx).ListSubscriptionCases(ctx, gen.ListSubscriptionCasesParams{MerchantID: merchantID, SubscriptionIds: ids})
+	rows, err := q.ListSubscriptionCases(ctx, gen.ListSubscriptionCasesParams{MerchantID: merchantID, SubscriptionIds: ids})
 	if err != nil {
 		return nil, fmt.Errorf("read dunning cases: %w", err)
 	}

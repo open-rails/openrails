@@ -58,7 +58,6 @@ type SubscriptionFact struct {
 	ProductID                     uuid.UUID
 	Quantity                      *int
 	Status                        models.SubscriptionStatus
-	DunningState                  *models.DunningState
 	CollectionPolicy              models.CollectionPolicy
 	CancelAtPeriodEnd             bool
 	EndReason                     *models.EndReason
@@ -841,11 +840,6 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 
 	subs := make([]SubscriptionFact, 0, len(subRows))
 	for _, r := range subRows {
-		var dunningState *models.DunningState
-		if r.DunningState != nil {
-			ds := models.DunningState(*r.DunningState)
-			dunningState = &ds
-		}
 		var endReason *models.EndReason
 		if r.EndReason != nil {
 			er := models.EndReason(*r.EndReason)
@@ -856,7 +850,6 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 			ProductID:                     r.ProductID,
 			Quantity:                      models.DerefIntPtr(r.Quantity),
 			Status:                        models.SubscriptionStatus(r.Status),
-			DunningState:                  dunningState,
 			CollectionPolicy:              models.CollectionPolicy(r.CollectionPolicy),
 			CancelAtPeriodEnd:             r.CancelAtPeriodEnd,
 			EndReason:                     endReason,

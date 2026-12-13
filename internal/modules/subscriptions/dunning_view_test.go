@@ -319,9 +319,9 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 		}
 		// 1. Resumed past_due sub whose historical pre-resume decline was expired_card (fix_payment_method).
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
 			current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
 			mid.UUID(), subFix, custFix, pspID, prodID, priceID, periodStart, dueAt, now.Add(-60*24*time.Hour), now.Add(-5*time.Hour)); err != nil {
 			return err
 		}
@@ -347,9 +347,9 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 
 		// 2. Resumed past_due sub whose historical pre-resume decline was insufficient_funds (retry).
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
 			current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
 			mid.UUID(), subRetry, custRetry, pspID, prodID, priceID, periodStart, dueAt, now.Add(-30*24*time.Hour), now.Add(-4*time.Hour)); err != nil {
 			return err
 		}

@@ -76,8 +76,17 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 	}
 	belief := sub.CurrentPeriodEndsAt
 	return withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.IsAwaitingMethod() {
-			return nil // idempotent: only active/past_due rows (excluding awaiting_method, narrowed by from) enter verification limbo
+		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
+			return nil // idempotent: only active/past_due rows (narrowed by from) enter verification limbo
+		}
+		if sub.Status == models.StatusPastDue {
+			c, hasCase, err := LockCase(ctx, dbb, sub)
+			if err != nil {
+				return err
+			}
+			if collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod {
+				return nil // awaiting_method rows never park as unverified
+			}
 		}
 		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
 			return nil // the caller decided on a period that has since moved (a renewal landed)
@@ -134,10 +143,15 @@ func waitForProviderNextBill(ctx context.Context, d *db.DB, sub *models.Subscrip
 	if !nextBillingAt.IsZero() && nextBillingAt.After(now.UTC()) {
 		waitEnd = nextBillingAt.UTC().Add(nmiProviderWaitGrace)
 	}
+	fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
 	c.Close()
 	c.Wait = collection.WaitProvider
 	c.EndsAt = &waitEnd
-	return SaveCase(ctx, d, sub.MerchantID, c, now)
+	if err := SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+		return err
+	}
+	toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
+	return RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, lifecycle.Name(lifecycle.DunningStale{})))
 }
 
 // CollectSkippedRenewal hands OpenRails a period NMI's schedule skipped: the
@@ -220,22 +234,26 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
 			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
 		}
+		// The resumed cycle's bill carries the case; save it before UpdateAt so
+		// subscriptionlog derives to_dunning_state = 'resumed_backlog' directly.
+		c, err := openCaseAt(ctx, dbb, sub, due.UTC(), now)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		c.NextAttemptAt, c.ResumedAt = &now, &now
+		if err := SaveCase(ctx, dbb, sub.MerchantID, c, now); err != nil {
+			return err
+		}
+		sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
 		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
 			return err
 		}
-		// The resumed cycle's bill carries the case; its window runs from its
-		// first own attempt, due now.
-		c, err := openCase(ctx, dbb, sub, now)
-		if err != nil {
-			return err
-		}
-		c.Close()
-		c.NextAttemptAt, c.ResumedAt = &now, &now
 		resumed = true
-		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
+		return nil
 	})
 	return resumed, err
 }
@@ -304,7 +322,7 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 	}
 	passedOver := false
 	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd || sub.IsAwaitingMethod() || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
+		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
 			return nil
 		}
 		c, ok, err := LockCase(ctx, dbb, sub)
@@ -356,11 +374,16 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 			// Never return a subscription that has never paid its prior cycle
 			// or has multi-cycle unpaid declines back to status = active with
 			// unearned access; wait for NMI's next scheduled rebill instead.
+			fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
 			waitEnd := next.Add(nmiProviderWaitGrace)
 			c.Close()
 			c.Wait = collection.WaitProvider
 			c.EndsAt = &waitEnd
 			if err := SaveCase(ctx, dbb, sub.MerchantID, c, now); err != nil {
+				return err
+			}
+			toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
+			if err := RecordCasePhaseChange(ctx, dbb, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, "pass_over_wait_provider")); err != nil {
 				return err
 			}
 			return s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID)
@@ -696,10 +719,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			c.Wait, c.EndsAt = collection.WaitHeld, &now
 		}
 		deferred := decision.IssuerDeferred && !params.Terminal
-		if deferred && subscription.Status == models.StatusPastDue {
-			ds := models.DunningStateIssuerDeferred
-			subscription.DunningState = &ds
-		}
 		if subscription.Status == models.StatusEnded {
 			reason := normalize.FromPtr(params.FailureReason)
 			if reason == "" {
@@ -729,12 +748,25 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 		}
 
-		if err := subRepo.Update(ctx, subscription); err != nil {
-			s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
-			return fmt.Errorf("failed to update subscription: %w", err)
-		}
-		if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
-			return err
+		if subscription.Status == models.StatusPastDue {
+			// Save the case first so subscriptionlog derives the new dunning_state
+			// directly from billing.invoices when writing billing.subscriptions.
+			if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
+				return err
+			}
+			subscription.DunningState = collection.DeriveDunningStatePtr(subscription.Status, subscription.CollectionPolicy, c, true)
+			if err := subRepo.Update(ctx, subscription); err != nil {
+				s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
+				return fmt.Errorf("failed to update subscription: %w", err)
+			}
+		} else {
+			if err := subRepo.Update(ctx, subscription); err != nil {
+				s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
+				return fmt.Errorf("failed to update subscription: %w", err)
+			}
+			if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
+				return err
+			}
 		}
 		for _, eff := range transitionEffects {
 			if _, ok := eff.(lifecycle.ProbeProvider); ok {
@@ -775,7 +807,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 		// NMI charges a schedule's card every cycle whatever it declined: one
 		// the customer must replace is paused there until a new card pays.
-		if subscription.IsAwaitingMethod() && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
+		if subscription.Status == models.StatusPastDue && c.Wait == collection.WaitPaymentMethod && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
 			if err := s.providerCancel.WithTx(tx).HoldNMISchedule(ctx, subscription, true, params.FailureID.String(), now); err != nil {
 				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
 			}

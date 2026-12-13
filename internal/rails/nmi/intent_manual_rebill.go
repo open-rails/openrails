@@ -80,7 +80,11 @@ func (h *ManualRebillHandler) CheckRelevance(ctx context.Context, in gen.Billing
 	if sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd {
 		return intents.SupersededBy(fmt.Sprintf("subscription is no longer past_due (status=%s, cancel_at_period_end=%t)", sub.Status, sub.CancelAtPeriodEnd)), nil
 	}
-	if sub.IsAwaitingMethod() && p.Initiator != charge.InitiatorCustomer {
+	c, hasCase, err := subscriptions.CaseFor(ctx, h.DB, sub)
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod && p.Initiator != charge.InitiatorCustomer {
 		return intents.SupersededBy("subscription is awaiting a new payment method"), nil
 	}
 	if sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) {
@@ -276,7 +280,7 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
-		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		c, hasCase, err := subscriptions.LockCase(ctx, d, sub)
 		if err != nil {
 			return err
 		}
@@ -291,7 +295,8 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
-		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || (sub.IsAwaitingMethod() && p.Initiator != charge.InitiatorCustomer) || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Instrument.PSPID || string(sub.Rail) != p.Rail || sub.RailSubscriptionID != p.RailSubscriptionID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) || failures != p.FailureCount {
+		awaiting := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod
+		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || (awaiting && p.Initiator != charge.InitiatorCustomer) || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Instrument.PSPID || string(sub.Rail) != p.Rail || sub.RailSubscriptionID != p.RailSubscriptionID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) || failures != p.FailureCount {
 			return errRebillSuperseded
 		}
 		hasSibling, err := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{

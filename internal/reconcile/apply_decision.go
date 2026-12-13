@@ -339,8 +339,7 @@ func applyResume(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 		AttemptRecorded:   true,
 		TerminalCertainty: certainty,
 		Expect: func(cur *models.Subscription, c collection.Case) bool {
-			return cur.Status == models.StatusPastDue &&
-				cur.DunningState != nil && *cur.DunningState == models.DunningStateResumedBacklog
+			return collection.DeriveDunningState(cur.Status, cur.CollectionPolicy, c, c.InvoiceID != uuid.Nil) == models.DunningStateResumedBacklog
 		},
 	}); err != nil {
 		return applied, err

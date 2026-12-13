@@ -125,9 +125,9 @@ func newOutboxAuditPG(t *testing.T) *outboxAuditPG {
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO `+schema+`.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, psp_id, payment_method_id,
-			rail, rail_subscription_id, collection_policy, card_subscription, status, dunning_state,
+			rail, rail_subscription_id, collection_policy, card_subscription, status,
 			started_at, current_period_starts_at, current_period_ends_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi-sub-audit-1', 'nmi_schedule', true, 'past_due', 'retrying', $8, $8, $9)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi-sub-audit-1', 'nmi_schedule', true, 'past_due', $8, $8, $9)
 	`, f.subID, f.mid, f.custID, f.prodID, f.priceID, f.pspID, f.pmID, periodStart, periodEnd)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
@@ -256,7 +256,7 @@ func TestOutboxAuditManualRebillStagingGuards(t *testing.T) {
 
 	// 1. CancelAtPeriodEnd = true must refuse staging.
 	_, err := f.db.DataPool().Exec(ctx,
-		`UPDATE `+f.schema+`.subscriptions SET status = 'active', dunning_state = NULL, cancel_at_period_end = true, canceled_at = $3, end_reason = 'user' WHERE merchant_id = $1 AND id = $2`,
+		`UPDATE `+f.schema+`.subscriptions SET status = 'active', cancel_at_period_end = true, canceled_at = $3, end_reason = 'user' WHERE merchant_id = $1 AND id = $2`,
 		f.mid, f.subID, f.now)
 	require.NoError(t, err)
 	_, err = EnqueueScheduledManualRebill(ctx, f.db, clk, f.subID)
@@ -264,7 +264,7 @@ func TestOutboxAuditManualRebillStagingGuards(t *testing.T) {
 
 	// Reset back to past_due retrying.
 	_, err = f.db.DataPool().Exec(ctx,
-		`UPDATE `+f.schema+`.subscriptions SET status = 'past_due', dunning_state = 'retrying', cancel_at_period_end = false, canceled_at = NULL, end_reason = NULL WHERE merchant_id = $1 AND id = $2`,
+		`UPDATE `+f.schema+`.subscriptions SET status = 'past_due', cancel_at_period_end = false, canceled_at = NULL, end_reason = NULL WHERE merchant_id = $1 AND id = $2`,
 		f.mid, f.subID)
 	require.NoError(t, err)
 

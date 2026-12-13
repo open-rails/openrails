@@ -555,7 +555,7 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 			return DueStep{Kind: DueAskPastGrace}, nil
 		}
 	}
-	if !hasCase && sub.CollectionPolicy == models.CollectionPolicyEngine && sub.IsAwaitingMethod() {
+	if !hasCase && sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Status == models.StatusPastDue {
 		return DueStep{Kind: DueAwaitCard}, nil
 	}
 	if hasCase && sub.Status == models.StatusPastDue && c.NextAttemptAt != nil && !c.NextAttemptAt.After(now) {

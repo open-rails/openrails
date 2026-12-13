@@ -15,7 +15,7 @@ import (
 
 // recordHostEvents emits standard dot-notation subscription.* host events for
 // the write from old (nil on insert) to s, inside the write's transaction.
-func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, decision string) error {
+func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, fromDunning, toDunning *string, decision string) error {
 	if s == nil || s.DeletedAt != nil {
 		return nil
 	}
@@ -27,7 +27,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		at = time.Now().UTC()
 	}
 	emit := func(kind billing.HostEventType, dedupeKey string) error {
-		return record(ctx, q, old, s, kind, dedupeKey, at, s.EndedAt)
+		return record(ctx, q, old, s, toDunning, kind, dedupeKey, at, s.EndedAt)
 	}
 
 	if old == nil {
@@ -96,7 +96,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 
 	// Structural attribute update (plan/product/price/seats/payment method) or
 	// status/period transition not already covered by a specialized event above.
-	otherChanged := old.Status != s.Status || !sameText(old.DunningState, s.DunningState) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
+	otherChanged := old.Status != s.Status || !sameText(fromDunning, toDunning) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged(old, s) || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
@@ -132,7 +132,7 @@ func RecordEnded(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription
 		return nil
 	}
 	ended := endedAt.UTC()
-	return record(ctx, q, nil, s, billing.HostEventSubscriptionEnded, endedKey(s), ended, &ended)
+	return record(ctx, q, nil, s, nil, billing.HostEventSubscriptionEnded, endedKey(s), ended, &ended)
 }
 
 // endedKey names one ending of s, so a subscription reactivated and ended
@@ -156,7 +156,7 @@ func endedKey(s *gen.BillingSubscription) string {
 	return key
 }
 
-func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, kind billing.HostEventType, dedupeKey string, at time.Time, endedAt *time.Time) error {
+func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, dunningState *string, kind billing.HostEventType, dedupeKey string, at time.Time, endedAt *time.Time) error {
 	ev := billing.SubscriptionHostEvent{
 		SubscriptionID:        billing.SubscriptionID(s.ID),
 		CustomerID:            billing.CustomerID(s.CustomerID),
@@ -169,8 +169,8 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		CanceledAt:            s.CanceledAt,
 		EndedAt:               endedAt,
 	}
-	if s.DunningState != nil {
-		ds := billing.DunningState(*s.DunningState)
+	if dunningState != nil {
+		ds := billing.DunningState(*dunningState)
 		ev.DunningState = &ds
 	}
 	if old != nil && old.Status != s.Status {

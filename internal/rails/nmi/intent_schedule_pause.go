@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -103,7 +104,7 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 		}
 		return intents.Relevance{}, err
 	}
-	if rel := pauseRelevance(intent, p, sub); !rel.Applicable {
+	if rel := pauseRelevance(intent, p, sub, sub.IsAwaitingMethod()); !rel.Applicable {
 		return rel, nil
 	}
 	if h.DB != nil && intent.PspID != nil {
@@ -142,11 +143,11 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 }
 
 // pauseRelevance is whether the pause (or resume) p still applies to sub.
-func pauseRelevance(intent gen.BillingAction, p intents.NMISchedulePausePayload, sub *models.Subscription) intents.Relevance {
+func pauseRelevance(intent gen.BillingAction, p intents.NMISchedulePausePayload, sub *models.Subscription, awaiting bool) intents.Relevance {
 	switch {
 	case sub.RailSubscriptionID != p.RailSubscriptionID || sub.PspID != *intent.PspID:
 		return intents.SupersededBy("the subscription is on another schedule")
-	case p.Paused && !sub.IsAwaitingMethod():
+	case p.Paused && !awaiting:
 		return intents.SupersededBy(fmt.Sprintf("the subscription no longer waits for a card (status=%s)", sub.Status))
 	case !p.Paused && (sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue)):
 		return intents.SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s, cancel_at_period_end=%t)", sub.Status, sub.CancelAtPeriodEnd))
@@ -160,11 +161,20 @@ func pauseRelevance(intent gen.BillingAction, p intents.NMISchedulePausePayload,
 func (h *NMISchedulePauseHandler) stillWanted(ctx context.Context, intent gen.BillingAction, p intents.NMISchedulePausePayload) (string, error) {
 	reason := ""
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		sub, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
+		txdb := h.DB.NewWithPgxTx(tx)
+		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, *intent.SubscriptionID)
 		if err != nil {
 			return err
 		}
-		if rel := pauseRelevance(intent, p, sub); !rel.Applicable {
+		awaiting := false
+		if p.Paused && sub.Status == models.StatusPastDue {
+			c, hasCase, err := subscriptions.LockCase(ctx, txdb, sub)
+			if err != nil {
+				return err
+			}
+			awaiting = collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod
+		}
+		if rel := pauseRelevance(intent, p, sub, awaiting); !rel.Applicable {
 			reason = rel.Reason
 		}
 		return nil

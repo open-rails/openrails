@@ -57,9 +57,24 @@ func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, sch
 	var endedAt, canceledAt, periodEndsAt, startedAt *time.Time
 	var priceID *uuid.UUID
 	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT id, status, dunning_state, cancel_at_period_end, ended_at, canceled_at, end_reason, current_period_ends_at, started_at, price_id
-		FROM `+schema+`.subscriptions
-		WHERE merchant_id = $1 AND rail_subscription_id = $2 AND deleted_at IS NULL`,
+		SELECT s.id, s.status,
+			`+schema+`.derive_dunning_state(
+				s.status, s.collection_policy, dc.id IS NOT NULL,
+				dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+			),
+			s.cancel_at_period_end, s.ended_at, s.canceled_at, s.end_reason, s.current_period_ends_at, s.started_at, s.price_id
+		FROM `+schema+`.subscriptions s
+		LEFT JOIN LATERAL (
+			SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			  FROM `+schema+`.invoices i
+			 WHERE s.status = 'past_due'
+			   AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			   AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+			   AND i.collection_owner = s.collection_policy
+			   AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			 ORDER BY i.created_at, i.id LIMIT 1
+		) dc ON true
+		WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2 AND s.deleted_at IS NULL`,
 		mid, railSubID).Scan(&subID, &s.status, &dunningState, &s.cancelAtPeriodEnd, &endedAt, &canceledAt, &endReason, &periodEndsAt, &startedAt, &priceID))
 	if dunningState != nil {
 		s.dunningState = *dunningState
@@ -380,13 +395,12 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 
 			var st subState
 			var subID uuid.UUID
-			var dunningState, endReason *string
+			var endReason *string
 			var endedAt, canceledAt *time.Time
 			require.NoError(t, database.DataPool().QueryRow(t.Context(), `
-				SELECT id, status, dunning_state, cancel_at_period_end, end_reason, ended_at, canceled_at
+				SELECT id, status, cancel_at_period_end, end_reason, ended_at, canceled_at
 				FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_term_1'`,
-				mid.UUID()).Scan(&subID, &st.status, &dunningState, &st.cancelAtPeriodEnd, &endReason, &endedAt, &canceledAt))
-			require.Nil(t, dunningState)
+				mid.UUID()).Scan(&subID, &st.status, &st.cancelAtPeriodEnd, &endReason, &endedAt, &canceledAt))
 			require.NotNil(t, endReason)
 			require.NotNil(t, endedAt)
 			require.NotNil(t, canceledAt)

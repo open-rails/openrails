@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 )
 
@@ -161,5 +162,39 @@ func TestWithinNMIDunningCutoffAndOutlookBefore(t *testing.T) {
 	left, final, err = DefaultPolicy.OutlookBefore(30*24, 1, cutoff, cutoff)
 	if err != nil || left != 0 || !final.IsZero() {
 		t.Fatalf("OutlookBefore at cutoff = (%d, %v, %v), want (0, zero, nil)", left, final, err)
+	}
+}
+
+func TestDeriveDunningState(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name    string
+		status  models.SubscriptionStatus
+		policy  models.CollectionPolicy
+		c       Case
+		hasCase bool
+		want    models.DunningState
+	}{
+		{"active", models.StatusActive, models.CollectionPolicyEngine, Case{Wait: WaitPaymentMethod}, true, ""},
+		{"ended", models.StatusEnded, models.CollectionPolicyNMISchedule, Case{Wait: WaitAdvice}, true, ""},
+		{"past_due engine no case (paid enrollment awaiting method)", models.StatusPastDue, models.CollectionPolicyEngine, Case{}, false, models.DunningStateAwaitingMethod},
+		{"past_due nmi no case", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{}, false, models.DunningStateRetrying},
+		{"past_due provider no case", models.StatusPastDue, models.CollectionPolicyProvider, Case{}, false, models.DunningStateRetrying},
+		{"wait payment_method", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{Wait: WaitPaymentMethod}, true, models.DunningStateAwaitingMethod},
+		{"wait advice", models.StatusPastDue, models.CollectionPolicyEngine, Case{Wait: WaitAdvice}, true, models.DunningStateIssuerDeferred},
+		{"wait held", models.StatusPastDue, models.CollectionPolicyEngine, Case{Wait: WaitHeld}, true, models.DunningStateRetrying},
+		{"wait provider", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{Wait: WaitProvider}, true, models.DunningStateRetrying},
+		{"resumed unattempted", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{ResumedAt: &now}, true, models.DunningStateResumedBacklog},
+		{"resumed with decline", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{ResumedAt: &now, Declines: 1}, true, models.DunningStateRetrying},
+		{"resumed with transient decline", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{ResumedAt: &now, TransientDeclines: 1}, true, models.DunningStateRetrying},
+		{"resumed waiting payment_method", models.StatusPastDue, models.CollectionPolicyNMISchedule, Case{ResumedAt: &now, Wait: WaitPaymentMethod}, true, models.DunningStateAwaitingMethod},
+		{"active retry schedule", models.StatusPastDue, models.CollectionPolicyEngine, Case{Declines: 1, NextAttemptAt: &now}, true, models.DunningStateRetrying},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeriveDunningState(tc.status, tc.policy, tc.c, tc.hasCase); got != tc.want {
+				t.Fatalf("DeriveDunningState() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -203,7 +203,19 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 			var dunningState *string
 			var periodEnd *time.Time
 			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-				`SELECT status, dunning_state, current_period_ends_at FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+				`SELECT s.status,
+				        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines),
+				        s.current_period_ends_at
+				 FROM `+env.schema+`.subscriptions s
+				 LEFT JOIN LATERAL (
+				     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+				       FROM `+env.schema+`.invoices i
+				      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+				        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+				        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+				      ORDER BY i.created_at, i.id LIMIT 1
+				 ) dc ON true
+				 WHERE s.merchant_id = $1 AND s.id = $2`,
 				env.mid.UUID(), tc.subID).Scan(&status, &dunningState, &periodEnd))
 			require.Equal(t, "past_due", status, tc.name)
 			require.NotNil(t, dunningState, tc.name)
@@ -276,7 +288,19 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		var dunningState *string
 		var periodEnd *time.Time
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state, current_period_ends_at FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines),
+			        s.current_period_ends_at
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subID).Scan(&status, &dunningState, &periodEnd))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -567,7 +591,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		var status string
 		var dunningState *string
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subSoft).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -575,7 +610,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 
 		// subHard -> past_due / awaiting_method + nmi_schedule_pause.
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subHard).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -695,7 +741,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		var status string
 		var dunningState *string
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subRefRecent).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -768,7 +825,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		var status string
 		var dunningState *string
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subAVS).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -831,7 +899,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.True(t, appliedRes)
 
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subRes).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
@@ -907,7 +986,18 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, appliedPaid)
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			`SELECT s.status,
+			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+			 FROM `+env.schema+`.subscriptions s
+			 LEFT JOIN LATERAL (
+			     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			       FROM `+env.schema+`.invoices i
+			      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			      ORDER BY i.created_at, i.id LIMIT 1
+			 ) dc ON true
+			 WHERE s.merchant_id = $1 AND s.id = $2`,
 			env.mid.UUID(), subResPaid).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)

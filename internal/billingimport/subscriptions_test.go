@@ -127,7 +127,6 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "active", future.Status)
-		require.Nil(t, future.DunningState)
 		require.True(t, future.CancelAtPeriodEnd)
 		require.NotNil(t, future.CurrentPeriodEndsAt)
 		require.True(t, future.CurrentPeriodEndsAt.Equal(futureEnd))
@@ -150,7 +149,6 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "active", noCanceledAt.Status)
-		require.Nil(t, noCanceledAt.DunningState)
 		require.True(t, noCanceledAt.CancelAtPeriodEnd)
 		require.NotNil(t, noCanceledAt.CurrentPeriodEndsAt)
 		require.True(t, noCanceledAt.CurrentPeriodEndsAt.Equal(futureEnd))
@@ -173,7 +171,6 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "ended", past.Status)
-		require.Nil(t, past.DunningState)
 		require.NotNil(t, past.EndReason)
 		require.Equal(t, "user", *past.EndReason)
 		require.False(t, past.CancelAtPeriodEnd)
@@ -194,7 +191,6 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "ended", cb.Status)
-		require.Nil(t, cb.DunningState)
 		require.NotNil(t, cb.EndReason)
 		require.Equal(t, "chargeback", *cb.EndReason)
 		require.False(t, cb.CancelAtPeriodEnd)

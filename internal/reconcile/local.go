@@ -219,7 +219,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PriceCurrency:               models.DerefStr(row.PriceCurrency),
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
-			DunningState:                models.DerefStr(row.DunningState),
+			DunningState:                row.DunningState,
 			ProviderReadAt:              row.ProviderReadAt,
 			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,

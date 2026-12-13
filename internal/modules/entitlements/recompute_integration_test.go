@@ -208,7 +208,7 @@ func TestRecomputeCustomerAccess_DBInvariantsAndOrderIndependence(t *testing.T) 
 
 		// Now terminal cancel lands after payment.
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status='ended', dunning_state=NULL, end_reason='user', canceled_at=$3, ended_at=$3 WHERE merchant_id=$1 AND id=$2`,
+			_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status='ended', end_reason='user', canceled_at=$3, ended_at=$3 WHERE merchant_id=$1 AND id=$2`,
 				mid.UUID(), subA, endedAt)
 			return err
 		}))

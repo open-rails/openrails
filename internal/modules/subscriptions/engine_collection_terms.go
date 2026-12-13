@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -195,22 +196,23 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 }
 
 // EngineCollectionDue checks current scheduling eligibility for a fresh
-// attempt; next is the next attempt its case invoice schedules (nil: none,
-// or no invoice yet). Customer retries bypass a future backoff, never the
-// absence of a retry schedule.
-func EngineCollectionDue(sub *models.Subscription, next *time.Time, at time.Time, customer bool) bool {
+// attempt; c/hasCase is its open renewal invoice case. Customer retries bypass
+// a future backoff, never the absence of a retry schedule.
+func EngineCollectionDue(sub *models.Subscription, c collection.Case, hasCase bool, at time.Time, customer bool) bool {
 	if !EngineRenewalDue(sub, at) {
 		return false
 	}
+	awaiting := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod
+	next := c.NextAttemptAt
 	if customer {
-		return sub.Status == models.StatusPastDue && (next != nil || sub.IsAwaitingMethod())
+		return sub.Status == models.StatusPastDue && (next != nil || awaiting)
 	}
 	// An active renewal waits for its invoice's next attempt when set: a held
 	// refusal's backoff.
 	if sub.Status == models.StatusActive {
 		return next == nil || !next.After(at)
 	}
-	return sub.Status == models.StatusPastDue && !sub.IsAwaitingMethod() && next != nil && !next.After(at)
+	return sub.Status == models.StatusPastDue && !awaiting && next != nil && !next.After(at)
 }
 
 // EngineRenewalDue reports a live engine renewal whose period has ended.

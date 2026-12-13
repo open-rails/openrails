@@ -13,6 +13,20 @@ ORDER BY created_at, id
 LIMIT 1
 FOR UPDATE;
 
+-- name: GetSubscriptionCaseAt :one
+-- The open renewal invoice of a subscription's due at a specific period start,
+-- read without taking a lock.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND origin = 'subscription'
+  AND subscription_bill_kind = 'renewal'
+  AND collection_owner = sqlc.arg(collection_owner)::text
+  AND period_starts_at = sqlc.arg(due_at)::timestamptz
+  AND status = 'open'
+ORDER BY created_at, id
+LIMIT 1;
+
 -- name: ListSubscriptionCases :many
 -- The dunning cases of subscriptions: each one's open renewal invoice for its
 -- current due.

@@ -947,7 +947,10 @@ SELECT s.id,
        s.collection_policy,
        s.rail_subscription_id,
        s.status AS local_status,
-       s.dunning_state,
+       COALESCE(billing.derive_dunning_state(
+           s.status, s.collection_policy, dc.id IS NOT NULL,
+           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+       ), '')::text AS dunning_state,
        s.cancel_at_period_end,
        s.current_period_starts_at,
        s.current_period_ends_at,
@@ -978,6 +981,20 @@ JOIN billing.provider_schedules ps
 JOIN billing.products prod
   ON prod.merchant_id = s.merchant_id
  AND prod.id = s.product_id
+LEFT JOIN LATERAL (
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+      FROM billing.invoices i
+     WHERE s.status = 'past_due'
+       AND i.merchant_id = s.merchant_id
+       AND i.subscription_id = s.id
+       AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = s.collection_policy
+       AND i.period_starts_at = s.current_period_ends_at
+       AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1
+) dc ON true
 WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'
@@ -1010,7 +1027,7 @@ type ListDriftProviderEndedRow struct {
 	CollectionPolicy      string
 	RailSubscriptionID    *string
 	LocalStatus           string
-	DunningState          *string
+	DunningState          string
 	CancelAtPeriodEnd     bool
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
@@ -1506,7 +1523,7 @@ func (q *Queries) ListPausedEndedNMIMerchants(ctx context.Context, arg ListPause
 }
 
 const listPausedEndedNMISubscriptions = `-- name: ListPausedEndedNMISubscriptions :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.dunning_state, s.end_reason
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason
 FROM billing.subscriptions s
 JOIN billing.provider_schedules ps
   ON ps.merchant_id = s.merchant_id
@@ -1600,7 +1617,6 @@ func (q *Queries) ListPausedEndedNMISubscriptions(ctx context.Context, arg ListP
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.DunningState,
 			&i.EndReason,
 		); err != nil {
 			return nil, err

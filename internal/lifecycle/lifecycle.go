@@ -36,16 +36,6 @@ func (s Status) Live() bool {
 	return s == Active || s == PastDue
 }
 
-// DunningState holds the recovery phase while Status is PastDue (empty otherwise).
-type DunningState string
-
-const (
-	DunningRetrying       DunningState = "retrying"
-	DunningAwaitingMethod DunningState = "awaiting_method"
-	DunningResumedBacklog DunningState = "resumed_backlog"
-	DunningIssuerDeferred DunningState = "issuer_deferred"
-)
-
 // Owner is who charges renewals and who retries declines.
 type Owner string
 
@@ -60,9 +50,8 @@ const (
 
 // Snapshot is the part of a subscription the machine decides on.
 type Snapshot struct {
-	Status       Status
-	DunningState DunningState
-	Owner        Owner
+	Status Status
+	Owner  Owner
 	// CancelAtPeriodEnd: a period-end cancellation is scheduled while the
 	// subscription remains Active through PaidThrough; EndedAt is zero until
 	// the period ends and PeriodEnded transitions it to Ended.
@@ -332,14 +321,14 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			// cancel at a provider that owns the schedule (a CCBill
 			// reactivation), that the provider billed anyway: the payment
 			// restores the subscription.
-			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt, s.PaidThrough = Active, "", false, "", time.Time{}, ev.PeriodEnd
+			s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt, s.PaidThrough = Active, false, "", time.Time{}, ev.PeriodEnd
 			return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}, Notify{NoticeRenewed}}, nil
 		}
 		if !s.Status.Live() {
 			return s, nil, illegal(s, e)
 		}
 		wasDunning := s.Status == PastDue
-		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.PeriodEnd
+		s.Status, s.PaidThrough = Active, ev.PeriodEnd
 		effects := []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}
 		if wasDunning {
 			effects = append(effects, CloseDunning{})
@@ -363,35 +352,32 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			if s.Status != PastDue {
 				effects = []Effect{OpenDunning{ev.PeriodStart}}
 			}
-			s.Status, s.DunningState = PastDue, DunningRetrying
+			s.Status = PastDue
 			return s, effects, nil
 		}
 		switch ev.Bucket {
 		case FixMethod:
 			// Charging stops until the member adds a card; the dunning window
 			// stays open, so the wait ends at exhaustion like any decline.
-			if s.Status == PastDue && s.DunningState == DunningAwaitingMethod {
-				return s, nil, nil
-			}
 			effects := []Effect{Notify{NoticeUpdateMethod}}
 			if s.Status != PastDue {
 				effects = append([]Effect{OpenDunning{ev.PeriodStart}}, effects...)
 			}
-			s.Status, s.DunningState = PastDue, DunningAwaitingMethod
+			s.Status = PastDue
 			return s, effects, nil
 		case NonRecoverable:
 			end := s.PaidThrough
 			if ev.At.After(end) {
 				end = ev.At
 			}
-			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, EndDunningExhausted, end
+			s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, false, EndDunningExhausted, end
 			return s, []Effect{CloseDunning{}, EndAccess{At: end}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 		default:
 			effects := []Effect{Notify{NoticePaymentFailed}}
 			if s.Status != PastDue {
 				effects = append([]Effect{OpenDunning{ev.PeriodStart}}, effects...)
 			}
-			s.Status, s.DunningState = PastDue, DunningRetrying
+			s.Status = PastDue
 			return s, effects, nil
 		}
 
@@ -400,7 +386,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Owner != NMISchedule || s.CancelAtPeriodEnd || s.Status != Active || !ev.PeriodStart.Equal(s.PaidThrough) {
 			return s, nil, nil
 		}
-		s.Status, s.DunningState = PastDue, DunningRetrying
+		s.Status = PastDue
 		return s, []Effect{OpenDunning{ev.PeriodStart}}, nil
 
 	case CollectionResumed:
@@ -409,7 +395,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Owner == Provider || s.CancelAtPeriodEnd || s.Status != Active || !ev.PeriodStart.Equal(s.PaidThrough) || ev.Due.Before(s.PaidThrough) {
 			return s, nil, nil
 		}
-		s.Status, s.DunningState, s.PaidThrough = PastDue, DunningResumedBacklog, ev.Due
+		s.Status, s.PaidThrough = PastDue, ev.Due
 		return s, []Effect{OpenDunning{ev.Due}}, nil
 
 	case RenewalReanchored:
@@ -417,7 +403,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, illegal(s, e)
 		}
 		wasDunning := s.Status == PastDue
-		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.At
+		s.Status, s.PaidThrough = Active, ev.At
 		if wasDunning {
 			return s, []Effect{CloseDunning{}}, nil
 		}
@@ -427,17 +413,16 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if (s.Status != Ended && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {
 			return s, nil, illegal(s, e)
 		}
-		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", false, "", time.Time{}
+		s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, false, "", time.Time{}
 		if ev.PeriodEnd.After(s.PaidThrough) {
 			s.PaidThrough = ev.PeriodEnd
 		}
 		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}}, nil
 
 	case MethodReplaced, RecurringAgreementRestored:
-		if s.Status != PastDue || s.DunningState != DunningAwaitingMethod {
+		if s.Status != PastDue {
 			return s, nil, nil
 		}
-		s.Status, s.DunningState = PastDue, DunningRetrying
 		return s, []Effect{OpenDunning{s.PaidThrough}}, nil
 
 	case DunningExhausted:
@@ -447,7 +432,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if !s.Status.Live() {
 			return s, nil, illegal(s, e)
 		}
-		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, EndDunningExhausted, ev.At
+		s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, false, EndDunningExhausted, ev.At
 		return s, []Effect{CloseDunning{}, EndAccess{At: ev.At}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case TerminalHeld:
@@ -456,7 +441,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		if s.Owner == Engine {
 			if s.Status != PastDue {
-				s.Status, s.DunningState = PastDue, DunningRetrying
+				s.Status = PastDue
 			}
 			return s, []Effect{CloseDunning{}}, nil
 		}
@@ -466,7 +451,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if !s.Status.Live() || !s.PaidThrough.After(ev.At) {
 			return s, nil, nil
 		}
-		s.Status, s.DunningState = Active, ""
+		s.Status = Active
 		return s, nil, nil
 
 	case PeriodStated:
@@ -476,11 +461,11 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Status != Active || !s.PaidThrough.IsZero() {
 			return s, nil, nil
 		}
-		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.PeriodEnd
+		s.Status, s.PaidThrough = Active, ev.PeriodEnd
 		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}, nil
 
 	case DunningStale:
-		if !s.Status.Live() || s.DunningState == DunningAwaitingMethod || s.CancelAtPeriodEnd {
+		if !s.Status.Live() || s.CancelAtPeriodEnd {
 			return s, nil, nil
 		}
 		if s.Owner == Engine {
@@ -529,7 +514,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			// when the provider confirms the scheduled period-end cancellation.
 			reason = s.EndReason
 		}
-		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, reason, end
+		s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, false, reason, end
 		return s, append(effects, CloseDunning{}, EndAccess{At: end}, Notify{NoticeEnded}), nil
 
 	case Cancel:
@@ -564,7 +549,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 				if !isLapse && s.EndReason != EndChargeback {
 					s.EndReason = ev.Reason
 				}
-				s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndedAt = Ended, "", false, ev.At
+				s.Status, s.CancelAtPeriodEnd, s.EndedAt = Ended, false, ev.At
 				return s, []Effect{CloseDunning{}, EndAccess{At: ev.At, Revoke: true}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 			}
 			return s, nil, nil
@@ -573,21 +558,21 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			// Period-end cancellation of an active subscription: stays active
 			// with cancel_at_period_end = true until PaidThrough. EndedAt
 			// remains unset and NoticeEnded is deferred until PeriodEnded.
-			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", true, ev.Reason, time.Time{}
+			s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, true, ev.Reason, time.Time{}
 			return s, []Effect{CloseDunning{}, EndAccess{At: s.PaidThrough, Revoke: false}, QueueProviderCancel{}, Notify{NoticeCanceled}}, nil
 		}
 		end := ev.At
 		if !ev.Immediate && ev.Reason != EndChargeback && s.PaidThrough.After(end) {
 			end = s.PaidThrough
 		}
-		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, ev.Reason, end
+		s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, false, ev.Reason, end
 		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: ev.Immediate || ev.Reason == EndChargeback}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case Resume:
 		resumable := s.EndReason == EndUser || s.EndReason == EndMerchant || s.EndReason == EndDunningExhausted || s.EndReason == EndUnpaidCutoff || s.EndReason == EndUnknown
 		if ((s.Status == Active && s.CancelAtPeriodEnd) || (s.Status == Ended && !s.EndedAt.Before(s.PaidThrough))) &&
 			resumable && s.PaidThrough.After(ev.At) {
-			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", false, "", time.Time{}
+			s.Status, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, false, "", time.Time{}
 			return s, []Effect{ReopenAccess{}}, nil
 		}
 		return s, nil, illegal(s, e)
@@ -603,7 +588,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, nil
 		}
 		end := s.PaidThrough
-		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndedAt = Ended, "", false, end
+		s.Status, s.CancelAtPeriodEnd, s.EndedAt = Ended, false, end
 		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: false}, Notify{NoticeEnded}}, nil
 	}
 	return s, nil, fmt.Errorf("%w: unknown event %T", ErrInvalid, e)

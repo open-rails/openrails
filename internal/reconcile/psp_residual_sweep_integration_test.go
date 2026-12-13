@@ -345,7 +345,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 				&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
 				&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
 				&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-				&row.CancelAtPeriodEnd, &row.DunningState, &row.EndReason,
+				&row.CancelAtPeriodEnd, &row.EndReason,
 			); err != nil {
 				return err
 			}

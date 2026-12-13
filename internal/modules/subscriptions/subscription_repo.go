@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -90,11 +91,6 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 	if s.PriceID != uuid.Nil {
 		priceID = &s.PriceID
 	}
-	var dunningState *string
-	if s.DunningState != nil {
-		ds := string(*s.DunningState)
-		dunningState = &ds
-	}
 	var endReason *string
 	if s.EndReason != nil {
 		er := string(*s.EndReason)
@@ -107,7 +103,6 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		PriceID:                     priceID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
-		DunningState:          dunningState,
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
@@ -251,11 +246,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	if s.PriceID != uuid.Nil {
 		priceID = &s.PriceID
 	}
-	var dunningState *string
-	if s.DunningState != nil {
-		ds := string(*s.DunningState)
-		dunningState = &ds
-	}
 	var endReason *string
 	if s.EndReason != nil {
 		er := string(*s.EndReason)
@@ -268,7 +258,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ProductID:                   s.ProductID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
-		DunningState:          dunningState,
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
@@ -288,6 +277,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
 	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
+	by.FromDunningState = string(s.LoadedDunningState())
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the row version it was decided on.
@@ -341,6 +331,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		return fmt.Errorf("%w: subscription %s changed since it was read (caller %s)", ErrSubscriptionMoved, s.ID, callerName(2))
 	}
 	s.RowVersion++
+	s.RememberDunningState()
 	s.RecordHistoryDecision("")
 	s.SetCancelReason("")
 	return nil
@@ -470,6 +461,23 @@ func (r *SubscriptionRepo) attachSubscriptionRelationsWith(ctx context.Context, 
 		s.Price = prices[s.PriceID].ForPSP(s.PspID)
 		if id, ok := charged[s.ID]; ok {
 			s.PaymentMethod = pms[id]
+		}
+	}
+	var pastDue []*models.Subscription
+	for _, s := range subs {
+		if s != nil && s.Status == models.StatusPastDue {
+			pastDue = append(pastDue, s)
+		}
+	}
+	if len(pastDue) > 0 {
+		cases, err := casesOfWith(ctx, q, scope.UUID(), pastDue...)
+		if err != nil {
+			return err
+		}
+		for _, s := range pastDue {
+			c, ok := cases[s.ID]
+			s.DunningState = collection.DeriveDunningStatePtr(s.Status, s.CollectionPolicy, c, ok)
+			s.RememberDunningState()
 		}
 	}
 	return nil

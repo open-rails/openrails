@@ -197,7 +197,7 @@ func testSubscriptionItemGuardAndSlotSync(t *testing.T) {
 	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		now := a.clock.Now()
 		_, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'merchant', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', end_reason = 'merchant', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, sub.ID.UUID(), now)
 		return err
 	}))
@@ -452,7 +452,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, subID, t4); err != nil {
 			return err
 		}
@@ -955,7 +955,7 @@ func testMultiItemMetricsPSPCommittedAndScheduled(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, subID, cancelAt); err != nil {
 			return err
 		}

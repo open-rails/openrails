@@ -419,7 +419,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		cancelRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -544,7 +544,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err := a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		stagedCancel, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -585,13 +585,13 @@ func TestStagedActions(t *testing.T) {
 		// 1. Alice's subscription is canceled -> staged renewal charge is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'user' WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', canceled_at = $1, ended_at = $1, end_reason = 'user' WHERE merchant_id = $2 AND id = $3",
 			a.clock.Now(), a.alpha.MerchantID().UUID(), subRenew.ID.UUID())
 		require.NoError(t, err)
 		// 2. subCancel is resumed -> staged NMI provider_cancel is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'active', dunning_state = NULL, canceled_at = NULL, ended_at = NULL, end_reason = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
+				" SET status = 'active', canceled_at = NULL, ended_at = NULL, end_reason = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 

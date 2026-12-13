@@ -1404,16 +1404,17 @@ func (q *Queries) ReconcileListPricesWithPSPLinks(ctx context.Context, arg Recon
 
 const reconcileListSubscriptionsByRails = `-- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.dunning_state, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status,
+       COALESCE(billing.derive_dunning_state(
+           subscriptions.status, subscriptions.collection_policy, dc.id IS NOT NULL,
+           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+       ), '')::text AS dunning_state,
+       subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.end_reason,
        subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.provider_read_at,
-       (SELECT i.next_collection_attempt_at FROM billing.invoices i
-         WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
-           AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = subscriptions.collection_policy
-           AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
-         ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
+       dc.next_collection_attempt_at AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
@@ -1425,6 +1426,19 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.intent_type = 'tier_change' AND ri.rail = 'nmi'
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
+LEFT JOIN LATERAL (
+    SELECT i.id, i.next_collection_attempt_at, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+      FROM billing.invoices i
+     WHERE i.merchant_id = subscriptions.merchant_id
+       AND i.subscription_id = subscriptions.id
+       AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = subscriptions.collection_policy
+       AND i.period_starts_at = subscriptions.current_period_ends_at
+       AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1
+) dc ON true
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = subscriptions.merchant_id AND cu.id = subscriptions.customer_id AND subscriptions.payment_method_id IS NULL AND subscriptions.price_id IS NOT NULL AND subscriptions.card_subscription
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
@@ -1449,7 +1463,7 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	ProductID                     uuid.UUID
 	RowVersion                    int64
 	Status                        string
-	DunningState                  *string
+	DunningState                  string
 	CancelAtPeriodEnd             bool
 	Rail                          string
 	CollectionPolicy              string
@@ -1606,42 +1620,40 @@ func (q *Queries) ReconcileListUnconfirmedCallbackRebills(ctx context.Context, a
 const reconcileMaterializeSubscription = `-- name: ReconcileMaterializeSubscription :many
 
 INSERT INTO billing.subscriptions (
-    merchant_id, price_id, product_id, status, dunning_state, rail, rail_subscription_id,
+    merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
     tier_group, provider_read_at, created_at, updated_at
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
-       $3::text,
-       $4, NULLIF($5::text, ''),
+       $3, NULLIF($4::text, ''),
+       $5::timestamptz,
        $6::timestamptz,
        $7::timestamptz,
-       $8::timestamptz,
-       pr.access_duration_hours, pr.provider_access_default, $9, $10::uuid, COALESCE(NULLIF($11::text,''),'provider'), $12::boolean,
+       pr.access_duration_hours, pr.provider_access_default, $8, $9::uuid, COALESCE(NULLIF($10::text,''),'provider'), $11::boolean,
        (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE),
-       CASE WHEN COALESCE(NULLIF($11::text,''),'provider') <> 'engine' THEN $13::timestamptz END,
-       $13::timestamptz, $13::timestamptz
+       CASE WHEN COALESCE(NULLIF($10::text,''),'provider') <> 'engine' THEN $12::timestamptz END,
+       $12::timestamptz, $12::timestamptz
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
-WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $14
+WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid
-        AND s.rail_subscription_key = billing.rail_subscription_key($4::text, $5::text)
+        AND s.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
         AND s.deleted_at IS NULL
-        AND s.rail = ANY ($15::text[])
+        AND s.rail = ANY ($14::text[])
         -- A provider subscription id is unique only within a gateway account,
         -- so the dedupe is PSP-scoped.
-        AND s.psp_id = $10::uuid
+        AND s.psp_id = $9::uuid
   )
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
 	MerchantID         uuid.UUID
 	Status             string
-	DunningState       *string
 	Rail               string
 	RailSubscriptionID string
 	PeriodStartsAt     *time.Time
@@ -1666,7 +1678,6 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 	rows, err := q.db.Query(ctx, reconcileMaterializeSubscription,
 		arg.MerchantID,
 		arg.Status,
-		arg.DunningState,
 		arg.Rail,
 		arg.RailSubscriptionID,
 		arg.PeriodStartsAt,
@@ -1734,7 +1745,6 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.DunningState,
 			&i.EndReason,
 		); err != nil {
 			return nil, err

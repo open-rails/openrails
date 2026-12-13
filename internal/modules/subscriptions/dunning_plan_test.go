@@ -36,11 +36,12 @@ func TestBuildDunningSummary_ThreeWaySplitAndAging(t *testing.T) {
 	farNextBill := now.Add(10 * 24 * time.Hour)
 	nearNextBill := now.Add(48 * time.Hour) // inside NMI's 72h cutoff
 
-	makeRow := func(policy, dunningState, action string, waitingMethod, resumedUnattempted bool, overdueAt time.Time, periodEnd *time.Time, cur *string, mrr int64) gen.ListRecoverableDunningRow {
+	makeRow := func(policy, action string, waitingMethod, resumedUnattempted bool, overdueAt time.Time, periodEnd *time.Time, cur *string, mrr int64) gen.ListRecoverableDunningRow {
 		row := gen.ListRecoverableDunningRow{
 			ID:                 uuid.New(),
 			CollectionPolicy:   policy,
 			UpdatedAt:          now,
+			HasCurrentCase:     boolPtr(true),
 			OverdueSince:       timePtr(overdueAt),
 			WaitingMethod:      boolPtr(waitingMethod),
 			ResumedUnattempted: boolPtr(resumedUnattempted),
@@ -48,9 +49,6 @@ func TestBuildDunningSummary_ThreeWaySplitAndAging(t *testing.T) {
 			CadenceMonths:      i32Ptr(1),
 			Currency:           cur,
 			MonthlyMrr:         i64Ptr(mrr),
-		}
-		if dunningState != "" {
-			row.DunningState = strPtr(dunningState)
 		}
 		if action != "" {
 			row.LastDeclineAction = strPtr(action)
@@ -60,27 +58,27 @@ func TestBuildDunningSummary_ThreeWaySplitAndAging(t *testing.T) {
 
 	recoverableRows := []gen.ListRecoverableDunningRow{
 		// 3 auto-retrying USD (0-3d, $10 each = $30)
-		makeRow("nmi_schedule", "retrying", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
-		makeRow("nmi_schedule", "retrying", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
-		makeRow("nmi_schedule", "retrying", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
+		makeRow("nmi_schedule", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
+		makeRow("nmi_schedule", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
+		makeRow("nmi_schedule", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, strPtr("USD"), 10_000_000),
 		// 2 resumed backlog USD (15d+, $25 each = $50)
-		makeRow("nmi_schedule", "resumed_backlog", "retry", false, true, now.Add(-20*24*time.Hour), &farNextBill, strPtr("USD"), 25_000_000),
-		makeRow("nmi_schedule", "resumed_backlog", "retry", false, true, now.Add(-20*24*time.Hour), &farNextBill, strPtr("USD"), 25_000_000),
+		makeRow("nmi_schedule", "retry", false, true, now.Add(-20*24*time.Hour), &farNextBill, strPtr("USD"), 25_000_000),
+		makeRow("nmi_schedule", "retry", false, true, now.Add(-20*24*time.Hour), &farNextBill, strPtr("USD"), 25_000_000),
 		// 2 waiting on new card USD (4-7d, $12.50 each = $25)
-		makeRow("nmi_schedule", "awaiting_method", "fix_payment_method", true, false, now.Add(-5*24*time.Hour), &farNextBill, strPtr("USD"), 12_500_000),
-		makeRow("nmi_schedule", "retrying", "fix_payment_method", false, false, now.Add(-6*24*time.Hour), &farNextBill, strPtr("USD"), 12_500_000),
+		makeRow("nmi_schedule", "fix_payment_method", true, false, now.Add(-5*24*time.Hour), &farNextBill, strPtr("USD"), 12_500_000),
+		makeRow("nmi_schedule", "fix_payment_method", false, false, now.Add(-6*24*time.Hour), &farNextBill, strPtr("USD"), 12_500_000),
 		// 1 waiting on new card EUR (8-14d, €15)
-		makeRow("engine", "awaiting_method", "fix_payment_method", true, false, now.Add(-10*24*time.Hour), &farNextBill, strPtr("EUR"), 15_000_000),
+		makeRow("engine", "fix_payment_method", true, false, now.Add(-10*24*time.Hour), &farNextBill, strPtr("EUR"), 15_000_000),
 		// Unpriced past_due sub still increments count without adding a currency entry.
-		makeRow("engine", "retrying", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, nil, 0),
+		makeRow("engine", "retry", false, false, now.Add(-24*time.Hour), &farNextBill, nil, 0),
 		// NMI schedule within 72h cutoff ("Skipped near next billing"): stays in
 		// Recoverable + Aging, but excluded from AutoRetrying and ResumedBacklog.
-		makeRow("nmi_schedule", "resumed_backlog", "retry", false, true, now.Add(-12*24*time.Hour), &nearNextBill, strPtr("USD"), 20_000_000),
+		makeRow("nmi_schedule", "retry", false, true, now.Add(-12*24*time.Hour), &nearNextBill, strPtr("USD"), 20_000_000),
 	}
 
 	// Rolled-forward NMI resumed_backlog unpaid for 5 months: open invoice due_at
 	// is 10d ago, but last settled payment was 5 months ago -> must age as 15d+.
-	rolledBacklog := makeRow("nmi_schedule", "resumed_backlog", "retry", false, true, now.Add(-10*24*time.Hour), &farNextBill, strPtr("USD"), 15_000_000)
+	rolledBacklog := makeRow("nmi_schedule", "retry", false, true, now.Add(-10*24*time.Hour), &farNextBill, strPtr("USD"), 15_000_000)
 	rolledBacklog.LastPaidAt = timePtr(now.AddDate(0, -5, 0))
 	recoverableRows = append(recoverableRows, rolledBacklog)
 
@@ -303,10 +301,10 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
 				current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', $7, 'nmi', 'nmi_schedule', true, $8, $9, $8, $10, $10)`,
-				mid.UUID(), subID, custID, pspID, prodID, priceID, dunningState, periodStart, dueAt, now); err != nil {
+			) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'nmi', 'nmi_schedule', true, $7, $8, $7, $9, $9)`,
+				mid.UUID(), subID, custID, pspID, prodID, priceID, periodStart, dueAt, now); err != nil {
 				return err
 			}
 			// Invoice created_at is `now` (simulating a recent import) while due_at / period_starts_at is the actual overdue date.
@@ -442,7 +440,7 @@ func TestBuildDunningSummary_RetryingWithReissuedCardAgreesWithDunningState(t *t
 	reissued := gen.ListRecoverableDunningRow{
 		ID:                      uuid.New(),
 		CollectionPolicy:        "nmi_schedule",
-		DunningState:            strPtr("retrying"),
+		HasCurrentCase:          boolPtr(true),
 		UpdatedAt:               now,
 		OverdueSince:            timePtr(now.Add(-4 * 24 * time.Hour)),
 		WaitingMethod:           boolPtr(false),
@@ -459,7 +457,7 @@ func TestBuildDunningSummary_RetryingWithReissuedCardAgreesWithDunningState(t *t
 	awaiting := gen.ListRecoverableDunningRow{
 		ID:                 uuid.New(),
 		CollectionPolicy:   "nmi_schedule",
-		DunningState:       strPtr("awaiting_method"),
+		HasCurrentCase:     boolPtr(true),
 		UpdatedAt:          now,
 		OverdueSince:       timePtr(now.Add(-3 * 24 * time.Hour)),
 		WaitingMethod:      boolPtr(true),

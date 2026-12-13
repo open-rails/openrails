@@ -112,7 +112,7 @@ func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscrip
 		reason := billing.DeclineReason(row.Reason)
 		view.LastFailureReason = &reason
 	}
-	resumedUnattempted := (sub != nil && sub.DunningState != nil && *sub.DunningState == models.DunningStateResumedBacklog) || (hasCase && c.ResumedAt != nil && !c.Attempted())
+	resumedUnattempted := hasCase && c.Wait == collection.WaitNone && c.ResumedAt != nil && !c.Attempted()
 	if row.LastAction == string(decline.FixPaymentMethod) && (!hasCase || c.NextAttemptAt == nil || resumedUnattempted) {
 		view.WaitingForNewCard = true
 		view.NextRetryAt = nil
@@ -131,7 +131,7 @@ func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscrip
 // OpenRails holds none of them.
 func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price, now time.Time) (*billing.SubscriptionDunning, error) {
 	out := &billing.SubscriptionDunning{
-		WaitingForNewCard: sub.IsAwaitingMethod() || (ok && c.Wait == collection.WaitPaymentMethod),
+		WaitingForNewCard: collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, ok) == models.DunningStateAwaitingMethod,
 	}
 	if price != nil && price.ID == sub.PriceID {
 		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {

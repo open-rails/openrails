@@ -21,16 +21,22 @@ import (
 func (s *SubscriptionLifecycleService) AskProviderPastGrace(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
 	period := sub.CurrentPeriodEndsAt
 	return s.Decide(ctx, d, sub.ID, lifecycle.DunningStale{}, EffectOptions{}, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-		if locked.Status != models.StatusPastDue || locked.IsAwaitingMethod() || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(period, locked.CurrentPeriodEndsAt) {
+		if locked.Status != models.StatusPastDue || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(period, locked.CurrentPeriodEndsAt) {
 			return false, nil
 		}
-		// A provider-run row is asked once its provider's grace passed unread
-		// (the overdue scan's rule); an NMI case waiting on NMI's own charge
-		// once that wait ends.
-		if locked.CollectionPolicy == models.CollectionPolicyProvider {
-			return true, nil
+		if locked.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			c, hasCase, err := LockCase(ctx, d, locked)
+			if err != nil {
+				return false, err
+			}
+			if collection.DeriveDunningState(locked.Status, locked.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod {
+				return false, nil
+			}
+			return hasCase && c.Wait == collection.WaitProvider && c.EndsAt != nil && !c.EndsAt.After(now), nil
 		}
-		return waitEnded(ctx, d, locked, collection.WaitProvider, now)
+		// A provider-run row is asked once its provider's grace passed unread
+		// (the overdue scan's rule).
+		return true, nil
 	})
 }
 

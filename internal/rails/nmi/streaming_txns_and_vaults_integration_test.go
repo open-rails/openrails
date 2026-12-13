@@ -629,6 +629,7 @@ func TestStepVaultHydrationStreamingFillMissingOnlyLinkingAndGuards(t *testing.T
 			return err
 		}
 
+		invSeq := int64(5000)
 		insertSub := func(id, cid uuid.UUID, status string, dunningState, endReason *string, ref string, cardSub bool) error {
 			var periodEnd *time.Time
 			if status == "past_due" {
@@ -636,9 +637,23 @@ func TestStepVaultHydrationStreamingFillMissingOnlyLinkingAndGuards(t *testing.T
 				periodEnd = &t
 			}
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'nmi', 'nmi_schedule', $10, $11, $12)`,
-				mid.UUID(), id, cid, prodID, priceID, status, dunningState, endReason, periodEnd, cardSub, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, end_reason, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', $9, $10, $11)`,
+				mid.UUID(), id, cid, prodID, priceID, status, endReason, periodEnd, cardSub, ref, pspID)
+			if err != nil {
+				return err
+			}
+			if status == "past_due" && dunningState != nil && *dunningState == "awaiting_method" {
+				invSeq++
+				_, err = tx.Exec(ctx,
+					`INSERT INTO `+schema+`.invoices (
+						merchant_id, customer_id, subscription_id, number, origin, subscription_bill_kind,
+						collection_owner, status, payment_status, collection_method, currency, subtotal, total,
+						period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines,
+						dunning_wait, dunning_ends_at, finalized_at, created_at, updated_at
+					) VALUES ($1, $2, $3, $4, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'charge_automatically', 'USD', 10000000, 10000000, $5, $6, $5, 1, 0, 'payment_method', $7, $8, $8, $8)`,
+					mid.UUID(), cid, id, invSeq, *periodEnd, periodEnd.Add(30*24*time.Hour), now.Add(14*24*time.Hour), now)
+			}
 			return err
 		}
 		if err := insertSub(sub2Active, cust2, "active", nil, nil, "s_c2_active", true); err != nil {

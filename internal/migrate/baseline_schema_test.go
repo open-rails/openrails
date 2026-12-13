@@ -98,6 +98,14 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	// identifiers are checked for surviving billing.* references.
 	stripped := stripSQLCommentsAndStrings(relocated)
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+
+	// Verify incremental migration 0002 relocates cleanly to another schema.
+	raw0002, err := fs.ReadFile(postgresmigrations.FS, "0002_single_owner_dunning_state.up.sql")
+	require.NoError(t, err)
+	relocated0002, err := sqlschema.Rewrite(string(raw0002), "tenant_billing")
+	require.NoError(t, err)
+	require.Contains(t, relocated0002, "CREATE FUNCTION tenant_billing.derive_dunning_state(")
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0002))
 }
 
 func stripSQLCommentsAndStrings(sql string) string {
@@ -474,7 +482,7 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		require.True(t, errors.As(err, &pgErr))
 		require.Equal(t, "23514", pgErr.Code)
 	}
-	for _, col := range []string{"sub_status", "cancel_type"} {
+	for _, col := range []string{"sub_status", "cancel_type", "dunning_state"} {
 		var cnt int
 		require.NoError(t, pool.QueryRow(ctx,
 			`SELECT count(*) FROM information_schema.columns
@@ -489,35 +497,56 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	).Scan(&cancelKindCnt))
 	require.Equal(t, 0, cancelKindCnt, "cancel_kind must be dropped from billing.provider_schedules")
 
-	// Reject dunning_state on active or ended subscriptions.
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', dunning_state = 'retrying', end_reason = NULL, canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
-	require.Error(t, err)
-	require.True(t, errors.As(err, &pgErr))
-	require.Equal(t, "23514", pgErr.Code)
-
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = 'retrying', end_reason = 'dunning_exhausted', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
-	require.Error(t, err)
-	require.True(t, errors.As(err, &pgErr))
-	require.Equal(t, "23514", pgErr.Code)
+	// Verify billing.derive_dunning_state matches every documented mapping.
+	for _, tc := range []struct {
+		status, policy string
+		hasCase        bool
+		wait           any
+		resumedAt      any
+		declines       any
+		transient      any
+		want           any
+	}{
+		{"active", "engine", true, "payment_method", nil, 0, 0, nil},
+		{"past_due", "engine", false, nil, nil, nil, nil, "awaiting_method"},
+		{"past_due", "nmi_schedule", false, nil, nil, nil, nil, "retrying"},
+		{"past_due", "nmi_schedule", true, "payment_method", nil, 0, 0, "awaiting_method"},
+		{"past_due", "engine", true, "advice", nil, 1, 0, "issuer_deferred"},
+		{"past_due", "nmi_schedule", true, nil, "2026-12-01T00:00:00Z", 0, 0, "resumed_backlog"},
+		{"past_due", "nmi_schedule", true, nil, "2026-12-01T00:00:00Z", 1, 0, "retrying"},
+		{"past_due", "nmi_schedule", true, "provider", nil, 1, 0, "retrying"},
+	} {
+		var got *string
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT billing.derive_dunning_state($1, $2, $3, $4::text, $5::timestamptz, $6::int, $7::int)`,
+			tc.status, tc.policy, tc.hasCase, tc.wait, tc.resumedAt, tc.declines, tc.transient,
+		).Scan(&got))
+		if tc.want == nil {
+			require.Nil(t, got)
+		} else {
+			require.NotNil(t, got)
+			require.Equal(t, tc.want, *got)
+		}
+	}
 
 	// Reject end_reason on non-CAPE active or past_due subscriptions.
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = false, dunning_state = NULL, end_reason = 'user', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = false, end_reason = 'user', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
 
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'past_due', cancel_at_period_end = false, dunning_state = 'retrying', end_reason = 'dunning_exhausted', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'past_due', cancel_at_period_end = false, end_reason = 'dunning_exhausted', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
 
 	// Reject NULL end_reason on ended or cancel_at_period_end subscriptions.
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', cancel_at_period_end = false, dunning_state = NULL, end_reason = NULL, canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', cancel_at_period_end = false, end_reason = NULL, canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
 
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = true, dunning_state = NULL, end_reason = NULL, canceled_at = now(), ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = true, end_reason = NULL, canceled_at = now(), ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)

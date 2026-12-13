@@ -305,13 +305,13 @@ func TestDunningWorkerDirectSubscriptionEndUnderReadOnlyAndStaleGuard(t *testing
 
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
-			id, merchant_id, customer_id, product_id, psp_id, status, dunning_state, rail,
+			id, merchant_id, customer_id, product_id, psp_id, status, rail,
 			collection_policy, card_subscription, rail_subscription_id,
 			started_at, current_period_starts_at, current_period_ends_at, provider_read_at
 		) VALUES
-			($1, $2, $3, $4, $5, 'past_due', 'awaiting_method', 'nmi', 'engine', true, NULL, $6, $6, $7, $8),
-			($9, $2, $10, $4, $5, 'past_due', 'awaiting_method', 'nmi', 'nmi_schedule', true, 'nmi-sched-end-1', $6, $6, $7, $8),
-			($11, $2, $12, $4, $13, 'past_due', 'awaiting_method', 'nmi', 'nmi_schedule', true, 'nmi-sched-stale-1', $6, $6, $7, $14)
+			($1, $2, $3, $4, $5, 'past_due', 'nmi', 'engine', true, NULL, $6, $6, $7, $8),
+			($9, $2, $10, $4, $5, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-sched-end-1', $6, $6, $7, $8),
+			($11, $2, $12, $4, $13, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-sched-stale-1', $6, $6, $7, $14)
 	`, subEngine, mid, custEngine, prodID, pspFresh, periodStart, periodEnd, now,
 		subNMI, custNMI,
 		subStale, custStale, pspStale, now.Add(-48*time.Hour))
@@ -557,10 +557,10 @@ func TestDunningWorkerNMIThreeDayProximityGuard(t *testing.T) {
 		_, err = database.DataPool().Exec(ctx, `
 			INSERT INTO billing.subscriptions (
 				id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-				status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+				status, rail, collection_policy, card_subscription, rail_subscription_id,
 				access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', $8, 'nmi', 'nmi_schedule', true, $9, 720, $10, $10, $11, $12)
-		`, subID, mid, custID, prodID, priceID, pmID, pspID, dunningState, railSubID, priorPeriodStart, periodAStart, now)
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, $8, 720, $9, $9, $10, $11)
+		`, subID, mid, custID, prodID, priceID, pmID, pspID, railSubID, priorPeriodStart, periodAStart, now)
 		require.NoError(t, err)
 		_, err = database.DataPool().Exec(ctx, `
 			INSERT INTO billing.mandates (
@@ -651,8 +651,19 @@ func TestDunningWorkerNMIThreeDayProximityGuard(t *testing.T) {
 		var dunningState, endReason *string
 		var periodEnd, endedAt *time.Time
 		require.NoError(t, database.DataPool().QueryRow(ctx, `
-			SELECT status, dunning_state, end_reason, current_period_ends_at, ended_at
-			FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2
+			SELECT s.status,
+			       billing.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines),
+			       s.end_reason, s.current_period_ends_at, s.ended_at
+			FROM billing.subscriptions s
+			LEFT JOIN LATERAL (
+			    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+			      FROM billing.invoices i
+			     WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+			       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+			       AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+			     ORDER BY i.created_at, i.id LIMIT 1
+			) dc ON true
+			WHERE s.merchant_id = $1 AND s.id = $2
 		`, mid, tc.s.subID).Scan(&status, &dunningState, &endReason, &periodEnd, &endedAt), tc.name)
 		require.Equal(t, "active", status, tc.name)
 		require.Nil(t, dunningState, tc.name)
@@ -815,9 +826,9 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, 'nmi-sub-lim', 720, $8, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-sub-lim', 720, $8, $8, $9, $10)
 	`, subID, mid, custID, prodID, priceID, pmID, pspID, priorStart, periodAStart, now)
 	require.NoError(t, err)
 	resumedAt := now.Add(-24 * time.Hour)
@@ -857,7 +868,18 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 	var status string
 	var dunningState *string
 	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT status, dunning_state FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		`SELECT s.status,
+		        billing.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+		 FROM billing.subscriptions s
+		 LEFT JOIN LATERAL (
+		     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+		       FROM billing.invoices i
+		      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+		        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+		        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+		      ORDER BY i.created_at, i.id LIMIT 1
+		 ) dc ON true
+		 WHERE s.merchant_id = $1 AND s.id = $2`,
 		mid, subID).Scan(&status, &dunningState))
 	require.Equal(t, "past_due", status)
 	require.NotNil(t, dunningState)
@@ -891,7 +913,18 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 	require.NoError(t, w.DueMerchant(ctx, mid))
 
 	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT status, dunning_state FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		`SELECT s.status,
+		        billing.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+		 FROM billing.subscriptions s
+		 LEFT JOIN LATERAL (
+		     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+		       FROM billing.invoices i
+		      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+		        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+		        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+		      ORDER BY i.created_at, i.id LIMIT 1
+		 ) dc ON true
+		 WHERE s.merchant_id = $1 AND s.id = $2`,
 		mid, subID).Scan(&status, &dunningState))
 	require.Equal(t, "past_due", status)
 	require.NotNil(t, dunningState)
@@ -958,7 +991,18 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 	require.NoError(t, w.DueMerchant(ctx, mid))
 
 	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT status, dunning_state FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		`SELECT s.status,
+		        billing.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+		 FROM billing.subscriptions s
+		 LEFT JOIN LATERAL (
+		     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+		       FROM billing.invoices i
+		      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+		        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+		        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+		      ORDER BY i.created_at, i.id LIMIT 1
+		 ) dc ON true
+		 WHERE s.merchant_id = $1 AND s.id = $2`,
 		mid, subID).Scan(&status, &dunningState))
 	require.Equal(t, "past_due", status)
 	require.NotNil(t, dunningState)
@@ -1056,9 +1100,9 @@ func TestDunningWorkerPureOutboxReadOnlyStagingAndPaidSupersede(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-sub-ro-stage', 720, $8, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-sub-ro-stage', 720, $8, $8, $9, $10)
 	`, subID, mid, custID, prodID, priceID, pmID, pspID, priorStart, periodA, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
@@ -1254,9 +1298,9 @@ func TestDunningWorkerErrorsRaiseRenewalStalledAndWaitProviderOnStale(t *testing
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-nopm', 720, $7, $7, $8, $9)
+		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-nopm', 720, $7, $7, $8, $9)
 	`, subNoPM, mid, custNoPM, prodID, priceID, pspID, dueNoPM.Add(-30*24*time.Hour), dueNoPM, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
@@ -1287,9 +1331,9 @@ func TestDunningWorkerErrorsRaiseRenewalStalledAndWaitProviderOnStale(t *testing
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-nomand', 720, $8, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-nomand', 720, $8, $8, $9, $10)
 	`, subNoMand, mid, custNoMand, prodID, priceID, pmNoMand, pspID, dueNoMand.Add(-30*24*time.Hour), dueNoMand, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
@@ -1321,9 +1365,9 @@ func TestDunningWorkerErrorsRaiseRenewalStalledAndWaitProviderOnStale(t *testing
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-stale-dec3', 720, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-stale-dec3', 720, $8, $9, $10)
 	`, subStale, mid, custStale, prodID, priceID, pmStale, pspID, dueStale.Add(-30*24*time.Hour), dueStale, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
@@ -1369,7 +1413,17 @@ func TestDunningWorkerErrorsRaiseRenewalStalledAndWaitProviderOnStale(t *testing
 	// Verify subNoMand did NOT pause the NMI schedule or switch to awaiting_method.
 	var nomandState *string
 	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT dunning_state FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		`SELECT billing.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)
+		 FROM billing.subscriptions s
+		 LEFT JOIN LATERAL (
+		     SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+		       FROM billing.invoices i
+		      WHERE s.status = 'past_due' AND i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+		        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+		        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+		      ORDER BY i.created_at, i.id LIMIT 1
+		 ) dc ON true
+		 WHERE s.merchant_id = $1 AND s.id = $2`,
 		mid, subNoMand).Scan(&nomandState))
 	require.NotNil(t, nomandState)
 	require.Equal(t, "retrying", *nomandState)
@@ -1467,9 +1521,9 @@ func TestPassOverNMIDunningNearNextBillBlocksUnpaidMultiMonthSub(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.subscriptions (
 			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-			status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
+			status, rail, collection_policy, card_subscription, rail_subscription_id,
 			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-3mo-unpaid', 720, $8, NULL, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'nmi', 'nmi_schedule', true, 'nmi-3mo-unpaid', 720, $8, NULL, $9, $10)
 	`, subID, mid, custID, prodID, priceID, pmID, pspID, augPaid, novDue, now)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `

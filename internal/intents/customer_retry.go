@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -38,10 +39,15 @@ func AdmitCustomerRetry(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if err != nil {
 		return err
 	}
+	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
+	if err != nil {
+		return err
+	}
+	awaiting := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) == models.DunningStateAwaitingMethod
 	switch {
 	case standing.Declines > 0 && int(standing.CustomerDeclines) >= policy.CustomerRetries, standing.Action == string(decline.NonRecoverable), decline.IssuerForbidsReattempt(standing.IssuerCode):
 		return ErrRetryNeedsNewMethod
-	case sub.IsAwaitingMethod() && (standing.Declines == 0 || !decline.HolderCanClear(billing.DeclineReason(standing.Reason))):
+	case awaiting && (standing.Declines == 0 || !decline.HolderCanClear(billing.DeclineReason(standing.Reason))):
 		return ErrRetryNeedsNewMethod
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
@@ -54,6 +55,7 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 		MerchantID: mid.UUID(), PspID: nmiPSP, EventDomain: HistoryCursor, WatermarkAt: now.Add(-35 * day),
 	}))
 
+	awaitInvSeq := 9000
 	seedPaused := func(railSubID string, priceID uuid.UUID, status string, dunningState *string, startedAt time.Time, periodEnd *time.Time, days, months int) (uuid.UUID, uuid.UUID) {
 		t.Helper()
 		custID := uuid.New()
@@ -61,10 +63,18 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 		_, err := pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx,
-			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, provider_access_default_snapshot, rail_subscription_id, status, dunning_state, started_at, current_period_ends_at, provider_read_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, true, $7, $8, $9, $10, $11, $12)`,
-			mid.UUID(), subID, custID, prodID, priceID, nmiPSP, railSubID, status, dunningState, startedAt, periodEnd, readAt)
+			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, provider_access_default_snapshot, rail_subscription_id, status, started_at, current_period_ends_at, provider_read_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, true, $7, $8, $9, $10, $11)`,
+			mid.UUID(), subID, custID, prodID, priceID, nmiPSP, railSubID, status, startedAt, periodEnd, readAt)
 		require.NoError(t, err)
+		if status == "past_due" && dunningState != nil && *dunningState == "awaiting_method" && periodEnd != nil {
+			awaitInvSeq++
+			_, err = pool.Exec(ctx,
+				`INSERT INTO `+tbl("invoices")+` (merchant_id, customer_id, subscription_id, number, origin, subscription_bill_kind, collection_owner, status, payment_status, collection_method, currency, subtotal, total, period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines, dunning_wait, dunning_ends_at, finalized_at, created_at, updated_at)
+				 VALUES ($1, $2, $3, $4, 'subscription', 'renewal', 'nmi_schedule', 'open', 'requires_payment_method', 'charge_automatically', 'USD', 20000000, 20000000, $5, $6, $5, 1, 0, 'payment_method', $7, $8, $8, $8)`,
+				mid.UUID(), custID, subID, awaitInvSeq, *periodEnd, periodEnd.Add(30*day), now.Add(14*day), now)
+			require.NoError(t, err)
+		}
 		require.NoError(t, MirrorProviderSchedule(ctx, q, mid.UUID(), nmiPSP, ProviderNMI, RemoteSubscription{
 			RailSubscriptionID: railSubID,
 			Status:             SubscriptionStatusUnknown,
@@ -131,7 +141,6 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotLive, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: liveSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusActive), gotLive.Status)
-	require.Nil(t, gotLive.DunningState)
 	require.True(t, gotLive.CancelAtPeriodEnd)
 	require.NotNil(t, gotLive.EndReason)
 	require.Equal(t, string(models.EndReasonProviderEnded), *gotLive.EndReason)
@@ -149,7 +158,6 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotExp, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: expiredSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusEnded), gotExp.Status)
-	require.Nil(t, gotExp.DunningState)
 	require.NotNil(t, gotExp.EndReason)
 	require.Equal(t, string(models.EndReasonProviderEnded), *gotExp.EndReason)
 	require.NotNil(t, gotExp.EndedAt)
@@ -159,7 +167,6 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotNever, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: neverSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusEnded), gotNever.Status)
-	require.Nil(t, gotNever.DunningState)
 	require.NotNil(t, gotNever.EndReason)
 	require.Equal(t, string(models.EndReasonProviderEnded), *gotNever.EndReason)
 	require.NotNil(t, gotNever.EndedAt)
@@ -181,6 +188,15 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotDunning, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: dunningSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusPastDue), gotDunning.Status)
-	require.NotNil(t, gotDunning.DunningState)
-	require.Equal(t, string(models.DunningStateAwaitingMethod), *gotDunning.DunningState)
+	require.NotNil(t, gotDunning.CurrentPeriodEndsAt)
+	invRow, err := q.GetSubscriptionCaseAt(ctx, gen.GetSubscriptionCaseAtParams{
+		MerchantID:      mid.UUID(),
+		SubscriptionID:  dunningSub,
+		CollectionOwner: gotDunning.CollectionPolicy,
+		DueAt:           gotDunning.CurrentPeriodEndsAt.UTC(),
+	})
+	require.NoError(t, err)
+	dunningCase, hasCase := collection.CaseOf(invRow)
+	require.True(t, hasCase)
+	require.Equal(t, models.DunningStateAwaitingMethod, collection.DeriveDunningState(models.SubscriptionStatus(gotDunning.Status), models.CollectionPolicy(gotDunning.CollectionPolicy), dunningCase, hasCase))
 }

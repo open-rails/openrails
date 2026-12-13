@@ -318,7 +318,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	// Once those remaining catch-up rows are resolved (e.g. ended), the next
 	// hot-window step sees zero ListCatchUpSubscriptions and completes catch-up!
 	_, err = database.DataPool().Exec(ctx,
-		`UPDATE `+schema+`.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
+		`UPDATE `+schema+`.subscriptions SET status = 'ended', end_reason = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
 		 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
 		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subAnnual, subUncharged, subUnheld})
 	require.NoError(t, err)

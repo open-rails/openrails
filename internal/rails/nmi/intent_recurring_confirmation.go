@@ -248,12 +248,9 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 		if _, err := subscriptions.Transition(sub, lifecycle.RecurringAgreementRestored{}, now); err != nil {
 			return err
 		}
-		sub.PaymentMethodID = &p.PaymentMethodID
-		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.RecurringAgreementRestored{}))
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
-			return err
-		}
 		// The restored agreement ends the wait for a card: retried now.
+		// Save the case before UpdateAt so subscriptionlog derives the new
+		// dunning_state directly from billing.invoices.
 		if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
 			return err
 		} else if ok {
@@ -261,6 +258,12 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
 				return err
 			}
+			sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
+		}
+		sub.PaymentMethodID = &p.PaymentMethodID
+		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.RecurringAgreementRestored{}))
+		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+			return err
 		}
 		return intents.NewStore(d).MarkSucceeded(ctx, in, now, out.Evidence)
 	})

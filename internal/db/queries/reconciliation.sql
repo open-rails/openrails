@@ -103,16 +103,17 @@ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.dunning_state, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status,
+       COALESCE(billing.derive_dunning_state(
+           subscriptions.status, subscriptions.collection_policy, dc.id IS NOT NULL,
+           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+       ), '')::text AS dunning_state,
+       subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.end_reason,
        subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.provider_read_at,
-       (SELECT i.next_collection_attempt_at FROM billing.invoices i
-         WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
-           AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = subscriptions.collection_policy
-           AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
-         ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
+       dc.next_collection_attempt_at AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
@@ -124,6 +125,19 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.intent_type = 'tier_change' AND ri.rail = 'nmi'
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
+LEFT JOIN LATERAL (
+    SELECT i.id, i.next_collection_attempt_at, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+      FROM billing.invoices i
+     WHERE i.merchant_id = subscriptions.merchant_id
+       AND i.subscription_id = subscriptions.id
+       AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = subscriptions.collection_policy
+       AND i.period_starts_at = subscriptions.current_period_ends_at
+       AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1
+) dc ON true
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = subscriptions.merchant_id AND cu.id = subscriptions.customer_id AND subscriptions.payment_method_id IS NULL AND subscriptions.price_id IS NOT NULL AND subscriptions.card_subscription
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
@@ -229,13 +243,12 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 -- follows the product as on signup. Zero rows = already materialized.
 -- name: ReconcileMaterializeSubscription :many
 INSERT INTO billing.subscriptions (
-    merchant_id, price_id, product_id, status, dunning_state, rail, rail_subscription_id,
+    merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
     tier_group, provider_read_at, created_at, updated_at
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
-       sqlc.narg(dunning_state)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,

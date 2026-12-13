@@ -421,7 +421,7 @@ func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) 
 }
 
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
-SELECT id, rail, status, dunning_state, provider_read_at, rail_subscription_id, started_at, ended_at, price_id
+SELECT id, rail, status, provider_read_at, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
@@ -436,7 +436,6 @@ type ListSubscriptionRailsRow struct {
 	ID                 uuid.UUID
 	Rail               string
 	Status             string
-	DunningState       *string
 	ProviderReadAt     *time.Time
 	RailSubscriptionID *string
 	StartedAt          *time.Time
@@ -458,7 +457,6 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 			&i.ID,
 			&i.Rail,
 			&i.Status,
-			&i.DunningState,
 			&i.ProviderReadAt,
 			&i.RailSubscriptionID,
 			&i.StartedAt,

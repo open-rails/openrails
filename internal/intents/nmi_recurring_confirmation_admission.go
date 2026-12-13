@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
@@ -118,7 +119,14 @@ func EnqueueNMIRecurringConfirmation(ctx context.Context, database *db.DB, clock
 // holds. It is read while holding the subscription and card locks.
 func ConfirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscription) (ConfirmationTerms, bool, error) {
 	var p ConfirmationTerms
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || !rails.IsNMI(sub.Rail) || !sub.IsAwaitingMethod() || sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.RailSubscriptionID == "" {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || !rails.IsNMI(sub.Rail) || sub.Status != models.StatusPastDue || sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.RailSubscriptionID == "" {
+		return p, false, nil
+	}
+	c, hasCase, err := subscriptions.LockCase(ctx, d, sub)
+	if err != nil {
+		return p, false, err
+	}
+	if collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase) != models.DunningStateAwaitingMethod {
 		return p, false, nil
 	}
 	methodID, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)

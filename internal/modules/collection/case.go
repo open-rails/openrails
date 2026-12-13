@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 )
 
@@ -68,6 +69,38 @@ const (
 	// WaitProvider: NMI's own schedule charges next; OpenRails asks it then.
 	WaitProvider Wait = "provider"
 )
+
+// DeriveDunningState derives a subscription's dunning_state from its status,
+// collection_policy, and open renewal invoice case, matching the SQL function
+// billing.derive_dunning_state exactly. Returns empty string when status is
+// not past_due.
+func DeriveDunningState(status models.SubscriptionStatus, policy models.CollectionPolicy, c Case, hasCase bool) models.DunningState {
+	if status != models.StatusPastDue {
+		return ""
+	}
+	switch {
+	case hasCase && c.Wait == WaitPaymentMethod:
+		return models.DunningStateAwaitingMethod
+	case hasCase && c.Wait == WaitAdvice:
+		return models.DunningStateIssuerDeferred
+	case hasCase && c.Wait == WaitNone && c.ResumedAt != nil && !c.Attempted():
+		return models.DunningStateResumedBacklog
+	case !hasCase && policy == models.CollectionPolicyEngine:
+		return models.DunningStateAwaitingMethod
+	default:
+		return models.DunningStateRetrying
+	}
+}
+
+// DeriveDunningStatePtr is DeriveDunningState as an optional pointer (nil when
+// status is not past_due).
+func DeriveDunningStatePtr(status models.SubscriptionStatus, policy models.CollectionPolicy, c Case, hasCase bool) *models.DunningState {
+	ds := DeriveDunningState(status, policy, c, hasCase)
+	if ds == "" {
+		return nil
+	}
+	return &ds
+}
 
 // CaseOf is the case a bill carries; false when OpenRails does not collect
 // it on a schedule.

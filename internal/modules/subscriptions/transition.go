@@ -28,9 +28,6 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 		Owner:             OwnerOf(sub),
 		CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	}
-	if sub.DunningState != nil {
-		s.DunningState = lifecycle.DunningState(*sub.DunningState)
-	}
 	if sub.CurrentPeriodEndsAt != nil {
 		s.PaidThrough = sub.CurrentPeriodEndsAt.UTC()
 	}
@@ -69,10 +66,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 
 func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ev lifecycle.Event, effects []lifecycle.Effect, now time.Time) {
 	sub.Status = models.SubscriptionStatus(next.Status)
-	if next.DunningState != "" {
-		ds := models.DunningState(next.DunningState)
-		sub.DunningState = &ds
-	} else {
+	if next.Status != lifecycle.PastDue {
 		sub.DunningState = nil
 	}
 	sub.CancelAtPeriodEnd = next.CancelAtPeriodEnd

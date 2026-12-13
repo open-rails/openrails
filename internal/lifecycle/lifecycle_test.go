@@ -18,7 +18,7 @@ func TestRenewalReanchored(t *testing.T) {
 		ok   bool
 	}{
 		{"active", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active}, now, true},
-		{"past due", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.PastDue, DunningState: lifecycle.DunningRetrying}, now, true},
+		{"past due", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.PastDue}, now, true},
 		{"ended", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Ended}, now, false},
 		{"scheduled cancel", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active, CancelAtPeriodEnd: true}, now, false},
 		{"provider owned", lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.Active}, now, false},
@@ -34,7 +34,7 @@ func TestRenewalReanchored(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.Status != lifecycle.Active || got.DunningState != "" || !got.PaidThrough.Equal(now) {
+			if err != nil || got.Status != lifecycle.Active || !got.PaidThrough.Equal(now) {
 				t.Fatalf("want an active subscription due now, got %+v, %v", got, err)
 			}
 			if tc.snap.Status == lifecycle.PastDue {
@@ -63,7 +63,7 @@ func TestRenewalPaidRestoresOnlyAProviderOwnedMembersCancel(t *testing.T) {
 		{"an NMI schedule's member cancel", lifecycle.Snapshot{Owner: lifecycle.NMISchedule, EndReason: lifecycle.EndUser}, false},
 		{"a lapse", lifecycle.Snapshot{Owner: lifecycle.NMISchedule, EndReason: lifecycle.EndDunningExhausted}, true},
 	} {
-		tc.snap.Status, tc.snap.DunningState, tc.snap.PaidThrough, tc.snap.EndedAt = lifecycle.Ended, "", end, end
+		tc.snap.Status, tc.snap.PaidThrough, tc.snap.EndedAt = lifecycle.Ended, end, end
 		next, _, err := lifecycle.Apply(tc.snap, paid)
 		if tc.restored && (err != nil || next.Status != lifecycle.Active) {
 			t.Errorf("%s: want restored, got %s, %v", tc.name, next.Status, err)
@@ -130,7 +130,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PeriodEnded: %v", err)
 	}
-	if finalized.Status != lifecycle.Ended || finalized.DunningState != "" || finalized.CancelAtPeriodEnd || !finalized.EndedAt.Equal(periodEnd) || finalized.EndReason != lifecycle.EndUser {
+	if finalized.Status != lifecycle.Ended || finalized.CancelAtPeriodEnd || !finalized.EndedAt.Equal(periodEnd) || finalized.EndReason != lifecycle.EndUser {
 		t.Fatalf("unexpected finalized snapshot: %+v", finalized)
 	}
 	sawCanceled, sawEnded = false, false
@@ -154,7 +154,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("immediate revoke: %v", err)
 	}
-	if revoked.Status != lifecycle.Ended || revoked.DunningState != "" || revoked.CancelAtPeriodEnd || !revoked.EndedAt.Equal(revokeAt) || revoked.EndReason != lifecycle.EndMerchant {
+	if revoked.Status != lifecycle.Ended || revoked.CancelAtPeriodEnd || !revoked.EndedAt.Equal(revokeAt) || revoked.EndReason != lifecycle.EndMerchant {
 		t.Fatalf("unexpected revoked snapshot: %+v", revoked)
 	}
 
@@ -165,7 +165,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProviderCanceled: %v", err)
 	}
-	if providerEnded.Status != lifecycle.Ended || providerEnded.DunningState != "" || providerEnded.CancelAtPeriodEnd || providerEnded.EndReason != lifecycle.EndUser || !providerEnded.EndedAt.Equal(periodEnd) {
+	if providerEnded.Status != lifecycle.Ended || providerEnded.CancelAtPeriodEnd || providerEnded.EndReason != lifecycle.EndUser || !providerEnded.EndedAt.Equal(periodEnd) {
 		t.Fatalf("unexpected providerEnded snapshot: %+v", providerEnded)
 	}
 
@@ -192,30 +192,13 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 
 	// Canceling a past_due subscription transitions directly to Canceled (never
 	// promotes a delinquent subscription back to Active with cancel_at_period_end).
-	pastDue := lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.PastDue, DunningState: lifecycle.DunningRetrying, PaidThrough: periodEnd}
+	pastDue := lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.PastDue, PaidThrough: periodEnd}
 	canceledPastDue, _, err := lifecycle.Apply(pastDue, lifecycle.Cancel{Reason: lifecycle.EndUser, At: now})
 	if err != nil {
 		t.Fatalf("cancel past_due: %v", err)
 	}
-	if canceledPastDue.Status != lifecycle.Ended || canceledPastDue.DunningState != "" || canceledPastDue.CancelAtPeriodEnd || !canceledPastDue.EndedAt.Equal(periodEnd) || canceledPastDue.EndReason != lifecycle.EndUser {
+	if canceledPastDue.Status != lifecycle.Ended || canceledPastDue.CancelAtPeriodEnd || !canceledPastDue.EndedAt.Equal(periodEnd) || canceledPastDue.EndReason != lifecycle.EndUser {
 		t.Fatalf("unexpected canceled past_due snapshot: %+v", canceledPastDue)
-	}
-}
-
-func TestDunningStaleIgnoresAwaitingMethod(t *testing.T) {
-	periodEnd := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	awaiting := lifecycle.Snapshot{
-		Owner:        lifecycle.Provider,
-		Status:       lifecycle.PastDue,
-		DunningState: lifecycle.DunningAwaitingMethod,
-		PaidThrough:  periodEnd,
-	}
-	got, eff, err := lifecycle.Apply(awaiting, lifecycle.DunningStale{})
-	if err != nil {
-		t.Fatalf("DunningStale on awaiting_method: %v", err)
-	}
-	if got != awaiting || len(eff) != 0 {
-		t.Fatalf("DunningStale must be a no-op on awaiting_method: got=%+v eff=%v", got, eff)
 	}
 }
 

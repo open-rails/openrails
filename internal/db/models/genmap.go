@@ -202,10 +202,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		UpdatedAt:             s.UpdatedAt,
 		RowVersion:            s.RowVersion,
 	}
-	if s.DunningState != nil {
-		ds := DunningState(*s.DunningState)
-		m.DunningState = &ds
-	}
 	if s.EndReason != nil {
 		er := EndReason(*s.EndReason)
 		m.EndReason = &er

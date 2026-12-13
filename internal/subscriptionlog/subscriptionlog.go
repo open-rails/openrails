@@ -13,19 +13,23 @@ package subscriptionlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/servicelog"
 )
@@ -46,6 +50,10 @@ type Attribution struct {
 	// Held is the provider cancel notice a write to unverified holds for the
 	// provider's read, kept on its status row.
 	Held *HeldNotice
+	// FromDunningState is the subscription's derived dunning_state before the
+	// write, supplied when the caller already mutated or settled the renewal
+	// invoice before writing billing.subscriptions.
+	FromDunningState string
 }
 
 // HeldNotice is what a held provider cancel notice stated: the end reason
@@ -137,7 +145,15 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := statusTransition(ctx, q, old, s, by); err != nil {
+	fromDunning, err := preImageDunningState(ctx, q, old, by.FromDunningState)
+	if err != nil {
+		return err
+	}
+	toDunning, err := deriveDunningState(ctx, q, s)
+	if err != nil {
+		return err
+	}
+	if err := statusTransition(ctx, q, old, s, fromDunning, toDunning, by); err != nil {
 		return err
 	}
 	if err := billingChanges(ctx, q, old, s, by); err != nil {
@@ -160,10 +176,15 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: by.CancelReason}); err != nil {
+	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{
+		Origin:         by.Origin,
+		Actor:          by.Actor,
+		Reason:         by.CancelReason,
+		DunningChanged: !sameText(fromDunning, toDunning),
+	}); err != nil {
 		return err
 	}
-	if err := recordHostEvents(ctx, q, old, s, by.Decision); err != nil {
+	if err := recordHostEvents(ctx, q, old, s, fromDunning, toDunning, by.Decision); err != nil {
 		return err
 	}
 	if err := raiseRenewalAfterRefund(ctx, q, old, s, by.Decision); err != nil {
@@ -185,21 +206,84 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	return repointRenewals(ctx, q, *old, *s)
 }
 
+// RecordDunningPhaseChange records a pure dunning-phase transition on a
+// past_due subscription whose case changed on billing.invoices without a
+// billing.subscriptions row write (for example retrying <-> awaiting_method,
+// retrying <-> issuer_deferred, or resumed_backlog -> retrying). Call inside
+// the same transaction as SaveDunningCase so subscription_changes, mrr_log,
+// and host_events stay synchronized.
+func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, fromDunning, toDunning models.DunningState, at time.Time, by Attribution) error {
+	if s == nil || s.DeletedAt != nil || s.Status != string(models.StatusPastDue) || fromDunning == toDunning {
+		return nil
+	}
+	if at.IsZero() {
+		at = s.UpdatedAt
+	}
+	p := change(s, "status", by)
+	p.OccurredAt = at
+	status := s.Status
+	p.FromStatus, p.ToStatus = &status, &status
+	p.FromDunningState, p.ToDunningState = text(string(fromDunning)), text(string(toDunning))
+	p.FromCurrentPeriodEndsAt, p.ToCurrentPeriodEndsAt = s.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt
+	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
+		return fmt.Errorf("record dunning phase change of %s: %w", s.ID, err)
+	}
+	if err := mrrhistory.RecordDunningRisk(ctx, q, s, string(toDunning), at); err != nil {
+		return err
+	}
+	dedupeKey := fmt.Sprintf("subscription.updated:%s:%d:dunning:%s:%s:%s", s.ID, s.RowVersion, fromDunning, toDunning, at.UTC().Format(time.RFC3339Nano))
+	return record(ctx, q, s, s, text(string(toDunning)), billing.HostEventSubscriptionUpdated, dedupeKey, at.UTC(), s.EndedAt)
+}
+
+func preImageDunningState(ctx context.Context, q *gen.Queries, old *gen.BillingSubscription, hint string) (*string, error) {
+	if old == nil || old.Status != string(models.StatusPastDue) {
+		return nil, nil
+	}
+	if hint != "" {
+		return text(hint), nil
+	}
+	return deriveDunningState(ctx, q, old)
+}
+
+func deriveDunningState(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) (*string, error) {
+	if s == nil || s.Status != string(models.StatusPastDue) {
+		return nil, nil
+	}
+	var c collection.Case
+	var hasCase bool
+	if s.CurrentPeriodEndsAt != nil && (s.CollectionPolicy == string(models.CollectionPolicyEngine) || s.CollectionPolicy == string(models.CollectionPolicyNMISchedule)) {
+		inv, err := q.GetSubscriptionCaseAt(ctx, gen.GetSubscriptionCaseAtParams{
+			MerchantID:      s.MerchantID,
+			SubscriptionID:  s.ID,
+			CollectionOwner: s.CollectionPolicy,
+			DueAt:           s.CurrentPeriodEndsAt.UTC(),
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("derive dunning state of %s: %w", s.ID, err)
+		}
+		if err == nil {
+			c, hasCase = collection.CaseOf(inv)
+		}
+	}
+	ds := collection.DeriveDunningState(models.SubscriptionStatus(s.Status), models.CollectionPolicy(s.CollectionPolicy), c, hasCase)
+	return text(string(ds)), nil
+}
+
 // statusTransition records a status, dunning_state, period-end cancel, end_reason,
 // or paid-period change, an insert, or a held provider cancel notice.
-func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, fromDunning, toDunning *string, by Attribution) error {
 	p := change(s, "status", by)
-	p.ToStatus, p.ToDunningState, p.EndReason, p.ToCurrentPeriodEndsAt = &s.Status, s.DunningState, s.EndReason, s.CurrentPeriodEndsAt
+	p.ToStatus, p.ToDunningState, p.EndReason, p.ToCurrentPeriodEndsAt = &s.Status, toDunning, s.EndReason, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || !sameText(old.DunningState, s.DunningState) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
-		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, old.DunningState, old.CurrentPeriodEndsAt
+	case old.Status != s.Status || !sameText(fromDunning, toDunning) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, fromDunning, old.CurrentPeriodEndsAt
 		if by.Held != nil && by.Held.EndReason != "" {
 			p.EndReason, p.Reason = text(by.Held.EndReason), text(by.Held.Reason)
 		}
 	case by.Held != nil && by.Held.EndReason != "":
-		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, old.DunningState, old.CurrentPeriodEndsAt
+		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, fromDunning, old.CurrentPeriodEndsAt
 		p.EndReason, p.Reason = text(by.Held.EndReason), text(by.Held.Reason)
 	default:
 		return nil

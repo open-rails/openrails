@@ -73,7 +73,7 @@ func subscriptionFailureNotice(sub *models.Subscription, c collection.Case, fail
 		// The engine cannot confirm whether collection should stop or resume.
 	case sub.Status == models.StatusEnded:
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryStopped, billing.NotificationRecoveryResubscribe
-	case sub.IsAwaitingMethod():
+	case sub.Status == models.StatusPastDue && c.Wait == collection.WaitPaymentMethod:
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryPaymentMethodRequired, billing.NotificationRecoveryUpdatePaymentMethod
 	case c.NextAttemptAt != nil:
 		next := c.NextAttemptAt.UTC()

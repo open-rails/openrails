@@ -1051,7 +1051,18 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 	UNION ALL
 	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
-		CASE WHEN s.status = 'past_due' AND s.dunning_state = 'awaiting_method' THEN 'method_unusable'
+		CASE WHEN s.status = 'past_due'
+				AND (EXISTS (SELECT 1 FROM billing.invoices i
+					WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+						AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+						AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+						AND i.status = 'open' AND i.dunning_wait = 'payment_method')
+					OR NOT EXISTS (SELECT 1 FROM billing.invoices i
+						WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+							AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+							AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+							AND i.status = 'open'))
+			THEN 'method_unusable'
 			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
 				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
 				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
@@ -1064,7 +1075,20 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		WHERE s.merchant_id = @merchant
 		AND s.current_period_ends_at >= @from AND s.current_period_ends_at < @to
-		AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.dunning_state = 'awaiting_method')) AND s.deleted_at IS NULL
+		AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end
+		AND (s.status = 'active'
+			OR (s.status = 'past_due'
+				AND (EXISTS (SELECT 1 FROM billing.invoices i
+					WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+						AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+						AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+						AND i.status = 'open' AND i.dunning_wait = 'payment_method')
+					OR NOT EXISTS (SELECT 1 FROM billing.invoices i
+						WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
+							AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+							AND i.collection_owner = 'engine' AND i.period_starts_at = s.current_period_ends_at
+							AND i.status = 'open'))))
+		AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
 		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
 			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)

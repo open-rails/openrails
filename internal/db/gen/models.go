@@ -2182,8 +2182,6 @@ type BillingSubscription struct {
 	CalendarAnchorAt *time.Time
 	// When true, a period-end cancellation is scheduled: the subscription stays active through current_period_ends_at, will not renew, and transitions to canceled with ended_at = current_period_ends_at once the period ends.
 	CancelAtPeriodEnd bool
-	// Recovery phase while status = past_due: retrying, awaiting_method, resumed_backlog or issuer_deferred; NULL otherwise.
-	DunningState *string
 	// Why an ended or cancel_at_period_end subscription ends: user, merchant, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade, abandoned or unknown; NULL otherwise.
 	EndReason *string
 }

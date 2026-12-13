@@ -122,8 +122,8 @@ func TestAcceptReadScheduleHydratesMissingPeriodStart(t *testing.T) {
 
 		// 3. Past_due NMI sub with no invoice/payment: must derive current_period_ends_at - 30d.
 		if _, err := pool.Exec(ctx,
-			`INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, dunning_state, started_at, current_period_starts_at, current_period_ends_at, provider_access_default_snapshot)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 's_ars_pd', 'past_due', 'retrying', $7, NULL, $8, true)`,
+			`INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_access_default_snapshot)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 's_ars_pd', 'past_due', $7, NULL, $8, true)`,
 			mid.UUID(), subPastDueCycle, custID, prodID, priceID, pspID, startedAt, periodEndPastDue); err != nil {
 			return err
 		}

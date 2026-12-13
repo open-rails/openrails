@@ -5,20 +5,20 @@
 -- key refuses is left out, its id not returned.
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status, dunning_state,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status,
     cancel_at_period_end, current_period_ends_at,
     started_at, ended_at, rail, rail_subscription_id, end_reason, canceled_at,
     psp_id, collection_policy, card_subscription, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
-    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.dunning_state,
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
     COALESCE(r.cancel_at_period_end, false), r.current_period_ends_at,
     r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.end_reason, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, dunning_state text,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text,
     cancel_at_period_end boolean, current_period_ends_at timestamptz, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, end_reason text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
@@ -118,7 +118,6 @@ SET status = CASE
         THEN 'active'
         ELSE 'ended'
     END,
-    dunning_state = NULL,
     cancel_at_period_end = (e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'),
     current_period_ends_at = CASE
         WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'
@@ -201,7 +200,6 @@ WITH book AS (
 )
 UPDATE billing.subscriptions s
 SET status = CASE WHEN n.stay_scheduled THEN 'active' ELSE 'ended' END,
-    dunning_state = NULL,
     cancel_at_period_end = n.stay_scheduled,
     end_reason = COALESCE(n.end_reason, 'unknown'),
     current_period_ends_at = CASE WHEN n.stay_scheduled THEN n.end_at ELSE s.current_period_ends_at END,
@@ -265,7 +263,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, dunning_state, cancel_at_period_end, provider_read_at, current_period_ends_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, cancel_at_period_end, provider_read_at, current_period_ends_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;
