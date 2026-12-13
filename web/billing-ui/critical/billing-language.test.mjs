@@ -253,6 +253,7 @@ let zhMessages
 let deMessages
 let CheckoutPayment
 let useCollectJS
+let useCardEntry
 let localeBundles
 
 const savedGlobals = {}
@@ -303,6 +304,7 @@ before(async () => {
   ;({ de: deMessages } = await ssr.ssrLoadModule("/src/locales/de.ts"))
   ;({ CheckoutPayment } = await ssr.ssrLoadModule("/src/invoice-payment.tsx"))
   ;({ useCollectJS } = await ssr.ssrLoadModule("/src/lib/collect.ts"))
+  ;({ useCardEntry } = await ssr.ssrLoadModule("/src/lib/card-entry.ts"))
   localeBundles = {}
   for (const code of ["en", "de", "es", "ja", "ko", "zh"]) {
     const bundle = await ssr.ssrLoadModule(`/src/locales/${code}.ts`)
@@ -1016,6 +1018,34 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       delete globalThis.HTMLScriptElement
       delete globalThis.document.querySelector
     }
+  })
+
+  it("shows the native card fields' errors in the page's language", async () => {
+    let card
+    function Probe() {
+      card = useCardEntry()
+      return React.createElement(
+        "span",
+        null,
+        Object.values(card.fieldErrors).join("|")
+      )
+    }
+    const mounted = await mount(
+      React.createElement(
+        BillingProvider,
+        { clientSecret: "test", messages: deMessages },
+        React.createElement(Probe)
+      )
+    )
+    await act(async () => {
+      card.take()
+    })
+    const v = deMessages.cardForm.validation
+    assert.equal(
+      mounted.container.textContent,
+      [v.invalidCardNumber, v.invalidExpiry, v.invalidSecurityCode].join("|")
+    )
+    await mounted.unmount()
   })
 
   it("renders BillingProvider with language cleanly during SSR without blocking", () => {

@@ -4,6 +4,7 @@
 // is submitted.
 import * as React from "react"
 
+import { useMessages } from "#orck/i18n/context"
 import type { CollectFieldErrors } from "#orck/lib/collect"
 
 /** A card as OpenRails' `card` field takes it. */
@@ -21,11 +22,11 @@ export interface CardEntryInput {
   cvc: string
 }
 
-export const FIELD_MESSAGES: Required<CollectFieldErrors> = {
-  number: "Enter a valid card number",
-  expiry: "Enter a valid expiry date",
-  cvv: "Enter a valid security code",
-}
+export const FIELD_MESSAGES = {
+  number: "cardForm.validation.invalidCardNumber",
+  expiry: "cardForm.validation.invalidExpiry",
+  cvv: "cardForm.validation.invalidSecurityCode",
+} as const
 
 const digitsOf = (value: string) => value.replace(/\D/g, "")
 
@@ -141,15 +142,16 @@ const empty: CardEntryInput = { number: "", expiry: "", cvc: "" }
  * longer than the request that sends it.
  */
 export function useCardEntry() {
+  const m = useMessages()
   const [input, setInput] = React.useState<CardEntryInput>(empty)
   const [touched, setTouched] = React.useState<
     Partial<Record<keyof CardEntryInput, boolean>>
   >({})
   const errors = cardEntryErrors(input)
   const shown: CollectFieldErrors = {}
-  if (touched.number && errors.number) shown.number = errors.number
-  if (touched.expiry && errors.expiry) shown.expiry = errors.expiry
-  if (touched.cvc && errors.cvv) shown.cvv = errors.cvv
+  if (touched.number && errors.number) shown.number = m.t(FIELD_MESSAGES.number)
+  if (touched.expiry && errors.expiry) shown.expiry = m.t(FIELD_MESSAGES.expiry)
+  if (touched.cvc && errors.cvv) shown.cvv = m.t(FIELD_MESSAGES.cvv)
   const clear = React.useCallback(() => {
     setInput(empty)
     setTouched({})
