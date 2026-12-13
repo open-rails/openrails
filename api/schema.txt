@@ -8,6 +8,7 @@ migration 0004_drop_derived_product_access.up.sql sha256:7a2fbc2087788d4c07f7b45
 migration 0005_collapse_mrr_projection.up.sql sha256:ef7d7fcb7f0eef14c12c39f7bcb05775c9357ef2543026b1a2f842a38a6a5601
 migration 0006_duplicate_resolutions.up.sql sha256:5128f60e154111d47c5db4a40e87aa07f43866da88b4b9a9ca0b9a45bb9bbf45
 migration 0007_import_first_active_as_of.up.sql sha256:42100033102a86551a2bf232a2749d76d5ac33819cd65aee7c59f9f2f33d8c05
+migration 0008_fix_derived_access_helpers.up.sql sha256:0e2ad44b3834a21315cf2d26398897401d5b722149aa9c5fc29ef7fedae0f7aa
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3581,8 +3582,9 @@ function billing.derive_sub_item_window_end(text,text,boolean,timestamp with tim
           WHEN sub_status = 'ended' THEN
               CASE
                   WHEN end_reason = 'chargeback' THEN NULL::timestamptz
-                  WHEN book_as_of IS NOT NULL AND provider_read_at IS NULL AND ended_at IS NOT NULL
-                       AND ended_at > LEAST(book_as_of, as_of)
+                  WHEN book_as_of IS NOT NULL AND ended_at IS NOT NULL
+                       AND ended_at > book_as_of
+                       AND (ended_at > as_of OR provider_read_at IS NULL)
                       THEN ended_at
                   ELSE NULL::timestamptz
               END
@@ -3643,7 +3645,7 @@ function billing.derive_sub_item_window_start(text,text,boolean,timestamp with t
           ) AS base_start
       )
       SELECT CASE
-          WHEN sub_status = 'ended' AND book_as_of IS NOT NULL THEN LEAST(book_as_of, as_of)
+          WHEN sub_status = 'ended' AND book_as_of IS NOT NULL THEN book_as_of
           WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
                AND collection_policy <> 'engine' AND period_ends_at IS NULL AND book_as_of IS NOT NULL
               THEN LEAST(book_as_of, as_of)

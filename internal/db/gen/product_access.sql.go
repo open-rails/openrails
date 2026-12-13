@@ -978,7 +978,8 @@ SELECT si.subscription_id, si.customer_id, si.product_id, p.key AS product_key, 
              AND COALESCE(o.subscription_id, l.subscription_id) = s.id
            ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
            LIMIT 1
-       ), false)::boolean AS period_refund_revoked
+       ), false)::boolean AS period_refund_revoked,
+       COALESCE(upg.upgraded_to_at, 'epoch'::timestamptz)::timestamptz AS upgraded_to_at
 FROM billing.subscription_items si
 JOIN billing.subscriptions s
   ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
@@ -994,6 +995,19 @@ LEFT JOIN LATERAL (
       AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
     HAVING count(*) > 0
 ) book ON true
+LEFT JOIN LATERAL (
+    SELECT sc.occurred_at AS upgraded_to_at
+    FROM billing.subscription_changes sc
+    JOIN billing.prices tp ON tp.merchant_id = sc.merchant_id AND tp.id = sc.to_price_id
+    WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+      AND sc.kind IN ('price', 'item_updated')
+      AND tp.product_id = si.product_id
+      AND s.current_period_starts_at IS NOT NULL
+      AND sc.occurred_at > s.current_period_starts_at
+      AND (s.current_period_ends_at IS NULL OR sc.occurred_at < s.current_period_ends_at)
+    ORDER BY sc.occurred_at DESC
+    LIMIT 1
+) upg ON true
 WHERE si.merchant_id = $2::uuid
   AND si.removed_at IS NULL
   AND ($3::uuid[] IS NULL OR si.customer_id = ANY ($3::uuid[]))
@@ -1040,6 +1054,7 @@ type ListDerivedSubscriptionAccessSourcesRow struct {
 	KeepsBookAccess               bool
 	HasInFlightCollection         bool
 	PeriodRefundRevoked           bool
+	UpgradedToAt                  time.Time
 }
 
 // Live and book-bridged subscription items with product labels and derivation
@@ -1088,6 +1103,7 @@ func (q *Queries) ListDerivedSubscriptionAccessSources(ctx context.Context, arg 
 			&i.KeepsBookAccess,
 			&i.HasInFlightCollection,
 			&i.PeriodRefundRevoked,
+			&i.UpgradedToAt,
 		); err != nil {
 			return nil, err
 		}

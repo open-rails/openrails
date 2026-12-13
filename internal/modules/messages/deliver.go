@@ -167,6 +167,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if !Published(settings, change.Kind, data, changesNotice) {
 		return nil
 	}
+	delivery.Send = !notice.IsNoticeFact(fact.EventType) && Enabled(settings, fact.EventType, data)
 	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, settings.DefaultLocale)
 	if err != nil || !ok {
 		return err

@@ -64,6 +64,7 @@ var collectionKinds = map[string]string{
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
 	"tax-providers": "tax_provider", "shipping-providers": "shipping_provider", "shipping-rates": "ShippingRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
 	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
+	"duplicate-resolutions": "DuplicateResolutionID",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
@@ -81,7 +82,8 @@ var idTypes = func() map[string]reflect.Type {
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ReservationID{},
 		billing.CreditGrantID{}, billing.CreditNoteID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{},
-		billing.ShippingRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
+		billing.ShippingRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{},
+		billing.DuplicateResolutionID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}

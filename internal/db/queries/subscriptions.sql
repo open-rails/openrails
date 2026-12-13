@@ -933,6 +933,20 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND (status = 'ended' OR cancel_at_period_end) AND deleted_at IS NULL
 RETURNING *;
 
+-- name: EndCanceledSubscriptionAccess :many
+-- Staff revoking remaining access on an already-canceled subscription ends it
+-- immediately at `at` so derived access and merchant deletion checks close.
+UPDATE billing.subscriptions
+SET status = 'ended',
+    end_reason = COALESCE(end_reason, 'admin'),
+    cancel_at_period_end = false,
+    ended_at = LEAST(COALESCE(ended_at, sqlc.arg(at)::timestamptz), sqlc.arg(at)::timestamptz),
+    row_version = row_version + 1,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (canceled_at IS NOT NULL OR status = 'ended') AND deleted_at IS NULL
+RETURNING *;
+
 -- A queued provider stop holds the customer's slot until it is verified. A row
 -- not yet ended in the database takes the marker from its own full-row write.
 -- name: MarkProviderStopPending :many

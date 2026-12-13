@@ -289,10 +289,10 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, found, 1)
 		require.Len(t, records, 2)
-		wantActions := []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}
+		wantActions := []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule), string(incidents.ActionCreditAndTakeover)}
 		keys := make([]string, 0, len(records))
 		for _, rec := range records {
-			require.Equal(t, wantActions, rec.Actions, "each duplicate item offers cancel_and_refund and cancel_provider_schedule")
+			require.Equal(t, wantActions, rec.Actions, "each duplicate item offers cancel_and_refund, cancel_provider_schedule, and credit_and_takeover")
 			keys = append(keys, rec.Key)
 		}
 

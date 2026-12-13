@@ -10,6 +10,7 @@ sql:
       - "internal/migrate/postgres/0005_collapse_mrr_projection.up.sql"
       - "internal/migrate/postgres/0006_duplicate_resolutions.up.sql"
       - "internal/migrate/postgres/0007_import_first_active_as_of.up.sql"
+      - "internal/migrate/postgres/0008_fix_derived_access_helpers.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

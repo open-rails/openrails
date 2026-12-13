@@ -38,7 +38,12 @@ func isWindowLiveAt(row gen.ListProductAccessPageRow, at time.Time) bool {
 func derivePeriodStartGo(r gen.ListDerivedSubscriptionAccessSourcesRow, spec AccessPeriodSpec, at time.Time) time.Time {
 	at = at.UTC()
 	if r.CurrentPeriodStartsAt != nil && !r.CurrentPeriodStartsAt.IsZero() {
-		return r.CurrentPeriodStartsAt.UTC()
+		start := r.CurrentPeriodStartsAt.UTC()
+		if r.UpgradedToAt.Unix() > 0 && r.UpgradedToAt.UTC().After(start) &&
+			(r.CurrentPeriodEndsAt == nil || r.UpgradedToAt.UTC().Before(r.CurrentPeriodEndsAt.UTC())) {
+			return r.UpgradedToAt.UTC()
+		}
+		return start
 	}
 	if r.CurrentPeriodEndsAt != nil {
 		end := r.CurrentPeriodEndsAt.UTC()
@@ -224,13 +229,10 @@ func synthesizeDerivedAccessRows(
 			if r.EndReason != nil && *r.EndReason == string(models.EndReasonChargeback) {
 				break
 			}
-			if r.ProviderReadAt == nil && r.BookAsOf != nil && r.EndedAt != nil {
+			if r.BookAsOf != nil && r.EndedAt != nil {
 				sAt := r.BookAsOf.UTC()
-				if at.Before(sAt) {
-					sAt = at
-				}
 				eAt := r.EndedAt.UTC()
-				if eAt.After(sAt) {
+				if eAt.After(sAt) && (eAt.After(at) || r.ProviderReadAt == nil) {
 					gStart, gEnd = &sAt, &eAt
 				}
 			}

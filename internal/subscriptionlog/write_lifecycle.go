@@ -47,6 +47,14 @@ func MarkProviderEnded(ctx context.Context, q *gen.Queries, by Attribution, p ge
 	})
 }
 
+// EndCanceledAccess immediately ends an already-canceled subscription when
+// staff revokes its remaining access window.
+func EndCanceledAccess(ctx context.Context, q *gen.Queries, by Attribution, p gen.EndCanceledSubscriptionAccessParams) ([]gen.BillingSubscription, error) {
+	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.EndCanceledSubscriptionAccess(ctx, p)
+	})
+}
+
 // SetPendingChange schedules or clears a subscription's pending plan/quantity
 // change.
 //

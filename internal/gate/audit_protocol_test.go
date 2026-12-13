@@ -500,9 +500,7 @@ func TestGateHoldTruncationIsDeterministicAndLogsWarning(t *testing.T) {
 
 	// Verify syncOnce logs a warning when truncating.
 	var logBuf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	defer slog.SetDefault(prev)
+	g.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	g.builds.Store(11)
 	_ = g.syncOnce()

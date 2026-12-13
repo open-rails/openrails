@@ -237,7 +237,8 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *g
 		CustomerID: &custID, InvoiceID: payment.InvoiceID, PaymentMethodID: payment.PaymentMethodID,
 		Amount: &refundAmt, Currency: payment.Currency, PspID: *payment.PspID,
 		Payload: RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID, AmountCents: cents,
-			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target, ProviderTransactionID: transaction},
+			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target, ProviderTransactionID: transaction,
+			KeepAccess: kind == invoiceLatePaymentRefundKey},
 		IdempotencyKey: key, NextAttemptAt: clock.Now(), Origin: OriginSystem, OriginReason: reason,
 	})
 	if err != nil {

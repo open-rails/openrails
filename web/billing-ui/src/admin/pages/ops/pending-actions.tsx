@@ -473,27 +473,24 @@ function PendingActionsSection({
   )
 
   // Keep selected items fresh when the current page reloads, dropping any
-  // refreshed rows that are no longer selectable.
-  React.useEffect(() => {
-    if (pageItems.length === 0) return
-    setSelected((prev) => {
-      if (prev.size === 0) return prev
-      let changed = false
-      const next = new Map(prev)
-      for (const it of pageItems) {
-        const key = itemKey(it)
-        if (!next.has(key)) continue
-        if (!it.can_approve && !it.can_discard) {
-          next.delete(key)
-          changed = true
-        } else if (next.get(key) !== it) {
-          next.set(key, it)
-          changed = true
-        }
+  // refreshed rows that are no longer selectable without mutating state in an effect.
+  const effectiveSelected = React.useMemo(() => {
+    if (selected.size === 0 || pageItems.length === 0) return selected
+    let changed = false
+    const next = new Map(selected)
+    for (const it of pageItems) {
+      const key = itemKey(it)
+      if (!next.has(key)) continue
+      if (!it.can_approve && !it.can_discard) {
+        next.delete(key)
+        changed = true
+      } else if (next.get(key) !== it) {
+        next.set(key, it)
+        changed = true
       }
-      return changed ? next : prev
-    })
-  }, [pageItems])
+    }
+    return changed ? next : selected
+  }, [selected, pageItems])
 
   const hasAnyAmount = React.useMemo(
     () => items.some((it) => it.amount !== null && Boolean(it.currency)),
@@ -508,8 +505,8 @@ function PendingActionsSection({
   )
 
   const selectedItems = React.useMemo(
-    () => Array.from(selected.values()),
-    [selected]
+    () => Array.from(effectiveSelected.values()),
+    [effectiveSelected]
   )
   const selectedCount = selectedItems.length
   const remainingCapacity = Math.max(0, MAX_BATCH_ITEMS - selectedCount)
@@ -528,15 +525,15 @@ function PendingActionsSection({
   )
   const allVisibleSelected =
     visibleSelectable.length > 0 &&
-    visibleSelectable.every((it) => selected.has(itemKey(it)))
+    visibleSelectable.every((it) => effectiveSelected.has(itemKey(it)))
   const someVisibleSelected = visibleSelectable.some((it) =>
-    selected.has(itemKey(it))
+    effectiveSelected.has(itemKey(it))
   )
 
   const toggleItem = (it: PendingActionItem) => {
     const key = itemKey(it)
-    setSelected((prev) => {
-      const next = new Map(prev)
+    setSelected(() => {
+      const next = new Map(effectiveSelected)
       if (next.has(key)) next.delete(key)
       else if (next.size < MAX_BATCH_ITEMS) next.set(key, it)
       return next
@@ -544,8 +541,8 @@ function PendingActionsSection({
   }
 
   const toggleAllVisible = () => {
-    setSelected((prev) => {
-      const next = new Map(prev)
+    setSelected(() => {
+      const next = new Map(effectiveSelected)
       if (
         allVisibleSelected ||
         (next.size >= MAX_BATCH_ITEMS && someVisibleSelected)
@@ -828,7 +825,7 @@ function PendingActionsSection({
                 {items.map((it) => {
                   const key = itemKey(it)
                   const selectable = it.can_approve || it.can_discard
-                  const isSelected = selected.has(key)
+                  const isSelected = effectiveSelected.has(key)
                   const disabled =
                     !selectable || (!isSelected && batchLimitReached)
                   return (

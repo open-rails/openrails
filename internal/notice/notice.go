@@ -224,6 +224,9 @@ type Delivery struct {
 	EventID string
 	// Issuer is the customer's issuer, "" for the host's own users.
 	Issuer string
+	// Send is whether this fact triggers a direct customer email (as opposed to
+	// an inbox-only update or a fact suppressed by default/merchant settings).
+	Send bool
 }
 
 type deliveryKey struct{}

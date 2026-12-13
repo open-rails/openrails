@@ -24,6 +24,7 @@ import (
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/notice"
 )
 
 type directEmailOption func(*directEmailOpts)
@@ -194,11 +195,11 @@ func (c *directEmailChannels) Channel(mid billing.MerchantID) *embedded.Notifica
 	}
 	pub, ok := c.publishers[mid]
 	if !ok {
-		var err error
-		pub, err = c.de.Publisher(mid.String())
+		raw, err := c.de.Publisher(mid.String())
 		if err != nil {
 			return nil
 		}
+		pub = directEmailFilterPublisher{Publisher: raw}
 		c.publishers[mid] = pub
 	}
 	return &embedded.NotificationChannel{
@@ -206,4 +207,15 @@ func (c *directEmailChannels) Channel(mid billing.MerchantID) *embedded.Notifica
 		Publisher: pub,
 		Issuers:   []string{"*"},
 	}
+}
+
+type directEmailFilterPublisher struct {
+	hnotify.Publisher
+}
+
+func (p directEmailFilterPublisher) Publish(ctx context.Context, batch []hnotify.Publication, tx ...pgx.Tx) error {
+	if del, ok := notice.DeliveryOf(ctx); ok && !del.Send {
+		return nil
+	}
+	return p.Publisher.Publish(ctx, batch, tx...)
 }

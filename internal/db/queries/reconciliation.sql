@@ -545,6 +545,31 @@ WITH candidates AS (
                     WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
                       AND sc.kind = 'status' AND sc.to_status = 'past_due'), p_end.val)
       ) <= sqlc.arg(now)::timestamptz
+    UNION ALL
+    -- 6. Active/past_due subscription paid invoice lines revoked by a payment
+    -- refund in (closed_after, now] (a refund never cancels the subscription).
+    SELECT l.id, s.customer_id, l.product_id,
+           l.service_ended_at::timestamptz AS closed_at,
+           'subscription'::text AS source_type, s.id::text AS source_id,
+           o.payment_id,
+           l.service_ended_at::timestamptz AS revoked_at,
+           'refund'::text AS revoke_reason
+    FROM billing.invoice_lines l
+    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
+    JOIN billing.subscriptions s
+      ON s.merchant_id = l.merchant_id AND s.id = COALESCE(o.subscription_id, l.subscription_id) AND s.deleted_at IS NULL
+    WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+      AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
+      AND l.service_ended_at IS NOT NULL
+      AND l.service_ended_at > sqlc.arg(closed_after)::timestamptz
+      AND l.service_ended_at <= sqlc.arg(now)::timestamptz
+      AND EXISTS (
+          SELECT 1 FROM billing.payments rp
+          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+      )
 )
 SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,

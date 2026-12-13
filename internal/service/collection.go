@@ -178,7 +178,7 @@ func actionCollectionReceipt(action gen.BillingAction) (*billing.PaymentIntent, 
 	}
 	// A card sale names the method it charged; a new card's is kept only once
 	// it succeeded.
-	if action.IntentType == payments.TypeCardSale && action.Status == intents.StatusSucceeded {
+	if action.IntentType == payments.TypeCardSale && (action.Status == intents.StatusSucceeded || intents.EvidenceBool(action, "answer_booked")) {
 		accepted, err := payments.DecodeNMISalePayload(action)
 		if err != nil {
 			return nil, err
@@ -209,6 +209,9 @@ func collectionStatus(op gen.BillingPaymentCollection) billing.PaymentIntentStat
 // actionCollectionStatus is a direct charge action's status as its payment
 // stands: a live run status is processing, unless its customer must authenticate.
 func actionCollectionStatus(action gen.BillingAction) billing.PaymentIntentStatus {
+	if intents.EvidenceBool(action, "answer_booked") {
+		return billing.PaymentIntentSucceeded
+	}
 	switch action.Status {
 	case intents.StatusSucceeded:
 		return billing.PaymentIntentSucceeded

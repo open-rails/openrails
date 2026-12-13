@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/helpers/message"
 	hnotify "github.com/open-rails/helpers/notify"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/notice"
 )
 
 const (
@@ -185,12 +187,12 @@ func (n *serverNotifications) Channel(mid billing.MerchantID) *embedded.Notifica
 	}
 	pub, ok := n.publishers[mid]
 	if !ok {
-		var err error
-		pub, err = de.Publisher(mid.String())
+		raw, err := de.Publisher(mid.String())
 		if err != nil {
 			n.s.log.Error("server: direct email publisher", "merchant_id", mid, logx.Err(err))
 			return nil
 		}
+		pub = directEmailPublisher{Publisher: raw}
 		n.publishers[mid] = pub
 	}
 	return &embedded.NotificationChannel{
@@ -198,4 +200,18 @@ func (n *serverNotifications) Channel(mid billing.MerchantID) *embedded.Notifica
 		Publisher: pub,
 		Issuers:   []string{"*"},
 	}
+}
+
+// directEmailPublisher filters out inbox-only notice updates and disabled
+// facts (notice.Delivery.Send == false) before handing publications to User
+// Intelligence's DirectEmail outbox.
+type directEmailPublisher struct {
+	hnotify.Publisher
+}
+
+func (p directEmailPublisher) Publish(ctx context.Context, batch []hnotify.Publication, tx ...pgx.Tx) error {
+	if del, ok := notice.DeliveryOf(ctx); ok && !del.Send {
+		return nil
+	}
+	return p.Publisher.Publish(ctx, batch, tx...)
 }

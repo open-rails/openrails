@@ -40,7 +40,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
 -- lapsed just before it (live_at), and of a credit allowance's, and of
 -- credit given back to usage, only those that had begun by then: neither
 -- pays for usage before it. Reads only; a draw locks them.
-SELECT id, amount, expires_at, remaining AS available
+SELECT id, amount, expires_at, remaining AS available, funding_source, source
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
@@ -51,7 +51,7 @@ ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
 
 -- name: LockSpendableWalletGrants :many
 -- ListSpendableWalletGrants, locked in spending order for a draw.
-SELECT id, amount, expires_at, remaining AS available
+SELECT id, amount, expires_at, remaining AS available, funding_source, source
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL

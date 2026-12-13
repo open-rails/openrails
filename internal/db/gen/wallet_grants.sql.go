@@ -673,7 +673,7 @@ func (q *Queries) ListLapsedWalletGrants(ctx context.Context, arg ListLapsedWall
 }
 
 const listSpendableWalletGrants = `-- name: ListSpendableWalletGrants :many
-SELECT id, amount, expires_at, remaining AS available
+SELECT id, amount, expires_at, remaining AS available, funding_source, source
 FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
@@ -692,10 +692,12 @@ type ListSpendableWalletGrantsParams struct {
 }
 
 type ListSpendableWalletGrantsRow struct {
-	ID        uuid.UUID
-	Amount    int64
-	ExpiresAt *time.Time
-	Available int64
+	ID            uuid.UUID
+	Amount        int64
+	ExpiresAt     *time.Time
+	Available     int64
+	FundingSource string
+	Source        string
 }
 
 // Live grants (effective, unexpired, not voided) with an amount left, in
@@ -723,6 +725,8 @@ func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendab
 			&i.Amount,
 			&i.ExpiresAt,
 			&i.Available,
+			&i.FundingSource,
+			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -909,7 +913,7 @@ func (q *Queries) ListWalletGrantsByIDs(ctx context.Context, arg ListWalletGrant
 }
 
 const lockSpendableWalletGrants = `-- name: LockSpendableWalletGrants :many
-SELECT id, amount, expires_at, remaining AS available
+SELECT id, amount, expires_at, remaining AS available, funding_source, source
 FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
@@ -929,10 +933,12 @@ type LockSpendableWalletGrantsParams struct {
 }
 
 type LockSpendableWalletGrantsRow struct {
-	ID        uuid.UUID
-	Amount    int64
-	ExpiresAt *time.Time
-	Available int64
+	ID            uuid.UUID
+	Amount        int64
+	ExpiresAt     *time.Time
+	Available     int64
+	FundingSource string
+	Source        string
 }
 
 // ListSpendableWalletGrants, locked in spending order for a draw.
@@ -956,6 +962,8 @@ func (q *Queries) LockSpendableWalletGrants(ctx context.Context, arg LockSpendab
 			&i.Amount,
 			&i.ExpiresAt,
 			&i.Available,
+			&i.FundingSource,
+			&i.Source,
 		); err != nil {
 			return nil, err
 		}

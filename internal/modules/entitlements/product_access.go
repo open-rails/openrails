@@ -22,7 +22,9 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ErrProductNotFound: a grant names no product of the merchant.
@@ -173,7 +175,7 @@ func (s *EntitlementService) RevokeProductAccess(ctx context.Context, accessID u
 func (s *EntitlementService) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
 	window, err := s.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s.refuseDerivedAccessByID(ctx, accessID, asOf)
+		return s.revokeDerivedAccessByID(ctx, accessID, reason, asOf)
 	}
 	if err != nil {
 		return false, err
@@ -267,15 +269,17 @@ func (s *EntitlementService) refuseLiveSubscriptionWindow(ctx context.Context, w
 	return nil
 }
 
-// refuseDerivedAccessByID checks whether accessID names a derived subscription
-// or grace window and refuses revoking one whose subscription still bills
-// (409 resource_conflict naming the subscription ID).
-func (s *EntitlementService) refuseDerivedAccessByID(ctx context.Context, accessID uuid.UUID, asOf *time.Time) (bool, error) {
+// revokeDerivedAccessByID handles RevokeProductAccessAsOf for a derived
+// subscription or grace window: refuses if the subscription still bills
+// (409 resource_conflict naming the subscription ID), and otherwise revokes
+// the canceled subscription's remaining access at `at`.
+func (s *EntitlementService) revokeDerivedAccessByID(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
 	}
-	at := s.now().UTC()
+	now := s.now().UTC()
+	at := now
 	if asOf != nil {
 		at = asOf.UTC()
 	}
@@ -303,6 +307,62 @@ func (s *EntitlementService) refuseDerivedAccessByID(ctx context.Context, access
 		}
 		if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
 			return true, subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
+		}
+		command, err := destructive.CommandFromContext(ctx, destructive.RevokeAccess, accessID.String(), "access-revoke:"+accessID.String(), struct {
+			Reason models.AccessRevokeReason
+			AsOf   *time.Time
+		}{reason, asOf})
+		if err != nil {
+			return true, err
+		}
+		err = destructive.RunLocal(ctx, s.db, s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+			q := txDB.Gen(ctx)
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: command.MerchantID, ID: row.CustomerID}); err != nil {
+				return false, err
+			}
+			if err := servicelog.EndSubscriptionProductLines(ctx, q, command.MerchantID, subID, row.ProductID, at); err != nil {
+				return true, err
+			}
+			if _, err := subscriptionlog.EndCanceledAccess(ctx, q, subscriptionlog.By(ctx, "revoke_access"), gen.EndCanceledSubscriptionAccessParams{
+				MerchantID: command.MerchantID,
+				ID:         subID,
+				At:         at,
+				Now:        now,
+			}); err != nil {
+				return true, err
+			}
+			if s.onAccessEnded != nil && !at.After(now) {
+				policy, perr := LoadDunningAccessPolicy(ctx, txDB)
+				if perr != nil {
+					return true, perr
+				}
+				live, lerr := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+					MerchantID:           command.MerchantID,
+					CustomerID:           row.CustomerID,
+					ProductID:            row.ProductID,
+					AtTime:               now,
+					SuspendDuringDunning: policy.SuspendDuringDunning,
+					SuspendWhenHeld:      policy.SuspendWhenHeld,
+				})
+				if lerr != nil {
+					return true, lerr
+				}
+				if !live {
+					if err := s.onAccessEnded(ctx, txDB, row.CustomerID, billing.ProductID(row.ProductID), billing.SubscriptionID(subID), at, now, reason); err != nil {
+						return true, err
+					}
+				}
+			}
+			if err := incidents.Applied(ctx, q, command.MerchantID); err != nil {
+				return true, fmt.Errorf("record revoke approval: %w", err)
+			}
+			return true, jobargs.QueueCustomerConverge(ctx, txDB, billing.MerchantID(command.MerchantID), row.CustomerID)
+		})
+		if err != nil {
+			return true, err
+		}
+		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: string(destructive.RevokeAccess), Operation: accessID}); err != nil {
+			return true, err
 		}
 		return true, nil
 	}

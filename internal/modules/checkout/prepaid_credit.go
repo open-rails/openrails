@@ -32,20 +32,45 @@ func availableFiatCredit(ctx context.Context, q *gen.Queries, merchantID, custom
 	if err != nil || !found || row.Balance <= 0 {
 		return 0, err
 	}
-	if db.UsageLedgerOf(q) != nil {
-		return ledger.Available(ctx, q, merchantID, customerID, currency, now)
-	}
-	if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{
+	grants, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
 		MerchantID: merchantID,
 		CustomerID: customerID,
 		Currency:   currency,
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return max(row.Balance-row.Overdraft, 0), nil
-		}
+		AsOf:       now.UTC(),
+	})
+	if err != nil {
 		return 0, err
 	}
-	return ledger.Available(ctx, q, merchantID, customerID, currency, now)
+	var eligible int64
+	for _, g := range grants {
+		if g.FundingSource == string(ledger.Recurring) || g.Source == "allowance" {
+			continue
+		}
+		eligible += g.Available
+	}
+	if eligible <= 0 {
+		return 0, nil
+	}
+	var avail int64
+	if db.UsageLedgerOf(q) != nil {
+		avail, err = ledger.Available(ctx, q, merchantID, customerID, currency, now)
+	} else if _, uerr := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		Currency:   currency,
+	}); uerr != nil {
+		if errors.Is(uerr, pgx.ErrNoRows) {
+			avail = max(row.Balance-row.Overdraft, 0)
+		} else {
+			return 0, uerr
+		}
+	} else {
+		avail, err = ledger.Available(ctx, q, merchantID, customerID, currency, now)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return min(eligible, max(avail, 0)), nil
 }
 
 // previewFiatCredit returns how much of total a customer's same-currency fiat
@@ -98,6 +123,7 @@ func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, custom
 	}
 	q := d.Gen(ctx)
 	book := ledger.NewBook(q, mid.UUID(), clock.Now)
+	book.ExcludeRecurring()
 	row, found, err := book.Get(ctx, customerID, currency)
 	if err != nil {
 		return 0, err

@@ -71,6 +71,7 @@ const (
 type gateState struct {
 	b      Backend
 	outbox Outbox
+	log    *slog.Logger
 	stream billing.GateSessionID
 
 	customers [customerShards]customerShard
@@ -1264,8 +1265,8 @@ func (g *gateState) syncOnce() time.Duration {
 	g.active.Store(false)
 	g.mu.Unlock()
 
-	if droppedHolds > 0 {
-		slog.Warn("openrails: gate: usage holds truncated at sync limit",
+	if droppedHolds > 0 && g.log != nil {
+		g.log.Warn("openrails: gate: usage holds truncated at sync limit",
 			"session_id", stream, "kept", len(rawHolds), "dropped", droppedHolds, "limit", billing.MaxSyncHolds)
 	}
 	holds := formatHolds(rawHolds)

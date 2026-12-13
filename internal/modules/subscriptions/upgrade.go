@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
 // ErrUpgradeRenewalDue refuses an engine upgrade while the membership it would
@@ -207,6 +208,11 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return nil, err
 		}
+		if prior.ProductID != uuid.Nil && prior.ProductID != terms.ProductID {
+			if err := servicelog.EndSubscriptionProductLines(ctx, txDB.Gen(ctx), sub.MerchantID, sub.ID, prior.ProductID, now); err != nil {
+				return nil, fmt.Errorf("end replaced tier invoice lines: %w", err)
+			}
+		}
 	}
 	var payment *gen.BillingPayment
 	if terms.Amount > 0 {
@@ -322,11 +328,17 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 	if err := dropPendingChange(ctx, txDB, sub, c.At); err != nil {
 		return err
 	}
+	priorProductID := sub.ProductID
 	sub.PriceID, sub.ProductID = c.PriceID, c.ProductID
 	sub.AccessDurationHoursSnapshot = c.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = c.ProviderAccessDefault
 	if err := repo.UpdateAt(ctx, sub, c.At); err != nil {
 		return err
+	}
+	if priorProductID != uuid.Nil && priorProductID != c.ProductID {
+		if err := servicelog.EndSubscriptionProductLines(ctx, txDB.Gen(ctx), sub.MerchantID, sub.ID, priorProductID, c.At); err != nil {
+			return fmt.Errorf("end replaced tier invoice lines: %w", err)
+		}
 	}
 	if err := s.SwitchTierAccess(ctx, txDB, sub, c.At); err != nil {
 		return err

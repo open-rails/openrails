@@ -408,7 +408,17 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 		return false, fmt.Errorf("balance: list grants: %w", err)
 	}
 	var total int64
-	for _, grant := range grants {
+	spendable := grants
+	if b.excludeRecurring {
+		spendable = grants[:0]
+		for _, grant := range grants {
+			if grant.FundingSource == string(Recurring) || grant.Source == "allowance" {
+				continue
+			}
+			spendable = append(spendable, grant)
+		}
+	}
+	for _, grant := range spendable {
 		total += grant.Available
 	}
 	if total < amount {
@@ -419,7 +429,7 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 		invoice = &into.Invoice
 	}
 	left := amount
-	for _, grant := range grants {
+	for _, grant := range spendable {
 		if left == 0 {
 			break
 		}

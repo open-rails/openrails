@@ -114,6 +114,9 @@ type Book struct {
 	// liveAt, when set, is the instant Spend's grants must not have lapsed by,
 	// in place of now.
 	liveAt *time.Time
+	// excludeRecurring omits subscription-included recurring credit lots and
+	// usage allowances when drawing prepaid invoice credit.
+	excludeRecurring bool
 }
 
 // New binds a merchant's balances to a query handle and the caller's clock.
@@ -129,6 +132,10 @@ func NewBook(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Book {
 // now: a running charge's posting through the instant after t. nil restores
 // now.
 func (b *Book) DrawLiveAt(t *time.Time) { b.liveAt = t }
+
+// ExcludeRecurring restricts SpendInto to grants that are not recurring
+// subscription credit lots or usage allowances.
+func (b *Book) ExcludeRecurring() { b.excludeRecurring = true }
 
 // Transaction is one movement to post.
 type Transaction struct {
