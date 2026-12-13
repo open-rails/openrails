@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -53,6 +54,8 @@ type storedUsageSnapshot struct {
 	Amount         *catalog.Decimal         `json:"amount,omitempty"`
 	Charges        []eventstore.UsageCharge `json:"charges,omitempty"`
 	Limits         []eventstore.UsageLimit  `json:"limits,omitempty"`
+	Throttles      []admissionstate.Count   `json:"throttles,omitempty"`
+	ThrottlesKnown bool                     `json:"throttles_known,omitempty"`
 }
 
 func snapshotFromEvent(reg currency.Registry, ev eventstore.UsageEvent) storedUsageSnapshot {
@@ -433,6 +436,29 @@ func (s Syncer) applyCorrection(
 		}
 
 		txLedger := s.Ledger.WithDatabase(s.DB.NewWithPgxTx(tx))
+		beforeThrottles := before.Throttles
+		if !before.ThrottlesKnown {
+			var beforeProps map[string]any
+			if before.Properties != "" {
+				var existing billing.UsageProperties
+				if err := json.Unmarshal([]byte(before.Properties), &existing); err != nil {
+					return fmt.Errorf("decode prior event properties: %w", err)
+				}
+				beforeProps = existing
+			}
+			beforeAt := before.AdmittedAt
+			if beforeAt.IsZero() {
+				beforeAt = before.Timestamp
+			}
+			var err error
+			beforeThrottles, err = txLedger.CounterCountsTx(ctx, q, mid.UUID(), customerID.UUID(), before.EventType, beforeProps, beforeAt)
+			if err != nil {
+				return err
+			}
+			before.Throttles = beforeThrottles
+			before.ThrottlesKnown = true
+		}
+
 		negEvent := negatingEvent(mid, rootEventID, revision, before)
 		negEnd, err := txLedger.PeriodEndFor(ctx, q, mid.UUID(), customerID.UUID(), string(before.Currency), before.PeriodStartsAt)
 		if err != nil {
@@ -442,9 +468,10 @@ func (s Syncer) applyCorrection(
 
 		chRows := []eventstore.UsageEvent{negEvent}
 		var (
-			afterSnap   *storedUsageSnapshot
-			posEventID  *uuid.UUID
-			posEventPtr *eventstore.UsageEvent
+			afterSnap      *storedUsageSnapshot
+			afterThrottles []admissionstate.Count
+			posEventID     *uuid.UUID
+			posEventPtr    *eventstore.UsageEvent
 		)
 		if amend != nil {
 			posID := eventstore.CorrectionEventID(mid, rootEventID, revision, true)
@@ -452,7 +479,7 @@ func (s Syncer) applyCorrection(
 			if err != nil {
 				return err
 			}
-			stamped, err := txLedger.StampUsageItemTx(ctx, q, item)
+			stamped, stampedThrottles, err := txLedger.StampUsageItemTx(ctx, q, item)
 			if err != nil {
 				return err
 			}
@@ -464,7 +491,10 @@ func (s Syncer) applyCorrection(
 			stamped.Revision = revision
 			stamped.SupersedesEventID = rootEventID
 			stamped.IngestedAt = before.IngestedAt
+			afterThrottles = nonRateCounts(stampedThrottles)
 			snap := snapshotFromEvent(reg, *stamped)
+			snap.Throttles = afterThrottles
+			snap.ThrottlesKnown = true
 			afterSnap = &snap
 			posEventID = &posID
 			posEventPtr = stamped
@@ -551,6 +581,7 @@ func (s Syncer) applyCorrection(
 		if err := store.InsertUsage(ctx, fresh); err != nil {
 			return err
 		}
+		txLedger.ApplyCorrectionThrottles(ctx, q, mid.UUID(), customerID.UUID(), s.Now().UTC(), "corr:"+negEvent.EventID.String(), beforeThrottles, afterThrottles)
 
 		txLedger.InvalidateViewPending(q, mid.UUID(), customerID.UUID(), string(before.Currency))
 
@@ -811,6 +842,19 @@ func checkAlreadyPosted(
 		}
 	}
 	return nil
+}
+
+func nonRateCounts(cs []admissionstate.Count) []admissionstate.Count {
+	var out []admissionstate.Count
+	for _, c := range cs {
+		if c.Rate || c.Units == 0 {
+			continue
+		}
+		c.ID = ""
+		c.Capacity = 0
+		out = append(out, c)
+	}
+	return out
 }
 
 func errUsageEventNotFound() error {

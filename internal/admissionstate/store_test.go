@@ -21,6 +21,7 @@ func exercise(t *testing.T, s *Store) {
 	t.Run("takes", func(t *testing.T) { takeCase(t, s) })
 	t.Run("clamp_and_skip_holds", func(t *testing.T) { clampAndSkipHoldsCase(t, s) })
 	t.Run("count_batch", func(t *testing.T) { countBatchCase(t, s) })
+	t.Run("count_idempotency", func(t *testing.T) { countIdempotencyCase(t, s) })
 }
 
 // must is v, panicking (failing the test) on err.
@@ -339,6 +340,134 @@ func countBatchCase(t *testing.T, s *Store) {
 	}))
 	if reads[0].Levels[0].Used != 3 || reads[1].Levels[0].Used != 5 {
 		t.Fatalf("CountBatch reads = %+v", reads)
+	}
+}
+
+func countIdempotencyCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c1, c2 := uuid.New(), uuid.New(), uuid.New()
+	rolling := Throttle{Meter: "idem_roll", WindowSeconds: 120}
+	fixed := Throttle{Meter: "idem_fix", Fixed: true, WindowSeconds: 3600}
+	rate := Throttle{Meter: "idem_rate", Rate: true, WindowSeconds: 60}
+
+	ev1 := uuid.New().String()
+	ev2 := uuid.New().String()
+	counts := []Count{
+		{Throttle: rolling, Capacity: 100, At: t0, Units: 4, ID: ev1},
+		{Throttle: fixed, Capacity: 100, At: t0, Units: 3, ID: ev1},
+		{Throttle: rate, Capacity: 100, At: t0, Units: 5, ID: ev1},
+	}
+	// Duplicate within same CountBatch and repeated Count calls count at most once.
+	if err := s.CountBatch(ctx, t0, []CountRequest{
+		{Merchant: m, Customer: c1, Counts: append(append([]Count(nil), counts...), counts...)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Count(ctx, m, c1, t0.Add(time.Second), counts); err != nil {
+		t.Fatal(err)
+	}
+	// Distinct event ID counts normally; same event ID on another customer counts for that customer.
+	if err := s.CountBatch(ctx, t0, []CountRequest{
+		{Merchant: m, Customer: c1, Counts: []Count{{Throttle: rolling, Capacity: 100, At: t0, Units: 2, ID: ev2}}},
+		{Merchant: m, Customer: c2, Counts: []Count{{Throttle: rolling, Capacity: 100, At: t0, Units: 4, ID: ev1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := must(s.Read(ctx, t0, []ReadRequest{
+		{Merchant: m, Customer: c1, SkipHolds: true, Throttles: []Throttle{rolling, fixed, rate}, Capacities: []int64{100, 100, 100}},
+		{Merchant: m, Customer: c2, SkipHolds: true, Throttles: []Throttle{rolling}, Capacities: []int64{100}},
+	}))
+	if reads[0].Levels[0].Used != 6 || reads[0].Levels[1].Used != 3 || reads[0].Levels[2].Used != 5 {
+		t.Fatalf("c1 levels = %+v, want rolling=6 fixed=3 rate=5", reads[0].Levels)
+	}
+	if reads[1].Levels[0].Used != 4 {
+		t.Fatalf("c2 rolling = %d, want 4", reads[1].Levels[0].Used)
+	}
+
+	// Negative correction delta with ID applies once even when retried.
+	neg := []Count{{Throttle: rolling, At: t0, Units: -4, ID: "corr:" + ev1}}
+	for range 2 {
+		if err := s.Count(ctx, m, c1, t0, neg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	afterNeg := must(s.Read(ctx, t0, []ReadRequest{
+		{Merchant: m, Customer: c1, SkipHolds: true, Throttles: []Throttle{rolling}, Capacities: []int64{100}},
+	}))[0]
+	if afterNeg.Levels[0].Used != 2 {
+		t.Fatalf("rolling after idempotent negative delta = %d, want 2", afterNeg.Levels[0].Used)
+	}
+}
+
+func TestMemoryKeepUntilRetainsLongWindowsPastIdle(t *testing.T) {
+	ctx := t.Context()
+	s := New(nil)
+	m := uuid.New()
+	cRoll, cRate, cTake, cShort := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+
+	weekRolling := Throttle{Meter: "week_roll", WindowSeconds: 7 * 86400}
+	weekRate := Throttle{Meter: "week_rate", Rate: true, WindowSeconds: 7 * 86400}
+	shortFixed := Throttle{Meter: "short_fix", Fixed: true, WindowSeconds: 3600}
+
+	if err := s.Count(ctx, m, cRoll, t0, []Count{{Throttle: weekRolling, Capacity: 100, At: t0, Units: 40, ID: "r1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Count(ctx, m, cRate, t0, []Count{{Throttle: weekRate, Capacity: 70, At: t0, Units: 70, ID: "rt1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if refused := must(s.Take(ctx, m, cTake, t0, "tk-week", []Take{{Throttle: weekRolling, Allowance: "wk", Capacity: 100, Units: 25}})); refused != -1 {
+		t.Fatalf("week take refused at %d", refused)
+	}
+	if err := s.Count(ctx, m, cShort, t0, []Count{{Throttle: shortFixed, Capacity: 10, At: t0, Units: 2}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// After 3 days idle (>24h): short customer is swept, while 7d rolling,
+	// draining 7d rate, and 7d take customers survive intact.
+	day3 := t0.Add(3 * 24 * time.Hour)
+	reads := must(s.Read(ctx, day3, []ReadRequest{
+		{Merchant: m, Customer: cRoll, SkipHolds: true, Throttles: []Throttle{weekRolling}, Capacities: []int64{100}},
+		{Merchant: m, Customer: cRate, SkipHolds: true, Throttles: []Throttle{weekRate}, Capacities: []int64{70}},
+		{Merchant: m, Customer: cTake, SkipHolds: true, Throttles: []Throttle{weekRolling}, Capacities: []int64{100}},
+		{Merchant: m, Customer: cShort, SkipHolds: true, Throttles: []Throttle{shortFixed}, Capacities: []int64{10}},
+	}))
+	if reads[0].Levels[0].Used != 40 {
+		t.Fatalf("7d rolling after 3d idle = %d, want 40", reads[0].Levels[0].Used)
+	}
+	if reads[1].Levels[0].Used != 40 {
+		t.Fatalf("7d rate after 3d idle = %d, want 40 (70 - 30 drained)", reads[1].Levels[0].Used)
+	}
+	if reads[2].Levels[0].Used != 25 {
+		t.Fatalf("7d take after 3d idle = %d, want 25", reads[2].Levels[0].Used)
+	}
+	// Take idempotency also survives >24h idle.
+	if refused := must(s.Take(ctx, m, cTake, day3, "tk-week", []Take{{Throttle: weekRolling, Allowance: "wk", Capacity: 100, Units: 25}})); refused != -1 {
+		t.Fatalf("replayed 7d take refused at %d", refused)
+	}
+	if got := must(s.Read(ctx, day3, []ReadRequest{{Merchant: m, Customer: cTake, SkipHolds: true, Throttles: []Throttle{weekRolling}, Capacities: []int64{100}}}))[0].Levels[0].Used; got != 25 {
+		t.Fatalf("replayed 7d take double-counted: %d", got)
+	}
+	s.mem.mu.Lock()
+	_, shortExists := s.mem.customers[[2]uuid.UUID{m, cShort}]
+	_, rollExists := s.mem.customers[[2]uuid.UUID{m, cRoll}]
+	s.mem.mu.Unlock()
+	if shortExists {
+		t.Fatal("short-window customer should have been swept after >24h idle")
+	}
+	if !rollExists {
+		t.Fatal("7d rolling customer should not have been swept at day 3")
+	}
+
+	// Past 7d + bucket: all long-window customers are cleanly swept too.
+	day8 := t0.Add(8 * 24 * time.Hour)
+	_ = must(s.Read(ctx, day8, []ReadRequest{{Merchant: m, Customer: uuid.New(), SkipHolds: true}}))
+	s.mem.mu.Lock()
+	remaining := len(s.mem.customers)
+	expHeap := len(s.mem.expireHeap)
+	lruHeap := len(s.mem.customerHeap)
+	s.mem.mu.Unlock()
+	if remaining != 0 || expHeap != 0 || lruHeap != 0 {
+		t.Fatalf("after day 8 sweep: customers=%d expireHeap=%d lruHeap=%d, want all 0", remaining, expHeap, lruHeap)
 	}
 }
 

@@ -48,19 +48,34 @@ local function level(key, kind, w, b, cap, p, now)
   if oldest == nil then oldest = -1 end
   return sum, oldest
 end
-local function count(key, kind, w, b, cap, p, at, units, now)
+local function count(key, kind, w, b, cap, p, at, units, now, seenKey)
+  if units == 0 then return end
   if kind == '1' then
     local l, t = rateAt(key, at, w, cap)
     l = l + units
-    if l <= 0 then redis.call('DEL', key) return end
     local keep = 86400000
     if cap > 0 then keep = math.ceil(l * w * 1000 / cap) + t - now + 1000 end
-    if keep > 0 then redis.call('SET', key, string.format('%.6f', l) .. ':' .. int(t), 'PX', int(keep)) else redis.call('DEL', key) end
+    if l <= 0 or keep <= 0 then
+      if units < 0 and seenKey and seenKey ~= '' then
+        local dedupKeep = math.max(t + w * 1000 - now, 1000)
+        if not redis.call('SET', seenKey, '1', 'NX', 'PX', int(dedupKeep)) then return end
+      end
+      redis.call('DEL', key)
+      return
+    end
+    if seenKey and seenKey ~= '' then
+      local dedupKeep = math.max(keep, t + w * 1000 - now)
+      if not redis.call('SET', seenKey, '1', 'NX', 'PX', int(dedupKeep)) then return end
+    end
+    redis.call('SET', key, string.format('%.6f', l) .. ':' .. int(t), 'PX', int(keep))
     return
   end
   local start = math.floor((at / 1000 - p) / b) * b + p
   local keep = (start + b + w) * 1000 - now
   if keep > 0 then
+    if seenKey and seenKey ~= '' then
+      if not redis.call('SET', seenKey, '1', 'NX', 'PX', int(keep)) then return end
+    end
     local field = int(start)
     if units <= 0 then
       local cur = tonumber(redis.call('HGET', key, field))
@@ -128,14 +143,20 @@ if n > 0 then
 end
 return 1`)
 
-// countScript adds counts to throttles. KEYS: each count's throttle. ARGV:
-// now (ms), then each count's kind (0 rolling, 1 rate, 2 fixed), window
-// (s), bucket (s), capacity, phase (s), at (ms) and units.
+// countScript adds counts to throttles. KEYS: each distinct throttle and
+// optional dedup marker key (all sharing the customer's slot). ARGV: now (ms),
+// count of items, then each item's throttle key index, dedup key index (0 when
+// none), kind (0 rolling, 1 rate, 2 fixed), window (s), bucket (s), capacity,
+// phase (s), at (ms) and units.
 var countScript = redis.NewScript(luaCommon + `
-local now = tonumber(ARGV[1])
-for i = 1, #KEYS do
-  local a = 1 + (i - 1) * 7
-  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(ARGV[a + 5]), tonumber(ARGV[a + 6]), tonumber(ARGV[a + 7]), now)
+local now, n = tonumber(ARGV[1]), tonumber(ARGV[2])
+for i = 1, n do
+  local a = 2 + (i - 1) * 9
+  local tk = KEYS[tonumber(ARGV[a + 1])]
+  local dkIdx = tonumber(ARGV[a + 2])
+  local dk = ''
+  if dkIdx > 0 then dk = KEYS[dkIdx] end
+  count(tk, ARGV[a + 3], tonumber(ARGV[a + 4]), tonumber(ARGV[a + 5]), tonumber(ARGV[a + 6]), tonumber(ARGV[a + 7]), tonumber(ARGV[a + 8]), tonumber(ARGV[a + 9]), now, dk)
 end
 return 1`)
 
@@ -282,10 +303,28 @@ func (s *Store) redisCountBatch(ctx context.Context, now time.Time, reqs []Count
 		if len(req.Counts) == 0 {
 			continue
 		}
-		c := call{args: []any{nowMS}}
+		c := call{args: []any{nowMS, len(req.Counts)}}
+		keyIdx := make(map[string]int, len(req.Counts))
+		addKey := func(k string) int {
+			if idx, ok := keyIdx[k]; ok {
+				return idx
+			}
+			c.keys = append(c.keys, k)
+			idx := len(c.keys)
+			keyIdx[k] = idx
+			return idx
+		}
 		for _, n := range req.Counts {
-			c.keys = append(c.keys, throttleKey(req.Merchant, req.Customer, n.Throttle))
-			c.args = append(c.args, n.kind(), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.PhaseSeconds, n.At.UnixMilli(), clamp(n.Units))
+			tkIdx := addKey(throttleKey(req.Merchant, req.Customer, n.Throttle))
+			dkIdx := 0
+			if n.ID != "" {
+				var bucket int64
+				if !n.Rate {
+					bucket = bucketOf(n.Throttle, n.At)
+				}
+				dkIdx = addKey(countDedupKey(req.Merchant, req.Customer, n.Throttle, bucket, n.ID))
+			}
+			c.args = append(c.args, tkIdx, dkIdx, n.kind(), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.PhaseSeconds, n.At.UnixMilli(), clamp(n.Units))
 		}
 		calls = append(calls, c)
 	}

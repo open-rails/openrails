@@ -79,19 +79,23 @@ func (t Throttle) kind() string {
 // Count is units counted in a throttle at an instant: a rolling or fixed
 // allowance's in the bucket At falls in, a rate allowance's level from At,
 // draining at Capacity per window. A rate level is kept in units, so a
-// capacity edit changes how fast it drains, never what was used.
+// capacity edit changes how fast it drains, never what was used. When ID is
+// non-empty, repeating a count with the same (merchant, customer, ID,
+// Throttle, bucket) while its counter window is live applies at most once.
 type Count struct {
 	Throttle
 	Capacity int64
 	At       time.Time
 	Units    int64
+	ID       string
 }
 
-// AddCount adds n to counts, once per throttle: the allowances of one meter and
-// usage period (a group) count a use once, at the largest of their capacities.
+// AddCount adds n to counts, once per throttle (and id): the allowances of one
+// meter and usage period (a group) count a use once, at the largest of their
+// capacities.
 func AddCount(counts []Count, n Count) []Count {
 	for i, c := range counts {
-		if c.Throttle == n.Throttle {
+		if c.Throttle == n.Throttle && c.ID == n.ID {
 			counts[i].Capacity = max(c.Capacity, n.Capacity)
 			return counts
 		}
@@ -314,6 +318,12 @@ func takeKey(merchant, customer uuid.UUID, id string) string {
 	return tag(merchant, customer) + "take:" + id
 }
 
+// countDedupKey deduplicates a count within (merchant, customer, throttle,
+// bucket, id), sharing the customer's Redis Cluster slot.
+func countDedupKey(merchant, customer uuid.UUID, t Throttle, bucket int64, id string) string {
+	return tag(merchant, customer) + "seen:" + t.kind() + ":" + t.Meter + ":" + strconv.Itoa(t.WindowSeconds) + ":" + strconv.FormatInt(bucket, 10) + ":" + id
+}
+
 // streamKey indexes the customers a stream's holds are on.
 func streamKey(merchant, stream uuid.UUID) string {
 	return prefix + "{" + merchant.String() + "}:stream:" + stream.String()
@@ -331,6 +341,12 @@ func addSat(a, b int64) int64 {
 		return math.MinInt64
 	}
 	return a + b
+}
+
+// BucketStart is the start (Unix seconds) of the bucket at falls in: tiled
+// from the epoch, a fixed window's shifted by its phase.
+func (t Throttle) BucketStart(at time.Time) int64 {
+	return bucketOf(t, at)
 }
 
 // bucketOf is the start (Unix seconds) of the bucket at falls in: tiled

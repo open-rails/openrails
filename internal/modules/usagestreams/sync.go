@@ -31,9 +31,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -100,10 +100,7 @@ func invalid(param, format string, args ...any) error {
 	return apperr.Invalidf(format, args...).WithParam(param)
 }
 
-var (
-	allowanceKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
-	unitPattern         = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
-)
+var unitPattern = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
 
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or event is refused alone, never the sync.
@@ -122,13 +119,16 @@ func validateAndParseHolds(reg currency.Registry, p billing.SyncUsageParams) ([]
 	}
 	holds := make([]admissionstate.Hold, 0, len(p.Holds))
 	for i, h := range p.Holds {
-		switch {
-		case h.CustomerID.IsZero():
+		if h.CustomerID.IsZero() {
 			return nil, invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
-		case h.Allowance == catalog.BalanceAllowance && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
+		}
+		kind, _, err := syntax.ParseHoldAllowance(h.Allowance)
+		if err != nil {
+			return nil, invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key, limit:<key>, or balance")
+		}
+		switch {
+		case kind == syntax.HoldAllowanceBalance && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
 			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
-		case !allowanceKeyPattern.MatchString(h.Allowance):
-			return nil, invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
 		case !unitPattern.MatchString(h.Unit):
 			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
 		case !h.Amount.Valid():

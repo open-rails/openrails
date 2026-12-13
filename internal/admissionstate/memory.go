@@ -19,27 +19,40 @@ const (
 )
 
 // memory is the store in one process: the scripts' semantics under one
-// lock, on the callers' clock. A customer's records go a day after their
-// last write, and a stream's index entry goes once its lease lapses.
+// lock, on the callers' clock. A customer's records are retained until the
+// latest of idle after their last write, their live rolling/fixed buckets,
+// their rate drain-to-zero time, hold leases, and take expiries; capacity
+// eviction separately bounds memory by least-recently-written customer.
 type memory struct {
 	mu           sync.Mutex
 	maxCustomers int
 	maxStreams   int
 	customers    map[[2]uuid.UUID]*memCustomer
 	customerHeap memCustomerHeap
+	expireHeap   memCustomerExpireHeap
 	streams      map[[2]uuid.UUID]*memStream
 	streamHeap   memStreamHeap
 }
 
+type memSeenKey struct {
+	throttle Throttle
+	bucket   int64
+	id       string
+}
+
 type memCustomer struct {
-	key     [2]uuid.UUID
-	takes   map[string]memTake
-	holds   map[memHold]int64
-	leases  map[uuid.UUID]time.Time
-	rolling map[Throttle]map[int64]int64
-	rate    map[Throttle]memRate
-	written time.Time
-	index   int
+	key         [2]uuid.UUID
+	takes       map[string]memTake
+	holds       map[memHold]int64
+	leases      map[uuid.UUID]time.Time
+	rolling     map[Throttle]map[int64]int64
+	rate        map[Throttle]memRate
+	seen        map[memSeenKey]time.Time
+	seenPruneAt int
+	written     time.Time
+	keepUntil   time.Time
+	index       int
+	expireIndex int
 }
 
 type memStream struct {
@@ -94,10 +107,38 @@ func (m *memory) sweep(now time.Time) {
 	for len(m.streamHeap) > 0 && !m.streamHeap[0].expires.After(now) {
 		m.dropStream(heap.Pop(&m.streamHeap).(*memStream), now)
 	}
-	for len(m.customerHeap) > 0 && now.Sub(m.customerHeap[0].written) > idle {
-		c := heap.Pop(&m.customerHeap).(*memCustomer)
-		delete(m.customers, c.key)
+	for len(m.expireHeap) > 0 && now.After(m.expireHeap[0].keepUntil) {
+		m.removeCustomer(m.expireHeap[0])
 	}
+}
+
+func (m *memory) removeCustomer(c *memCustomer) {
+	delete(m.customers, c.key)
+	heap.Remove(&m.customerHeap, c.index)
+	heap.Remove(&m.expireHeap, c.expireIndex)
+}
+
+func (m *memory) extendKeepUntil(c *memCustomer, until time.Time) {
+	if until.After(c.keepUntil) {
+		c.keepUntil = until
+		heap.Fix(&m.expireHeap, c.expireIndex)
+	}
+}
+
+func (c *memCustomer) markSeen(sk memSeenKey, now, exp time.Time) bool {
+	if prev, ok := c.seen[sk]; ok && prev.After(now) {
+		return false
+	}
+	if len(c.seen) >= c.seenPruneAt {
+		for k, e := range c.seen {
+			if !e.After(now) {
+				delete(c.seen, k)
+			}
+		}
+		c.seenPruneAt = max(64, len(c.seen)*2)
+	}
+	c.seen[sk] = exp
+	return true
 }
 
 func (m *memory) dropStream(st *memStream, now time.Time) {
@@ -126,25 +167,29 @@ func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write boo
 	c := m.customers[k]
 	if c == nil && write {
 		for m.maxCustomers > 0 && len(m.customers) >= m.maxCustomers && len(m.customerHeap) > 0 {
-			evicted := heap.Pop(&m.customerHeap).(*memCustomer)
-			delete(m.customers, evicted.key)
+			m.removeCustomer(m.customerHeap[0])
 		}
 		c = &memCustomer{
-			key:     k,
-			takes:   map[string]memTake{},
-			holds:   map[memHold]int64{},
-			leases:  map[uuid.UUID]time.Time{},
-			rolling: map[Throttle]map[int64]int64{},
-			rate:    map[Throttle]memRate{},
-			written: now,
+			key:         k,
+			takes:       map[string]memTake{},
+			holds:       map[memHold]int64{},
+			leases:      map[uuid.UUID]time.Time{},
+			rolling:     map[Throttle]map[int64]int64{},
+			rate:        map[Throttle]memRate{},
+			seen:        map[memSeenKey]time.Time{},
+			seenPruneAt: 64,
+			written:     now,
+			keepUntil:   now.Add(idle),
 		}
 		heap.Push(&m.customerHeap, c)
+		heap.Push(&m.expireHeap, c)
 		m.customers[k] = c
 		return c
 	}
 	if c != nil && write {
 		c.written = now
 		heap.Fix(&m.customerHeap, c.index)
+		m.extendKeepUntil(c, now.Add(idle))
 	}
 	return c
 }
@@ -187,6 +232,7 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 		}
 		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
 		c.leases[stream] = st.expires
+		m.extendKeepUntil(c, st.expires)
 		st.customers[h.Customer] = true
 	}
 	heap.Push(&m.streamHeap, st)
@@ -206,23 +252,58 @@ func (m *memory) countBatch(now time.Time, reqs []CountRequest) {
 func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts []Count) {
 	c := m.customer(merchant, customer, now, true)
 	for _, n := range counts {
+		units := clamp(n.Units)
+		if units == 0 {
+			continue
+		}
 		if n.Rate {
 			r := c.rate[n.Throttle]
 			at := max(r.at, n.At.UnixMilli())
-			next := r.levelAt(at, clamp(n.Capacity), n.WindowSeconds) + float64(clamp(n.Units))
-			if next <= 0 {
-				delete(c.rate, n.Throttle)
-			} else {
-				c.rate[n.Throttle] = memRate{level: next, at: at}
+			capVal := clamp(n.Capacity)
+			next := r.levelAt(at, capVal, n.WindowSeconds) + float64(units)
+			keepMS := idle.Milliseconds()
+			if capVal > 0 {
+				keepMS = int64(math.Ceil(next*float64(n.WindowSeconds)*1000/float64(capVal))) + at - now.UnixMilli() + 1000
 			}
+			if next <= 0 || keepMS <= 0 {
+				if units < 0 && n.ID != "" {
+					dedupMS := max(at+int64(n.WindowSeconds)*1000-now.UnixMilli(), 1000)
+					dedupUntil := now.Add(time.Duration(dedupMS) * time.Millisecond)
+					if !c.markSeen(memSeenKey{throttle: n.Throttle, bucket: 0, id: n.ID}, now, dedupUntil) {
+						continue
+					}
+					m.extendKeepUntil(c, dedupUntil)
+				}
+				delete(c.rate, n.Throttle)
+				continue
+			}
+			drainUntil := now.Add(time.Duration(keepMS) * time.Millisecond)
+			if n.ID != "" {
+				dedupMS := max(keepMS, at+int64(n.WindowSeconds)*1000-now.UnixMilli())
+				dedupUntil := now.Add(time.Duration(dedupMS) * time.Millisecond)
+				if !c.markSeen(memSeenKey{throttle: n.Throttle, bucket: 0, id: n.ID}, now, dedupUntil) {
+					continue
+				}
+				m.extendKeepUntil(c, dedupUntil)
+			}
+			c.rate[n.Throttle] = memRate{level: next, at: at}
+			m.extendKeepUntil(c, drainUntil)
 			continue
 		}
 		start := bucketOf(n.Throttle, n.At)
-		if start+n.BucketSeconds()+int64(n.WindowSeconds) <= now.Unix() {
+		expSec := start + n.BucketSeconds() + int64(n.WindowSeconds)
+		if expSec <= now.Unix() {
 			continue
 		}
+		exp := time.Unix(expSec, 0).UTC()
+		if n.ID != "" {
+			if !c.markSeen(memSeenKey{throttle: n.Throttle, bucket: start, id: n.ID}, now, exp) {
+				continue
+			}
+			m.extendKeepUntil(c, exp)
+		}
 		buckets := c.rolling[n.Throttle]
-		if n.Units <= 0 {
+		if units <= 0 {
 			if buckets == nil {
 				continue
 			}
@@ -230,7 +311,7 @@ func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts
 			if !ok {
 				continue
 			}
-			next := cur + n.Units
+			next := cur + units
 			if next <= 0 {
 				delete(buckets, start)
 				if len(buckets) == 0 {
@@ -253,7 +334,8 @@ func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts
 				}
 			}
 		}
-		buckets[start] = clamp(buckets[start] + n.Units)
+		buckets[start] = clamp(buckets[start] + units)
+		m.extendKeepUntil(c, exp)
 	}
 }
 
@@ -337,6 +419,7 @@ func (m *memory) take(merchant, customer uuid.UUID, now time.Time, id string, ta
 		m.countLocked(merchant, customer, now, rec.took)
 	}
 	c.takes[id] = rec
+	m.extendKeepUntil(c, rec.lapses)
 	return refused
 }
 
@@ -396,6 +479,27 @@ func (h *memCustomerHeap) Push(x any) {
 	*h = append(*h, c)
 }
 func (h *memCustomerHeap) Pop() any {
+	old := *h
+	c := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	return c
+}
+
+type memCustomerExpireHeap []*memCustomer
+
+func (h memCustomerExpireHeap) Len() int           { return len(h) }
+func (h memCustomerExpireHeap) Less(i, j int) bool { return h[i].keepUntil.Before(h[j].keepUntil) }
+func (h memCustomerExpireHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].expireIndex, h[j].expireIndex = i, j
+}
+func (h *memCustomerExpireHeap) Push(x any) {
+	c := x.(*memCustomer)
+	c.expireIndex = len(*h)
+	*h = append(*h, c)
+}
+func (h *memCustomerExpireHeap) Pop() any {
 	old := *h
 	c := old[len(old)-1]
 	old[len(old)-1] = nil

@@ -487,8 +487,9 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 				// A counter counts in the admission store once the event store
 				// took the item, whatever its amount for the customer, so a
 				// level gained mid-window starts from a true count; the event
-				// store keeps no rows of it.
-				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod, customer), Capacity: amounts[customer][def.Key], At: at, Units: units})
+				// store keeps no rows of it. EventID deduplicates repeated
+				// first sends and concurrent copies within the counter window.
+				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod, customer), Capacity: amounts[customer][def.Key], At: at, Units: units, ID: it.EventID.String()})
 			case def.Balanced() && held[def.Key]:
 				w, err := b.reader(s, q, customer, at).Stamp(ctx, def)
 				if err != nil {

@@ -1,11 +1,13 @@
 package gate
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"runtime"
@@ -120,8 +122,15 @@ type gateState struct {
 	// that left its usage to the next to answer waiting requests sooner.
 	holding  bool
 	deferred bool
-	queues   map[billing.GateSessionID]*usageQueue
-	refused  []error
+	// queues holds unsent events by stream; pendingAcks holds settled or
+	// migrated outbox refs whose Ack has not yet succeeded, retried with Ack
+	// only and never resent to OpenRails.
+	queues      map[billing.GateSessionID]*usageQueue
+	pendingAcks []pendingAck
+	ackErr      error
+	ackAttempts int64
+	rotations   int
+	refused     []error
 	// failure is the last sync attempt's failure, nil once one succeeds;
 	// unreachable when OpenRails could not be reached, since when it has
 	// not been. applied is that sync's build.
@@ -183,8 +192,15 @@ type viewWait struct {
 	since    time.Time
 }
 
+// pendingAck pairs an unacknowledged outbox ref with the queued item that
+// originated it so Flush and Close track acks of target events accurately.
+type pendingAck struct {
+	ref  billing.UsageEventRef
+	item *queued
+}
+
 func newGateState(b Backend, outbox Outbox) *gateState {
-	g := &gateState{b: b, outbox: outbox, stream: newStreamID(), scales: map[string]int{},
+	g := &gateState{b: b, outbox: outbox, scales: map[string]int{},
 		wanted: map[string]wantedView{}, waiters: map[string]*viewWait{}, carried: map[string]bool{}, viewLimit: billing.MaxSyncViews, eventLimit: billing.MaxUsageEvents,
 		queues: map[billing.GateSessionID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -196,6 +212,22 @@ func newGateState(b Backend, outbox Outbox) *gateState {
 	}
 	g.down.Store(&outage{})
 	return g
+}
+
+// ensureStreamLocked mints the gate's live session id lazily on first sync or
+// event write so a dormant gate never starts with a stale UUIDv7.
+func (g *gateState) ensureStreamLocked() billing.GateSessionID {
+	if g.stream.IsZero() {
+		g.stream = newStreamID()
+	}
+	return g.stream
+}
+
+// isForgottenSessionErr reports the server's 404 resource_not_found on
+// session_id when a gate session is older than the replay horizon.
+func isForgottenSessionErr(err error) bool {
+	var status *billing.StatusError
+	return errors.As(err, &status) && status.Code == billing.CodeResourceNotFound && status.Param != nil && *status.Param == "session_id"
 }
 
 func (g *gateState) ensureStarted() {
@@ -692,7 +724,8 @@ func (g *gateState) enqueueSent(ctx context.Context, item billing.UsageEvent, v 
 	// usage settles.
 	e.held = t != nil && t.build < e.build-1
 	if g.outbox == nil {
-		q := g.queueLocked(g.stream)
+		stream := g.ensureStreamLocked()
+		q := g.queueLocked(stream)
 		q.items = append(q.items, e)
 		if t != nil {
 			g.forget(t)
@@ -747,9 +780,10 @@ func (g *gateState) writer() {
 			}
 			continue
 		}
+		stream := g.ensureStreamLocked()
 		items := make([]billing.OutboxItem, len(batch))
 		for i, w := range batch {
-			items[i] = billing.OutboxItem{SessionID: g.stream, Event: w.q.item}
+			items[i] = billing.OutboxItem{SessionID: stream, Event: w.q.item}
 		}
 		g.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
@@ -757,7 +791,7 @@ func (g *gateState) writer() {
 		cancel()
 		g.mu.Lock()
 		if err == nil {
-			q := g.queueLocked(g.stream)
+			q := g.queueLocked(stream)
 			for _, w := range batch {
 				q.items = append(q.items, w.q)
 				if w.t != nil {
@@ -797,15 +831,18 @@ func (g *gateState) run() {
 			paceTimer.Stop()
 		}
 	}()
-	kicked := true
+	kicked := false
 	for {
 		g.recover()
 		var pace time.Duration
 		if kicked || !g.idle() {
+			g.flushPendingAcks()
 			// An earlier process's usage settles first, so the views this
 			// sync answers include it.
 			g.resendEarlier()
-			pace = g.syncOnce()
+			if !g.liveIdle() {
+				pace = g.syncOnce()
+			}
 		}
 		var paceC <-chan time.Time
 		if pace > 0 {
@@ -832,16 +869,34 @@ func (g *gateState) run() {
 	}
 }
 
-// idle reports a gate with nothing to sync: no open ticket, no queued usage
-// or release, no view asked for, nothing done since the last sync and no
-// usage hold reported. It stops syncing and lets its stream lapse.
-func (g *gateState) idle() bool {
+// liveIdle reports whether the live stream has nothing to sync: no open
+// ticket, no queued live usage or release, no view asked for, nothing done
+// since the last sync, no usage hold reported, and no live stream awaiting
+// close.
+func (g *gateState) liveIdle() bool {
 	if g.active.Load() || g.open.Load() > 0 || g.asked.Load() > 0 {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.holding || g.closing || len(g.wanted) > 0 || len(g.waiters) > 0 {
+	if g.holding || (g.closing && !g.streamClosed && !g.stream.IsZero()) || len(g.wanted) > 0 || len(g.waiters) > 0 {
+		return false
+	}
+	if !g.stream.IsZero() && len(g.queues[g.stream].itemsOrNil()) > 0 {
+		return false
+	}
+	return true
+}
+
+// idle reports a gate with nothing to sync, resend, or acknowledge. It stops
+// syncing and lets its stream lapse.
+func (g *gateState) idle() bool {
+	if !g.liveIdle() {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.pendingAcks) > 0 {
 		return false
 	}
 	for _, q := range g.queues {
@@ -868,7 +923,6 @@ func (g *gateState) recover() {
 		return
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].SessionID.String() < items[j].SessionID.String() })
-	items = slices.DeleteFunc(items, func(it billing.OutboxItem) bool { return it.SessionID == g.stream || it.SessionID.IsZero() })
 	earlier := make([]*queued, len(items))
 	for i, it := range items {
 		earlier[i] = &queued{item: it.Event, size: estimateItemSize(it.Event), sends: 1}
@@ -876,6 +930,9 @@ func (g *gateState) recover() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for i, it := range items {
+		if it.SessionID.IsZero() || (!g.stream.IsZero() && it.SessionID == g.stream) {
+			continue
+		}
 		q := g.queueLocked(it.SessionID)
 		q.items = append(q.items, earlier[i])
 	}
@@ -1020,10 +1077,11 @@ type rawHold struct {
 // settle is carried again by the next sync, at once. A capture queues its
 // event and lets its ticket go under mu, so one or the other is read here.
 func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.UsageHold {
-	return formatHolds(g.rawHoldsLocked(carried, prev))
+	raw, _ := g.rawHoldsLocked(g.stream, carried, prev)
+	return formatHolds(raw)
 }
 
-func (g *gateState) rawHoldsLocked(carried map[*queued]bool, prev int64) []rawHold {
+func (g *gateState) rawHoldsLocked(stream billing.GateSessionID, carried map[*queued]bool, prev int64) ([]rawHold, int) {
 	type key struct {
 		customer        billing.CustomerID
 		allowance, unit string
@@ -1031,6 +1089,7 @@ func (g *gateState) rawHoldsLocked(carried map[*queued]bool, prev int64) []rawHo
 	type ticketSnap struct {
 		view  *custView
 		takes []take
+		build int64
 	}
 	var snaps []ticketSnap
 	for i := range g.shards {
@@ -1038,49 +1097,82 @@ func (g *gateState) rawHoldsLocked(carried map[*queued]bool, prev int64) []rawHo
 		s.mu.Lock()
 		for t := range s.tickets {
 			if t.build < prev && t.view != nil {
-				snaps = append(snaps, ticketSnap{view: t.view, takes: t.takes})
+				snaps = append(snaps, ticketSnap{view: t.view, takes: t.takes, build: t.build})
 			}
 		}
 		s.mu.Unlock()
 	}
-	var sum map[key]int64
-	var scales map[key]int
-	var order []key
-	add := func(v *custView, takes []take) {
+	type agg struct {
+		amount      int64
+		scale       int
+		oldestBuild int64
+	}
+	var byKey map[key]agg
+	add := func(v *custView, takes []take, build int64) {
 		if v == nil {
 			return
 		}
 		for _, t := range takes {
-			if sum == nil {
-				sum = map[key]int64{}
-				scales = map[key]int{}
+			if byKey == nil {
+				byKey = map[key]agg{}
 			}
 			k := key{v.key.customer, t.allowance, t.unit}
-			if _, ok := sum[k]; !ok {
-				order = append(order, k)
-				scales[k] = t.scale
+			a, ok := byKey[k]
+			if !ok {
+				a = agg{scale: t.scale, oldestBuild: build}
+			} else if build < a.oldestBuild {
+				a.oldestBuild = build
 			}
-			sum[k] = satAdd(sum[k], t.cost)
+			a.amount = satAdd(a.amount, t.cost)
+			byKey[k] = a
 		}
 	}
 	for _, sn := range snaps {
-		add(sn.view, sn.takes)
+		add(sn.view, sn.takes, sn.build)
 	}
-	for _, e := range g.queues[g.stream].itemsOrNil() {
+	for _, e := range g.queues[stream].itemsOrNil() {
 		if !carried[e] && (e.held || e.build < prev) {
-			add(e.view, e.takes)
+			add(e.view, e.takes, e.build)
 		}
 	}
-	if len(order) == 0 {
-		return nil
+	if len(byKey) == 0 {
+		return nil, 0
 	}
-	out := make([]rawHold, 0, min(len(order), billing.MaxSyncHolds))
-	for _, k := range order {
-		if sum[k] > 0 && len(out) < billing.MaxSyncHolds {
-			out = append(out, rawHold{customer: k.customer, allowance: k.allowance, unit: k.unit, amount: sum[k], scale: scales[k]})
+	type entry struct {
+		hold        rawHold
+		oldestBuild int64
+	}
+	all := make([]entry, 0, len(byKey))
+	for k, a := range byKey {
+		if a.amount > 0 {
+			all = append(all, entry{
+				hold:        rawHold{customer: k.customer, allowance: k.allowance, unit: k.unit, amount: a.amount, scale: a.scale},
+				oldestBuild: a.oldestBuild,
+			})
 		}
 	}
-	return out
+	if len(all) == 0 {
+		return nil, 0
+	}
+	dropped := 0
+	if len(all) > billing.MaxSyncHolds {
+		slices.SortFunc(all, func(a, b entry) int {
+			return cmp.Or(
+				cmp.Compare(a.oldestBuild, b.oldestBuild),
+				cmp.Compare(b.hold.amount, a.hold.amount),
+				bytes.Compare(a.hold.customer[:], b.hold.customer[:]),
+				cmp.Compare(a.hold.allowance, b.hold.allowance),
+				cmp.Compare(a.hold.unit, b.hold.unit),
+			)
+		})
+		dropped = len(all) - billing.MaxSyncHolds
+		all = all[:billing.MaxSyncHolds]
+	}
+	out := make([]rawHold, len(all))
+	for i, e := range all {
+		out[i] = e.hold
+	}
+	return out, dropped
 }
 
 func formatHolds(raw []rawHold) []billing.UsageHold {
@@ -1133,6 +1225,7 @@ func (g *gateState) asksLocked() {
 // tight-loop spinning.
 func (g *gateState) syncOnce() time.Duration {
 	g.mu.Lock()
+	stream := g.ensureStreamLocked()
 	closing := g.closing
 	build := g.builds.Add(1)
 	g.asksLocked()
@@ -1141,7 +1234,7 @@ func (g *gateState) syncOnce() time.Duration {
 	// which carries it, so every other sync at worst does. A full batch is
 	// carried anyway: behind a backlog, settling comes first. What a sync
 	// leaves is neither sent nor settled, never lost or counted twice.
-	head := headLocked(g.queues[g.stream], g.eventLimit)
+	head := headLocked(g.queues[stream], g.eventLimit)
 	coldOnly := !closing && !g.deferred && len(head) < g.eventLimit && len(g.waiters) > 0
 	g.deferred = coldOnly
 	if coldOnly {
@@ -1157,7 +1250,7 @@ func (g *gateState) syncOnce() time.Duration {
 			g.wantLocked(e.attrs, e.ask)
 		}
 	}
-	rawHolds := g.rawHoldsLocked(carried, build-1)
+	rawHolds, droppedHolds := g.rawHoldsLocked(stream, carried, build-1)
 	// An event sent before and not acknowledged may be in the store: the
 	// server looks for its copy only when told.
 	resend := false
@@ -1171,14 +1264,18 @@ func (g *gateState) syncOnce() time.Duration {
 	g.active.Store(false)
 	g.mu.Unlock()
 
+	if droppedHolds > 0 {
+		slog.Warn("openrails: gate: usage holds truncated at sync limit",
+			"session_id", stream, "kept", len(rawHolds), "dropped", droppedHolds, "limit", billing.MaxSyncHolds)
+	}
 	holds := formatHolds(rawHolds)
-	params := billing.SyncUsageParams{SessionID: g.stream, Events: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
+	params := billing.SyncUsageParams{SessionID: stream, Events: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.b.SyncUsage(ctx, params)
 	cancel()
-	acks := g.apply(params, head, keys, res, err, build, sent)
-	g.write(acks)
+	rotated := g.apply(params, head, keys, res, err, build, sent)
+	g.write()
 	g.mu.Lock()
 	// A view this sync asked for, again or deferred, is asked at the next
 	// interval, not at once: back-to-back syncs would only meet the same
@@ -1201,7 +1298,7 @@ func (g *gateState) syncOnce() time.Duration {
 	}
 	// An answer too long to read is asked again at once, smaller.
 	smaller := limits != [2]int{g.viewLimit, g.eventLimit} && errors.Is(err, billing.ErrResponseTooLarge)
-	more := freshWaiter && err == nil || smaller || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || full)
+	more := rotated || freshWaiter && err == nil || smaller || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || full)
 	warmMore := !more && freshWarm && err == nil
 	g.mu.Unlock()
 	if more {
@@ -1273,13 +1370,18 @@ func (g *gateState) requeueLocked(keys []string, views []billing.ViewParams) {
 // apply takes in the answer of sync number build, or its failure: the events
 // it carried (head) leave the views they were counted in at the moment the
 // same customers' views are replaced, and the requests waiting for a view
-// are answered.
-func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageEventRef {
+// are answered. It reports whether a dormant session rotated on 404 session_id
+// and should retry immediately on the fresh session.
+func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) bool {
 	if err == nil && len(res.AllowanceSets) != len(params.Views) {
 		err = fmt.Errorf("%w: a sync answered %d allowance sets for %d views", billing.ErrUnreachable, len(res.AllowanceSets), len(params.Views))
 	}
 	if err != nil {
+		if isForgottenSessionErr(err) {
+			return g.rotateForgottenLive(params, keys, err, build, sent)
+		}
 		g.mu.Lock()
+		g.rotations = 0
 		clear(g.carried)
 		switch down := unreachable(err); {
 		case errors.Is(err, billing.ErrResponseTooLarge):
@@ -1305,16 +1407,22 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 		g.writing++
 		g.answered.Add(1)
 		g.mu.Unlock()
-		return nil
+		return false
 	}
-	acks, settled, refusedEvents := settledOf(g.stream, head, res.Refused)
+	acks, settled, refusedEvents := settledOf(params.SessionID, head, res.Refused)
 	g.mu.Lock()
+	g.rotations = 0
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
 	g.liftLocked(len(params.Views), len(head))
 	g.gates, g.holding = res.Gates, len(params.Holds) > 0
 	g.publishLocked()
 	g.streamClosed = g.streamClosed || params.Close
-	g.takeHeadLocked(g.stream, len(head), refusedEvents)
+	if g.outbox != nil && len(acks) > 0 {
+		for i, ref := range acks {
+			g.pendingAcks = append(g.pendingAcks, pendingAck{ref: ref, item: head[i]})
+		}
+	}
+	g.takeHeadLocked(params.SessionID, len(head), refusedEvents)
 	g.applied = build
 	g.writing++
 	g.mu.Unlock()
@@ -1338,7 +1446,99 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 	g.answerWaitersLocked(setKeys, refused, deferred, nil)
 	g.answered.Add(1)
 	g.mu.Unlock()
-	return acks
+	return false
+}
+
+// rotateForgottenLive recovers the live queue from a 404 session_id when a
+// dormant session aged past the server's replay horizon: it mints a fresh
+// session id and migrates unsent items safely while preserving event identity
+// and outbox durability.
+func (g *gateState) rotateForgottenLive(params billing.SyncUsageParams, keys []string, err error, build int64, sent time.Time) bool {
+	g.mu.Lock()
+	clear(g.carried)
+	oldStream := params.SessionID
+	moved := slices.Clone(g.queues[oldStream].itemsOrNil())
+	if params.Close && len(moved) == 0 {
+		g.streamClosed = true
+		g.rotations = 0
+		g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
+		g.publishLocked()
+		g.refusals = nil
+		g.applied = build
+		g.writing++
+		g.answered.Add(1)
+		g.mu.Unlock()
+		return false
+	}
+	if g.rotations >= 2 {
+		g.failLocked(err, false, sent)
+		g.answerWaitersLocked(keys, nil, nil, g.failure)
+		g.refusals = nil
+		g.applied = build
+		g.writing++
+		g.answered.Add(1)
+		g.mu.Unlock()
+		return false
+	}
+	g.rotations++
+	newStream := newStreamID()
+	if g.stream == oldStream {
+		g.stream = newStream
+	} else {
+		newStream = g.ensureStreamLocked()
+	}
+	g.requeueLocked(keys, params.Views)
+	g.writing++
+	g.mu.Unlock()
+
+	if len(moved) > 0 && g.outbox != nil {
+		putItems := make([]billing.OutboxItem, len(moved))
+		for i, e := range moved {
+			putItems[i] = billing.OutboxItem{SessionID: newStream, Event: e.item}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+		putErr := g.outbox.Put(ctx, putItems)
+		cancel()
+		if putErr != nil {
+			putErr = fmt.Errorf("openrails: gate: the outbox did not store rotated usage: %w", putErr)
+			g.mu.Lock()
+			g.failLocked(putErr, false, sent)
+			g.answerWaitersLocked(keys, nil, nil, g.failure)
+			g.refusals = nil
+			g.applied = build
+			g.answered.Add(1)
+			g.mu.Unlock()
+			return false
+		}
+	}
+
+	g.mu.Lock()
+	if len(moved) > 0 {
+		if q := g.queues[oldStream]; q != nil && len(q.items) >= len(moved) {
+			q.items = slices.Delete(q.items, 0, len(moved))
+			if len(q.items) == 0 && oldStream != g.stream {
+				delete(g.queues, oldStream)
+			}
+		}
+		dst := g.queueLocked(newStream)
+		dst.items = append(moved, dst.items...)
+		if g.outbox != nil {
+			for _, e := range moved {
+				g.pendingAcks = append(g.pendingAcks, pendingAck{
+					ref:  billing.UsageEventRef{SessionID: oldStream, Source: e.item.Source, ID: e.item.ID},
+					item: e,
+				})
+			}
+		}
+	}
+	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
+	g.publishLocked()
+	g.answerWaitersLocked(nil, nil, keys, nil)
+	g.refusals = nil
+	g.applied = build
+	g.answered.Add(1)
+	g.mu.Unlock()
+	return true
 }
 
 // customerAnswer is what one sync answered of one customer, read before its lock:
@@ -1739,14 +1939,46 @@ func (g *gateState) takeHeadLocked(stream billing.GateSessionID, n int, refused 
 
 const maxRefusedErrors = 100
 
-// write acknowledges a settlement in the outbox, then wakes the flushes
-// waiting for it.
-func (g *gateState) write(acks []billing.UsageEventRef) {
-	if g.outbox != nil && len(acks) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-		_ = g.outbox.Ack(ctx, acks)
-		cancel()
+// flushPendingAcks retries Outbox.Ack for settled or migrated events whose
+// prior Ack failed, never resending already-settled events to OpenRails.
+func (g *gateState) flushPendingAcks() bool {
+	if g.outbox == nil {
+		return false
 	}
+	g.mu.Lock()
+	if len(g.pendingAcks) == 0 {
+		g.mu.Unlock()
+		return false
+	}
+	batch := slices.Clone(g.pendingAcks)
+	g.mu.Unlock()
+
+	refs := make([]billing.UsageEventRef, len(batch))
+	for i, pa := range batch {
+		refs[i] = pa.ref
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	err := g.outbox.Ack(ctx, refs)
+	cancel()
+
+	g.mu.Lock()
+	g.ackAttempts++
+	if err == nil {
+		g.pendingAcks = slices.Delete(g.pendingAcks, 0, len(batch))
+		g.ackErr = nil
+	} else {
+		g.ackErr = fmt.Errorf("openrails: gate: the outbox did not acknowledge settled usage: %w", err)
+	}
+	close(g.synced)
+	g.synced = make(chan struct{})
+	g.mu.Unlock()
+	return true
+}
+
+// write acknowledges pending outbox settlements, then wakes the flushes
+// waiting for it.
+func (g *gateState) write() {
+	g.flushPendingAcks()
 	g.mu.Lock()
 	g.writing--
 	close(g.synced)
@@ -1769,6 +2001,7 @@ func (g *gateState) resendEarlier() {
 		}
 	}
 	g.mu.Unlock()
+	slices.SortFunc(streams, func(a, b billing.GateSessionID) int { return bytes.Compare(a[:], b[:]) })
 	for _, stream := range streams {
 		for {
 			progress, ok := g.resendOnce(stream)
@@ -1803,6 +2036,7 @@ func (g *gateState) resendOnce(stream billing.GateSessionID) (progress, ok bool)
 		return false, false
 	}
 	var moved []*queued
+	var dstStream billing.GateSessionID
 	var acks []billing.UsageEventRef
 	var refusedEvents []error
 	if err == nil {
@@ -1814,38 +2048,66 @@ func (g *gateState) resendOnce(stream billing.GateSessionID) (progress, ok bool)
 	case errors.Is(err, billing.ErrResponseTooLarge):
 		g.shrinkLocked(0, len(head))
 	case err != nil:
-		var status *billing.StatusError
-		if errors.As(err, &status) && status.Code == billing.CodeResourceNotFound && status.Param != nil && *status.Param == "stream_id" {
-			moved = g.takeLocked(stream)
+		if isForgottenSessionErr(err) {
+			moved = slices.Clone(g.queues[stream].itemsOrNil())
+			if len(moved) > 0 {
+				dstStream = g.ensureStreamLocked()
+			}
 		}
 	default:
 		g.liftLocked(g.viewLimit, len(head))
+		if g.outbox != nil && len(acks) > 0 {
+			for i, ref := range acks {
+				g.pendingAcks = append(g.pendingAcks, pendingAck{ref: ref, item: head[i]})
+			}
+		}
 		g.takeHeadLocked(stream, len(head), refusedEvents)
 	}
 	g.mu.Unlock()
-	for _, e := range moved {
-		if g.enqueueSent(context.Background(), e.item, nil, nil, nil, 1) == nil {
-			acks = append(acks, billing.UsageEventRef{SessionID: stream, Source: e.item.Source, ID: e.item.ID})
+	movedOK := false
+	if len(moved) > 0 {
+		var putErr error
+		if g.outbox != nil {
+			putItems := make([]billing.OutboxItem, len(moved))
+			for i, e := range moved {
+				putItems[i] = billing.OutboxItem{SessionID: dstStream, Event: e.item}
+			}
+			putCtx, putCancel := context.WithTimeout(context.Background(), syncTimeout)
+			putErr = g.outbox.Put(putCtx, putItems)
+			putCancel()
+		}
+		if putErr == nil {
+			g.mu.Lock()
+			if q := g.queues[stream]; q != nil && len(q.items) >= len(moved) {
+				q.items = slices.Delete(q.items, 0, len(moved))
+				if len(q.items) == 0 && stream != g.stream {
+					delete(g.queues, stream)
+				}
+			}
+			dst := g.queueLocked(dstStream)
+			for _, e := range moved {
+				e.sends = max(e.sends, 1)
+				dst.items = append(dst.items, e)
+				if g.outbox != nil {
+					g.pendingAcks = append(g.pendingAcks, pendingAck{
+						ref:  billing.UsageEventRef{SessionID: stream, Source: e.item.Source, ID: e.item.ID},
+						item: e,
+					})
+				}
+			}
+			g.markActive()
+			g.mu.Unlock()
+			movedOK = true
 		}
 	}
-	g.write(acks)
-	return len(acks) > 0, true
+	g.write()
+	return len(acks) > 0 || movedOK, true
 }
 
-// takeLocked takes a stream's queued events.
-func (g *gateState) takeLocked(stream billing.GateSessionID) []*queued {
-	q := g.queues[stream]
-	if q == nil {
-		return nil
-	}
-	delete(g.queues, stream)
-	return q.items
-}
-
-// flush waits until the usage queued before the call has settled, or a
-// sync built after the call fails, or ctx (bounded when it has no deadline)
-// ends. A sync built before may fail after OpenRails is back: not its
-// failure.
+// flush waits until the usage queued before the call has settled (and its
+// outbox acks succeeded), or a sync/ack attempt built after the call fails, or
+// ctx (bounded when it has no deadline) ends. A sync built before may fail
+// after OpenRails is back: not its failure.
 func (g *gateState) flush(ctx context.Context, closing bool) error {
 	if !g.started.Load() {
 		return nil
@@ -1859,7 +2121,12 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 			targets[e] = true
 		}
 	}
+	ackTargets := map[billing.UsageEventRef]bool{}
+	for _, pa := range g.pendingAcks {
+		ackTargets[pa.ref] = true
+	}
 	start := g.builds.Load()
+	startAck := g.ackAttempts
 	g.mu.Unlock()
 	var kicked time.Time
 	for {
@@ -1867,10 +2134,22 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 		done := g.writing == 0
 		for _, q := range g.queues {
 			for _, e := range q.items {
-				done = done && !targets[e]
+				if targets[e] {
+					done = false
+					break
+				}
+			}
+		}
+		pendingTargetAcks := false
+		for _, pa := range g.pendingAcks {
+			if ackTargets[pa.ref] || (pa.item != nil && targets[pa.item]) {
+				done = false
+				pendingTargetAcks = true
+				break
 			}
 		}
 		failure, down, attempted, ch := g.failure, g.unreachable, g.applied > start, g.synced
+		ackErr, ackTried := g.ackErr, g.ackAttempts > startAck
 		var refused []error
 		if done {
 			refused, g.refused = g.refused, nil
@@ -1879,11 +2158,14 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 		if done {
 			return errors.Join(refused...)
 		}
-		// Closing rides out OpenRails being unreachable until its bound:
-		// captured usage is never dropped for a transient failure. An
-		// answer too long to read is asked again smaller at once.
+		// Closing rides out transient failures until its bound: captured
+		// usage is never dropped or left silently unacked. An answer too long
+		// to read is asked again smaller at once.
 		if attempted && failure != nil && !errors.Is(failure, billing.ErrResponseTooLarge) && (!closing || !down) {
 			return failure
+		}
+		if ackTried && ackErr != nil && pendingTargetAcks && !closing {
+			return ackErr
 		}
 		if time.Since(kicked) >= metering.SyncInterval {
 			g.poke()
@@ -1891,6 +2173,9 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 		}
 		select {
 		case <-ctx.Done():
+			if pendingTargetAcks && ackErr != nil {
+				return errors.Join(ackErr, waitErr(ctx))
+			}
 			return waitErr(ctx)
 		case <-ch:
 		}
@@ -1927,13 +2212,17 @@ func (g *gateState) close(ctx context.Context) error {
 	return g.unsent(err)
 }
 
-// unsent names the usage a closed gate still holds, wrapping why it was not
-// sent: the next process resends it from an outbox; without one it is lost.
+// unsent names the usage a closed gate still holds (or failed to acknowledge
+// in its outbox), wrapping why it was not sent: the next process resends it
+// from an outbox; without one it is lost.
 func (g *gateState) unsent(cause error) error {
 	g.mu.Lock()
 	if g.failure != nil && !errors.Is(cause, g.failure) {
 		// Why the last sync failed, beside why Close stopped waiting.
 		cause = errors.Join(g.failure, cause)
+	}
+	if g.ackErr != nil && len(g.pendingAcks) > 0 && !errors.Is(cause, g.ackErr) {
+		cause = errors.Join(g.ackErr, cause)
 	}
 	n := 0
 	var held []string
@@ -1944,8 +2233,15 @@ func (g *gateState) unsent(cause error) error {
 		n += len(q.items)
 		held = append(held, fmt.Sprintf("stream %s: %d events", stream, len(q.items)))
 	}
+	unacked := len(g.pendingAcks)
 	g.mu.Unlock()
 	if n == 0 {
+		if unacked > 0 {
+			if cause == nil {
+				cause = ErrUnavailable
+			}
+			return fmt.Errorf("openrails: gate: closed with %d settled usage events unacknowledged in outbox: %w", unacked, cause)
+		}
 		return cause
 	}
 	if cause == nil {
@@ -1963,7 +2259,7 @@ func (g *gateState) closeStream(ctx context.Context) error {
 	var kicked time.Time
 	for {
 		g.mu.Lock()
-		closed, failure, down, tried, ch := g.streamClosed, g.failure, g.unreachable, g.applied > start, g.synced
+		closed, failure, down, tried, ch := g.streamClosed || g.stream.IsZero(), g.failure, g.unreachable, g.applied > start, g.synced
 		g.mu.Unlock()
 		switch {
 		case closed:

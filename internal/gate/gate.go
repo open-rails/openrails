@@ -5,8 +5,10 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -323,7 +325,68 @@ func (t *Ticket) captureUsage(u *billing.CaptureUsage) error {
 	if u.ID == "" {
 		u.ID = t.params.RequestID
 	}
+	if err := validateWireUsageEvent(captureEvent(t, *u, maxWireTimestamp), "usage.properties"); err != nil {
+		return err
+	}
 	return nil
+}
+
+// maxWireTimestamp is the longest UTC RFC 3339 timestamp, used to bound wire
+// size before Capture stamps the current instant.
+var maxWireTimestamp = time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+
+// validateWireUsageEvent checks synchronously that e can be marshaled to wire
+// JSON (compact JSON properties, rejecting NaN, Inf, invalid json.Number, and
+// unencodable types) and fits within billing.MaxUsageEventBytes.
+func validateWireUsageEvent(e billing.UsageEvent, propParam string) error {
+	fastProps := fastValidProperties(e.Properties)
+	if len(e.Properties) > 0 && !fastProps {
+		if _, err := json.Marshal(e.Properties); err != nil {
+			return invalidParam(propParam, fmt.Sprintf("properties must be valid JSON: %v", err))
+		}
+	}
+	if fastProps && yearValid(e.Timestamp) && (e.AdmittedAt == nil || yearValid(*e.AdmittedAt)) &&
+		estimateItemSize(e) <= billing.MaxUsageEventBytes {
+		return nil
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return invalidParam(propParam, fmt.Sprintf("usage event must be valid JSON: %v", err))
+	}
+	if len(raw) > billing.MaxUsageEventBytes {
+		return invalidParam(propParam, fmt.Sprintf("serialized usage event must be at most %d bytes", billing.MaxUsageEventBytes))
+	}
+	return nil
+}
+
+func fastValidProperties(props billing.UsageProperties) bool {
+	if len(props) == 0 {
+		return true
+	}
+	if len(props) > 16 {
+		return false
+	}
+	for _, v := range props {
+		switch val := v.(type) {
+		case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		case float32:
+			if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+				return false
+			}
+		case float64:
+			if math.IsNaN(val) || math.IsInf(val, 0) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func yearValid(t time.Time) bool {
+	y := t.Year()
+	return y >= 0 && y <= 9999
 }
 
 // statedAmount is what a dynamic card charges the request's usage.
@@ -379,6 +442,9 @@ func recordEvent(e billing.UsageEvent) (billing.UsageEvent, error) {
 		e.Timestamp = time.Now().UTC()
 	}
 	e.Timestamp = e.Timestamp.UTC()
+	if err := validateWireUsageEvent(e, "properties"); err != nil {
+		return billing.UsageEvent{}, err
+	}
 	return e, nil
 }
 
