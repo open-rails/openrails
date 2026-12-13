@@ -361,6 +361,39 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
 		require.Equal(t, int64(2), r.ViolationCount, "open renewal invoice with scheduled collection attempt clears the check")
 		require.NotContains(t, r.SampleIDs, inertSub.String())
+
+		// Active NMI subscriptions whose latest non-verify attempt failed with
+		// outcome='error' (e.g. 400 General error) or 'refused' (e.g. 410/440)
+		// without active dunning MUST also trip CheckDeclinedActiveSubscription.
+		for _, tc := range []struct {
+			outcome string
+			code    string
+			reason  string
+			cause   string
+		}{
+			{"error", "400", "processing_error", "processing"},
+			{"refused", "440", "invalid_request", "merchant"},
+		} {
+			failCust := f.newCustomer("cust-" + tc.outcome)
+			failSub := uuid.New()
+			failInv := uuid.New()
+			f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, collection_policy, card_subscription, started_at, current_period_ends_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', $7, 'active', 'nmi_schedule', true, $8, $9)`,
+				failSub, f.mid, failCust, f.prodID, f.priceID, f.pspTest, "nmi-"+tc.outcome, cycleStart.Add(-30*24*time.Hour), cycleEnd)
+			f.exec(`INSERT INTO `+f.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, dunning_declines, dunning_transient_declines)
+				VALUES ($1, $2, $3, $4, $5, 'subscription', 'open', 'requires_payment_method', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, 0, 0)`,
+				failInv, f.mid, failCust, failSub, f.pspTest, f.nextInvNumber(), cycleStart, cycleEnd)
+			f.exec(`INSERT INTO `+f.schema+`.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, amount, currency, attempted_at, subscription_id, invoice_id, renewal_due_at, step)
+				VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', $5, $6, $7, 'retry', $8, 10000000, 'USD', $9, $10, $11, $12, '')`,
+				uuid.New(), f.mid, failCust, f.pspTest, tc.outcome, tc.cause, tc.reason, tc.code, f.now.Add(-15*time.Minute), failSub, failInv, cycleStart)
+			r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+			require.Contains(t, r.SampleIDs, failSub.String(), "outcome=%s must trip CheckDeclinedActiveSubscription", tc.outcome)
+
+			f.exec(`UPDATE `+f.schema+`.invoices SET next_collection_attempt_at = $1 WHERE merchant_id = $2 AND id = $3`,
+				f.now.Add(24*time.Hour), f.mid, failInv)
+			r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+			require.NotContains(t, r.SampleIDs, failSub.String(), "active dunning schedule must clear outcome=%s violation", tc.outcome)
+		}
 	})
 
 	t.Run("5_ended_missing_ended_at", func(t *testing.T) {

@@ -942,16 +942,18 @@ func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid
 				DeclineCode:   models.DerefStr(r.ResponseCode),
 				DeclineReason: models.DerefStr(r.ResponseText),
 				Answer: decline.Evidence{
-					Rail:       string(sub.Rail),
-					Code:       models.DerefStr(r.ResponseCode),
-					Text:       models.DerefStr(r.ResponseText),
-					IssuerCode: models.DerefStr(r.IssuerCode),
-					IssuerText: models.DerefStr(r.IssuerText),
-					AVS:        models.DerefStr(r.AvsResult),
-					CVV:        models.DerefStr(r.CvvResult),
+					Rail:          string(sub.Rail),
+					Code:          models.DerefStr(r.ResponseCode),
+					Text:          models.DerefStr(r.ResponseText),
+					IssuerCode:    models.DerefStr(r.IssuerCode),
+					IssuerText:    models.DerefStr(r.IssuerText),
+					AVS:           models.DerefStr(r.AvsResult),
+					CVV:           models.DerefStr(r.CvvResult),
+					Advice:        models.DerefStr(r.AdviceCode),
+					NetworkAdvice: models.DerefStr(r.NetworkAdviceCode),
 				},
 			}
-			verdict := decline.ClassifyEvidence(dec.dunningAnswer(string(sub.Rail)))
+			verdict := decline.ClassifyEvidence(dec.Evidence(string(sub.Rail)))
 
 			var unpaidDue *time.Time
 			if due.Before(sub.CurrentPeriodEndsAt.UTC()) && (sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.Before(due)) {

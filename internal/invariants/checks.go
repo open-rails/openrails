@@ -119,7 +119,7 @@ FROM violations`,
 	{
 		Name:        CheckDeclinedActiveSubscription,
 		Severity:    incidents.High,
-		Description: "Active non-canceling subscriptions whose latest non-verify attempt declined in-cycle without an active dunning renewal invoice",
+		Description: "Active non-canceling subscriptions whose latest non-verify attempt failed in-cycle without an active dunning renewal invoice",
 		TripHold:    false,
 		NeedsNow:    false,
 		SQL: `
@@ -153,7 +153,7 @@ WITH violations AS (
 	  AND NOT s.cancel_at_period_end
 	  AND s.deleted_at IS NULL
 	  AND COALESCE(ps.status, '') <> 'paused'
-	  AND la.outcome = 'declined'
+	  AND la.outcome IN ('declined', 'error', 'refused')
 	  AND (lp.occurred_at IS NULL OR la.attempted_at > lp.occurred_at)
 	  AND (s.current_period_starts_at IS NULL OR la.attempted_at >= s.current_period_starts_at)
 	  AND NOT EXISTS (

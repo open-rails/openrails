@@ -273,9 +273,10 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   );
 
 -- Active, non-canceling NMI schedule subscriptions with a stamped period end
--- whose latest non-verify attempt declined after any approved payment while
--- holding either an unscheduled open renewal invoice or a hot-window decline
--- without an active dunning case or passed-over voided cycle.
+-- whose latest non-verify attempt failed (declined, error, or refused) after
+-- any approved payment while holding an unscheduled open renewal invoice, a
+-- hot-window failed attempt, or an unknown current_period_starts_at without an
+-- active dunning case or passed-over voided cycle.
 -- name: ListHotWindowDeclinedActiveNMISubscriptions :many
 WITH candidates AS (
     SELECT DISTINCT i.subscription_id AS id
@@ -298,9 +299,23 @@ WITH candidates AS (
     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
       AND pa.attempted_at >= sqlc.arg(hot_cutoff)::timestamptz
       AND pa.psp_id = sqlc.arg(psp_id)::uuid
-      AND pa.outcome = 'declined'
+      AND pa.outcome IN ('declined', 'error', 'refused')
       AND pa.kind <> 'verify'
       AND pa.subscription_id IS NOT NULL
+    UNION
+    SELECT s.id
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.psp_id = sqlc.arg(psp_id)::uuid
+      AND s.deleted_at IS NULL
+      AND s.collection_policy = 'nmi_schedule'
+      AND s.status = 'active'
+      AND NOT s.cancel_at_period_end
+      AND s.current_period_starts_at IS NULL
+      AND s.current_period_ends_at IS NOT NULL
+      AND s.provider_read_at IS NOT NULL
+      AND s.rail_subscription_id IS NOT NULL
+      AND s.price_id IS NOT NULL
 )
 SELECT s.id,
        la.attempted_at,
@@ -312,6 +327,8 @@ SELECT s.id,
        la.issuer_text,
        la.avs_result,
        la.cvv_result,
+       la.advice_code,
+       la.network_advice_code,
        la.amount,
        la.currency,
        (lp.occurred_at IS NOT NULL)::boolean AS has_approved_payment,
@@ -331,6 +348,7 @@ JOIN LATERAL (
     SELECT pa.outcome, pa.attempted_at, pa.invoice_id, pa.renewal_due_at,
            pa.transaction_id, pa.response_code, pa.response_text,
            pa.issuer_code, pa.issuer_text, pa.avs_result, pa.cvv_result,
+           pa.advice_code, pa.network_advice_code,
            pa.amount, pa.currency
     FROM billing.payment_attempts pa
     WHERE pa.merchant_id = s.merchant_id
@@ -377,7 +395,7 @@ WHERE s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.current_period_ends_at IS NOT NULL
   AND s.price_id IS NOT NULL
   AND COALESCE(ps.status, '') <> 'paused'
-  AND la.outcome = 'declined'
+  AND la.outcome IN ('declined', 'error', 'refused')
   AND (lp.occurred_at IS NULL OR la.attempted_at > lp.occurred_at)
   AND (s.current_period_starts_at IS NULL OR la.attempted_at >= s.current_period_starts_at)
   AND NOT EXISTS (

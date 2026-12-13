@@ -264,16 +264,17 @@ func buildDunningSummary(
 		dunningState := models.DerefStr(row.DunningState)
 		waitingMethod := row.WaitingMethod != nil && *row.WaitingMethod
 		lastDeclineAction := models.DerefStr(row.LastDeclineAction)
+		resumedUnattempted := dunningState == string(models.DunningStateResumedBacklog) ||
+			(row.ResumedUnattempted != nil && *row.ResumedUnattempted)
 		waitingCard := dunningState == string(models.DunningStateAwaitingMethod) ||
 			waitingMethod ||
-			lastDeclineAction == string(decline.FixPaymentMethod)
+			(lastDeclineAction == string(decline.FixPaymentMethod) && (row.NextCollectionAttemptAt == nil || resumedUnattempted))
 
 		if waitingCard {
 			waitingOnNewCard.Add(1, row.Currency, mrr)
 		} else if !isNonRetryingWait(row.DunningWait) && !isWithinNMIDunningCutoff(row.CollectionPolicy, row.NextCollectionAttemptAt, row.PeriodEndsAt, nowUTC) {
 			autoRetrying.Add(1, row.Currency, mrr)
-			resumedUnattempted := row.ResumedUnattempted != nil && *row.ResumedUnattempted
-			if dunningState == string(models.DunningStateResumedBacklog) || resumedUnattempted {
+			if resumedUnattempted {
 				resumedBacklog.Add(1, row.Currency, mrr)
 			}
 		}

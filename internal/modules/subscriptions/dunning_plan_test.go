@@ -426,3 +426,55 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	require.Equal(t, 1, agingByBucket[billing.DunningAge8To14Days], "10d overdue")
 	require.Equal(t, 3, agingByBucket[billing.DunningAge15Plus], "20d overdue + 18d fix_payment_method + 29d near-cutoff")
 }
+
+func TestBuildDunningSummary_RetryingWithReissuedCardAgreesWithDunningState(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	farNextBill := now.Add(15 * 24 * time.Hour)
+	scheduledRetry := now.Add(24 * time.Hour)
+	usd := "USD"
+
+	// A subscription that previously failed with fix_payment_method but whose
+	// card was replaced/reissued now has dunning_state='retrying', dunning_wait=NULL,
+	// and a scheduled NextCollectionAttemptAt -> must bucket under AutoRetrying
+	// (matching dunning_state and dunning_view.go), NOT WaitingOnNewCard.
+	reissued := gen.ListRecoverableDunningRow{
+		ID:                      uuid.New(),
+		CollectionPolicy:        "nmi_schedule",
+		DunningState:            strPtr("retrying"),
+		UpdatedAt:               now,
+		OverdueSince:            timePtr(now.Add(-4 * 24 * time.Hour)),
+		WaitingMethod:           boolPtr(false),
+		ResumedUnattempted:      boolPtr(false),
+		NextCollectionAttemptAt: &scheduledRetry,
+		PeriodEndsAt:            &farNextBill,
+		LastDeclineAction:       strPtr("fix_payment_method"),
+		CadenceMonths:           i32Ptr(1),
+		Currency:                &usd,
+		MonthlyMrr:              i64Ptr(23_000_000),
+	}
+	// By contrast, an awaiting_method subscription (dunning_wait='payment_method',
+	// NextCollectionAttemptAt=nil) buckets under WaitingOnNewCard.
+	awaiting := gen.ListRecoverableDunningRow{
+		ID:                 uuid.New(),
+		CollectionPolicy:   "nmi_schedule",
+		DunningState:       strPtr("awaiting_method"),
+		UpdatedAt:          now,
+		OverdueSince:       timePtr(now.Add(-3 * 24 * time.Hour)),
+		WaitingMethod:      boolPtr(true),
+		ResumedUnattempted: boolPtr(false),
+		DunningWait:        strPtr("payment_method"),
+		PeriodEndsAt:       &farNextBill,
+		LastDeclineAction:  strPtr("fix_payment_method"),
+		CadenceMonths:      i32Ptr(1),
+		Currency:           &usd,
+		MonthlyMrr:         i64Ptr(23_000_000),
+	}
+
+	summary, err := buildDunningSummary([]gen.ListRecoverableDunningRow{reissued, awaiting}, nil, now)
+	require.NoError(t, err)
+	require.Equal(t, 2, summary.Recoverable.Count)
+	require.Equal(t, 1, summary.AutoRetrying.Count, "retrying sub with scheduled retry must count in AutoRetrying")
+	require.Equal(t, 1, summary.WaitingOnNewCard.Count, "only awaiting_method sub must count in WaitingOnNewCard")
+}

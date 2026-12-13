@@ -155,7 +155,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if d.ResumeDue == nil || sub.Status != models.StatusActive {
 			return false, nil
 		}
-		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue, d.NewPeriodStart)
+		return applyResume(ctx, database, lc, sub, d, now)
 
 	case TransitionCancel:
 		held, err := cancelHeld(ctx, database, sub, d, now)
@@ -268,10 +268,9 @@ func declineFailureID(subscription uuid.UUID, decline *RemoteTransaction) uuid.U
 // (never "now") and tells the customer. A decline already counted, or a row
 // that moved since the decision, is ignored.
 func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
-	// The issuer's own code (NMI's Query API) may forbid a retry the rail's
-	// catch-all code would allow, and the response text names what that code
-	// does not.
-	verdict := decline.ClassifyEvidence(d.Decline.dunningAnswer(string(sub.Rail)))
+	// Classify with the full attempt evidence (including issuer code, AVS/CVV,
+	// and network advice) so dunning state matches payment_attempts.action.
+	verdict := decline.ClassifyEvidence(d.Decline.Evidence(string(sub.Rail)))
 	code, reason, action := normalize.Trim(d.Decline.DeclineCode), string(verdict.Reason), verdict.Action
 	certainty := ""
 	if action == decline.NonRecoverable {
@@ -288,6 +287,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		DeclinedAt:        d.Decline.OccurredAt,
 		UnpaidDue:         d.UnpaidDue,
 		Decline:           action,
+		Classified:        &verdict,
 		AttemptRecorded:   true,
 		TerminalCertainty: certainty,
 		GraceEndsAt:       d.GraceEndsAt,
@@ -298,6 +298,125 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		},
 	})
 	return applied && err == nil, err
+}
+
+// applyResume opens resumed dunning on sub, and when the latest unpaid
+// non-verify attempt on the subscription requires a new payment method or is
+// non-recoverable, immediately applies that decline verdict so the case moves
+// to awaiting_method (+ nmi_schedule_pause) or ended (+ provider_cancel)
+// instead of staying in resumed_backlog for an automatic manual_rebill retry.
+func applyResume(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
+	blocking, err := latestBlockingUnpaidAttempt(ctx, database, sub, d.NewPeriodStart)
+	if err != nil {
+		return false, err
+	}
+	applied, err := lc.ResumeCollection(ctx, database, sub, *d.ResumeDue, d.NewPeriodStart)
+	if err != nil || !applied || blocking == nil {
+		return applied, err
+	}
+	certainty := ""
+	if blocking.action == decline.NonRecoverable {
+		certainty = collection.CertaintyNonRetryableDecline
+	}
+	reason := string(blocking.verdict.Reason)
+	tx := &RemoteTransaction{
+		TransactionID: models.DerefStr(blocking.attempt.TransactionID),
+		OccurredAt:    blocking.attempt.AttemptedAt.UTC(),
+	}
+	if err := lc.FailMembership(ctx, &subscriptions.FailMembershipParams{
+		Rail:              sub.Rail,
+		SubscriptionID:    &sub.ID,
+		FailureID:         declineFailureID(sub.ID, tx),
+		FailureCode:       normalize.OptionalString(models.DerefStr(blocking.attempt.ResponseCode)),
+		FailureReason:     &reason,
+		DeclinedAt:        blocking.attempt.AttemptedAt.UTC(),
+		Decline:           blocking.action,
+		Classified:        &blocking.verdict,
+		AttemptRecorded:   true,
+		TerminalCertainty: certainty,
+		Expect: func(cur *models.Subscription, c collection.Case) bool {
+			return cur.Status == models.StatusPastDue &&
+				cur.DunningState != nil && *cur.DunningState == models.DunningStateResumedBacklog
+		},
+	}); err != nil {
+		return applied, err
+	}
+	if updated, rerr := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID); rerr == nil && updated != nil {
+		*sub = *updated
+	}
+	return applied, nil
+}
+
+type blockingUnpaidAttempt struct {
+	attempt gen.BillingPaymentAttempt
+	verdict decline.Result
+	action  decline.Action
+}
+
+func latestBlockingUnpaidAttempt(ctx context.Context, database *db.DB, sub *models.Subscription, lastPaid *time.Time) (*blockingUnpaidAttempt, error) {
+	q := database.Gen(ctx)
+	attempts, err := q.ListPaymentAttempts(ctx, gen.ListPaymentAttemptsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("apply resume: load attempts of %s: %w", sub.ID, err)
+	}
+	var latest *gen.BillingPaymentAttempt
+	for i := range attempts {
+		if attempts[i].Kind == "verify" {
+			continue
+		}
+		latest = &attempts[i]
+		break
+	}
+	if latest == nil || latest.Outcome == "approved" {
+		return nil, nil
+	}
+	at := latest.AttemptedAt.UTC()
+	if lastPaid != nil && !at.After(lastPaid.UTC()) {
+		return nil, nil
+	}
+	if sub.CurrentPeriodEndsAt != nil && at.Before(sub.CurrentPeriodEndsAt.UTC().Add(-24*time.Hour)) {
+		return nil, nil
+	}
+	charges, err := q.ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
+		MerchantID:      sub.MerchantID,
+		SubscriptionIds: []uuid.UUID{sub.ID},
+		Since:           at,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("apply resume: check payments after %s: %w", sub.ID, err)
+	}
+	for _, ch := range charges {
+		if ch.Status == "succeeded" && !ch.OccurredAt.UTC().Before(at) {
+			return nil, nil
+		}
+	}
+	ev := decline.Evidence{
+		Rail:          string(sub.Rail),
+		Code:          models.DerefStr(latest.ResponseCode),
+		Text:          models.DerefStr(latest.ResponseText),
+		IssuerCode:    models.DerefStr(latest.IssuerCode),
+		IssuerText:    models.DerefStr(latest.IssuerText),
+		AVS:           models.DerefStr(latest.AvsResult),
+		CVV:           models.DerefStr(latest.CvvResult),
+		Advice:        models.DerefStr(latest.AdviceCode),
+		NetworkAdvice: models.DerefStr(latest.NetworkAdviceCode),
+	}
+	verdict := decline.ClassifyEvidence(ev)
+	action := verdict.Action
+	if latest.Action != nil {
+		stored := decline.Action(*latest.Action)
+		if stored == decline.NonRecoverable || (stored == decline.FixPaymentMethod && action != decline.NonRecoverable) {
+			action = stored
+		}
+	}
+	if action != decline.FixPaymentMethod && action != decline.NonRecoverable {
+		return nil, nil
+	}
+	return &blockingUnpaidAttempt{attempt: *latest, verdict: verdict, action: action}, nil
 }
 
 // applyAdvisedCard hands an NMI schedule's renewal its updater paused to

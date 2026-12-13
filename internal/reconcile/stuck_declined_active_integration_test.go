@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -496,5 +497,420 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 				env.mid.UUID(), id).Scan(&status))
 			require.Equal(t, "active", status)
 		}
+	})
+
+	t.Run("older_than_35d_declines_without_open_invoice_are_settled", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "stuck_old35d", now)
+		invNum := int64(9100)
+		seedPaidPayment := func(t *testing.T, custID, subID uuid.UUID, txnID string, paidAt time.Time) {
+			t.Helper()
+			invNum++
+			invID := uuid.New()
+			_, err := env.database.DataPool().Exec(t.Context(),
+				`INSERT INTO `+env.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at, dunning_declines, dunning_transient_declines)
+				 VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, $7, 0, 0)`,
+				invID, env.mid.UUID(), custID, subID, env.pspID, invNum, paidAt, paidAt.Add(30*24*time.Hour))
+			require.NoError(t, err)
+			_, err = env.database.DataPool().Exec(t.Context(),
+				`INSERT INTO `+env.schema+`.payments (id, merchant_id, customer_id, subscription_id, invoice_id, psp_id, channel, rail, transaction_id, amount, currency, occurred_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'rail', 'nmi', $7, 10000000, 'USD', $8)`,
+				uuid.New(), env.mid.UUID(), custID, subID, invID, env.pspID, txnID, paidAt)
+			require.NoError(t, err)
+		}
+
+		// 42d ago (> 35d hot_cutoff), current_period_starts_at IS NULL, no open renewal invoice.
+		rolledSoft := now.Add(17 * 24 * time.Hour).Truncate(24 * time.Hour)
+		dueSoft := rolledSoft.Add(-30 * 24 * time.Hour) // 13d ago
+		declinedOld := now.Add(-42 * 24 * time.Hour)
+		custSoft, subSoft, _ := seedImportedStuckActive(t, env, "nmi_old_soft",
+			now.AddDate(0, -3, 0), dueSoft, rolledSoft, declinedOld,
+			"202", "Insufficient funds", false)
+		// Last approved payment 2.5 months ago (within 6m ResumeCutoff).
+		seedPaidPayment(t, custSoft, subSoft, "tx_old_soft_paid", now.Add(-75*24*time.Hour))
+
+		// >35d old fix_payment_method decline (223 expired_card) within 6m -> awaiting_method + nmi_schedule_pause.
+		rolledHard := now.Add(18 * 24 * time.Hour).Truncate(24 * time.Hour)
+		dueHard := rolledHard.Add(-30 * 24 * time.Hour)
+		custHard, subHard, _ := seedImportedStuckActive(t, env, "nmi_old_hard",
+			now.AddDate(0, -4, 0), dueHard, rolledHard, now.Add(-40*24*time.Hour),
+			"223", "Expired card", false)
+		_, err := env.database.DataPool().Exec(t.Context(),
+			`UPDATE `+env.schema+`.payment_attempts SET reason = 'expired_card', action = 'fix_payment_method' WHERE merchant_id = $1 AND subscription_id = $2`,
+			env.mid.UUID(), subHard)
+		require.NoError(t, err)
+		seedPaidPayment(t, custHard, subHard, "tx_old_hard_paid", now.Add(-90*24*time.Hour))
+
+		// >35d old decline whose last approved payment was >12 months ago -> ended (unpaid_cutoff) + provider_cancel.
+		rolledOldEnd := now.Add(5 * 24 * time.Hour).Truncate(24 * time.Hour)
+		dueOldEnd := rolledOldEnd.Add(-30 * 24 * time.Hour)
+		custOldEnd, subOldEnd, _ := seedImportedStuckActive(t, env, "nmi_old_cutoff",
+			now.AddDate(-2, 0, 0), dueOldEnd, rolledOldEnd, now.AddDate(-1, 0, 0),
+			"201", "Do Not Honor", false)
+		seedPaidPayment(t, custOldEnd, subOldEnd, "tx_old_cutoff_paid", now.AddDate(-1, -1, 0))
+
+		before := auditViolations(t, env)
+		require.Equal(t, int64(3), before[invariants.CheckDeclinedActiveSubscription].ViolationCount)
+
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			return env.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: env.mid.UUID(), PspID: env.pspID, EventDomain: HistoryCursor, WatermarkAt: now.Add(-HotHistoryWindow),
+			})
+		}))
+
+		v := newVerifier(env)
+		settled, hadDeferred, err := v.settleHotWindowSubscriptions(env.mctx, env.mid, env.pspID, now)
+		require.NoError(t, err)
+		require.Equal(t, 3, settled)
+		require.True(t, hadDeferred)
+
+		// subSoft -> past_due / retrying with anchored next_collection_attempt_at.
+		var status string
+		var dunningState *string
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subSoft).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "retrying", *dunningState)
+
+		// subHard -> past_due / awaiting_method + nmi_schedule_pause.
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subHard).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "awaiting_method", *dunningState)
+		var pauseCnt int
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT count(*) FROM `+env.schema+`.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_schedule_pause'`,
+			env.mid.UUID(), subHard).Scan(&pauseCnt))
+		require.Equal(t, 1, pauseCnt)
+
+		// subOldEnd -> ended (unpaid_cutoff) + provider_cancel.
+		var endReason *string
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, end_reason FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subOldEnd).Scan(&status, &endReason))
+		require.Equal(t, "ended", status)
+		require.NotNil(t, endReason)
+		require.Equal(t, "unpaid_cutoff", *endReason)
+		var cancelCnt int
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT count(*) FROM `+env.schema+`.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'`,
+			env.mid.UUID(), subOldEnd).Scan(&cancelCnt))
+		require.Equal(t, 1, cancelCnt)
+
+		for name, r := range auditViolations(t, env) {
+			require.Zero(t, r.ViolationCount, "invariant %s should have 0 violations after >35d settlement", name)
+		}
+	})
+
+	t.Run("error_and_refused_active_subs_respect_resume_cutoff_and_dunning", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "stuck_errref", now)
+		invNum := int64(9200)
+		seedPaidPayment := func(t *testing.T, custID, subID uuid.UUID, txnID string, paidAt time.Time) {
+			t.Helper()
+			invNum++
+			invID := uuid.New()
+			_, err := env.database.DataPool().Exec(t.Context(),
+				`INSERT INTO `+env.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at, dunning_declines, dunning_transient_declines)
+				 VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, $7, 0, 0)`,
+				invID, env.mid.UUID(), custID, subID, env.pspID, invNum, paidAt, paidAt.Add(30*24*time.Hour))
+			require.NoError(t, err)
+			_, err = env.database.DataPool().Exec(t.Context(),
+				`INSERT INTO `+env.schema+`.payments (id, merchant_id, customer_id, subscription_id, invoice_id, psp_id, channel, rail, transaction_id, amount, currency, occurred_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'rail', 'nmi', $7, 10000000, 'USD', $8)`,
+				uuid.New(), env.mid.UUID(), custID, subID, invID, env.pspID, txnID, paidAt)
+			require.NoError(t, err)
+		}
+
+		// 1. Repeated 400 General error (outcome='error'), last approved 9 months ago (>6m ResumeCutoff) -> ended + provider_cancel.
+		dueErr := now.Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour)
+		rolledErr := dueErr.Add(30 * 24 * time.Hour)
+		custErr, subErr, invErr := seedImportedStuckActive(t, env, "nmi_err_400",
+			now.AddDate(-1, 0, 0), dueErr, rolledErr, dueErr.Add(9*time.Hour),
+			"400", "General error", true)
+		_, err := env.database.DataPool().Exec(t.Context(),
+			`UPDATE `+env.schema+`.payment_attempts SET outcome = 'error' WHERE merchant_id = $1 AND subscription_id = $2`,
+			env.mid.UUID(), subErr)
+		require.NoError(t, err)
+		seedPaidPayment(t, custErr, subErr, "tx_err_paid_9m", now.AddDate(0, -9, 0))
+
+		// 2. Repeated 410 Invalid merchant ID (outcome='refused'), last approved 12 months ago (>6m ResumeCutoff) -> ended + provider_cancel.
+		dueRefOld := now.Add(-15 * 24 * time.Hour).Truncate(24 * time.Hour)
+		rolledRefOld := dueRefOld.Add(30 * 24 * time.Hour)
+		custRefOld, subRefOld, _ := seedImportedStuckActive(t, env, "nmi_ref_410",
+			now.AddDate(-1, -3, 0), dueRefOld, rolledRefOld, dueRefOld.Add(9*time.Hour),
+			"410", "Invalid merchant ID", true)
+		_, err = env.database.DataPool().Exec(t.Context(),
+			`UPDATE `+env.schema+`.payment_attempts SET outcome = 'refused' WHERE merchant_id = $1 AND subscription_id = $2`,
+			env.mid.UUID(), subRefOld)
+		require.NoError(t, err)
+		seedPaidPayment(t, custRefOld, subRefOld, "tx_ref_paid_12m", now.AddDate(-1, 0, 0))
+
+		// 3. 440 Invalid amount (outcome='refused'), last approved 3 months ago (<6m ResumeCutoff) -> past_due/retrying.
+		dueRefRecent := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		rolledRefRecent := dueRefRecent.Add(30 * 24 * time.Hour)
+		custRefRecent, subRefRecent, invRefRecent := seedImportedStuckActive(t, env, "nmi_ref_440",
+			now.AddDate(0, -6, 0), dueRefRecent, rolledRefRecent, dueRefRecent.Add(9*time.Hour),
+			"440", "Invalid amount", true)
+		_, err = env.database.DataPool().Exec(t.Context(),
+			`UPDATE `+env.schema+`.payment_attempts SET outcome = 'refused' WHERE merchant_id = $1 AND subscription_id = $2`,
+			env.mid.UUID(), subRefRecent)
+		require.NoError(t, err)
+		seedPaidPayment(t, custRefRecent, subRefRecent, "tx_ref_paid_3m", now.AddDate(0, -3, 0))
+		_ = invErr
+
+		before := auditViolations(t, env)
+		require.Equal(t, int64(3), before[invariants.CheckDeclinedActiveSubscription].ViolationCount)
+
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			return env.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: env.mid.UUID(), PspID: env.pspID, EventDomain: HistoryCursor, WatermarkAt: now.AddDate(0, -7, 0),
+			})
+		}))
+
+		v := newVerifier(env)
+		settled, hadDeferred, err := v.settleHotWindowSubscriptions(env.mctx, env.mid, env.pspID, now)
+		require.NoError(t, err)
+		require.Equal(t, 3, settled)
+		require.True(t, hadDeferred)
+
+		for _, endedID := range []uuid.UUID{subErr, subRefOld} {
+			var status string
+			var endReason *string
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT status, end_reason FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), endedID).Scan(&status, &endReason))
+			require.Equal(t, "ended", status)
+			require.NotNil(t, endReason)
+			require.Equal(t, "unpaid_cutoff", *endReason)
+			var cancelCnt int
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT count(*) FROM `+env.schema+`.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'`,
+				env.mid.UUID(), endedID).Scan(&cancelCnt))
+			require.Equal(t, 1, cancelCnt)
+		}
+
+		var status string
+		var dunningState *string
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subRefRecent).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "retrying", *dunningState)
+		var nextAttempt *time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT next_collection_attempt_at FROM `+env.schema+`.invoices WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), invRefRecent).Scan(&nextAttempt))
+		require.NotNil(t, nextAttempt)
+
+		for name, r := range auditViolations(t, env) {
+			require.Zero(t, r.ViolationCount, "invariant %s should have 0 violations after error/refused settlement", name)
+		}
+	})
+
+	t.Run("fix_payment_method_avs_zip_and_resumed_backlog_enter_awaiting_method_without_manual_rebill", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "stuck_fixpm", now)
+		v := newVerifier(env)
+		lc := v.lifecycle()
+
+		// Case A (Bug 2b): 201 Do Not Honor + IssuerCode 05 + AVS N (incorrect_zip -> fix_payment_method)
+		// via applyDunnedDecline must transition to awaiting_method + dunning_wait='payment_method'
+		// + nmi_schedule_pause (NOT retrying with next_collection_attempt_at).
+		dueAVS := now.Add(-3 * 24 * time.Hour).Truncate(24 * time.Hour)
+		_, _, subAVS := env.seedSub(t, "nmi_avs_zip", "active", now.AddDate(0, -4, 0), dueAVS.Add(-30*24*time.Hour), dueAVS)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := env.database.NewWithPgxTx(tx)
+			if _, err := tx.Exec(ctx, `UPDATE `+env.schema+`.subscriptions SET provider_read_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), subAVS, now.Add(-time.Hour)); err != nil {
+				return err
+			}
+			return observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_avs_zip", observed.Terms{
+				SubscriptionID: subAVS,
+				PriceID:        env.priceID,
+				Amount:         23_000_000,
+				Currency:       "USD",
+				FromDue:        dueAVS,
+				Hours:          720,
+			}, now)
+		}))
+		subModelAVS, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subAVS)
+		require.NoError(t, err)
+		applied, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelAVS, Decision{
+			Kind:             TransitionPastDue,
+			ReadAt:           now,
+			DecidedStatus:    string(models.StatusActive),
+			DecidedPeriodEnd: &dueAVS,
+			GraceEndsAt:      now.Add(PeriodGrace),
+			Decline: &RemoteTransaction{
+				TransactionID: "tx_avs_zip_201",
+				Type:          TransactionTypeDecline,
+				Success:       false,
+				OccurredAt:    dueAVS.Add(9 * time.Hour),
+				DeclineCode:   "201",
+				DeclineReason: "Do Not Honor",
+				Answer: decline.Evidence{
+					Rail:       "nmi",
+					Code:       "201",
+					Text:       "Do Not Honor",
+					IssuerCode: "05",
+					IssuerText: "DECLINE",
+					AVS:        "N",
+				},
+			},
+			Reason: "observed_decline",
+		}, now)
+		require.NoError(t, err)
+		require.True(t, applied)
+
+		var status string
+		var dunningState *string
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subAVS).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "awaiting_method", *dunningState, "201 + AVS N (incorrect_zip) must enter awaiting_method, not retrying")
+
+		var wait *string
+		var nextAttempt *time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT dunning_wait, next_collection_attempt_at FROM `+env.schema+`.invoices
+			 WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'open' AND subscription_bill_kind = 'renewal'`,
+			env.mid.UUID(), subAVS).Scan(&wait, &nextAttempt))
+		require.NotNil(t, wait)
+		require.Equal(t, string(collection.WaitPaymentMethod), *wait)
+		require.Nil(t, nextAttempt, "fix_payment_method case must never schedule an automatic retry attempt")
+
+		var pauseCnt int
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT count(*) FROM `+env.schema+`.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_schedule_pause'`,
+			env.mid.UUID(), subAVS).Scan(&pauseCnt))
+		require.Equal(t, 1, pauseCnt)
+
+		// Case B (Bug 2a): TransitionResume on an active NMI sub whose latest non-verify attempt
+		// is 222 Account Closed (fix_payment_method) must transition directly to awaiting_method
+		// + dunning_wait='payment_method' + nmi_schedule_pause (NEVER resumed_backlog with next_collection_attempt_at).
+		resumeDue := now.Add(-25 * 24 * time.Hour).Truncate(24 * time.Hour)
+		custRes, _, subRes := env.seedSub(t, "nmi_resumed_222", "active", now.AddDate(0, -4, 0), time.Time{}, resumeDue.Add(30*24*time.Hour))
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := env.database.NewWithPgxTx(tx)
+			if _, err := tx.Exec(ctx,
+				`UPDATE `+env.schema+`.subscriptions SET current_period_starts_at = NULL, current_period_ends_at = NULL, provider_read_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), subRes, now.Add(-time.Hour)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+env.schema+`.payment_attempts
+				 (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, response_text, issuer_code, transaction_id, amount, currency, attempted_at, renewal_due_at, subscription_id, step)
+				 VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'customer', 'invalid_account', 'fix_payment_method', '222', 'Account Closed', '46', 'tx_res_222', 23000000, 'USD', $5, $6, $7, '')`,
+				uuid.New(), env.mid.UUID(), custRes, env.pspID, resumeDue.Add(9*time.Hour), resumeDue, subRes); err != nil {
+				return err
+			}
+			return observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_resumed_222", observed.Terms{
+				SubscriptionID: subRes,
+				PriceID:        env.priceID,
+				Amount:         23_000_000,
+				Currency:       "USD",
+				FromDue:        resumeDue.Add(30 * 24 * time.Hour),
+				Hours:          720,
+			}, now)
+		}))
+		subModelRes, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subRes)
+		require.NoError(t, err)
+		appliedRes, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelRes, Decision{
+			Kind:          TransitionResume,
+			ResumeDue:     &resumeDue,
+			ReadAt:        now,
+			DecidedStatus: string(models.StatusActive),
+			Reason:        "hot_window_unpaid",
+		}, now)
+		require.NoError(t, err)
+		require.True(t, appliedRes)
+
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subRes).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "awaiting_method", *dunningState, "resumed sub with 222 fix_payment_method must move to awaiting_method, not resumed_backlog")
+
+		var endsAt *time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT dunning_wait, next_collection_attempt_at, dunning_ends_at FROM `+env.schema+`.invoices
+			 WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'open' AND subscription_bill_kind = 'renewal'`,
+			env.mid.UUID(), subRes).Scan(&wait, &nextAttempt, &endsAt))
+		require.NotNil(t, wait)
+		require.Equal(t, string(collection.WaitPaymentMethod), *wait)
+		require.Nil(t, nextAttempt, "resumed fix_payment_method sub must never leave next_collection_attempt_at set for manual_rebill")
+		require.NotNil(t, endsAt)
+		require.True(t, endsAt.After(now), "awaiting_method deadline must anchor from now so customer has a full recovery window")
+
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT count(*) FROM `+env.schema+`.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_schedule_pause'`,
+			env.mid.UUID(), subRes).Scan(&pauseCnt))
+		require.Equal(t, 1, pauseCnt)
+
+		// Case C: TransitionResume when an older 222 decline predates a newer settled
+		// payment must NOT wrongly force awaiting_method (it resumes normally).
+		resumePaidDue := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		custResPaid, _, subResPaid := env.seedSub(t, "nmi_resumed_after_paid", "active", now.AddDate(0, -4, 0), time.Time{}, resumePaidDue.Add(30*24*time.Hour))
+		lastPaidAt := now.Add(-40 * 24 * time.Hour)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := env.database.NewWithPgxTx(tx)
+			if _, err := tx.Exec(ctx,
+				`UPDATE `+env.schema+`.subscriptions SET current_period_starts_at = NULL, current_period_ends_at = NULL, provider_read_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), subResPaid, now.Add(-time.Hour)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+env.schema+`.payment_attempts
+				 (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, response_text, transaction_id, amount, currency, attempted_at, renewal_due_at, subscription_id, step)
+				 VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'customer', 'invalid_account', 'fix_payment_method', '222', 'Account Closed', 'tx_old_222', 23000000, 'USD', $5, $6, $7, '')`,
+				uuid.New(), env.mid.UUID(), custResPaid, env.pspID, lastPaidAt.Add(-30*24*time.Hour), lastPaidAt.Add(-30*24*time.Hour).Truncate(24*time.Hour), subResPaid); err != nil {
+				return err
+			}
+			paidInvID := uuid.New()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+env.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at, dunning_declines, dunning_transient_declines)
+				 VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 23000000, 23000000, 9301, $6, $7, $6, $6, $6, 0, 0)`,
+				paidInvID, env.mid.UUID(), custResPaid, subResPaid, env.pspID, lastPaidAt, lastPaidAt.Add(30*24*time.Hour)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+env.schema+`.payments (id, merchant_id, customer_id, subscription_id, invoice_id, psp_id, channel, rail, transaction_id, amount, currency, occurred_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'rail', 'nmi', 'tx_paid_newer', 23000000, 'USD', $7)`,
+				uuid.New(), env.mid.UUID(), custResPaid, subResPaid, paidInvID, env.pspID, lastPaidAt); err != nil {
+				return err
+			}
+			return observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_resumed_after_paid", observed.Terms{
+				SubscriptionID: subResPaid,
+				PriceID:        env.priceID,
+				Amount:         23_000_000,
+				Currency:       "USD",
+				FromDue:        resumePaidDue.Add(30 * 24 * time.Hour),
+				Hours:          720,
+			}, now)
+		}))
+		subModelResPaid, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subResPaid)
+		require.NoError(t, err)
+		appliedPaid, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelResPaid, Decision{
+			Kind:           TransitionResume,
+			ResumeDue:      &resumePaidDue,
+			NewPeriodStart: &lastPaidAt,
+			ReadAt:         now,
+			DecidedStatus:  string(models.StatusActive),
+			Reason:         "first_read_unpaid",
+		}, now)
+		require.NoError(t, err)
+		require.True(t, appliedPaid)
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, dunning_state FROM `+env.schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), subResPaid).Scan(&status, &dunningState))
+		require.Equal(t, "past_due", status)
+		require.NotNil(t, dunningState)
+		require.Equal(t, "resumed_backlog", *dunningState, "stale pre-payment 222 decline must not block resumed_backlog")
 	})
 }
