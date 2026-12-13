@@ -235,7 +235,14 @@ export function ImportRunsSection({
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               {["Started", "PSP", "Status", "Records", "Refused"].map((h) => (
-                <TableHead key={h} className="text-muted-foreground">
+                <TableHead
+                  key={h}
+                  className={
+                    h === "Refused"
+                      ? "text-right text-muted-foreground"
+                      : "text-muted-foreground"
+                  }
+                >
                   {h}
                 </TableHead>
               ))}
@@ -275,16 +282,16 @@ export function ImportRunsSection({
                       {displayStatus !== "applied" &&
                         displayStatus !== "landed" &&
                         displayStatus !== "catching_up" && (
-                          <span className="mt-1 block text-xs text-muted-foreground">
+                          <span className="mt-1 block text-xs whitespace-normal text-muted-foreground">
                             <ProgressText imp={imp} />
                           </span>
                         )}
                     </TableCell>
-                    <TableCell className="text-sm tabular-nums">
+                    <TableCell className="min-w-0 text-sm leading-snug whitespace-normal tabular-nums">
                       <CountsText imp={imp} />
                     </TableCell>
                     <TableCell
-                      className="text-sm tabular-nums"
+                      className="text-right text-sm tabular-nums"
                       data-testid="refused"
                     >
                       <RefusedLink imp={imp} />
@@ -312,11 +319,14 @@ function CountsText({ imp }: { imp: PSPImport }) {
     .filter(([, n]) => n > 0)
   if (!parts.length) return <>—</>
   return (
-    <>
-      {parts
-        .map(([s, n]) => `${n.toLocaleString()} ${RECORD_STATES[s][0]}`)
-        .join(" · ")}
-    </>
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+      {parts.map(([s, n], idx) => (
+        <span key={s} className="whitespace-nowrap">
+          {idx > 0 ? "· " : ""}
+          {`${n.toLocaleString()} ${RECORD_STATES[s][0]}`}
+        </span>
+      ))}
+    </span>
   )
 }
 

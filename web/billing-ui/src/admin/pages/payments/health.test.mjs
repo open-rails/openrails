@@ -365,5 +365,24 @@ describe("Payment Health model fixes", () => {
     )
     assert.equal(healthModel.gatewayCodeLabel("202"), "Insufficient funds")
     assert.equal(healthModel.gatewayCodeLabel("440"), "Processor format error")
+
+    // Distinct labels when generic gateway codes (201 Do not honor) are refined
+    // via CVV/AVS mismatch evidence alongside direct codes (225).
+    assert.deepEqual(healthModel.declineReasonLabel("incorrect_cvc", "225"), {
+      label: "Incorrect CVC",
+      title: "incorrect_cvc",
+    })
+    assert.equal(
+      healthModel.declineReasonLabel("incorrect_cvc", "201").label,
+      "Incorrect CVC (CVV mismatch)"
+    )
+    assert.equal(
+      healthModel.declineReasonLabel("incorrect_zip", "201").label,
+      "Incorrect ZIP (AVS mismatch)"
+    )
+    assert.equal(
+      healthModel.declineReasonLabel("do_not_honor", "201").label,
+      "Do not honor"
+    )
   })
 })

@@ -221,7 +221,8 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				sp.ends = &end
 			}
 		}
-		if hasLive && l.MrrBefore == 0 && sp.ends == nil && s.StartedAt != nil && hasPreCutoffEvidence(*s.StartedAt, bills[s.ID], sp.cutoff) {
+		liveBeforeEnd := sp.ends == nil || sp.ends.Equal(truncate(sp.cutoff))
+		if hasLive && l.MrrBefore == 0 && liveBeforeEnd && s.StartedAt != nil && hasPreCutoffEvidence(*s.StartedAt, bills[s.ID], sp.cutoff) {
 			cl, err := firstLiveCutoffLevel(ctx, q, merchant, s, primaryID, l, now, prices)
 			if err != nil {
 				return err
@@ -430,7 +431,7 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	s := sp.sub
 	starts := *s.StartedAt
 	ends := sp.ends
-	adding := sp.cut.mrr > 0 && ends == nil
+	adding := sp.cut.mrr > 0 && (ends == nil || ends.Equal(truncate(sp.cutoff)))
 	reconciling := sp.reconcileCutoff != nil
 	// Added MRR at its cutoff, reconciling pre-cutoff history into a zero-before
 	// live row, or ended by then after it began.
@@ -461,7 +462,7 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 			kept = append(kept, b)
 		}
 	}
-	if reconciling && len(kept) > 0 && kept[0].at.Before(since) {
+	if len(kept) > 0 && kept[0].at.Before(since) {
 		since = kept[0].at
 	}
 	if reconciling && !since.Before(sp.cutoff) {

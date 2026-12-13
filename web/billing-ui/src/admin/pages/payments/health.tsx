@@ -73,6 +73,7 @@ import {
   coverageQuery,
   coverageRows,
   declineCauseLabel,
+  declineReasonLabel,
   DUNNING_TILES,
   FAILED_OUTCOMES,
   FIRST_FAILED,
@@ -1061,6 +1062,7 @@ function Reasons({
                 </TableRow>
                 {g.rows.map((r) => {
                   const codeMeaning = gatewayCodeLabel(r.code)
+                  const reasonDisplay = declineReasonLabel(r.reason, r.code)
                   const delta =
                     r.previous !== null ? r.count - r.previous : null
                   return (
@@ -1068,13 +1070,13 @@ function Reasons({
                       <TableCell className="pl-6">
                         <Link
                           className="hover:underline"
-                          title={r.reason || undefined}
+                          title={reasonDisplay.title}
                           to={link({
                             decline_cause: [r.cause],
                             reason: r.reason ? [r.reason] : [],
                           })}
                         >
-                          {r.reason ? humanizeCode(r.reason) : "—"}
+                          {reasonDisplay.label}
                         </Link>
                       </TableCell>
                       <TableCell>
@@ -1083,6 +1085,7 @@ function Reasons({
                             className="inline-flex items-baseline gap-1.5 hover:underline"
                             to={link({
                               decline_cause: [r.cause],
+                              reason: r.reason ? [r.reason] : [],
                               response_code: [r.code],
                             })}
                           >

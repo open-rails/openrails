@@ -829,4 +829,86 @@ func TestOrderPermutationProviderReadAtVsPSPHistory(t *testing.T) {
 		}))
 		require.Equal(t, int64(0), env.sqlMRRNowAt(t, custID, jan15), "completed NMI history confirms never paid")
 	})
+
+	t.Run("ended subscription with live level at ended_at and backfilled pre-cutoff start nets to zero MRR", func(t *testing.T) {
+		env := newProjEnv(t)
+		custID := env.addCustomer(t)
+
+		jun12 := time.Date(2025, 6, 12, 9, 0, 24, 0, time.UTC)
+		jul12 := time.Date(2025, 7, 12, 9, 0, 24, 0, time.UTC)
+		sep10 := time.Date(2025, 9, 10, 0, 0, 0, 0, time.UTC)
+		dec13 := time.Date(2026, 12, 13, 1, 5, 54, 0, time.UTC)
+
+		// 1. Live level lands at Sep 10 with mrr_before=0, mrr=2000 (simulating
+		// initial materialization before history ran).
+		subID, itemID := env.addSub(t, custID, env.pspB, env.prodA, env.priceA, "active", sep10)
+		require.NoError(t, env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			rows, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: env.mid.UUID(), Ids: []uuid.UUID{subID}})
+			if err != nil {
+				return err
+			}
+			return Record(ctx, q, nil, &rows[0], Who{Origin: "reconcile"})
+		}))
+
+		// 2. Subscription ends at Sep 10 with provider_ended (recorded on Dec 13,
+		// so cancel.occurred_at = Dec 13 and ends_at = Sep 10 == first live level).
+		require.NoError(t, env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			before, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: env.mid.UUID(), Ids: []uuid.UUID{subID}})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions
+				SET status = 'ended', end_reason = 'provider_ended', canceled_at = $3, ended_at = $3, updated_at = $4
+				WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), subID, sep10, dec13); err != nil {
+				return err
+			}
+			after, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: env.mid.UUID(), Ids: []uuid.UUID{subID}})
+			if err != nil {
+				return err
+			}
+			return Record(ctx, q, &before[0], &after[0], Who{Origin: "reconcile"})
+		}))
+
+		// 3. History later discovers a Jun 12 paid bill, pulls started_at back to Jun 12,
+		// and calls Restate (twice for idempotency).
+		env.addPaidBill(t, custID, subID, itemID, env.prodA, env.priceA, jun12, jul12, 2000, 1)
+		require.NoError(t, env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions
+				SET started_at = $3, updated_at = $4
+				WHERE merchant_id = $1 AND id = $2`,
+				env.mid.UUID(), subID, jun12, dec13); err != nil {
+				return err
+			}
+			q := gen.New(tx)
+			if err := Restate(ctx, q, env.mid.UUID(), []uuid.UUID{subID}, dec13); err != nil {
+				return err
+			}
+			return Restate(ctx, q, env.mid.UUID(), []uuid.UUID{subID}, dec13)
+		}))
+
+		proj, _ := env.projectCustomerFromDB(t, custID)
+		var netDelta int64
+		var netSubDelta int32
+		for _, ln := range proj.MovementLines {
+			if ln.SubscriptionID == subID {
+				netDelta += ln.Delta
+				netSubDelta += ln.SubscriberDelta
+			}
+		}
+		require.Zero(t, netDelta, "ended subscription must have 0 net MRR across movement lines")
+		require.Zero(t, netSubDelta, "ended subscription must have 0 net subscriber_delta across movement lines")
+		require.Len(t, proj.Movements, 2, "must have exactly new (+2000 on Jun 12) and churn (-2000 on Sep 10)")
+		require.Equal(t, "new", proj.Movements[0].Kind)
+		require.Equal(t, int64(2000), proj.Movements[0].Delta)
+		require.Equal(t, "churn", proj.Movements[1].Kind)
+		require.Equal(t, int64(-2000), proj.Movements[1].Delta)
+		require.Equal(t, int64(0), proj.Movements[1].MRRAfter)
+
+		require.Equal(t, int64(2000), env.sqlMRRNowAt(t, custID, jul12), "active during paid window")
+		require.Equal(t, int64(0), env.sqlMRRNowAt(t, custID, dec13), "0 MRR after ended_at")
+		require.Equal(t, snapshotMovements(proj.Movements), env.sqlMovementsAt(t, custID, dec13), "Go projector must match SQL Derived")
+	})
 }

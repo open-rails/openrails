@@ -415,6 +415,14 @@ export function isCatchUpStalled(
   return true
 }
 
+// isHistoryCatchingUp reports when subscription reads finished but transaction
+// history catch-up has not completed yet (caught_up_at / daily_read still null).
+function isHistoryCatchingUp(read: ProviderRead): boolean {
+  return Boolean(
+    read.psp && !read.psp.freshness?.catch_up && !read.daily_read?.through
+  )
+}
+
 // catchUpText is "120 of 400 subscriptions read · about 3 h left", or a
 // paused/failing/stalled note when nothing completed in the last hour.
 export function catchUpText(
@@ -425,7 +433,12 @@ export function catchUpText(
   const up = read.catch_up
   if (up.total === 0) return "No imported subscription waits for a read."
   const done = `${up.read.toLocaleString()} of ${up.total.toLocaleString()} subscriptions read`
-  if (up.read >= up.total) return `Caught up (${done})`
+  if (up.read >= up.total) {
+    if (isHistoryCatchingUp(read)) {
+      return `Reading history (${done})`
+    }
+    return `Caught up (${done})`
+  }
   if (up.finishes_at) {
     return `${done} · about ${timeLeft(up.finishes_at, now)} left`
   }
@@ -442,7 +455,15 @@ export function catchUpText(
 
 export function dailyReadText(read: ProviderRead): string {
   const daily = read.daily_read
-  if (!daily.through) return "Begins once the catch-up is read."
+  if (!daily.through) {
+    const up = read.catch_up
+    if (up.total > 0 && up.read >= up.total) {
+      return isHistoryCatchingUp(read)
+        ? "Begins once history catch-up finishes."
+        : "Waiting for first scheduled read."
+    }
+    return "Begins once the catch-up is read."
+  }
   return (
     `Read through ${formatDate(daily.through)}` +
     (daily.transactions != null

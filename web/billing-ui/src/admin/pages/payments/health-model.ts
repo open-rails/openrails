@@ -452,6 +452,7 @@ const CODE_ACRONYMS: Record<string, string> = {
   pin: "PIN",
   api: "API",
   id: "ID",
+  zip: "ZIP",
   "3ds": "3DS",
 }
 
@@ -477,6 +478,42 @@ export function humanizeCode(raw: string): string {
 
 export function declineCauseLabel(cause: string): string {
   return DECLINE_CAUSE_LABELS[cause] ?? humanizeCode(cause)
+}
+
+// GENERIC_DECLINE_CODES are gateway codes that carry no specific CVV/AVS
+// meaning on their own; when backend evidence refines them into incorrect_cvc
+// or incorrect_zip, distinguish the row from direct codes such as 225.
+const GENERIC_DECLINE_CODES = new Set([
+  "200",
+  "201",
+  "220",
+  "generic_decline",
+  "card_declined",
+  "do_not_honor",
+])
+
+export function declineReasonLabel(
+  reason: string,
+  code = ""
+): { label: string; title?: string } {
+  if (!reason) return { label: "—" }
+  const base = humanizeCode(reason)
+  const trimmedCode = code.trim()
+  if (trimmedCode && GENERIC_DECLINE_CODES.has(trimmedCode)) {
+    if (reason === "incorrect_cvc") {
+      return {
+        label: `${base} (CVV mismatch)`,
+        title: `Gateway returned ${trimmedCode} alongside a failed CVV check`,
+      }
+    }
+    if (reason === "incorrect_zip") {
+      return {
+        label: `${base} (AVS mismatch)`,
+        title: `Gateway returned ${trimmedCode} alongside a postal code AVS mismatch`,
+      }
+    }
+  }
+  return { label: base, title: reason }
 }
 
 // GATEWAY_CODE_LABELS maps published NMI/gateway response codes to concise

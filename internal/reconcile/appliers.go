@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -395,7 +396,10 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	var res MaterializeResult
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		rows, err := subscriptionlog.Write(ctx, q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		// Provider-discovered subscriptions land their opening MRR via Restate
+		// (imported=true) rather than a live Record level so later history reads
+		// can replace provisional start dates and terms cleanly.
+		rows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			var dunningState *string
 			if a.Status == models.StatusPastDue {
 				s := string(models.DunningStateRetrying)
@@ -423,6 +427,9 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			return err // none: already materialized (or price vanished)
 		}
 		res = MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
+		if err := mrrhistory.Restate(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
+			return err
+		}
 		// Explicit access is independent of billing; a provider DEFAULT requires
 		// this observed service period's verified end and never means
 		// indefinite. A period of unknown start is held from now, its end the
@@ -456,6 +463,13 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			return res, err
 		}
 		res.PaymentBackfilled = backfilled
+		if backfilled {
+			if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return mrrhistory.Restate(ctx, gen.New(tx), tid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
+			}); err != nil {
+				return res, err
+			}
+		}
 	}
 	return res, nil
 }

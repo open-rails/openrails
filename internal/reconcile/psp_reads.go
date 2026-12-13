@@ -1864,13 +1864,16 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			return fmt.Errorf("plan price: %w", err)
 		}
 	}
-	var start *time.Time
-	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt, now) {
-		start = read.Terms.StartedAt
-	}
 	var txns []RemoteTransaction
 	if read.Snapshot != nil {
 		txns = read.Snapshot.Transactions
+	}
+	var start *time.Time
+	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt, now) {
+		start = read.Terms.StartedAt
+	} else if sub.StartedAt != nil && sub.StartedAt.After(now) {
+		recovered := recoverFutureStart(ctx, d, sub, read, txns, now)
+		start = &recovered
 	}
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		refused, err := FillSubscriptionUnknowns(ctx, d.NewWithPgxTx(tx), sub.ID, price, start, now, nil)
@@ -1936,6 +1939,63 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		return nil
 	})
 	return err
+}
+
+// recoverFutureStart derives a past-or-present started_at when a persisted
+// subscription carries a future started_at (e.g. from an NMI delayed-start
+// start_date): earliest approved charge <= now, else one billing cycle before
+// its declared start or next billing date when <= now, else now.
+func recoverFutureStart(ctx context.Context, d *db.DB, sub *models.Subscription, read *PSPRead, txns []RemoteTransaction, now time.Time) time.Time {
+	now = now.UTC()
+	var earliest *time.Time
+	for i := range txns {
+		t := &txns[i]
+		if !t.Success || (t.Type != TransactionTypeSale && t.Type != TransactionTypeSettlement) || t.OccurredAt.IsZero() || t.OccurredAt.After(now) {
+			continue
+		}
+		at := t.OccurredAt.UTC()
+		if earliest == nil || at.Before(*earliest) {
+			earliest = &at
+		}
+	}
+	if earliest != nil {
+		return *earliest
+	}
+	var anchor *time.Time
+	var hours, months int
+	if read != nil && read.Terms != nil {
+		if read.Terms.StartedAt != nil && !read.Terms.StartedAt.IsZero() {
+			t := read.Terms.StartedAt.UTC()
+			anchor = &t
+		} else if read.Terms.NextBillingAt != nil && !read.Terms.NextBillingAt.IsZero() {
+			t := read.Terms.NextBillingAt.UTC()
+			anchor = &t
+		}
+		hours, months = read.Terms.IntervalDays*24, read.Terms.IntervalMonths
+	}
+	if anchor == nil {
+		if sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.IsZero() {
+			t := sub.CurrentPeriodEndsAt.UTC()
+			anchor = &t
+		} else if sub.StartedAt != nil && !sub.StartedAt.IsZero() {
+			t := sub.StartedAt.UTC()
+			anchor = &t
+		}
+	}
+	if hours <= 0 && months <= 0 && sub.ProviderTerms != nil {
+		hours, months = sub.ProviderTerms.Hours, sub.ProviderTerms.Months
+	}
+	if hours <= 0 && months <= 0 && sub.PriceID != uuid.Nil {
+		if h, m, err := cycleOf(ctx, d, sub); err == nil {
+			hours, months = h, m
+		}
+	}
+	if anchor != nil && (hours > 0 || months > 0) {
+		if origin := addCycle(*anchor, -1, hours, months); !origin.After(now) {
+			return origin
+		}
+	}
+	return now
 }
 
 // applyPSPCards gives each stored card the details its provider now holds

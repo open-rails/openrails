@@ -105,4 +105,33 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 		amended := decision(sub, "amended", decidedAt, Who{}, nil)
 		require.True(t, amended.OccurredAt.Equal(updatedAt))
 	})
+
+	t.Run("ended subscription with live cutoff at ended_at reconciles pre-cutoff history to zero", func(t *testing.T) {
+		endReason := "provider_ended"
+		sub := &gen.BillingSubscription{
+			ID:        uuid.New(),
+			ProductID: productID,
+			PriceID:   &priceID,
+			Status:    "ended",
+			EndReason: &endReason,
+			StartedAt: &started,
+			EndedAt:   &ended,
+		}
+		liveLevel := level{currency: "USD", product: productID, price: priceID, mrr: 15_000_000}
+		sp := &span{
+			sub:             sub,
+			cutoff:          ended,
+			ends:            &ended,
+			reconcileCutoff: &liveLevel,
+		}
+		lines := spanLines(sp, nil, nil, prices)
+		require.Len(t, lines, 2)
+		require.True(t, lines[0].at.Equal(started))
+		require.Equal(t, int64(0), lines[0].before)
+		require.Equal(t, int64(15_000_000), lines[0].after)
+		require.True(t, lines[1].at.Equal(ended))
+		require.True(t, lines[1].exactCutoff)
+		require.Equal(t, int64(30_000_000), lines[1].before)
+		require.Equal(t, int64(15_000_000), lines[1].after)
+	})
 }
