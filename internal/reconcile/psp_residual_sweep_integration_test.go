@@ -728,6 +728,61 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, out2.SoftDeleted)
 		require.Equal(t, ResidualGuard2NotCanceledPastEnded, out2.Guard)
 	})
+
+	t.Run("wrong_key_incident_is_critical_and_hydrate_rejects_future_start", func(t *testing.T) {
+		require.NoError(t, raiseWrongKeyIncident(mctx, database, mid.UUID(), pspID, ProviderNMI, gen.GetPSPImportedMatchStatsRow{
+			TotalImported:         12,
+			MatchedImported:       0,
+			TotalLiveImported:     6,
+			UnmatchedLiveImported: 6,
+		}, "wrong-key circuit breaker tripped"))
+
+		var severity string
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT severity FROM `+schema+`.incidents WHERE merchant_id = $1 AND psp_id = $2 AND subject = $3`,
+			mid.UUID(), pspID, PSPWrongKeySuspected).Scan(&severity))
+		require.Equal(t, "critical", severity, "psp_wrong_key_suspected must be raised at critical severity")
+
+		// Future StartedAt (> now) must NEVER overwrite started_at.
+		subFuture, _ := createSub(subSpec{
+			status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read",
+		})
+		futureStart := now.Add(48 * time.Hour)
+		require.NoError(t, HydrateResidualSubscriptionFound(mctx, database, HydrateResidualFoundParams{
+			MerchantID:     mid.UUID(),
+			PSPID:          pspID,
+			SubscriptionID: subFuture,
+			StartedAt:      &futureStart,
+			Now:            now,
+		}))
+		var gotFutureStart *time.Time
+		var gotFutureReadAt *time.Time
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT started_at, provider_read_at FROM `+schema+`.subscriptions WHERE id = $1`,
+			subFuture).Scan(&gotFutureStart, &gotFutureReadAt))
+		require.NotNil(t, gotFutureStart)
+		require.True(t, gotFutureStart.Equal(started), "future started_at %s must not overwrite %s", gotFutureStart, started)
+		require.NotNil(t, gotFutureReadAt)
+
+		// Past StartedAt (<= now) recovers started_at normally.
+		subPast, _ := createSub(subSpec{
+			status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read",
+		})
+		earlierStart := started.Add(-7 * 24 * time.Hour)
+		require.NoError(t, HydrateResidualSubscriptionFound(mctx, database, HydrateResidualFoundParams{
+			MerchantID:     mid.UUID(),
+			PSPID:          pspID,
+			SubscriptionID: subPast,
+			StartedAt:      &earlierStart,
+			Now:            now,
+		}))
+		var gotPastStart *time.Time
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT started_at FROM `+schema+`.subscriptions WHERE id = $1`,
+			subPast).Scan(&gotPastStart))
+		require.NotNil(t, gotPastStart)
+		require.True(t, gotPastStart.Equal(earlierStart), "past started_at must be recovered")
+	})
 }
 
 var _ *db.DB // keep import explicit if needed

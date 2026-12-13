@@ -250,6 +250,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
               <Body value={sanitizedEvidence} />
             </section>
           ))}
+        <IncidentItemsOverflowBanner itemsDropped={incident.items_dropped} />
         <IncidentItems
           incident={incident}
           rows={rows}
@@ -264,6 +265,28 @@ function IncidentDetail({ incident }: { incident: Incident }) {
         />
       </div>
     </TooltipProvider>
+  )
+}
+
+export function IncidentItemsOverflowBanner({
+  itemsDropped,
+}: {
+  itemsDropped: number
+}) {
+  if (itemsDropped <= 0) return null
+  return (
+    <div
+      role="alert"
+      data-testid="incident-items-dropped-banner"
+      className="rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100"
+    >
+      <p className="font-semibold">Item display cap reached</p>
+      <p className="mt-0.5 text-xs">
+        {itemsDropped.toLocaleString()} additional{" "}
+        {itemsDropped === 1 ? "item" : "items"} exceeded the 10,000-item display
+        cap and {itemsDropped === 1 ? "was" : "were"} not stored.
+      </p>
+    </div>
   )
 }
 

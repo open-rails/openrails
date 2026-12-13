@@ -329,7 +329,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 			Provider:          provider,
 			Type:              FindingOrphanedSchedule,
 			SubjectKey:        s.ID.String(),
-			Severity:          SeverityMedium,
+			Severity:          SeverityHigh,
 			Status:            FindingStatusAdminRequired,
 			RequiresAdmin:     true,
 			LocalEvidence:     localEv,

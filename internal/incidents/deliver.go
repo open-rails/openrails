@@ -168,6 +168,9 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	if row.PspID != nil {
 		n.data["psp_id"] = billing.PSPID(*row.PspID).String()
 	}
+	if row.ItemsDropped > 0 {
+		n.data["items_dropped"] = row.ItemsDropped
+	}
 	if !t.Grouped {
 		n.withdrawn = !told(row) || row.Episode != episode
 		if !n.withdrawn && episode > 1 {

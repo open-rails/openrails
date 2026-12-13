@@ -358,11 +358,16 @@ func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Su
 	}
 	action := fmt.Sprintf("OpenRails could not read %s subscription %s from its provider after %d attempt(s): %s. The subscription was left unchanged and removed from automatic retry; inspect the record at the provider and trigger a manual read once resolved.",
 		sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	severity := incidents.Medium
+	if liveStatus(sub.Status) {
+		severity = incidents.High
+	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{
 		Merchant: sub.MerchantID,
 		PSP:      &sub.PspID,
 		Type:     incidents.ProviderUnapplied,
 		Subject:  pspReadUnreadableSubject,
+		Severity: severity,
 		Action:   action,
 		Evidence: evidence,
 	}, incidents.Item{Key: subscriptionRecord(sub.ID), Body: evidence})

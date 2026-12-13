@@ -176,3 +176,13 @@ func TestAudienceClassification(t *testing.T) {
 		t.Error("Audience.Valid accepted invalid value")
 	}
 }
+
+func TestDriftStillBillingCanceledDefaultSeverity(t *testing.T) {
+	typ, ok := Lookup(DriftStillBillingCanceled)
+	if !ok {
+		t.Fatalf("%s is not registered", DriftStillBillingCanceled)
+	}
+	if typ.Severity != High {
+		t.Errorf("%s severity = %q, want %q", DriftStillBillingCanceled, typ.Severity, High)
+	}
+}

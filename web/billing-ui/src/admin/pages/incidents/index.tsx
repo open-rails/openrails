@@ -86,6 +86,35 @@ export function IncidentsPage() {
   return useMerchantConfig() ? <Incidents /> : null
 }
 
+export function IncidentAffectedCount({
+  openItems,
+  itemsDropped,
+}: {
+  openItems: number
+  itemsDropped: number
+}) {
+  if (itemsDropped <= 0) {
+    return <>{openItems.toLocaleString()}</>
+  }
+  const tooltip = `${itemsDropped.toLocaleString()} additional ${
+    itemsDropped === 1 ? "item" : "items"
+  } exceeded the 10,000-item display cap and ${
+    itemsDropped === 1 ? "was" : "were"
+  } not stored`
+  return (
+    <span
+      className="inline-flex flex-wrap items-center justify-end gap-1"
+      data-testid="incident-affected-overflow"
+      title={tooltip}
+    >
+      <span>{openItems.toLocaleString()}</span>
+      <span className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] leading-tight font-semibold whitespace-nowrap text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100">
+        (+{itemsDropped.toLocaleString()} dropped)
+      </span>
+    </span>
+  )
+}
+
 // Incidents lists the merchant's incidents, or a root operator's deployment's,
 // filtered in the URL: state (open unless named), severity, type (one, or a
 // prefix ending in ".*"), needs_person=1, acknowledged=0, snoozed=1 and
@@ -671,7 +700,10 @@ function Incidents() {
                         </p>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {f.open_items.toLocaleString()}
+                        <IncidentAffectedCount
+                          openItems={f.open_items}
+                          itemsDropped={f.items_dropped}
+                        />
                       </TableCell>
                       <TableCell>
                         <IncidentBadges incident={f} />

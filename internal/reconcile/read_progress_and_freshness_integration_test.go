@@ -598,12 +598,15 @@ func TestPSPReadsAbandonsPermanentAndExhaustedRowsWithDedupedIncident(t *testing
 		require.Equal(t, "active", exhStatus)
 		require.Nil(t, exhReadAt)
 
-		// One deduped provider.unapplied incident opened on the PSP with two items.
+		// One deduped provider.unapplied incident opened on the PSP with two items,
+		// promoted to high severity because live subscriptions were removed from automatic retry.
 		var incidentCount, itemCount int
+		var incidentSeverity string
 		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT count(*) FROM `+schema+`.incidents WHERE merchant_id = $1 AND psp_id = $2 AND type = $3 AND subject = $4 AND state = 'open'`,
-			mid.UUID(), pspID, incidents.ProviderUnapplied, pspReadUnreadableSubject).Scan(&incidentCount))
+			`SELECT count(*), COALESCE(max(severity), '') FROM `+schema+`.incidents WHERE merchant_id = $1 AND psp_id = $2 AND type = $3 AND subject = $4 AND state = 'open'`,
+			mid.UUID(), pspID, incidents.ProviderUnapplied, pspReadUnreadableSubject).Scan(&incidentCount, &incidentSeverity))
 		require.Equal(t, 1, incidentCount)
+		require.Equal(t, string(incidents.High), incidentSeverity, "abandoning live subscriptions from psp_reads must raise high severity")
 		require.NoError(t, database.DataPool().QueryRow(ctx,
 			`SELECT count(*) FROM `+schema+`.incident_items WHERE merchant_id = $1 AND type = $2 AND cleared_at IS NULL`,
 			mid.UUID(), incidents.ProviderUnapplied).Scan(&itemCount))

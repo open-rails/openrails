@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,12 +15,19 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // ItemCap is how many items one incident holds open; a new one past it is
 // not stored, and counted (items_dropped), unless it is a kept provider
 // fact.
 const ItemCap = 10_000
+
+// itemCap and overflowLogger are overridden only by package tests.
+var (
+	itemCap        = ItemCap
+	overflowLogger = func() *slog.Logger { return logx.New(nil) }
+)
 
 // Incident is what Raise opens, or sees again: one problem of a type about a
 // subject, a merchant's or, with Merchant uuid.Nil, the deployment's.
@@ -95,10 +103,12 @@ func SubjectKey(row gen.BillingIncident) string {
 
 // Raise opens, or sees again, in's incident with its items, in q's
 // transaction (its own when q holds none). A resolved incident opens a new
-// episode; a dismissed one stays dismissed while it is seen; one that grows
-// graver wakes from its snooze. An incident whose items all cleared resolves. A dismissed kept
-// item (Type.Kept) stores what it is seen with, its incident open or not,
-// and opens nothing. It returns the
+// episode; a dismissed one stays dismissed while only previously seen items
+// recur, and reopens when a brand-new unseen open item arrives; an open one
+// clears its acknowledgement and snooze when a brand-new unseen open item
+// arrives, and one that grows graver wakes from its snooze. An incident whose
+// items all cleared resolves. A dismissed kept item (Type.Kept) stores what it
+// is seen with, its incident open or not, and opens nothing. It returns the
 // incident as it now stands, or none (uuid.Nil id) when only cleared items
 // were seen and no incident was open.
 func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row gen.BillingIncident, err error) {
@@ -171,11 +181,12 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 		}
 	}
 	open := slices.ContainsFunc(items, func(i Item) bool { return !i.Cleared })
+	hasNewOpen := exists && slices.ContainsFunc(items, func(i Item) bool { return !i.Cleared && !stored[i.Key] })
 	if !open && (!exists || before.State == StateResolved) {
 		if t.Kept && len(dismissed) > 0 {
 			// A dismissed provider fact still stores what it is seen with,
 			// its resolved incident left closed.
-			_, err := storeItems(ctx, q, t, before, dismissed, stored)
+			_, _, err := storeItems(ctx, q, t, before, dismissed, stored)
 			return gen.BillingIncident{}, err
 		}
 		return gen.BillingIncident{}, nil
@@ -194,15 +205,16 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 		}
 		before, stored = gen.BillingIncident{}, map[string]bool{}
 	} else {
-		after, err = see(ctx, q, before, in, severity, open)
+		after, err = see(ctx, q, before, in, severity, open, hasNewOpen)
 		if err != nil {
 			return gen.BillingIncident{}, err
 		}
 	}
-	held, err := storeItems(ctx, q, t, after, items, stored)
+	held, dropped, err := storeItems(ctx, q, t, after, items, stored)
 	if err != nil {
 		return after, err
 	}
+	after.ItemsDropped += dropped
 	touched := []uuid.UUID{after.ID}
 	if t.Exclusive && after.State != StateResolved {
 		// Only what this incident now holds open leaves the others.
@@ -237,10 +249,16 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 }
 
 // see updates a locked incident seen again; seeing only cleared items
-// changes neither its severity nor whether it needs a person.
-func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident, severity Severity, open bool) (gen.BillingIncident, error) {
-	// Dismissed stays so while seen.
-	reopen, keep := f.State == StateResolved, f.State == StateDismissed
+// changes neither its severity nor whether it needs a person. A brand-new
+// unseen open item reopens a dismissed incident and clears acknowledgement
+// and snooze on an open incident so new failures are never silently muted.
+func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident, severity Severity, open, hasNewOpen bool) (gen.BillingIncident, error) {
+	// Dismissed stays so while only previously seen items recur; a brand-new
+	// unseen open item reopens it so future failures in a rolled-up bucket are
+	// never silently muted.
+	reopen := f.State == StateResolved || (f.State == StateDismissed && hasNewOpen)
+	keep := f.State == StateDismissed && !reopen
+	wake := f.State == StateOpen && hasNewOpen
 	needs := !in.Repairing
 	graver := false
 	if !reopen && f.State == StateOpen {
@@ -254,7 +272,7 @@ func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident
 	if f.State == StateDismissed && !reopen || !open {
 		severity, needs, graver = Severity(f.Severity), f.NeedsPerson && !reopen, false
 	}
-	row, err := q.SeeIncident(ctx, gen.SeeIncidentParams{ID: f.ID, Reopen: reopen, Graver: graver, Severity: string(severity), NeedsPerson: needs,
+	row, err := q.SeeIncident(ctx, gen.SeeIncidentParams{ID: f.ID, Reopen: reopen, Wake: wake, Graver: graver, Severity: string(severity), NeedsPerson: needs,
 		Keep: keep, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires, ImportID: in.Import, LastSeenRun: in.Run})
 	if err != nil {
 		return row, fmt.Errorf("see %s incident: %w", f.Type, err)
@@ -265,15 +283,16 @@ func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident
 // storeItems records a locked incident's items (known are the keys it
 // already stores): a new one past the cap of open items is counted, not
 // stored, except a kept provider fact, which is always kept; a dismissed one
-// stays dismissed. It answers the keys it holds open.
-func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncident, items []Item, known map[string]bool) ([]string, error) {
+// stays dismissed. It answers the keys it holds open and how many new items
+// were dropped past the cap.
+func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncident, items []Item, known map[string]bool) ([]string, int64, error) {
 	room := -1
 	if !t.Kept {
 		n, err := q.CountOpenIncidentItems(ctx, f.ID)
 		if err != nil {
-			return nil, fmt.Errorf("count %s items: %w", t.Name, err)
+			return nil, 0, fmt.Errorf("count %s items: %w", t.Name, err)
 		}
-		room = max(ItemCap-int(n), 0)
+		room = max(itemCap-int(n), 0)
 	}
 	var open []string
 	var added, dropped int
@@ -293,16 +312,36 @@ func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncide
 		cleared := i.Cleared || f.State == StateResolved
 		if err := q.UpsertIncidentItem(ctx, gen.UpsertIncidentItemParams{IncidentID: f.ID, MerchantID: f.MerchantID, Type: t.Name, Key: i.Key,
 			Body: i.Body, Cleared: cleared, Kept: t.Kept}); err != nil {
-			return nil, fmt.Errorf("record %s item %q: %w", t.Name, i.Key, err)
+			return nil, 0, fmt.Errorf("record %s item %q: %w", t.Name, i.Key, err)
 		}
 		if !cleared {
 			open = append(open, i.Key)
 		}
 	}
 	if dropped == 0 {
-		return open, nil
+		return open, 0, nil
 	}
-	return open, q.CountDroppedIncidentItems(ctx, gen.CountDroppedIncidentItemsParams{ID: f.ID, Dropped: int64(dropped)})
+	if err := q.CountDroppedIncidentItems(ctx, gen.CountDroppedIncidentItemsParams{ID: f.ID, Dropped: int64(dropped)}); err != nil {
+		return open, 0, err
+	}
+	totalDropped := f.ItemsDropped + int64(dropped)
+	attrs := []any{
+		"incident_id", f.ID.String(),
+		"type", t.Name,
+		"subject", f.Subject,
+		"item_cap", itemCap,
+		"dropped_now", dropped,
+		"items_dropped", totalDropped,
+	}
+	if f.MerchantID != nil {
+		attrs = append(attrs, "merchant_id", f.MerchantID.String())
+	}
+	if f.ItemsDropped == 0 {
+		overflowLogger().ErrorContext(ctx, "incident item cap reached; dropping new items", attrs...)
+	} else {
+		overflowLogger().WarnContext(ctx, "incident item cap exceeded; additional items dropped", attrs...)
+	}
+	return open, int64(dropped), nil
 }
 
 // settle resolves the locked incidents among ids left with no open item.

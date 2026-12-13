@@ -321,6 +321,7 @@ func raiseWrongKeyIncident(ctx context.Context, d *db.DB, merchantID, psp uuid.U
 			PSP:      &psp,
 			Type:     incidents.ProviderUnapplied,
 			Subject:  PSPWrongKeySuspected,
+			Severity: incidents.Critical,
 			Action:   action,
 			Evidence: evidence,
 		}, incidents.Item{Key: "psp:" + psp.String(), Body: evidence})
@@ -570,17 +571,19 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		txq := txdb.Gen(ctx)
-		if params.StartedAt != nil {
+		if params.StartedAt != nil && !params.StartedAt.IsZero() {
 			start := params.StartedAt.UTC()
-			if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
-					MerchantID: params.MerchantID,
-					ID:         params.SubscriptionID,
-					StartedAt:  start,
-					Now:        now,
-				})
-			}); err != nil {
-				return fmt.Errorf("recover start of residual subscription %s: %w", params.SubscriptionID, err)
+			if now.IsZero() || !start.After(now) {
+				if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+					return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
+						MerchantID: params.MerchantID,
+						ID:         params.SubscriptionID,
+						StartedAt:  start,
+						Now:        now,
+					})
+				}); err != nil {
+					return fmt.Errorf("recover start of residual subscription %s: %w", params.SubscriptionID, err)
+				}
 			}
 		}
 		stamped, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {

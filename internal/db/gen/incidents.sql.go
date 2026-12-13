@@ -1822,24 +1822,25 @@ UPDATE billing.incidents SET
     reason = CASE WHEN $1::boolean THEN NULL ELSE reason END,
     expires_at = CASE WHEN $1::boolean THEN $2::timestamptz ELSE expires_at END,
     items_dropped = CASE WHEN $1::boolean THEN 0 ELSE items_dropped END,
-    acknowledged_at = CASE WHEN $1::boolean THEN NULL ELSE acknowledged_at END,
-    acknowledged_by = CASE WHEN $1::boolean THEN NULL ELSE acknowledged_by END,
-    snoozed_until = CASE WHEN $1::boolean OR $3::boolean THEN NULL ELSE snoozed_until END,
-    severity = $4::text,
-    needs_person = $5::boolean,
-    action = CASE WHEN $6::boolean THEN action ELSE $7::text END,
-    evidence = CASE WHEN $6::boolean THEN evidence ELSE $8::jsonb END,
-    import_id = COALESCE($9::uuid, import_id),
-    last_seen_run = COALESCE($10::uuid, last_seen_run),
+    acknowledged_at = CASE WHEN $1::boolean OR $3::boolean THEN NULL ELSE acknowledged_at END,
+    acknowledged_by = CASE WHEN $1::boolean OR $3::boolean THEN NULL ELSE acknowledged_by END,
+    snoozed_until = CASE WHEN $1::boolean OR $4::boolean OR $3::boolean THEN NULL ELSE snoozed_until END,
+    severity = $5::text,
+    needs_person = $6::boolean,
+    action = CASE WHEN $7::boolean THEN action ELSE $8::text END,
+    evidence = CASE WHEN $7::boolean THEN evidence ELSE $9::jsonb END,
+    import_id = COALESCE($10::uuid, import_id),
+    last_seen_run = COALESCE($11::uuid, last_seen_run),
     last_seen_at = now(),
     updated_at = now()
-WHERE id = $11::uuid
+WHERE id = $12::uuid
 RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, last_seen_run, import_id, created_at, updated_at
 `
 
 type SeeIncidentParams struct {
 	Reopen      bool
 	ExpiresAt   *time.Time
+	Wake        bool
 	Graver      bool
 	Severity    string
 	NeedsPerson bool
@@ -1852,13 +1853,15 @@ type SeeIncidentParams struct {
 }
 
 // A locked incident seen again, as internal/incidents decided: reopen starts
-// a new episode, unacknowledged and unsnoozed; an open one keeps its gravest
-// severity and needs a person once any sighting did, and a graver one wakes
-// from its snooze.
+// a new episode, unacknowledged and unsnoozed; wake clears acknowledgement
+// and snooze on an open episode when brand-new unseen items arrive; an open
+// one keeps its gravest severity and needs a person once any sighting did,
+// and a graver one wakes from its snooze.
 func (q *Queries) SeeIncident(ctx context.Context, arg SeeIncidentParams) (BillingIncident, error) {
 	row := q.db.QueryRow(ctx, seeIncident,
 		arg.Reopen,
 		arg.ExpiresAt,
+		arg.Wake,
 		arg.Graver,
 		arg.Severity,
 		arg.NeedsPerson,
