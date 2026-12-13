@@ -13,15 +13,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // historyLookback leaves the provider's history unbounded: every receipt a
@@ -221,16 +224,209 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 // schedule, as AcceptProviderSchedules does: its charges then land in their
 // cycles. It is the read's one writer of the subscription's terms.
 func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription) error {
-	if entry == nil || entry.NextBillingAt == nil || sub.PriceID == uuid.Nil || sub.RailSubscriptionID == "" || !sub.Status.Live() ||
-		sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail != models.RailNMI && sub.Rail != models.RailCCBill {
+	if sub == nil || sub.RailSubscriptionID == "" || !sub.Status.Live() ||
+		sub.CollectionPolicy == models.CollectionPolicyEngine || (sub.Rail != models.RailNMI && sub.Rail != models.RailCCBill) {
 		return nil
 	}
-	source, err := w.acceptProviderSchedule(ctx, sub, entry, false, map[uuid.UUID]gen.BillingPrice{}, scheduleCauses{}, w.now())
-	if err != nil || source == "" {
-		return err
+	now := w.now()
+	if entry != nil && entry.NextBillingAt != nil && sub.PriceID != uuid.Nil {
+		source, err := w.acceptProviderSchedule(ctx, sub, entry, false, map[uuid.UUID]gen.BillingPrice{}, scheduleCauses{}, now)
+		if err != nil {
+			return err
+		}
+		if source != "" {
+			if _, err = incidents.ClearPrefix(ctx, w.DB.Gen(ctx), sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, subscriptionRecord(sub.ID)); err != nil {
+				return err
+			}
+		}
 	}
-	_, err = incidents.ClearPrefix(ctx, w.DB.Gen(ctx), sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, subscriptionRecord(sub.ID))
-	return err
+	if sub.CurrentPeriodStartsAt == nil && sub.CurrentPeriodEndsAt != nil && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) {
+		if err := w.hydrateMissingPeriodStart(ctx, sub, entry, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hydrateMissingPeriodStart deterministically backfills current_period_starts_at
+// on a live (active or past_due) provider subscription whose current_period_ends_at
+// is set and current_period_starts_at is NULL:
+//  1. latest paid invoice matching current_period_ends_at;
+//  2. else latest approved payment < current_period_ends_at (within 1 cycle + slack);
+//  3. else current_period_ends_at - known_cycle clamped to [started_at, now].
+//
+// Never fabricates now when neither invoices, payments, nor cadence are known.
+func (w *PGLocalWriter) hydrateMissingPeriodStart(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription, now time.Time) error {
+	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := w.DB.NewWithPgxTx(tx)
+		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		if locked.CurrentPeriodStartsAt != nil || locked.CurrentPeriodEndsAt == nil ||
+			(locked.Status != models.StatusActive && locked.Status != models.StatusPastDue) {
+			return nil
+		}
+		start, err := deriveHydratedPeriodStart(ctx, txdb, locked, entry, now)
+		if err != nil || start == nil {
+			return err
+		}
+		q := txdb.Gen(ctx)
+		rows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), q, locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			tag, err := txdb.Qx(ctx).Exec(ctx,
+				`UPDATE billing.subscriptions
+				 SET current_period_starts_at = $1::timestamptz,
+				     row_version = row_version + 1,
+				     updated_at = GREATEST(updated_at, $2::timestamptz)
+				 WHERE merchant_id = $3::uuid
+				   AND id = $4::uuid
+				   AND current_period_starts_at IS NULL
+				   AND current_period_ends_at IS NOT NULL
+				   AND $1::timestamptz < current_period_ends_at
+				   AND status IN ('active', 'past_due')`,
+				start.UTC(), now.UTC(), locked.MerchantID, locked.ID,
+			)
+			if err != nil || tag.RowsAffected() == 0 {
+				return nil, err
+			}
+			row, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: locked.MerchantID, ID: locked.ID})
+			if err != nil {
+				return nil, err
+			}
+			return []gen.BillingSubscription{row}, nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 1 && rows[0].CurrentPeriodStartsAt != nil {
+			s := rows[0].CurrentPeriodStartsAt.UTC()
+			sub.CurrentPeriodStartsAt = &s
+			sub.RowVersion = rows[0].RowVersion
+			sub.UpdatedAt = rows[0].UpdatedAt
+			sub.ProviderTerms = locked.ProviderTerms
+			sub.RememberLifecycle()
+		}
+		return nil
+	})
+}
+
+func deriveHydratedPeriodStart(ctx context.Context, d *db.DB, sub *models.Subscription, entry *RemoteSubscription, now time.Time) (*time.Time, error) {
+	if sub == nil || sub.CurrentPeriodEndsAt == nil {
+		return nil, nil
+	}
+	end := sub.CurrentPeriodEndsAt.UTC()
+	q := d.Gen(ctx)
+
+	var hours, months int
+	if entry != nil {
+		if entry.IntervalMonths > 0 && entry.IntervalDays == 0 {
+			months = entry.IntervalMonths
+		} else if entry.IntervalDays > 0 && entry.IntervalMonths == 0 {
+			hours = entry.IntervalDays * 24
+		}
+	}
+	if hours == 0 && months == 0 && sub.ProviderTerms != nil {
+		if sub.ProviderTerms.Months > 0 {
+			months = sub.ProviderTerms.Months
+		} else if sub.ProviderTerms.Hours > 0 {
+			hours = sub.ProviderTerms.Hours
+		}
+	}
+	if hours == 0 && months == 0 && sub.PriceID != uuid.Nil {
+		var err error
+		hours, months, err = cycleOf(ctx, d, sub)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hasCycle := hours > 0 || months > 0
+	var cycleStart time.Time
+	if hasCycle {
+		cycleStart = addCycle(end, -1, hours, months).UTC()
+	}
+
+	// 1. Latest paid invoice matching current_period_ends_at.
+	paidStatus := "paid"
+	invs, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Status:         &paidStatus,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("hydrate period start: list paid invoices: %w", err)
+	}
+	var slackInvStart *time.Time
+	for i := range invs {
+		inv := &invs[i]
+		if inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+			continue
+		}
+		invStart := inv.PeriodStartsAt.UTC()
+		invEnd := inv.PeriodEndsAt.UTC()
+		if !invStart.Before(end) {
+			continue
+		}
+		if invEnd.Equal(end) {
+			return &invStart, nil
+		}
+		if slackInvStart == nil && invEnd.Sub(end).Abs() <= boundarySlack {
+			cand := invStart
+			slackInvStart = &cand
+		}
+	}
+	if slackInvStart != nil {
+		return slackInvStart, nil
+	}
+
+	// 2. Latest approved payment < current_period_ends_at (within 1 cycle + slack).
+	chargeKind := "charge"
+	pays, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Kind:           &chargeKind,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("hydrate period start: list payments: %w", err)
+	}
+	for i := range pays {
+		p := &pays[i]
+		if p.ReversalKind != nil || p.Amount <= 0 {
+			continue
+		}
+		at := p.OccurredAt.UTC()
+		if !at.Before(end) {
+			continue
+		}
+		if hasCycle {
+			if !at.Before(cycleStart.Add(-boundarySlack)) {
+				return &at, nil
+			}
+			break
+		}
+		if (now.IsZero() || !at.After(now.UTC())) && end.Sub(at) <= 366*24*time.Hour {
+			return &at, nil
+		}
+		break
+	}
+
+	// 3. current_period_ends_at - known_cycle clamped to [started_at, now].
+	// Never fabricate now when cadence is unknown.
+	if !hasCycle {
+		return nil, nil
+	}
+	cand := cycleStart
+	if sub.StartedAt != nil && !sub.StartedAt.IsZero() && sub.StartedAt.UTC().After(cand) && sub.StartedAt.UTC().Before(end) {
+		cand = sub.StartedAt.UTC()
+	}
+	if !now.IsZero() && cand.After(now.UTC()) {
+		cand = now.UTC()
+	}
+	if !cand.Before(end) {
+		return nil, nil
+	}
+	return &cand, nil
 }
 
 // acceptProviderSchedule answers the source of the subscription's terms,

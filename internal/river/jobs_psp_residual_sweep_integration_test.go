@@ -95,7 +95,7 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 
 	mid := billing.MerchantID(uuid.New())
 	_, err = database.DataPool().Exec(ctx,
-		`INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`,
+		`INSERT INTO billing.merchants (id, slug, status, environment, writes, destructive_armed) VALUES ($1, $2, 'active', 'test', 'full', true)`,
 		mid.UUID(), "rw-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
@@ -125,7 +125,7 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 	require.NoError(t, err)
 	pspID := merchants.PspID("nmi", "test", "gw_rw_main")
 
-	now := time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	// Seed Phase 1 roster mark + completed Phase 2b history marks so readiness passes!
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -319,8 +319,8 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 		ev := waitJobEvent(ins.Job.ID)
 		require.Equal(t, river.EventKindJobCancelled, ev.Kind)
 
-		// Clear credentials_refused from psp_sync_state for subsequent subtests.
-		_, err = rawPool.Exec(ctx, `DELETE FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID)
+		// Clear credentials_refused from psp_sync_state while preserving seeded watermarks for subsequent subtests.
+		_, err = rawPool.Exec(ctx, `UPDATE `+schema+`.psp_sync_state SET failing_since = NULL, failed_at = NULL, failure = NULL WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID)
 		require.NoError(t, err)
 	})
 

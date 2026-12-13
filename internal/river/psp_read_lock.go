@@ -40,7 +40,7 @@ var (
 	// SELECT 1 so idle_session_timeout or NAT drops do not silently sever the
 	// session, and so server-side session loss fences the worker promptly.
 	// Overridden in tests.
-	pspReadLockKeepaliveInterval = 30 * time.Second
+	pspReadLockKeepaliveInterval = 10 * time.Second
 
 	// pspReadLockKeepaliveTimeout bounds each keepalive SELECT 1 probe.
 	pspReadLockKeepaliveTimeout = 5 * time.Second
@@ -51,8 +51,11 @@ var (
 )
 
 const (
-	pspReadLockNamespace    = "openrails:psp_read\x00"
-	pspHistoryLockNamespace = "openrails:psp_history\x00"
+	pspReadLockNamespace           = "openrails:psp_read\x00"
+	pspHistoryLockNamespace        = "openrails:psp_history\x00"
+	pspTransactionsLockNamespace   = "openrails:psp_transactions\x00"
+	pspVaultHydrationLockNamespace = "openrails:psp_vault_hydration\x00"
+	pspResidualSweepLockNamespace  = "openrails:psp_residual_sweep\x00"
 )
 
 // pspLockKey derives a deterministic 64-bit Postgres advisory lock key for one
@@ -78,10 +81,22 @@ func pspReadLockKey(schema string, mid, pspID uuid.UUID) int64 {
 
 // pspHistoryLockKey derives a deterministic 64-bit Postgres advisory lock key
 // for one (schema, merchant, PSP) history worker tuple so two
-// openrails.psp_history jobs never run concurrently on the same PSP without
-// blocking openrails.psp_reads or openrails.psp_catch_up.
+// openrails.psp_history / openrails.ccbill_history jobs never run concurrently
+// on the same PSP without blocking openrails.psp_reads or openrails.psp_catch_up.
 func pspHistoryLockKey(schema string, mid, pspID uuid.UUID) int64 {
 	return pspLockKey(pspHistoryLockNamespace, schema, mid, pspID)
+}
+
+func pspTransactionsLockKey(schema string, mid, pspID uuid.UUID) int64 {
+	return pspLockKey(pspTransactionsLockNamespace, schema, mid, pspID)
+}
+
+func pspVaultHydrationLockKey(schema string, mid, pspID uuid.UUID) int64 {
+	return pspLockKey(pspVaultHydrationLockNamespace, schema, mid, pspID)
+}
+
+func pspResidualSweepLockKey(schema string, mid, pspID uuid.UUID) int64 {
+	return pspLockKey(pspResidualSweepLockNamespace, schema, mid, pspID)
 }
 
 // acquirePSPReadLock acquires a non-blocking, Postgres session-scoped advisory
@@ -116,6 +131,30 @@ func acquirePSPHistoryLock(ctx context.Context, database *db.DB, mid billing.Mer
 
 func acquirePSPHistoryLockConn(ctx context.Context, database *db.DB, mid billing.MerchantID, pspID uuid.UUID) (workCtx context.Context, conn *pgx.Conn, release func(), acquired bool, err error) {
 	return acquirePSPLockConn(ctx, database, pspHistoryLockNamespace, mid, pspID)
+}
+
+// acquirePSPTransactionsLock acquires a non-blocking, Postgres session-scoped
+// advisory lock for (schema, mid, pspID) under pspTransactionsLockNamespace so
+// two openrails.psp_transactions workers never run concurrently on the same PSP.
+func acquirePSPTransactionsLock(ctx context.Context, database *db.DB, mid billing.MerchantID, pspID uuid.UUID) (workCtx context.Context, release func(), acquired bool, err error) {
+	workCtx, _, release, acquired, err = acquirePSPLockConn(ctx, database, pspTransactionsLockNamespace, mid, pspID)
+	return workCtx, release, acquired, err
+}
+
+// acquirePSPVaultHydrationLock acquires a non-blocking, Postgres session-scoped
+// advisory lock for (schema, mid, pspID) under pspVaultHydrationLockNamespace so
+// two openrails.psp_vault_hydration workers never run concurrently on the same PSP.
+func acquirePSPVaultHydrationLock(ctx context.Context, database *db.DB, mid billing.MerchantID, pspID uuid.UUID) (workCtx context.Context, release func(), acquired bool, err error) {
+	workCtx, _, release, acquired, err = acquirePSPLockConn(ctx, database, pspVaultHydrationLockNamespace, mid, pspID)
+	return workCtx, release, acquired, err
+}
+
+// acquirePSPResidualSweepLock acquires a non-blocking, Postgres session-scoped
+// advisory lock for (schema, mid, pspID) under pspResidualSweepLockNamespace so
+// two openrails.psp_residual_sweep workers never run concurrently on the same PSP.
+func acquirePSPResidualSweepLock(ctx context.Context, database *db.DB, mid billing.MerchantID, pspID uuid.UUID) (workCtx context.Context, release func(), acquired bool, err error) {
+	workCtx, _, release, acquired, err = acquirePSPLockConn(ctx, database, pspResidualSweepLockNamespace, mid, pspID)
+	return workCtx, release, acquired, err
 }
 
 func acquirePSPLockConn(ctx context.Context, database *db.DB, namespace string, mid billing.MerchantID, pspID uuid.UUID) (workCtx context.Context, conn *pgx.Conn, release func(), acquired bool, err error) {

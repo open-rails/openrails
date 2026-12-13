@@ -397,3 +397,90 @@ func TestPSPHistoryLockConcurrencyAndIsolationFromReadLock(t *testing.T) {
 	require.True(t, ok)
 	relNext()
 }
+
+func TestPSPWorkersAdvisoryLockContentionSnooze(t *testing.T) {
+	_, database, _, logger := openPSPReadLockIntegrationDB(t)
+	ctx := t.Context()
+
+	mid := billing.MerchantID(uuid.New())
+	psp := uuid.New()
+
+	t.Run("ccbill_history snoozes on history lock contention", func(t *testing.T) {
+		_, release, ok, err := acquirePSPHistoryLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok)
+		defer release()
+
+		worker := &CCBillHistoryWorker{DB: database}
+		workErr := worker.Work(ctx, &river.Job[reconcile.CCBillHistoryArgs]{
+			JobRow: &rivertype.JobRow{ID: 101, Kind: reconcile.KindCCBillHistory},
+			Args:   reconcile.CCBillHistoryArgs{MerchantID: mid.UUID(), PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, workErr, &snooze)
+		require.Equal(t, pspReadLockContentionSnooze, snooze.Duration)
+	})
+
+	t.Run("psp_transactions snoozes on transactions lock contention without blocking reads", func(t *testing.T) {
+		_, release, ok, err := acquirePSPTransactionsLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok)
+		defer release()
+
+		worker := &PSPTransactionsWorker{Verifier: &reconcile.Verifier{DB: database, Log: logger}}
+		workErr := worker.Work(ctx, &river.Job[reconcile.PSPTransactionsArgs]{
+			JobRow: &rivertype.JobRow{ID: 102, Kind: reconcile.KindPSPTransactions},
+			Args:   reconcile.PSPTransactionsArgs{MerchantID: mid.UUID(), PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, workErr, &snooze)
+		require.Equal(t, pspReadLockContentionSnooze, snooze.Duration)
+
+		_, relRead, ok, err := acquirePSPReadLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok, "transactions lock must not block read lock for the same PSP")
+		relRead()
+	})
+
+	t.Run("psp_vault_hydration snoozes on vault hydration lock contention without blocking reads", func(t *testing.T) {
+		_, release, ok, err := acquirePSPVaultHydrationLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok)
+		defer release()
+
+		worker := &PSPVaultHydrationWorker{Verifier: &reconcile.Verifier{DB: database, Log: logger}}
+		workErr := worker.Work(ctx, &river.Job[reconcile.PSPVaultHydrationArgs]{
+			JobRow: &rivertype.JobRow{ID: 103, Kind: reconcile.KindPSPVaultHydration},
+			Args:   reconcile.PSPVaultHydrationArgs{MerchantID: mid.UUID(), PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, workErr, &snooze)
+		require.Equal(t, pspReadLockContentionSnooze, snooze.Duration)
+
+		_, relRead, ok, err := acquirePSPReadLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok, "vault hydration lock must not block read lock for the same PSP")
+		relRead()
+	})
+
+	t.Run("psp_residual_sweep snoozes on residual sweep lock contention without blocking reads", func(t *testing.T) {
+		_, release, ok, err := acquirePSPResidualSweepLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok)
+		defer release()
+
+		worker := &PSPResidualSweepWorker{Verifier: &reconcile.Verifier{DB: database, Log: logger}}
+		workErr := worker.Work(ctx, &river.Job[reconcile.PSPResidualSweepArgs]{
+			JobRow: &rivertype.JobRow{ID: 104, Kind: reconcile.KindPSPResidualSweep},
+			Args:   reconcile.PSPResidualSweepArgs{MerchantID: mid.UUID(), PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, workErr, &snooze)
+		require.Equal(t, pspReadLockContentionSnooze, snooze.Duration)
+
+		_, relRead, ok, err := acquirePSPReadLock(ctx, database, mid, psp)
+		require.NoError(t, err)
+		require.True(t, ok, "residual sweep lock must not block read lock for the same PSP")
+		relRead()
+	})
+}

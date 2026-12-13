@@ -257,6 +257,7 @@ WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = sqlc.arg(psp_id)::uuid
   )
+ON CONFLICT DO NOTHING
 RETURNING *;
 
 -- Adopts the rail's vault metadata for a stored payment method.

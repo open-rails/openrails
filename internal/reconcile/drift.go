@@ -553,8 +553,8 @@ func resolveSubscriptionHistoricalEndedAt(ctx context.Context, q *gen.Queries, s
 		}
 		return at
 	}
-	if sub.CurrentPeriodEndsAt != nil {
-		return clampStart(resolveHistoricalEndedAt(ref, sub.CurrentPeriodEndsAt, nil, 0, 0, nil)), nil
+	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.UTC().Before(ref) {
+		return clampStart(sub.CurrentPeriodEndsAt.UTC()), nil
 	}
 	var lastChargeAt *time.Time
 	if at := latestCharge(txns); at != nil && !at.IsZero() {
@@ -598,13 +598,22 @@ func resolveSubscriptionHistoricalEndedAt(ctx context.Context, q *gen.Queries, s
 		if paidEnd.Before(ref) {
 			return clampStart(paidEnd), nil
 		}
+		if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
+			return clampStart(sub.CanceledAt.UTC()), nil
+		}
 		return ref, nil
 	}
 	if paidBillEnd != nil {
 		if paidBillEnd.Before(ref) {
 			return clampStart(*paidBillEnd), nil
 		}
+		if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
+			return clampStart(sub.CanceledAt.UTC()), nil
+		}
 		return ref, nil
+	}
+	if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
+		return clampStart(sub.CanceledAt.UTC()), nil
 	}
 	var termsDueAt *time.Time
 	if sub.ProviderTerms != nil {
@@ -716,7 +725,6 @@ func resolveHistoricalEndedAt(
 		if end.Before(ref) {
 			return end
 		}
-		return ref
 	}
 	if lastChargeAt != nil && !lastChargeAt.IsZero() {
 		paidEnd := addBillingInterval(lastChargeAt.UTC(), intervalMonths, intervalHours)
@@ -1067,6 +1075,13 @@ func ReviveStillBillingSubscription(
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
+		observed, err := repo.GetByID(ctx, subID)
+		if err != nil {
+			return fmt.Errorf("load subscription %s: %w", subID, err)
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lock customer %s: %w", observed.CustomerID, err)
+		}
 		cur, err := repo.GetByIDForUpdate(ctx, subID)
 		if err != nil {
 			return fmt.Errorf("lock subscription %s: %w", subID, err)
@@ -1192,6 +1207,13 @@ func ReviveDriftSubscription(
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
+		observed, err := repo.GetByID(ctx, subID)
+		if err != nil {
+			return fmt.Errorf("load subscription %s: %w", subID, err)
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lock customer %s: %w", observed.CustomerID, err)
+		}
 		cur, err := repo.GetByIDForUpdate(ctx, subID)
 		if err != nil {
 			return fmt.Errorf("lock subscription %s: %w", subID, err)

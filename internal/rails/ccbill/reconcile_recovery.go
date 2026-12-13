@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -1256,23 +1257,43 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	}
 	to := ps.NextBillingAt.UTC()
 	var from time.Time
-	switch {
-	case effectivePaidAt != nil && effectivePaidAt.Before(to) && !effectivePaidAt.After(now):
+	if effectivePaidAt != nil && effectivePaidAt.Before(to) && !effectivePaidAt.After(now) {
 		from = effectivePaidAt.UTC()
-	case sub.PriceID != uuid.Nil:
-		if row, perr := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); perr == nil && row.BillingIntervalHours != nil && *row.BillingIntervalHours > 0 {
-			cand := to.Add(-time.Duration(*row.BillingIntervalHours) * time.Hour)
+	}
+	if from.IsZero() && sub.PriceID != uuid.Nil {
+		if row, perr := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); perr == nil {
+			var cand time.Time
+			switch {
+			case row.BillingIntervalMonths != nil && *row.BillingIntervalMonths > 0:
+				cand = calendarutil.AddMonths(to, -int(*row.BillingIntervalMonths)).UTC()
+			case row.BillingIntervalHours != nil && *row.BillingIntervalHours > 0:
+				cand = to.Add(-time.Duration(*row.BillingIntervalHours) * time.Hour)
+			}
+			if !cand.IsZero() {
+				if sub.StartedAt != nil && sub.StartedAt.After(cand) && sub.StartedAt.Before(to) {
+					cand = sub.StartedAt.UTC()
+				}
+				if cand.Before(to) && !cand.After(now) {
+					from = cand
+				}
+			}
+		}
+	}
+	if from.IsZero() {
+		var cand time.Time
+		switch {
+		case ps.IntervalMonths != nil && *ps.IntervalMonths > 0:
+			cand = calendarutil.AddMonths(to, -int(*ps.IntervalMonths)).UTC()
+		case ps.IntervalDays != nil && *ps.IntervalDays > 0:
+			cand = to.Add(-time.Duration(*ps.IntervalDays) * 24 * time.Hour)
+		}
+		if !cand.IsZero() {
 			if sub.StartedAt != nil && sub.StartedAt.After(cand) && sub.StartedAt.Before(to) {
 				cand = sub.StartedAt.UTC()
 			}
 			if cand.Before(to) && !cand.After(now) {
 				from = cand
 			}
-		}
-	case ps.IntervalDays != nil && *ps.IntervalDays > 0:
-		cand := to.Add(-time.Duration(*ps.IntervalDays) * 24 * time.Hour)
-		if cand.Before(to) && !cand.After(now) {
-			from = cand
 		}
 	}
 	if from.IsZero() && ps.LastBilledAt != nil && ps.LastBilledAt.Before(to) && !ps.LastBilledAt.After(now) {
@@ -1281,10 +1302,7 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	if from.IsZero() && sub.StartedAt != nil && sub.StartedAt.Before(to) && !sub.StartedAt.After(now) && to.Sub(*sub.StartedAt) <= 366*24*time.Hour {
 		from = sub.StartedAt.UTC()
 	}
-	if from.IsZero() {
-		from = now.UTC()
-	}
-	if effectivePaidAt != nil && (to.Sub(from) < 48*time.Hour || to.Sub(effectivePaidAt.UTC()) < 48*time.Hour) {
+	if effectivePaidAt != nil && ((!from.IsZero() && to.Sub(from) < 48*time.Hour) || to.Sub(effectivePaidAt.UTC()) < 48*time.Hour) {
 		return false, nil
 	}
 	readAt := ps.ObservedAt.UTC()
@@ -1425,8 +1443,39 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			startChanged = true
 		}
 
+		priceBound := false
+		if sub.PriceID == uuid.Nil && strings.TrimSpace(rec.RecurringAmount) != "" && rec.RecurringPeriodDays > 0 {
+			termsAt := now
+			if !rec.StartedAt.IsZero() && !rec.StartedAt.After(now) {
+				termsAt = rec.StartedAt.UTC()
+			}
+			terms := reconcile.CCBillTerms{
+				Source:     "ccbill_activemembers",
+				At:         termsAt,
+				Amount:     strings.TrimSpace(rec.RecurringAmount),
+				Accounting: true,
+				CycleDays:  rec.RecurringPeriodDays,
+			}
+			if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txdb := database.NewWithPgxTx(tx)
+				locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+				if err != nil {
+					return err
+				}
+				bound, err := reconcile.BindCCBillPrice(ctx, txdb, locked, terms, now)
+				if err != nil {
+					return err
+				}
+				priceBound = bound
+				return nil
+			}); err != nil {
+				errs = errors.Join(errs, fmt.Errorf("bind CCBill ACTIVEMEMBERS price for %s: %w", billing.SubscriptionID(subID), err))
+				continue
+			}
+		}
+
 		if sub.Status == models.StatusEnded {
-			if startChanged {
+			if startChanged || priceBound {
 				restateSet[sub.ID] = struct{}{}
 			}
 			continue
@@ -1458,7 +1507,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			settledReadIDs = append(settledReadIDs, cur.ID)
 			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
-		} else if startChanged || bounded || (cur.PriceID != uuid.Nil && cur.StartedAt != nil) {
+		} else if startChanged || priceBound || bounded || (cur.PriceID != uuid.Nil && cur.StartedAt != nil) {
 			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
 		}

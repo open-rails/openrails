@@ -139,7 +139,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			return err
 		}
 		clock := timeutil.FirstClock(opts.Clock)
-		l := &landing{db: txdb, q: q, rails: opts.Rails, ent: entitlements.NewEntitlementService(txdb, clock), log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
+		l := &landing{db: txdb, tx: tx, q: q, rails: opts.Rails, ent: entitlements.NewEntitlementService(txdb, clock), log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
 			now: clock.Now(), res: &res, bookImport: opts.Import == uuid.Nil}
 		if err := l.land(ctx); err != nil {
 			return err
@@ -183,6 +183,7 @@ const FailpointKind = "billing_import"
 // landing is one book landing in its transaction.
 type landing struct {
 	db         *db.DB
+	tx         pgx.Tx
 	q          *gen.Queries
 	rails      *rails.Registry
 	ent        *entitlements.EntitlementService
@@ -236,7 +237,15 @@ type outcome struct {
 func reason(code billing.ImportReason, detail string) string { return string(code) + ": " + detail }
 
 func (l *landing) land(ctx context.Context) error {
-	if err := l.customers(ctx); err != nil {
+	customerIDs, err := l.customers(ctx)
+	if err != nil {
+		return err
+	}
+	// Acquire per-customer locks in deterministic sorted UUID order before
+	// locking or mutating subscriptions, MRR history, or derived access so
+	// concurrent checkouts/webhooks/reconcilers never deadlock (40P01) on
+	// customers <-> subscriptions.
+	if err := l.lockCustomers(ctx, customerIDs); err != nil {
 		return err
 	}
 	if err := l.contacts(ctx); err != nil {
@@ -486,8 +495,9 @@ func (l *landing) writeRecords(ctx context.Context) error {
 		Imported: int32(len(l.res.Imported)), Updated: int32(len(l.res.Updated)), Skipped: int32(len(l.res.Skipped)), Blocked: int32(len(l.res.Blocked))}) // #nosec G115 -- bounded by the request body
 }
 
-// customers ensures a row for every customer the book names, in one write.
-func (l *landing) customers(ctx context.Context) error {
+// customers ensures a row for every customer the book names, in one write, and
+// returns their deduplicated IDs in deterministic sorted UUID order.
+func (l *landing) customers(ctx context.Context) ([]uuid.UUID, error) {
 	seen := map[uuid.UUID]bool{}
 	var ids []uuid.UUID
 	add := func(c billing.CustomerID) {
@@ -515,11 +525,22 @@ func (l *landing) customers(ctx context.Context) error {
 		add(p.Customer)
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	if err := db.EnsureCustomerRowsQ(ctx, l.q, l.merchant, ids); err != nil {
-		return fmt.Errorf("ensure the book's customers: %w", err)
+		return nil, fmt.Errorf("ensure the book's customers: %w", err)
+	}
+	return ids, nil
+}
+
+// lockCustomers locks every affected customer row in deterministic sorted UUID
+// order (canonical customers -> subscriptions lock order).
+func (l *landing) lockCustomers(ctx context.Context, ids []uuid.UUID) error {
+	for _, id := range ids {
+		if _, err := l.q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: l.merchant, ID: id}); err != nil {
+			return fmt.Errorf("lock customer %s: %w", billing.CustomerID(id), err)
+		}
 	}
 	return nil
 }
@@ -580,8 +601,10 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 		existing, err := l.q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
 			MerchantID: l.merchant, PspID: psp, RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef,
 		})
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lookup payment method %s: %w", pm.SourceID, err)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
 			if rec := records[pm.SourceID]; rec.ObjectID != nil {
 				card, err := l.q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: l.merchant, ID: *rec.ObjectID})
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -615,19 +638,27 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 					continue
 				}
 			}
+			// Guard CreatePaymentMethod with a savepoint so a concurrent
+			// checkout/webhook/vault-hydration creating the same card does not
+			// abort the import transaction on 23505.
 			o.object = uuidutil.NewV7()
-			if _, err := l.q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
-				ID: o.object, MerchantID: l.merchant, CustomerID: pm.Customer.UUID(), Rail: string(pm.Rail),
-				RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp,
-				SyncStatus: string(models.SyncStatusUnverified),
-				CreatedAt:  l.now, UpdatedAt: l.now,
-			}); err != nil {
-				return fmt.Errorf("create payment method %s: %w", pm.SourceID, err)
+			created, createErr := l.createPaymentMethod(ctx, o.object, psp, pm)
+			if createErr != nil {
+				return createErr
 			}
-			landed = append(landed, landedVault{psp, pm.RailCustomerRef})
-			l.imported(o)
-		case err != nil:
-			return fmt.Errorf("lookup payment method %s: %w", pm.SourceID, err)
+			if created {
+				landed = append(landed, landedVault{psp, pm.RailCustomerRef})
+				l.imported(o)
+				continue
+			}
+			existing, err = l.q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
+				MerchantID: l.merchant, PspID: psp, RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef,
+			})
+			if err != nil {
+				return fmt.Errorf("lookup payment method %s after conflict: %w", pm.SourceID, err)
+			}
+		}
+		switch {
 		case existing.CustomerID != pm.Customer.UUID():
 			l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonForeignCustomer, "another customer holds this card")
 		case !strings.EqualFold(existing.Rail, string(pm.Rail)):
@@ -664,6 +695,33 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 type landedVault struct {
 	psp   uuid.UUID
 	vault string
+}
+
+// createPaymentMethod inserts a payment method inside a savepoint so a
+// concurrent 23505 on payment_methods_card_vault_instrument_key rolls back only
+// the insert rather than aborting the outer import transaction.
+func (l *landing) createPaymentMethod(ctx context.Context, id, psp uuid.UUID, pm DeclaredPaymentMethod) (bool, error) {
+	sp, err := l.tx.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin savepoint for payment method %s: %w", pm.SourceID, err)
+	}
+	_, err = l.db.NewWithPgxTx(sp).Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+		ID: id, MerchantID: l.merchant, CustomerID: pm.Customer.UUID(), Rail: string(pm.Rail),
+		RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp,
+		SyncStatus: string(models.SyncStatusUnverified),
+		CreatedAt:  l.now, UpdatedAt: l.now,
+	})
+	if err == nil {
+		if err := sp.Commit(ctx); err != nil {
+			return false, fmt.Errorf("release savepoint for payment method %s: %w", pm.SourceID, err)
+		}
+		return true, nil
+	}
+	_ = sp.Rollback(ctx)
+	if constraint, ok := db.UniqueViolation(err); ok && constraint == "payment_methods_card_vault_instrument_key" {
+		return false, nil
+	}
+	return false, fmt.Errorf("create payment method %s: %w", pm.SourceID, err)
 }
 
 // pspCustomers records each declared customer object at its PSP, insert if

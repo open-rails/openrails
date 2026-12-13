@@ -512,9 +512,9 @@ func TestStageTimeOpensAndBlocksOnMerchantControlsWithoutPreexistingIncident(t *
 	require.Nil(t, userResume.BlockedBy)
 	require.Len(t, providerOpJobs(), 1)
 
-	// 3. Under writes=full + destructive_armed=false with no open hold incident,
-	// system provider_cancel opens hold.controls/disarmed while customer self-service
-	// cancel stays unblocked.
+	// 3. Under writes=full + destructive_armed=false with NO open hold incident,
+	// enqueue defers hold.controls/disarmed to worker execution (preserving the
+	// River provider_operation job and clean last_failure_reason on insert).
 	pg.resolveAllHolds(t)
 	_, err = pg.db.DataPool().Exec(t.Context(),
 		`UPDATE billing.merchants SET writes = 'full', destructive_armed = false WHERE id = $1`, pg.mid)
@@ -524,12 +524,9 @@ func TestStageTimeOpensAndBlocksOnMerchantControlsWithoutPreexistingIncident(t *
 	require.NoError(t, sched.ScheduleProviderCancel(pg.ctx, sub4, now.Add(3*time.Second)))
 	act4, err := pg.store.GetByIdempotencyKey(pg.ctx, NMIDeleteIdempotencyKey(sub4.ID, pg.pspNMI, sub4.RailSubscriptionID))
 	require.NoError(t, err)
-	require.NotNil(t, act4.BlockedBy)
-	require.NoError(t, pg.db.DataPool().QueryRow(t.Context(),
-		`SELECT subject FROM billing.incidents WHERE id = $1`, *act4.BlockedBy,
-	).Scan(&incSubject))
-	require.Equal(t, incidents.ControlDisarmed, incSubject)
-	require.Len(t, providerOpJobs(), 1)
+	require.Nil(t, act4.BlockedBy)
+	require.Nil(t, act4.LastFailureReason)
+	require.Len(t, providerOpJobs(), 2)
 
 	custSub := pg.seedSubscription(t, pg.pspNMI, "nmi")
 	custCancel, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
@@ -546,5 +543,5 @@ func TestStageTimeOpensAndBlocksOnMerchantControlsWithoutPreexistingIncident(t *
 	})
 	require.NoError(t, err)
 	require.Nil(t, custCancel.BlockedBy)
-	require.Len(t, providerOpJobs(), 2)
+	require.Len(t, providerOpJobs(), 3)
 }

@@ -335,10 +335,8 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID}); err != nil {
 				return false, err
 			}
-			if subscription.CollectionPolicy == models.CollectionPolicyEngine {
-				if _, err := txDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: subscription.MerchantID, ID: subscription.CustomerID}); err != nil {
-					return false, err
-				}
+			if _, err := txDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: subscription.MerchantID, ID: subscription.CustomerID}); err != nil {
+				return false, err
 			}
 			current, err := s.requireLockedSubscription(ctx, txDB, subscriptionID)
 			if err != nil {
@@ -391,6 +389,9 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 	if err := destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, tx pgx.Tx, txdb *db.DB) (bool, error) {
 		changed := false
 		err := func() error {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: subscription.MerchantID, ID: subscription.CustomerID}); err != nil {
+				return err
+			}
 			var err error
 			subscription, err = s.requireLockedSubscription(ctx, txdb, subscriptionID)
 			if err != nil {

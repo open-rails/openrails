@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -27,6 +28,7 @@ func TestPSPReadLockKeyDeterministicAndScoped(t *testing.T) {
 	require.NotEqual(t, keyA, pspReadLockKey("billing", midB, pspA), "different merchants must not collide")
 	require.NotEqual(t, keyA, pspReadLockKey("billing", midA, pspB), "different PSPs must not collide")
 	require.Equal(t, time.Second, pspReadLockContentionSnooze, "contention snooze must remain 1s")
+	require.Equal(t, 10*time.Second, pspReadLockKeepaliveInterval, "keepalive interval must be 10s")
 
 	histA := pspHistoryLockKey("billing", midA, pspA)
 	require.Equal(t, histA, pspHistoryLockKey("billing", midA, pspA), "same history lock inputs must hash identically")
@@ -34,6 +36,19 @@ func TestPSPReadLockKeyDeterministicAndScoped(t *testing.T) {
 	require.NotEqual(t, histA, pspHistoryLockKey("tenant_billing", midA, pspA), "different schemas must not collide")
 	require.NotEqual(t, histA, pspHistoryLockKey("billing", midB, pspA), "different merchants must not collide")
 	require.NotEqual(t, histA, pspHistoryLockKey("billing", midA, pspB), "different PSPs must not collide")
+
+	txnA := pspTransactionsLockKey("billing", midA, pspA)
+	vaultA := pspVaultHydrationLockKey("billing", midA, pspA)
+	sweepA := pspResidualSweepLockKey("billing", midA, pspA)
+	allKeys := []int64{keyA, histA, txnA, vaultA, sweepA}
+	seen := make(map[int64]bool, len(allKeys))
+	for _, k := range allKeys {
+		require.False(t, seen[k], "distinct worker families for the same PSP must have distinct advisory lock keys")
+		seen[k] = true
+	}
+	require.NotEqual(t, txnA, pspTransactionsLockKey("billing", midA, pspB))
+	require.NotEqual(t, vaultA, pspVaultHydrationLockKey("billing", midA, pspB))
+	require.NotEqual(t, sweepA, pspResidualSweepLockKey("billing", midA, pspB))
 }
 
 func TestAcquirePSPReadLockNilDBReturnsError(t *testing.T) {
@@ -118,5 +133,49 @@ func TestPSPWorkersFailClosedWhenLockCheckFails(t *testing.T) {
 			Args:   reconcile.PSPHistoryArgs{MerchantID: mid, PSPID: psp},
 		})
 		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("ccbill_history snoozes on lock error", func(t *testing.T) {
+		worker := &CCBillHistoryWorker{DB: &db.DB{}}
+		err := worker.Work(t.Context(), &river.Job[reconcile.CCBillHistoryArgs]{
+			JobRow: &rivertype.JobRow{ID: 7, Kind: reconcile.KindCCBillHistory},
+			Args:   reconcile.CCBillHistoryArgs{MerchantID: mid, PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, err, &snooze)
+		require.Equal(t, pspReadLockErrorSnooze, snooze.Duration)
+	})
+
+	t.Run("psp_transactions snoozes on lock error", func(t *testing.T) {
+		worker := &PSPTransactionsWorker{Verifier: &reconcile.Verifier{}}
+		err := worker.Work(t.Context(), &river.Job[reconcile.PSPTransactionsArgs]{
+			JobRow: &rivertype.JobRow{ID: 8, Kind: reconcile.KindPSPTransactions},
+			Args:   reconcile.PSPTransactionsArgs{MerchantID: mid, PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, err, &snooze)
+		require.Equal(t, pspReadLockErrorSnooze, snooze.Duration)
+	})
+
+	t.Run("psp_vault_hydration snoozes on lock error", func(t *testing.T) {
+		worker := &PSPVaultHydrationWorker{Verifier: &reconcile.Verifier{}}
+		err := worker.Work(t.Context(), &river.Job[reconcile.PSPVaultHydrationArgs]{
+			JobRow: &rivertype.JobRow{ID: 9, Kind: reconcile.KindPSPVaultHydration},
+			Args:   reconcile.PSPVaultHydrationArgs{MerchantID: mid, PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, err, &snooze)
+		require.Equal(t, pspReadLockErrorSnooze, snooze.Duration)
+	})
+
+	t.Run("psp_residual_sweep snoozes on lock error", func(t *testing.T) {
+		worker := &PSPResidualSweepWorker{Verifier: &reconcile.Verifier{}}
+		err := worker.Work(t.Context(), &river.Job[reconcile.PSPResidualSweepArgs]{
+			JobRow: &rivertype.JobRow{ID: 10, Kind: reconcile.KindPSPResidualSweep},
+			Args:   reconcile.PSPResidualSweepArgs{MerchantID: mid, PSPID: psp},
+		})
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, err, &snooze)
+		require.Equal(t, pspReadLockErrorSnooze, snooze.Duration)
 	})
 }

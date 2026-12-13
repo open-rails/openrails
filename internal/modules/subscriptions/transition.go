@@ -57,7 +57,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 		return nil, err
 	}
 	if next != before {
-		writeSnapshot(sub, before, next, effects, now)
+		writeSnapshot(sub, before, next, ev, effects, now)
 		sub.MarkLifecycleDecision(lifecycle.Name(ev))
 	} else if len(effects) > 0 {
 		sub.RecordHistoryDecision(lifecycle.Name(ev))
@@ -67,7 +67,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 	return effects, nil
 }
 
-func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, effects []lifecycle.Effect, now time.Time) {
+func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ev lifecycle.Event, effects []lifecycle.Effect, now time.Time) {
 	sub.Status = models.SubscriptionStatus(next.Status)
 	if next.DunningState != "" {
 		ds := models.DunningState(next.DunningState)
@@ -88,17 +88,30 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 	switch {
 	case next.CancelAtPeriodEnd && !before.CancelAtPeriodEnd:
 		reason := modelEndReason(next.EndReason)
-		canceled := now
+		canceled := now.UTC()
+		if at := cancelEventAt(ev); !at.IsZero() && at.Before(canceled) {
+			canceled = at.UTC()
+		}
+		if sub.CanceledAt != nil && sub.CanceledAt.Before(canceled) {
+			canceled = sub.CanceledAt.UTC()
+		}
 		sub.EndReason, sub.CanceledAt, sub.EndedAt = &reason, &canceled, nil
 	case next.CancelAtPeriodEnd:
 		reason := modelEndReason(next.EndReason)
+		if at := cancelEventAt(ev); !at.IsZero() && (sub.CanceledAt == nil || at.Before(*sub.CanceledAt)) {
+			canceled := at.UTC()
+			sub.CanceledAt = &canceled
+		}
 		sub.EndReason, sub.EndedAt = &reason, nil
 	case next.Status == lifecycle.Ended && before.Status != lifecycle.Ended:
 		reason := modelEndReason(next.EndReason)
 		ended := next.EndedAt
 		sub.EndReason, sub.EndedAt = &reason, &ended
 		if sub.CanceledAt == nil {
-			canceled := now
+			canceled := now.UTC()
+			if at := cancelEventAt(ev); !at.IsZero() && at.Before(canceled) {
+				canceled = at.UTC()
+			}
 			if ended.Before(canceled) {
 				canceled = ended
 			}
@@ -115,6 +128,17 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 	case before.Status == lifecycle.Ended || before.CancelAtPeriodEnd:
 		// A pending provider stop is superseded: the schedule bills a live row.
 		sub.EndReason, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt = nil, nil, nil, nil
+	}
+}
+
+func cancelEventAt(ev lifecycle.Event) time.Time {
+	switch e := ev.(type) {
+	case lifecycle.ProviderCanceled:
+		return e.At
+	case lifecycle.Cancel:
+		return e.At
+	default:
+		return time.Time{}
 	}
 }
 

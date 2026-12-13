@@ -1210,9 +1210,10 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		if terms.Status == reconcile.SubscriptionStatusPastDue {
 			status = models.StatusPastDue
 		}
+		periodStart := deriveNMIPeriodStart(terms.NextBillingAt, last, start, terms.IntervalDays, terms.IntervalMonths, price, now)
 		res, err := (&reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, reconcile.MaterializeSubscriptionAction{Provider: reconcile.ProviderNMI, PspID: psp,
 			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
-			PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: startStated})
+			PeriodStartsAt: periodStart, PeriodEndsAt: terms.NextBillingAt, StartedAt: *start, StartStated: startStated})
 		if err != nil {
 			if isRailSubscriptionUniqueViolation(err) {
 				createErr = err
@@ -1291,6 +1292,58 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 func isRailSubscriptionUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "subscriptions_psp_id_rail_subscription_key_key"
+}
+
+// deriveNMIPeriodStart derives a live NMI schedule's current_period_starts_at
+// from its latest approved charge (< nextBillingAt and within one billing
+// cycle + boundary slack), else nextBillingAt minus the known billing cycle
+// clamped to [startedAt, now]. Never fabricates now when cadence and charges
+// are unknown.
+func deriveNMIPeriodStart(nextBillingAt, lastCharge, startedAt *time.Time, intervalDays, intervalMonths int, price *models.Price, now time.Time) *time.Time {
+	if nextBillingAt == nil || nextBillingAt.IsZero() {
+		return nil
+	}
+	end := nextBillingAt.UTC()
+	hours, months := intervalDays*24, intervalMonths
+	if hours <= 0 && months <= 0 && price != nil {
+		if m := price.ProviderBillingMonths(); m != nil && *m > 0 {
+			months = *m
+		} else if h := price.ProviderBillingInterval(); h != nil && *h > 0 {
+			hours = *h
+		}
+	}
+	var cycleStart time.Time
+	hasCycle := false
+	switch {
+	case months > 0:
+		cycleStart = calendarutil.AddMonths(end, -months).UTC()
+		hasCycle = true
+	case hours > 0:
+		cycleStart = end.Add(-time.Duration(hours) * time.Hour).UTC()
+		hasCycle = true
+	}
+	if lastCharge != nil && !lastCharge.IsZero() {
+		cand := lastCharge.UTC()
+		if cand.Before(end) && (now.IsZero() || !cand.After(now.UTC())) {
+			if !hasCycle || !cand.Before(cycleStart.Add(-reconcile.BoundarySlack)) {
+				return &cand
+			}
+		}
+	}
+	if !hasCycle {
+		return nil
+	}
+	cand := cycleStart
+	if startedAt != nil && !startedAt.IsZero() && startedAt.UTC().After(cand) && startedAt.UTC().Before(end) {
+		cand = startedAt.UTC()
+	}
+	if !now.IsZero() && cand.After(now.UTC()) {
+		cand = now.UTC()
+	}
+	if !cand.Before(end) {
+		return nil
+	}
+	return &cand
 }
 
 // delayedStartOrigin derives a past-or-present started_at for an active NMI

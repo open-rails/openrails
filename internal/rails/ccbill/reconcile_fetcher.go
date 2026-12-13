@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Fetcher pulls CCBill via DataLink batch exports: the ACTIVEMEMBERS roster,
@@ -250,6 +251,16 @@ func RemoteSubscription(rec ccbillint.CCBillRecord) reconcile.RemoteSubscription
 			"source": "ccbill_activemembers",
 			"record": rec,
 		}),
+	}
+	if amt := strings.TrimSpace(rec.RecurringAmount); amt != "" {
+		sub.Amount = amt
+		if minor, err := moneyutil.DecimalToRailMinor(ccbillint.DataLinkAccountingCurrency, amt); err == nil && minor > 0 {
+			sub.AmountCents = int64(minor)
+			sub.Currency = ccbillint.DataLinkAccountingCurrency
+		}
+	}
+	if rec.RecurringPeriodDays > 0 {
+		sub.IntervalDays = rec.RecurringPeriodDays
 	}
 	if !rec.StartedAt.IsZero() {
 		started := rec.StartedAt.UTC()

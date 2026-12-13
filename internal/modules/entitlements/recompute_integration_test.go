@@ -284,4 +284,102 @@ func TestRecomputeCustomerAccess_DBInvariantsAndOrderIndependence(t *testing.T) 
 		require.False(t, errors.Is(err, pgx.ErrNoRows))
 		require.Contains(t, err.Error(), "finite end")
 	})
+
+	t.Run("provider-discovered schedule derives deterministic start and paid backfill pulls sync-time starts_at back", func(t *testing.T) {
+		syncDay := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		startedAt := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		derivedStart := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+		realPaidStart := time.Date(2026, 11, 28, 15, 0, 0, 0, time.UTC)
+
+		// 1. Provider-discovered subscription (book_as_of IS NULL, current_period_starts_at IS NULL)
+		// with known monthly price derives starts_at = periodEnd - 1 month instead of syncDay.
+		custDisc, subDisc, priceMonthly := uuid.New(), uuid.New(), uuid.New()
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.prices (
+				merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits
+			) VALUES ($1, $2, $3, 'pro-mo-disc', 'price_pro_mo_disc', 'fixed', 10000000, 'USD', 1, false, 1, 0)`,
+				mid.UUID(), priceMonthly, prodID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custDisc); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, provider_access_default_snapshot
+			) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $7, NULL, $8, $9, true)`,
+				mid.UUID(), subDisc, custDisc, prodID, priceMonthly, pspNMI, startedAt, periodEnd, syncDay)
+			return err
+		}))
+		require.NoError(t, svc.RecomputeCustomerAccessAt(mctx, custDisc, syncDay))
+
+		var gotDiscStart time.Time
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT starts_at FROM billing.product_access WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND deleted_at IS NULL`,
+				mid.UUID(), custDisc).Scan(&gotDiscStart)
+		}))
+		require.True(t, gotDiscStart.Equal(derivedStart), "provider-discovered schedule must derive %s, got %s", derivedStart, gotDiscStart)
+
+		// 2. Existing stale unbacked sync-time row (payment_id IS NULL, starts_at = syncDay)
+		// must have its starts_at pulled back to realPaidStart and payment_id attached when
+		// payment backfill lands.
+		custPull, subPull, staleRowID, payPull, invPull := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custPull); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, provider_access_default_snapshot
+			) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $7, $8, $9, $10, true)`,
+				mid.UUID(), subPull, custPull, prodID, priceMonthly, pspNMI, startedAt, realPaidStart, periodEnd, syncDay); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.product_access (
+				merchant_id, id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at
+			) VALUES ($1, $2, $3, $4, 'subscription', $5, NULL, $6, $7, $7)`,
+				mid.UUID(), staleRowID, custPull, prodID, subPull.String(), syncDay, periodEnd); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.invoices (
+				merchant_id, id, customer_id, origin, status, payment_status, currency,
+				subtotal, total, number, finalized_at, completed_at, collection_method, collection_owner,
+				subscription_id, period_starts_at, period_ends_at, due_at
+			) VALUES ($1, $2, $3, 'subscription', 'paid', 'succeeded', 'USD', 10000000, 10000000, 13, $4, $4, 'charge_automatically', 'nmi_schedule', $5, $4, $6, $4)`,
+				mid.UUID(), invPull, custPull, realPaidStart, subPull, periodEnd); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.payments (
+				merchant_id, id, customer_id, channel, rail, psp_id, subscription_id, invoice_id, amount, currency, occurred_at, transaction_id
+			) VALUES ($1, $2, $3, 'rail', 'nmi', $4, $5, $6, 10000000, 'USD', $7, 'txn-pull-1')`,
+				mid.UUID(), payPull, custPull, pspNMI, subPull, invPull, realPaidStart); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE billing.invoices SET payment_id = $3 WHERE merchant_id = $1 AND id = $2`,
+				mid.UUID(), invPull, payPull); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO billing.invoice_lines (
+				merchant_id, id, invoice_id, customer_id, "position", product_id, description,
+				unit_amount, amount, ownership, billing_interval_months, subscription_id
+			) VALUES ($1, $2, $3, $4, 0, $5, 'NMI Monthly', 10000000, 10000000, 'extend', 1, $6)`,
+				mid.UUID(), uuid.New(), invPull, custPull, prodID, subPull)
+			return err
+		}))
+
+		require.NoError(t, svc.RecomputeCustomerAccessAt(mctx, custPull, syncDay))
+
+		var pulledID uuid.UUID
+		var pulledPaymentID *uuid.UUID
+		var pulledStart time.Time
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT id, payment_id, starts_at FROM billing.product_access WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND deleted_at IS NULL`,
+				mid.UUID(), custPull).Scan(&pulledID, &pulledPaymentID, &pulledStart)
+		}))
+		require.Equal(t, staleRowID, pulledID, "in-place update must preserve row UUID")
+		require.NotNil(t, pulledPaymentID)
+		require.Equal(t, payPull, *pulledPaymentID)
+		require.True(t, pulledStart.Equal(realPaidStart), "must pull starts_at back from syncDay to %s, got %s", realPaidStart, pulledStart)
+	})
 }

@@ -1432,10 +1432,13 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				cycle = billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
 			}
 			to := remote.NextBillingAt.UTC()
-			from := ccbillSchedulePeriodStart(cur, cycle, latestCharge(snap.Transactions), remote.LastBilledAt, to, now)
-			applied, aerr := ApplyDecision(ctx, v.DB, lc, cur, Decision{
+			var fromPtr *time.Time
+			if from := ccbillSchedulePeriodStart(cur, cycle, latestCharge(snap.Transactions), remote.LastBilledAt, to, now); !from.IsZero() {
+				fromPtr = &from
+			}
+			applied, aerr := ApplyDecision(mrrhistory.ForRestate(ctx), v.DB, lc, cur, Decision{
 				Kind:             TransitionFirstPeriod,
-				NewPeriodStart:   &from,
+				NewPeriodStart:   fromPtr,
 				NewPeriodEnd:     &to,
 				ReadAt:           snap.FetchedAt,
 				DecidedStatus:    string(cur.Status),
@@ -1811,6 +1814,11 @@ func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, merchantID 
 		}
 		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := d.NewWithPgxTx(tx)
+			if sub.CustomerID != uuid.Nil {
+				if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
 			cur, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
 			if err != nil {
 				return err

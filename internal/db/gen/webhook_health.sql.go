@@ -133,7 +133,9 @@ const upsertPSPRefreshWatermark = `-- name: UpsertPSPRefreshWatermark :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, events_watermark_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
 ON CONFLICT (merchant_id, psp_id, card_vault_id)
-DO UPDATE SET events_watermark_at = EXCLUDED.events_watermark_at, updated_at = now()
+DO UPDATE SET
+    events_watermark_at = COALESCE(GREATEST(billing.psp_sync_state.events_watermark_at, EXCLUDED.events_watermark_at), EXCLUDED.events_watermark_at, billing.psp_sync_state.events_watermark_at),
+    updated_at = now()
 `
 
 type UpsertPSPRefreshWatermarkParams struct {

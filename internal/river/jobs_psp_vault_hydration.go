@@ -47,35 +47,61 @@ func (w *PSPVaultHydrationWorker) Work(ctx context.Context, job *river.Job[recon
 			"merchant_id", job.Args.MerchantID, "psp_id", job.Args.PSPID, "pages_read", job.Args.PagesRead)
 		return river.JobCancel(fmt.Errorf("psp vault hydration: exceeded %d pages across continuations", jobargs.MaxVaultHydrationPages))
 	}
-	// Guard against a duplicate root sweep starting concurrently with an active
-	// continuation pass for the same (merchant_id, psp_id).
-	if job.Args.Cursor == "" && job.JobRow != nil && pspJobs(ctx, job.JobRow,
+	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
+	workCtx, release, acquired, err := acquirePSPVaultHydrationLock(ctx, w.Verifier.DB, mid, psp)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp vault hydration: lock check failed; snoozing",
+			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
+		return river.JobSnooze(pspReadLockErrorSnooze)
+	}
+	if !acquired {
+		// One live vault hydration worker runs per PSP at a time: another worker
+		// currently holds this PSP's vault hydration advisory lock.
+		return river.JobSnooze(pspReadLockContentionSnooze)
+	}
+	defer release()
+	// Guard against a duplicate root sweep starting when a continuation pass is
+	// already queued or scheduled for the same (merchant_id, psp_id). Active
+	// runs are serialized by the per-PSP advisory lock above, so JobStateRunning
+	// is intentionally omitted to avoid mutual cancellation and stale-row wedges.
+	if job.Args.Cursor == "" && job.JobRow != nil && pspJobs(workCtx, job.JobRow,
 		rivertype.JobStateAvailable, rivertype.JobStatePending,
-		rivertype.JobStateRunning, rivertype.JobStateRetryable,
-		rivertype.JobStateScheduled) {
+		rivertype.JobStateRetryable, rivertype.JobStateScheduled) {
 		return nil
 	}
-	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	held, err := pspCredentialsHeld(ctx, w.Verifier, w.Rails, mid, psp, "psp vault hydration")
+	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp vault hydration")
 	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp vault hydration: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 		return err
 	}
 	if held != nil {
-		return holds.SleepPSPHeld(ctx, job.JobRow)
+		return holds.SleepPSPHeld(workCtx, job.JobRow)
 	}
-	res, wait, err := w.Verifier.StepVaultHydration(ctx, mid, psp, job.Args.Cursor, false)
+	res, wait, err := w.Verifier.StepVaultHydration(workCtx, mid, psp, job.Args.Cursor, false)
 	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp vault hydration: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 		if reconcile.IsCredentialsRefused(err) {
 			return river.JobCancel(err)
 		}
 		if res.Pages > 0 && res.NextCursor != "" && res.NextCursor != job.Args.Cursor {
-			return w.scheduleContinuation(ctx, job.Args, res, timeutil.FirstClock(w.Verifier.Clock).Now().Add(vaultHydrationPartialRetryDelay), err)
+			return w.scheduleContinuation(workCtx, job.Args, res, timeutil.FirstClock(w.Verifier.Clock).Now().Add(vaultHydrationPartialRetryDelay), err)
 		}
 		return err
 	}
 	if wait > 0 {
 		if res.Pages > 0 && res.NextCursor != "" && res.NextCursor != job.Args.Cursor {
-			return w.scheduleContinuation(ctx, job.Args, res, timeutil.FirstClock(w.Verifier.Clock).Now().Add(wait), nil)
+			return w.scheduleContinuation(workCtx, job.Args, res, timeutil.FirstClock(w.Verifier.Clock).Now().Add(wait), nil)
 		}
 		return river.JobSnooze(wait)
 	}
@@ -89,7 +115,7 @@ func (w *PSPVaultHydrationWorker) Work(ctx context.Context, job *river.Job[recon
 		next := job.Args
 		next.Cursor = res.NextCursor
 		next.PagesRead = nextPages
-		return continuePass(ctx, next)
+		return continuePass(workCtx, next)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/retry"
 )
@@ -130,5 +131,49 @@ func TestFinalizeReadQueuedOutcomeCredentialsRefusedDoesNotSnooze(t *testing.T) 
 		require.NoError(t, got)
 		require.NotNil(t, wait)
 		require.GreaterOrEqual(t, *wait, time.Second)
+	})
+}
+
+func TestCCBillSchedulePeriodStartReturnsZeroWhenUnknown(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	next := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldStart := time.Date(2024, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("returns zero instead of now when no deterministic signal exists", func(t *testing.T) {
+		sub := &models.Subscription{StartedAt: &oldStart}
+		got := ccbillSchedulePeriodStart(sub, billingCycle{}, nil, nil, next, now)
+		require.True(t, got.IsZero(), "must return zero instead of fabricating now, got %s", got)
+	})
+
+	t.Run("returns zero when subscription has no started_at and unknown cycle", func(t *testing.T) {
+		got := ccbillSchedulePeriodStart(&models.Subscription{}, billingCycle{}, nil, nil, next, now)
+		require.True(t, got.IsZero(), "got %s", got)
+	})
+
+	t.Run("uses cycle backoff when cycle is known", func(t *testing.T) {
+		sub := &models.Subscription{StartedAt: &oldStart}
+		got := ccbillSchedulePeriodStart(sub, billingCycle{months: 1}, nil, nil, next, now)
+		require.True(t, got.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)), "got %s", got)
+	})
+
+	t.Run("uses approved charge when present", func(t *testing.T) {
+		approved := time.Date(2026, 12, 2, 15, 30, 0, 0, time.UTC)
+		sub := &models.Subscription{StartedAt: &oldStart}
+		got := ccbillSchedulePeriodStart(sub, billingCycle{}, &approved, nil, next, now)
+		require.True(t, got.Equal(approved), "got %s", got)
+	})
+
+	t.Run("uses lastBilled when cycle is unknown", func(t *testing.T) {
+		lastBilled := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		sub := &models.Subscription{StartedAt: &oldStart}
+		got := ccbillSchedulePeriodStart(sub, billingCycle{}, nil, &lastBilled, next, now)
+		require.True(t, got.Equal(lastBilled), "got %s", got)
+	})
+
+	t.Run("uses recent StartedAt within 366 days", func(t *testing.T) {
+		recentStart := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		sub := &models.Subscription{StartedAt: &recentStart}
+		got := ccbillSchedulePeriodStart(sub, billingCycle{}, nil, nil, next, now)
+		require.True(t, got.Equal(recentStart), "got %s", got)
 	})
 }

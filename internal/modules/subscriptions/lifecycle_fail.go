@@ -28,6 +28,42 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
+// withCustomerLockedSubscription acquires the customer spend lock before the
+// subscription row lock (canonical customers -> subscriptions lock order) so
+// lifecycle paths that recompute customer access or touch invoices never
+// deadlock against customer-first writers.
+func withCustomerLockedSubscription(ctx context.Context, database *db.DB, snapshot *models.Subscription, apply func(context.Context, *db.DB, *models.Subscription) error) error {
+	if database == nil || snapshot == nil {
+		return errors.New("subscription mutation requires a database and subscription")
+	}
+	var current *models.Subscription
+	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		repo := NewSubscriptionRepo(txdb)
+		merchantID, customerID := snapshot.MerchantID, snapshot.CustomerID
+		if merchantID == uuid.Nil || customerID == uuid.Nil {
+			observed, err := repo.GetByID(ctx, snapshot.ID)
+			if err != nil {
+				return err
+			}
+			merchantID, customerID = observed.MerchantID, observed.CustomerID
+		}
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var err error
+		current, err = repo.GetByIDForUpdate(ctx, snapshot.ID)
+		if err != nil {
+			return err
+		}
+		return apply(ctx, txdb, current)
+	})
+	if err == nil {
+		*snapshot = *current
+	}
+	return err
+}
+
 // ApplyLocalUnknown parks a subscription as `unknown` for provider pull to
 // resolve. Entry is from `active` (period elapsed, no ownership evidence) or
 // `past_due` (dunning stalled past grace). Access stays intact: no revoke on
@@ -39,7 +75,7 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 		from = []models.SubscriptionStatus{models.StatusActive, models.StatusPastDue}
 	}
 	belief := sub.CurrentPeriodEndsAt
-	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+	return withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
 		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.IsAwaitingMethod() {
 			return nil // idempotent: only active/past_due rows (excluding awaiting_method, narrowed by from) enter verification limbo
 		}
@@ -114,7 +150,7 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 		return false, nil
 	}
 	collected := false
-	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
 		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
 			return nil
 		}
@@ -156,7 +192,7 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time, lastPaid ...*time.Time) (bool, error) {
 	belief := sub.CurrentPeriodEndsAt
 	resumed := false
-	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
 		if (belief == nil) != (sub.CurrentPeriodEndsAt == nil) || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 			return nil
 		}
@@ -237,7 +273,7 @@ func (s *SubscriptionLifecycleService) ReanchorRenewal(ctx context.Context, d *d
 // The case's window runs from that attempt (CaseStart, CaseEnd), so it is
 // delayed, never shortened.
 func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, dbb *db.DB, sub *models.Subscription, until time.Time) error {
-	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+	return withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
 		c, ok, err := LockCase(ctx, dbb, sub)
 		if err != nil || !ok || c.ResumedAt == nil || sub.Status != models.StatusPastDue || c.NextAttemptAt == nil || !c.NextAttemptAt.Before(until) {
 			return err
@@ -267,7 +303,7 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 		return false, nil
 	}
 	passedOver := false
-	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
 		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd || sub.IsAwaitingMethod() || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
 			return nil
 		}
@@ -380,12 +416,24 @@ func canPassOverToActive(ctx context.Context, d *db.DB, sub *models.Subscription
 	switch {
 	case err == nil:
 		latestPaid = pay.OccurredAt.UTC()
+		// A resumed case intentionally passes over missed cycles from a pause
+		// when NMI's next scheduled rebill is imminent, provided the schedule
+		// has previously paid at least once.
+		if c.ResumedAt != nil {
+			return true, nil
+		}
 		if latestPaid.Before(priorFloor) {
 			return false, nil
 		}
 	case errors.Is(err, pgx.ErrNoRows):
-		if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.UTC().Before(priorFloor) {
+		if sub.CurrentPeriodStartsAt == nil {
 			return false, nil
+		}
+		if c.ResumedAt == nil && sub.CurrentPeriodStartsAt.UTC().Before(priorFloor) {
+			return false, nil
+		}
+		if c.ResumedAt != nil {
+			return true, nil
 		}
 	default:
 		return false, err
@@ -446,6 +494,14 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		subRepo := NewSubscriptionRepo(db, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
+		observed, err := subRepo.GetByID(ctx, *params.SubscriptionID)
+		if err != nil {
+			s.Log.WarnContext(ctx, "Failed to locate subscription for failure flow", logx.Err(err))
+			return fmt.Errorf("subscription not found: %w", err)
+		}
+		if _, err := db.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		subscription, err := subRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
 		if err != nil {
 			s.Log.WarnContext(ctx, "Failed to locate subscription for failure flow", logx.Err(err))

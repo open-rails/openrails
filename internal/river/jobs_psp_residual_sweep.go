@@ -50,30 +50,56 @@ func (w *PSPResidualSweepWorker) Work(ctx context.Context, job *river.Job[reconc
 			"merchant_id", job.Args.MerchantID, "psp_id", job.Args.PSPID, "batches_read", job.Args.BatchesRead)
 		return river.JobCancel(fmt.Errorf("psp residual sweep: exceeded %d batches across continuations", jobargs.MaxResidualSweepBatches))
 	}
-	// Guard against a duplicate root sweep starting concurrently with an active
-	// continuation pass for the same (merchant_id, psp_id).
-	if job.Args.AfterID == uuid.Nil && job.JobRow != nil && pspJobs(ctx, job.JobRow,
+	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
+	workCtx, release, acquired, err := acquirePSPResidualSweepLock(ctx, w.Verifier.DB, mid, psp)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp residual sweep: lock check failed; snoozing",
+			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
+		return river.JobSnooze(pspReadLockErrorSnooze)
+	}
+	if !acquired {
+		// One live residual sweep worker runs per PSP at a time: another worker
+		// currently holds this PSP's residual sweep advisory lock.
+		return river.JobSnooze(pspReadLockContentionSnooze)
+	}
+	defer release()
+	// Guard against a duplicate root sweep starting when a continuation pass is
+	// already queued or scheduled for the same (merchant_id, psp_id). Active
+	// runs are serialized by the per-PSP advisory lock above, so JobStateRunning
+	// is intentionally omitted to avoid mutual cancellation and stale-row wedges.
+	if job.Args.AfterID == uuid.Nil && job.JobRow != nil && pspJobs(workCtx, job.JobRow,
 		rivertype.JobStateAvailable, rivertype.JobStatePending,
-		rivertype.JobStateRunning, rivertype.JobStateRetryable,
-		rivertype.JobStateScheduled) {
+		rivertype.JobStateRetryable, rivertype.JobStateScheduled) {
 		return nil
 	}
-	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	held, err := pspCredentialsHeld(ctx, w.Verifier, w.Rails, mid, psp, "psp residual sweep")
+	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp residual sweep")
 	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp residual sweep: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 		return err
 	}
 	if held != nil {
-		return holds.SleepPSPHeld(ctx, job.JobRow)
+		return holds.SleepPSPHeld(workCtx, job.JobRow)
 	}
-	res, wait, err := w.Verifier.StepResidualSweepPass(ctx, mid, psp, job.Args.AfterID, job.Args.IncompletePass, false)
+	res, wait, err := w.Verifier.StepResidualSweepPass(workCtx, mid, psp, job.Args.AfterID, job.Args.IncompletePass, false)
 	nextIncomplete := job.Args.IncompletePass || res.ProbeErrors > 0 || res.SkippedGuard6 > 0
 	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp residual sweep: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 		if reconcile.IsCredentialsRefused(err) {
 			return river.JobCancel(err)
 		}
 		if res.Batches > 0 && res.LastID != uuid.Nil && res.LastID != job.Args.AfterID {
-			return w.scheduleContinuation(ctx, job.Args, res, nextIncomplete, timeutil.FirstClock(w.Verifier.Clock).Now().Add(residualSweepPartialRetryDelay), err)
+			return w.scheduleContinuation(workCtx, job.Args, res, nextIncomplete, timeutil.FirstClock(w.Verifier.Clock).Now().Add(residualSweepPartialRetryDelay), err)
 		}
 		return err
 	}
@@ -82,7 +108,7 @@ func (w *PSPResidualSweepWorker) Work(ctx context.Context, job *river.Job[reconc
 	}
 	if wait > 0 {
 		if res.Batches > 0 && res.LastID != uuid.Nil && res.LastID != job.Args.AfterID {
-			return w.scheduleContinuation(ctx, job.Args, res, nextIncomplete, timeutil.FirstClock(w.Verifier.Clock).Now().Add(wait), nil)
+			return w.scheduleContinuation(workCtx, job.Args, res, nextIncomplete, timeutil.FirstClock(w.Verifier.Clock).Now().Add(wait), nil)
 		}
 		return river.JobSnooze(wait)
 	}
@@ -97,7 +123,7 @@ func (w *PSPResidualSweepWorker) Work(ctx context.Context, job *river.Job[reconc
 		next.AfterID = res.LastID
 		next.BatchesRead = nextBatches
 		next.IncompletePass = nextIncomplete
-		return continuePass(ctx, next)
+		return continuePass(workCtx, next)
 	}
 	return nil
 }

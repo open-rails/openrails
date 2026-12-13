@@ -210,10 +210,18 @@ func TestResolveHistoricalEndedAt(t *testing.T) {
 		require.True(t, got.Equal(termsDue), "got %s want %s", got, termsDue)
 	})
 
-	t.Run("does not backdate when CurrentPeriodEndsAt is in the future", func(t *testing.T) {
+	t.Run("ignores future-rolled CurrentPeriodEndsAt when historical payment ended earlier", func(t *testing.T) {
 		futureEnd := observed.Add(15 * 24 * time.Hour)
 		oldPay := observed.AddDate(0, -6, 0)
+		want := oldPay.AddDate(0, 1, 0)
 		got := resolveHistoricalEndedAt(observed, &futureEnd, &oldPay, 1, 0, nil)
+		require.True(t, got.Equal(want), "got %s want %s", got, want)
+	})
+
+	t.Run("does not backdate when future CurrentPeriodEndsAt matches active recent payment", func(t *testing.T) {
+		futureEnd := observed.Add(15 * 24 * time.Hour)
+		recentPay := observed.Add(-10 * 24 * time.Hour)
+		got := resolveHistoricalEndedAt(observed, &futureEnd, &recentPay, 1, 0, nil)
 		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
 	})
 

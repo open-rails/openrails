@@ -142,7 +142,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionFirstPeriod:
-		if d.NewPeriodStart == nil || d.NewPeriodEnd == nil || sub.CurrentPeriodEndsAt != nil ||
+		if d.NewPeriodEnd == nil || sub.CurrentPeriodEndsAt != nil ||
 			sub.Status != models.StatusActive {
 			return false, nil
 		}
@@ -201,7 +201,11 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 	case TransitionAdoptPeriodEnd:
 		return lifecycle.ProviderConfirmedCurrent{At: now}
 	case TransitionFirstPeriod:
-		return lifecycle.PeriodStated{PeriodStart: d.NewPeriodStart.UTC(), PeriodEnd: d.NewPeriodEnd.UTC()}
+		var start time.Time
+		if d.NewPeriodStart != nil {
+			start = d.NewPeriodStart.UTC()
+		}
+		return lifecycle.PeriodStated{PeriodStart: start, PeriodEnd: d.NewPeriodEnd.UTC()}
 	default:
 		at := d.EvidenceAt
 		if at.IsZero() {
@@ -474,6 +478,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
+		if sub.MerchantID != uuid.Nil && sub.CustomerID != uuid.Nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("apply decision: lock customer %s: %w", sub.CustomerID, err)
+			}
+		}
 		cur, err := repo.GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return fmt.Errorf("apply decision: lock %s: %w", sub.ID, err)
@@ -482,6 +491,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			return nil
 		}
 		before := subscriptions.SnapshotOf(cur)
+		hadCanceledAt := cur.CanceledAt != nil
 		held, err := heldNotice(ctx, txdb, cur, d)
 		if err != nil {
 			return err
@@ -580,9 +590,14 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				reason = *held.Reason
 			}
 			cur.SetCancelReason(reason)
-			// The cancel was decided when the provider says, not when it was read.
-			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
-				decided := at.UTC()
+		}
+		// The cancel was decided when the provider says, not when it was read.
+		if (cur.Status == models.StatusEnded || cur.CancelAtPeriodEnd) && d.ProviderCanceledAt != nil && !d.ProviderCanceledAt.IsZero() {
+			decided := d.ProviderCanceledAt.UTC()
+			if cur.EndedAt != nil && decided.After(*cur.EndedAt) {
+				decided = cur.EndedAt.UTC()
+			}
+			if cur.CanceledAt == nil || !hadCanceledAt || decided.Before(*cur.CanceledAt) {
 				cur.CanceledAt = &decided
 			}
 		}

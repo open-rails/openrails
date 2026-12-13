@@ -630,10 +630,15 @@ func TestStepVaultHydrationStreamingFillMissingOnlyLinkingAndGuards(t *testing.T
 		}
 
 		insertSub := func(id, cid uuid.UUID, status string, dunningState, endReason *string, ref string, cardSub bool) error {
+			var periodEnd *time.Time
+			if status == "past_due" {
+				t := now.Add(-24 * time.Hour)
+				periodEnd = &t
+			}
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', $9, $10, $11)`,
-				mid.UUID(), id, cid, prodID, priceID, status, dunningState, endReason, cardSub, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'nmi', 'nmi_schedule', $10, $11, $12)`,
+				mid.UUID(), id, cid, prodID, priceID, status, dunningState, endReason, periodEnd, cardSub, ref, pspID)
 			return err
 		}
 		if err := insertSub(sub2Active, cust2, "active", nil, nil, "s_c2_active", true); err != nil {
@@ -877,23 +882,24 @@ func TestVaultHydrationUniqueCollisionAndClosedMethodGuards(t *testing.T) {
 			return err
 		}
 
-		insertSub := func(id, cid uuid.UUID, status, ref string) error {
+		insertSub := func(id, cid uuid.UUID, status string, endReason *string, ref string) error {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, $8)`,
-				mid.UUID(), id, cid, prodID, priceID, status, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				mid.UUID(), id, cid, prodID, priceID, status, endReason, ref, pspID)
 			return err
 		}
-		if err := insertSub(subLink1, custLink, "active", "s_race_1"); err != nil {
+		abandoned := "abandoned"
+		if err := insertSub(subLink1, custLink, "active", nil, "s_race_1"); err != nil {
 			return err
 		}
-		if err := insertSub(subLink2, custLink, "active", "s_race_2"); err != nil {
+		if err := insertSub(subLink2, custLink, "active", nil, "s_race_2"); err != nil {
 			return err
 		}
-		if err := insertSub(subPendingDirect, custLink, "pending", "s_race_pending"); err != nil {
+		if err := insertSub(subPendingDirect, custLink, "ended", &abandoned, "s_race_pending"); err != nil {
 			return err
 		}
-		return insertSub(subClosedTarget, custClosed, "active", "s_closed_target")
+		return insertSub(subClosedTarget, custClosed, "active", nil, "s_closed_target")
 	}))
 
 	// 1. AdoptPaymentMethod with colliding RailMethodRef still fills card metadata cleanly.

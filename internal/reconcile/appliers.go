@@ -371,10 +371,11 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 
 // MaterializeSubscription creates the local subscription for a resolved
 // remote-only rail subscription. Idempotent: when a local subscription already
-// carries the rail subscription id, the insert returns no row and nothing else
-// runs. Its product is granted through the subscription-sourced path while the
-// remote period still runs, in the insert's transaction: no reader sees the
-// row without its access.
+// carries the rail subscription id, the insert returns no row, the existing
+// subscription is resolved (Created: false), and any requested payment backfill
+// still runs idempotently. Its product is granted through the subscription-sourced
+// path while the remote period still runs, in the insert's transaction: no reader
+// sees the row without its access.
 func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a MaterializeSubscriptionAction) (MaterializeResult, error) {
 	if TraitsFor(a.Provider).BlocksRemoteMaterialization || TraitsFor(Provider(a.Rail)).BlocksRemoteMaterialization {
 		return MaterializeResult{}, errors.New("Solana materialization requires its accepted purchase and verified chain receipt")
@@ -396,6 +397,14 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	var res MaterializeResult
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		// Acquire the canonical per-customer lock before inserting or updating
+		// billing.subscriptions / MRR history / product_access.
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+			MerchantID: tid.UUID(),
+			ID:         a.CustomerID,
+		}); err != nil {
+			return err
+		}
 		// Provider-discovered subscriptions land their opening MRR via Restate
 		// (imported=true) rather than a live Record level so later history reads
 		// can replace provisional start dates and terms cleanly.
@@ -423,8 +432,24 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				Now:                now,
 			})
 		})
-		if err != nil || len(rows) == 0 {
-			return err // none: already materialized (or price vanished)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			existing, lerr := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+				MerchantID:         tid.UUID(),
+				PspID:              a.PspID,
+				Rail:               a.Rail,
+				RailSubscriptionID: a.RailSubscriptionID,
+			})
+			if lerr != nil {
+				if errors.Is(lerr, pgx.ErrNoRows) {
+					return nil // price vanished (or row deleted concurrently)
+				}
+				return lerr
+			}
+			res = MaterializeResult{SubscriptionID: existing.ID, Created: false}
+			return nil
 		}
 		res = MaterializeResult{SubscriptionID: rows[0].ID, Created: true}
 		if err := mrrhistory.Restate(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
@@ -451,7 +476,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	if !res.Created {
+	if res.SubscriptionID == uuid.Nil {
 		return res, nil
 	}
 	if a.Backfill != nil {
@@ -465,7 +490,14 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		res.PaymentBackfilled = backfilled
 		if backfilled {
 			if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return mrrhistory.Restate(ctx, gen.New(tx), tid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
+				q := gen.New(tx)
+				if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+					MerchantID: tid.UUID(),
+					ID:         a.CustomerID,
+				}); err != nil {
+					return err
+				}
+				return mrrhistory.Restate(ctx, q, tid.UUID(), []uuid.UUID{res.SubscriptionID}, now)
 			}); err != nil {
 				return res, err
 			}

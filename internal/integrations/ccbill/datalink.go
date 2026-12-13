@@ -66,12 +66,15 @@ var (
 )
 
 type CCBillRecord struct {
-	SubscriptionID string     `json:"subscription_id"`
-	Subaccount     string     `json:"subaccount"`
-	StartedAt      time.Time  `json:"started_at,omitzero"`
-	NextBillingAt  *time.Time `json:"next_billing_at,omitempty"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	Status         string     `json:"status"`
+	SubscriptionID      string     `json:"subscription_id"`
+	Subaccount          string     `json:"subaccount"`
+	StartedAt           time.Time  `json:"started_at,omitzero"`
+	NextBillingAt       *time.Time `json:"next_billing_at,omitempty"`
+	ExpiresAt           *time.Time `json:"expires_at,omitempty"`
+	Status              string     `json:"status"`
+	RecurringAmount     string     `json:"recurring_amount,omitempty"`
+	RecurringPeriodDays int        `json:"recurring_period_days,omitempty"`
+	CardType            string     `json:"card_type,omitempty"`
 	// Identity fields are used for matching and stay out of roster evidence.
 	Username string `json:"-"`
 	Email    string `json:"-"`
@@ -554,6 +557,13 @@ func parseActiveMember(row []string) (CCBillRecord, error) {
 	}
 	if record.ExpiresAt, err = activeMemberDate(row[expires]); err != nil {
 		return CCBillRecord{}, fmt.Errorf("invalid ACTIVEMEMBERS expiry date")
+	}
+	if len(row) == 28 {
+		record.RecurringAmount = strings.TrimSpace(row[19])
+		if days, err := strconv.Atoi(strings.TrimSpace(row[20])); err == nil && days > 0 {
+			record.RecurringPeriodDays = days
+		}
+		record.CardType = strings.TrimSpace(row[23])
 	}
 	return record, nil
 }

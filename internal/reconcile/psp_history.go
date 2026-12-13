@@ -633,10 +633,13 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 							approved = b.approved
 						}
 						to := ps.NextBillingAt.UTC()
-						from := ccbillSchedulePeriodStart(sub, cycle, approved, ps.LastBilledAt, to, now)
+						var fromPtr *time.Time
+						if from := ccbillSchedulePeriodStart(sub, cycle, approved, ps.LastBilledAt, to, now); !from.IsZero() {
+							fromPtr = &from
+						}
 						base := Decision{
 							Kind:             TransitionFirstPeriod,
-							NewPeriodStart:   &from,
+							NewPeriodStart:   fromPtr,
 							NewPeriodEnd:     &to,
 							ReadAt:           sub.ProviderReadAt.UTC(),
 							DecidedStatus:    string(sub.Status),
@@ -759,7 +762,8 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		var settledIDs []uuid.UUID
 		var bookIDs []uuid.UUID
 		bookCharged := map[uuid.UUID]*time.Time{}
-		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
+		bookCustomer := map[uuid.UUID]uuid.UUID{}
+		applyCtx := mrrhistory.ForRestate(subscriptions.WithProviderRead(ctx, psp, now))
 		for _, p := range decisions {
 			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
@@ -771,6 +775,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				if p.paidAt != nil {
 					bookIDs = append(bookIDs, p.sub.ID)
 					bookCharged[p.sub.ID] = p.paidAt
+					bookCustomer[p.sub.ID] = p.sub.CustomerID
 				}
 			}
 		}
@@ -789,6 +794,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		for _, id := range bookIDs {
 			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txdb := v.DB.NewWithPgxTx(tx)
+				if cid := bookCustomer[id]; cid != uuid.Nil {
+					if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: cid}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+				}
 				sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, id)
 				if err != nil {
 					return err
@@ -1021,7 +1031,7 @@ func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid
 		}
 
 		var settledIDs []uuid.UUID
-		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
+		applyCtx := mrrhistory.ForRestate(subscriptions.WithProviderRead(ctx, psp, now))
 		for _, p := range decisions {
 			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
@@ -1159,7 +1169,8 @@ func ensureActiveDunningCaseWindow(ctx context.Context, database *db.DB, subID u
 
 // ccbillSchedulePeriodStart picks a truthful period start (< next and <= now)
 // for an active CCBill subscription whose provider schedule states a future
-// next_billing_at (> now).
+// next_billing_at (> now). Returns zero when no deterministic start exists, so
+// callers leave current_period_starts_at NULL rather than fabricating now.
 func ccbillSchedulePeriodStart(sub *models.Subscription, cycle billingCycle, approved, lastBilled *time.Time, next, now time.Time) time.Time {
 	if approved != nil && approved.Before(next) && !approved.After(now) {
 		return approved.UTC()
@@ -1179,7 +1190,7 @@ func ccbillSchedulePeriodStart(sub *models.Subscription, cycle billingCycle, app
 	if sub != nil && sub.StartedAt != nil && sub.StartedAt.Before(next) && !sub.StartedAt.After(now) && next.Sub(*sub.StartedAt) <= 366*24*time.Hour {
 		return sub.StartedAt.UTC()
 	}
-	return now.UTC()
+	return time.Time{}
 }
 
 // History marks (psp_sync_state watermark domains) and bounds shared by

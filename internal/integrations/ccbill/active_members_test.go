@@ -48,7 +48,17 @@ func TestActiveMembersReadsDocumentedAndCompactProjections(t *testing.T) {
 			require.WithinDuration(t, time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC), *m.ExpiresAt, 0)
 			evidence, err := json.Marshal(m)
 			require.NoError(t, err)
-			require.JSONEq(t, `{"subscription_id":"0123","subaccount":"0001","status":"Y","started_at":"2026-01-05T10:30:00Z","next_billing_at":"2026-02-06T00:00:00Z","expires_at":"2026-03-08T00:00:00Z"}`, string(evidence))
+			if name == "documented" {
+				require.Equal(t, "23.00", m.RecurringAmount)
+				require.Equal(t, 30, m.RecurringPeriodDays)
+				require.Equal(t, "VISA", m.CardType)
+				require.JSONEq(t, `{"subscription_id":"0123","subaccount":"0001","status":"Y","started_at":"2026-01-05T10:30:00Z","next_billing_at":"2026-02-06T00:00:00Z","expires_at":"2026-03-08T00:00:00Z","recurring_amount":"23.00","recurring_period_days":30,"card_type":"VISA"}`, string(evidence))
+			} else {
+				require.Empty(t, m.RecurringAmount)
+				require.Zero(t, m.RecurringPeriodDays)
+				require.Empty(t, m.CardType)
+				require.JSONEq(t, `{"subscription_id":"0123","subaccount":"0001","status":"Y","started_at":"2026-01-05T10:30:00Z","next_billing_at":"2026-02-06T00:00:00Z","expires_at":"2026-03-08T00:00:00Z"}`, string(evidence))
+			}
 		})
 	}
 	t.Run("unknown projection", func(t *testing.T) {

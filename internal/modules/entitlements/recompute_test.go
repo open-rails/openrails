@@ -942,7 +942,7 @@ func TestComputeCustomerAccess_PaymentIDBackfill(t *testing.T) {
 		require.Empty(t, diff2.Updates)
 	})
 
-	t.Run("schedule-read row without known start still backfills payment_id by granted end", func(t *testing.T) {
+	t.Run("schedule-read row without known start pulls starts_at back and backfills payment_id by granted end", func(t *testing.T) {
 		laterStart := periodStart.Add(24 * time.Hour)
 		scheduleRow := ExistingAccessRow{
 			ID:            existingID,
@@ -971,6 +971,7 @@ func TestComputeCustomerAccess_PaymentIDBackfill(t *testing.T) {
 		require.Len(t, subs, 1)
 		require.NotNil(t, subs[0].PaymentID)
 		require.Equal(t, payID, *subs[0].PaymentID)
+		require.True(t, subs[0].StartsAt.Equal(periodStart), "got %v, want real paid start %v", subs[0].StartsAt, periodStart)
 	})
 
 	t.Run("existing non-nil payment_id is preserved untouched", func(t *testing.T) {
@@ -1494,10 +1495,11 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 		require.True(t, subs[0].StartsAt.Equal(wantStart), "got %v, want %v", subs[0].StartsAt, wantStart)
 	})
 
-	t.Run("keeps starts_at at now for undeclared schedules without BookAsOf", func(t *testing.T) {
+	t.Run("derives deterministic cycle start for provider-discovered schedules without BookAsOf", func(t *testing.T) {
 		subID := uuid.New()
 		startedAt := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
 		periodEnd := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		wantStart := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 		months := 1
 
 		sub := SubscriptionFact{
@@ -1517,7 +1519,30 @@ func TestComputeCustomerAccess_NilPeriodStartDerivesRealCycleStart(t *testing.T)
 		})
 		subs := findWindows(got, models.AccessSourceSubscription)
 		require.Len(t, subs, 1)
-		require.True(t, subs[0].StartsAt.Equal(importDay), "undeclared schedule must start when recorded: got %v, want %v", subs[0].StartsAt, importDay)
+		require.True(t, subs[0].StartsAt.Equal(wantStart), "provider-discovered schedule must derive real start: got %v, want %v", subs[0].StartsAt, wantStart)
+	})
+
+	t.Run("falls back to now only when neither billing interval nor started_at is known", func(t *testing.T) {
+		subID := uuid.New()
+		periodEnd := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     nil,
+			CurrentPeriodStartsAt:         nil,
+			CurrentPeriodEndsAt:           &periodEnd,
+			ProviderAccessDefaultSnapshot: true,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           importDay,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.True(t, subs[0].StartsAt.Equal(importDay), "unknown cadence and start must fall back to now: got %v, want %v", subs[0].StartsAt, importDay)
 	})
 
 	t.Run("clamps derived start up to started_at for newly subscribed customers", func(t *testing.T) {

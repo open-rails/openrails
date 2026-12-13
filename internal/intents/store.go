@@ -472,25 +472,30 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		if cerr != nil {
 			return cerr
 		}
-		if ctrlHolds := holds.Controls(c, work); len(ctrlHolds) > 0 && ctrlHolds[0].Type == incidents.HoldControls {
-			h := ctrlHolds[0]
-			if lockedID, lerr := holds.Park(ctx, q, h); lerr == nil {
-				blockedBy = &lockedID
-				blockedReason = textOrNil(h.Reason)
-			} else if !errors.Is(lerr, pgx.ErrNoRows) {
-				return lerr
+		if c.Writes != controls.Full {
+			if ctrlHolds := holds.Controls(c, work); len(ctrlHolds) > 0 && ctrlHolds[0].Type == incidents.HoldControls {
+				h := ctrlHolds[0]
+				if lockedID, lerr := holds.Park(ctx, q, h); lerr == nil {
+					blockedBy = &lockedID
+					blockedReason = textOrNil(h.Reason)
+				} else if !errors.Is(lerr, pgx.ErrNoRows) {
+					return lerr
+				}
 			}
-		} else if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
-			MerchantID:    p.MerchantID,
-			MerchantTypes: []string{incidents.HoldControls},
-		}); herr != nil {
-			return herr
-		} else if matched, ok := matchOpenControlHold(openHolds, work); ok {
-			if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
-				blockedBy = &lockedID
-				blockedReason = textOrNil(holds.Of(matched).Reason)
-			} else if !errors.Is(lerr, pgx.ErrNoRows) {
-				return lerr
+		}
+		if blockedBy == nil {
+			if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
+				MerchantID:    p.MerchantID,
+				MerchantTypes: []string{incidents.HoldControls},
+			}); herr != nil {
+				return herr
+			} else if matched, ok := matchOpenControlHold(openHolds, work); ok {
+				if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
+					blockedBy = &lockedID
+					blockedReason = textOrNil(holds.Of(matched).Reason)
+				} else if !errors.Is(lerr, pgx.ErrNoRows) {
+					return lerr
+				}
 			}
 		}
 		var err error

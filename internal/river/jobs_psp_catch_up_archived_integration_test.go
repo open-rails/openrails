@@ -88,7 +88,7 @@ func TestQueueCatchUpsSkipsArchivedPSPs(t *testing.T) {
 	database.SetRiverJobInserter(spy)
 
 	mid := billing.MerchantID(uuid.New())
-	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "qcu-arch-"+uuid.NewString()[:8])
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')`, mid.UUID(), "qcu-arch-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
 	fs := merchantdocs.NewFileSource()

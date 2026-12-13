@@ -252,9 +252,15 @@ func (s *Service) adoptUnlinkedSchedule(ctx context.Context, row gen.BillingInci
 		if err != nil {
 			return actionDone{}, fmt.Errorf("adopt schedule %s: %w", railSubID, err)
 		}
+		if res.SubscriptionID == uuid.Nil {
+			return actionDone{}, fmt.Errorf("adopt schedule %s: subscription could not be materialized or resolved", railSubID)
+		}
 		if err := s.rt.DB.MerchantTx(workCtx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := s.rt.DB.NewWithPgxTx(tx)
 			tq := txdb.Gen(ctx)
+			if _, err := tq.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customerID}); err != nil {
+				return err
+			}
 			if err := reconcile.MirrorProviderSchedule(ctx, tq, mid.UUID(), pspID, provider, *remote, now, reconcile.ObservationSourceProbe, nil); err != nil {
 				return err
 			}

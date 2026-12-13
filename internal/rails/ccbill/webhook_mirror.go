@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -153,12 +154,28 @@ func (s *CCBillWebhookService) lifecycleIn(d *db.DB) *subscriptions.Subscription
 	return lc
 }
 
-// ccbillMirrorEvent locks the CCBill subscription, asks decide for the event
-// (nil changes nothing) and applies it in one transaction.
+// ccbillMirrorEvent locks the customer in canonical spend-lock order before
+// locking the CCBill subscription, asks decide for the event (nil changes
+// nothing) and applies it in one transaction.
 func (s *CCBillWebhookService) ccbillMirrorEvent(ctx context.Context, railSubID string, decide func(*models.Subscription) lifecycle.Event, notice ccbillNotice) error {
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
+		repo := subscriptions.NewSubscriptionRepo(d)
+		peek, err := repo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", railSubID)
+				return nil
+			}
+			return fmt.Errorf("failed to get subscription: %w", err)
+		}
+		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+			MerchantID: peek.MerchantID,
+			ID:         peek.CustomerID,
+		}); err != nil {
+			return fmt.Errorf("failed to lock customer: %w", err)
+		}
+		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", railSubID)

@@ -98,7 +98,7 @@ func TestPSPVaultHydrationWorkerGuardsAndContinuationHandoff(t *testing.T) {
 	require.NoError(t, err)
 
 	mid := billing.MerchantID(uuid.New())
-	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "vw-"+uuid.NewString()[:8])
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')`, mid.UUID(), "vw-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
 	fs := merchantdocs.NewFileSource()
@@ -320,5 +320,39 @@ func TestPSPVaultHydrationWorkerGuardsAndContinuationHandoff(t *testing.T) {
 		ev := waitEvent(t, rootIns.Job.ID)
 		require.Equal(t, river.EventKindJobCompleted, ev.Kind)
 		require.Equal(t, int32(0), stubRail.calls.Load(), "duplicate root sweep must exit cleanly without calling provider when continuation is active")
+	})
+
+	t.Run("stale_running_row_does_not_block_root_sweep_when_lock_is_free", func(t *testing.T) {
+		clearJobs(t)
+		stubRail.mu.Lock()
+		stubRail.fn = func(context.Context, reconcile.VaultHydrationRequest) (reconcile.VaultHydrationResult, error) {
+			return reconcile.VaultHydrationResult{Pages: 1}, nil
+		}
+		stubRail.mu.Unlock()
+
+		// Seed a stale state='running' row (simulating a crashed replica whose
+		// advisory lock session already dropped).
+		encodedArgs, err := json.Marshal(reconcile.PSPVaultHydrationArgs{
+			MerchantID: mid.UUID(),
+			PSPID:      pspID,
+			Cursor:     "cur-stale",
+			PagesRead:  1,
+		})
+		require.NoError(t, err)
+		_, err = rawPool.Exec(ctx,
+			fmt.Sprintf(`INSERT INTO %s.river_job (kind, args, state, attempt, max_attempts, attempted_at, scheduled_at)
+				VALUES ($1, $2::jsonb, 'running', 1, 25, now() - interval '2 minutes', now() - interval '2 minutes')`,
+				pgx.Identifier{schema}.Sanitize()),
+			reconcile.KindPSPVaultHydration, encodedArgs)
+		require.NoError(t, err)
+
+		rootIns, err := client.Insert(ctx, reconcile.PSPVaultHydrationArgs{
+			MerchantID: mid.UUID(),
+			PSPID:      pspID,
+		}, nil)
+		require.NoError(t, err)
+		ev := waitEvent(t, rootIns.Job.ID)
+		require.Equal(t, river.EventKindJobCompleted, ev.Kind)
+		require.Equal(t, int32(1), stubRail.calls.Load(), "root sweep must run when advisory lock is free despite stale running river_job row")
 	})
 }

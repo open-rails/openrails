@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -50,19 +51,46 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 		return river.JobCancel(errors.New("psp transactions: psp_id is required"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	held, err := pspCredentialsHeld(ctx, w.Verifier, w.Rails, mid, psp, "psp transactions")
+	workCtx, release, acquired, err := acquirePSPTransactionsLock(ctx, w.Verifier.DB, mid, psp)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: lock check failed; snoozing",
+			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
+		return river.JobSnooze(pspReadLockErrorSnooze)
+	}
+	if !acquired {
+		// One live transactions worker runs per PSP at a time: another worker
+		// currently holds this PSP's transactions advisory lock.
+		return river.JobSnooze(pspReadLockContentionSnooze)
+	}
+	defer release()
+	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp transactions")
+	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 		return err
 	}
 	if held != nil {
 		// The PSP's catch-up reports the hold; this sleeps until a
 		// change of its configuration wakes it.
-		return holds.SleepPSPHeld(ctx, job.JobRow)
+		return holds.SleepPSPHeld(workCtx, job.JobRow)
 	}
 	if job.Args.From.IsZero() {
-		err = w.Verifier.ReadNewTransactions(ctx, mid, psp)
+		err = w.Verifier.ReadNewTransactions(workCtx, mid, psp)
 	} else {
-		err = w.Verifier.ReadTransactionsWindow(ctx, mid, psp, job.Args.From, job.Args.To)
+		err = w.Verifier.ReadTransactionsWindow(workCtx, mid, psp, job.Args.From, job.Args.To)
+	}
+	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
 	}
 	return pspTransactionsOutcome(err, timeutil.FirstClock(w.Verifier.Clock).Now())
 }

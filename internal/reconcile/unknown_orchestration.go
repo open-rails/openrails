@@ -2,10 +2,11 @@ package reconcile
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	"math/big"
 	"regexp"
 	"sort"
 	"strconv"
@@ -69,7 +70,10 @@ func RetryOnDeadlock(ctx context.Context, d *db.DB, fn func() error) error {
 			return err
 		}
 		base := deadlockBaseDelay << attempt
-		jitter := time.Duration(rand.Int64N(int64(base)))
+		var jitter time.Duration
+		if n, rerr := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(base))); rerr == nil {
+			jitter = time.Duration(n.Int64())
+		}
 		if sleepErr := deadlockSleep(ctx, base+jitter); sleepErr != nil {
 			return sleepErr
 		}
@@ -178,6 +182,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			done = false
 			return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				d := database.NewWithPgxTx(tx)
+				if sub.MerchantID != uuid.Nil && sub.CustomerID != uuid.Nil {
+					if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+				}
 				current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
 				if err != nil {
 					return err

@@ -38,11 +38,26 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
 		return river.JobCancel(errors.New("ccbill history: merchant_id and psp_id are required"))
 	}
-	mid, psp := job.Args.MerchantID, job.Args.PSPID
+	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
+	workCtx, release, acquired, err := acquirePSPHistoryLock(ctx, w.DB, mid, psp)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		logx.Or(w.DB.Log).WarnContext(ctx, "ccbill history: lock check failed; snoozing",
+			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
+		return river.JobSnooze(pspReadLockErrorSnooze)
+	}
+	if !acquired {
+		// One live history worker runs per PSP at a time: another worker
+		// currently holds this PSP's history advisory lock.
+		return river.JobSnooze(pspReadLockContentionSnooze)
+	}
+	defer release()
 	now := timeutil.FirstClock(w.Clock).Now()
 	var wait time.Duration
-	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "ccbill history", func(ctx context.Context) error {
-		armed, provider, arming := w.Pulls.ArmPSP(ctx, billing.MerchantID(mid), psp)
+	err = w.DB.RunInMerchantScope(workCtx, mid, "ccbill history", func(ctx context.Context) error {
+		armed, provider, arming := w.Pulls.ArmPSP(ctx, mid, psp)
 		switch {
 		case arming == reconcile.PSPUnarmed || arming == reconcile.PSPDisabled:
 			return nil
@@ -57,18 +72,25 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 		wait, err = hp.StepHistory(ctx, reconcile.HistoryStepRequest{
 			Armed:      armed,
 			DB:         w.DB,
-			MerchantID: mid,
+			MerchantID: mid.UUID(),
 			PSPID:      psp,
 			Now:        now,
 		})
 		if reconcile.IsCredentialsRefused(err) {
-			if recErr := reconcile.RecordPSPRead(ctx, w.DB, mid, psp, now, err); recErr != nil {
-				logx.Or(w.DB.Log).WarnContext(ctx, "ccbill history: record credentials refusal failed", "merchant_id", mid, "psp_id", psp, logx.Err(recErr))
+			if recErr := reconcile.RecordPSPRead(ctx, w.DB, mid.UUID(), psp, now, err); recErr != nil {
+				logx.Or(w.DB.Log).WarnContext(ctx, "ccbill history: record credentials refusal failed", "merchant_id", mid.UUID(), "psp_id", psp, logx.Err(recErr))
 			}
 		}
 		return err
 	})
-	return ccbillHistoryOutcome(mid, psp, wait, err, timeutil.FirstClock(w.Clock).Now())
+	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.DB.Log).WarnContext(ctx, "ccbill history: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
+	}
+	return ccbillHistoryOutcome(mid.UUID(), psp, wait, err, timeutil.FirstClock(w.Clock).Now())
 }
 
 func ccbillHistoryOutcome(mid, psp uuid.UUID, wait time.Duration, err error, now time.Time) error {

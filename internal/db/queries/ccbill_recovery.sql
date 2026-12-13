@@ -92,6 +92,6 @@ SELECT sqlc.arg(merchant_id)::uuid,
 WHERE sqlc.arg(event_domain)::text IN ('history', 'history_rows')
 ON CONFLICT (merchant_id, psp_id, card_vault_id)
 DO UPDATE SET
-    history_watermark_at = COALESCE(EXCLUDED.history_watermark_at, billing.psp_sync_state.history_watermark_at),
-    history_rows_watermark_at = COALESCE(EXCLUDED.history_rows_watermark_at, billing.psp_sync_state.history_rows_watermark_at),
+    history_watermark_at = COALESCE(LEAST(billing.psp_sync_state.history_watermark_at, EXCLUDED.history_watermark_at), EXCLUDED.history_watermark_at, billing.psp_sync_state.history_watermark_at),
+    history_rows_watermark_at = COALESCE(LEAST(billing.psp_sync_state.history_rows_watermark_at, EXCLUDED.history_rows_watermark_at), EXCLUDED.history_rows_watermark_at, billing.psp_sync_state.history_rows_watermark_at),
     updated_at = now();

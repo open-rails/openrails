@@ -172,6 +172,14 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		CustomerEmail:      strings.TrimSpace(r.Email),
 		IdentityVia:        identityVia,
 	}
+	cycle := billingCycle{hours: r.IntervalDays * 24, months: r.IntervalMonths}
+	if !cycle.known() && link.price != nil {
+		if link.price.BillingIntervalMonths != nil && *link.price.BillingIntervalMonths > 0 {
+			cycle.months = *link.price.BillingIntervalMonths
+		} else if link.price.BillingCycleDays != nil && *link.price.BillingCycleDays > 0 {
+			cycle.hours = *link.price.BillingCycleDays * 24
+		}
+	}
 	// The start is the provider's own statement of it; the current period's
 	// start (Stripe's) is no start. A future delayed-start date (e.g. NMI
 	// Recurring v5 start_date) is never stored as started_at: fall back to the
@@ -182,14 +190,6 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 	} else {
 		action.StartedAt = remoteEarliest(snap, r)
 		if r.StartedAt != nil && !snap.FetchedAt.IsZero() && r.StartedAt.After(snap.FetchedAt) && !action.StartedAt.Before(snap.FetchedAt) {
-			cycle := billingCycle{hours: r.IntervalDays * 24, months: r.IntervalMonths}
-			if !cycle.known() && link.price != nil {
-				if link.price.BillingIntervalMonths != nil && *link.price.BillingIntervalMonths > 0 {
-					cycle.months = *link.price.BillingIntervalMonths
-				} else if link.price.BillingCycleDays != nil && *link.price.BillingCycleDays > 0 {
-					cycle.hours = *link.price.BillingCycleDays * 24
-				}
-			}
 			if cycle.known() {
 				if origin := cycle.add(r.StartedAt.UTC(), -1); !origin.After(snap.FetchedAt) {
 					action.StartedAt = origin
@@ -197,12 +197,31 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 			}
 		}
 	}
+	latestCharge := latestChargeForRemoteSub(snap, r)
 	// subscriptions_valid_period_check: only carry the period start when it precedes the end.
 	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {
 		action.PeriodStartsAt = r.LastBilledAt
+	} else if latestCharge != nil && !latestCharge.OccurredAt.IsZero() {
+		cand := latestCharge.OccurredAt.UTC()
+		if r.NextBillingAt == nil || (cand.Before(*r.NextBillingAt) && (!cycle.known() || !cand.Before(cycle.add(r.NextBillingAt.UTC(), -1).Add(-boundarySlack)))) {
+			action.PeriodStartsAt = &cand
+		}
+	}
+	if action.PeriodStartsAt == nil && r.NextBillingAt != nil && cycle.known() {
+		end := r.NextBillingAt.UTC()
+		cand := cycle.add(end, -1).UTC()
+		if !action.StartedAt.IsZero() && action.StartedAt.UTC().After(cand) && action.StartedAt.UTC().Before(end) {
+			cand = action.StartedAt.UTC()
+		}
+		if !snap.FetchedAt.IsZero() && cand.After(snap.FetchedAt.UTC()) {
+			cand = snap.FetchedAt.UTC()
+		}
+		if cand.Before(end) {
+			action.PeriodStartsAt = &cand
+		}
 	}
 	unreadableCharges := unreadableBillChargeSet(snap)
-	if t := latestChargeForRemoteSub(snap, r); t != nil {
+	if t := latestCharge; t != nil {
 		if unreadableCharges[t.TransactionID] {
 			remoteEv["backfill_blocked"] = "provider invoice for latest charge could not be read"
 		} else {

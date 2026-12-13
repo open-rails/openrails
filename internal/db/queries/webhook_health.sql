@@ -51,4 +51,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, events_watermark_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(watermark_at)::timestamptz)
 ON CONFLICT (merchant_id, psp_id, card_vault_id)
-DO UPDATE SET events_watermark_at = EXCLUDED.events_watermark_at, updated_at = now();
+DO UPDATE SET
+    events_watermark_at = COALESCE(GREATEST(billing.psp_sync_state.events_watermark_at, EXCLUDED.events_watermark_at), EXCLUDED.events_watermark_at, billing.psp_sync_state.events_watermark_at),
+    updated_at = now();

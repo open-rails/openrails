@@ -244,6 +244,9 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 					paymentID = cloneUUIDPtr(pp.PaymentID)
 				}
 				winStart := matched.StartsAt
+				if pp.StartsAt != nil && !pp.StartsAt.IsZero() && matched.PaymentID == nil && matched.StartsAt.After(start) {
+					winStart = start
+				}
 
 				// Preserve already-revoked rows (e.g. superseded, admin, refund)
 				// untouched except backfilling a missing payment_id.
@@ -260,6 +263,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 					}
 					w := projectedFromExisting(matched)
 					w.PaymentID = paymentID
+					w.StartsAt = winStart
 					if w.EndsAt == nil || w.EndsAt.After(now) {
 						at := now
 						reason := models.AccessRevokeRefund
@@ -774,7 +778,7 @@ func RecomputeCustomerAccessWithPolicy(ctx context.Context, tx pgx.Tx, merchantI
 	}
 	desired := ComputeCustomerAccess(in)
 	diff := PlanAccessDiff(in.Existing, desired, now.UTC())
-	return applyCustomerAccessDiff(ctx, tx, q, merchantID, customerID, diff, now.UTC())
+	return applyCustomerAccessDiff(ctx, tx, q, merchantID, customerID, in.Existing, diff, now.UTC())
 }
 
 func loadDunningAccessPolicy(ctx context.Context, d *db.DB) (DunningAccessPolicy, error) {
@@ -913,7 +917,11 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 	}, nil
 }
 
-func applyCustomerAccessDiff(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, customerID uuid.UUID, diff AccessDiff, now time.Time) error {
+func applyCustomerAccessDiff(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, customerID uuid.UUID, existing []ExistingAccessRow, diff AccessDiff, now time.Time) error {
+	existingByID := make(map[uuid.UUID]ExistingAccessRow, len(existing))
+	for _, e := range existing {
+		existingByID[e.ID] = e
+	}
 	for _, id := range diff.HardDeleteGrace {
 		if err := q.HardDeleteUnreferencedGraceAccess(ctx, gen.HardDeleteUnreferencedGraceAccessParams{
 			MerchantID: merchantID, ID: id,
@@ -943,6 +951,58 @@ func applyCustomerAccessDiff(ctx context.Context, tx pgx.Tx, q *gen.Queries, mer
 		qty, err := seats(u.Quantity)
 		if err != nil {
 			return err
+		}
+		if prev, ok := existingByID[*u.ExistingID]; ok && u.SourceType != models.AccessSourceGrace && !prev.StartsAt.Equal(u.StartsAt.UTC()) {
+			// product_access_once_key includes soft-deleted rows. If moving
+			// starts_at back to a real paid-period start collides with an
+			// already soft-deleted row at that natural key, soft-delete the
+			// unbacked row and revive the collided row in place.
+			existingAt, lerr := q.ListProductAccessAt(ctx, gen.ListProductAccessAtParams{
+				MerchantID: merchantID,
+				CustomerID: customerID,
+				ProductID:  u.ProductID,
+				SourceType: string(u.SourceType),
+				SourceID:   u.SourceID,
+				StartsAt:   u.StartsAt.UTC(),
+			})
+			if lerr != nil {
+				return fmt.Errorf("recompute access: lookup collided update %s: %w", *u.ExistingID, lerr)
+			}
+			var collided *gen.BillingProductAccess
+			for i := range existingAt {
+				if existingAt[i].ID != *u.ExistingID && existingAt[i].DeletedAt != nil {
+					collided = &existingAt[i]
+					break
+				}
+			}
+			if collided != nil {
+				ids, serr := q.SoftDeleteProjectedProductAccess(ctx, gen.SoftDeleteProjectedProductAccessParams{
+					MerchantID: merchantID, ID: *u.ExistingID, Now: now,
+				})
+				if serr != nil {
+					return fmt.Errorf("recompute access: soft-delete moved row %s: %w", *u.ExistingID, serr)
+				}
+				ended = append(ended, ids...)
+				grantedEnd := utcTimePtr(u.GrantedEndsAt)
+				if grantedEnd == nil {
+					grantedEnd = utcTimePtr(u.EndsAt)
+				}
+				if _, rerr := tx.Exec(ctx, `
+					UPDATE billing.product_access
+					SET deleted_at = NULL,
+					    payment_id = COALESCE(payment_id, $3),
+					    ends_at = $4,
+					    granted_ends_at = $5,
+					    revoked_at = $6,
+					    revoke_reason = $7,
+					    quantity = $8,
+					    updated_at = $9
+					WHERE merchant_id = $1 AND id = $2 AND deleted_at IS NOT NULL
+				`, merchantID, collided.ID, u.PaymentID, utcTimePtr(u.EndsAt), grantedEnd, utcTimePtr(u.RevokedAt), reason, qty, now); rerr != nil {
+					return fmt.Errorf("recompute access: revive collided update %s: %w", collided.ID, rerr)
+				}
+				continue
+			}
 		}
 		if err := q.UpdateProjectedProductAccess(ctx, gen.UpdateProjectedProductAccessParams{
 			MerchantID:    merchantID,
@@ -1517,16 +1577,14 @@ func matchExistingSubForPaidPeriod(existing []ExistingAccessRow, matched map[uui
 	return ExistingAccessRow{}, false
 }
 
-// derivedPeriodStart infers a current-period start for declared book imports
-// when the provider stated a period end (e.g. next_billing_at) without a period
-// start. It backs off one billing cycle from end, bounded below by started_at so
-// access never predates the subscription and above by now, avoiding an
-// import-day cliff spike. Undeclared provider schedules (BookAsOf == nil) keep
-// starts_at = now so unverified history is never fabricated into access tenure.
-// known reports whether the start is deterministic (independent of now).
+// derivedPeriodStart infers a current-period start when the provider stated a
+// period end (e.g. next_billing_at) without a period start. It backs off one
+// billing cycle from end, bounded below by started_at so access never predates
+// the subscription and above by now, avoiding an import-day or sync-day cliff
+// spike. known reports whether the start is deterministic (independent of now).
 func derivedPeriodStart(sub *SubscriptionFact, it SubscriptionItemFact, end, now time.Time) (time.Time, bool) {
 	now = now.UTC()
-	if sub == nil || sub.BookAsOf == nil {
+	if sub == nil {
 		return now, false
 	}
 	end = end.UTC()

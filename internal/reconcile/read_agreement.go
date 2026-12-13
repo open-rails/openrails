@@ -56,6 +56,10 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	if anchor == "" {
 		return nil
 	}
+	var acceptedAt time.Time
+	if !anchorAt.IsZero() {
+		acceptedAt = anchorAt.UTC()
+	}
 	live, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 	switch {
 	case err == nil && live.InitialTransactionID == nil:
@@ -84,7 +88,7 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: *method, PSPID: sub.PspID,
 			Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID,
 			Lineage:    &charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor},
-			AcceptedAt: now.UTC(),
+			AcceptedAt: acceptedAt,
 		}, now)
 		return err
 	case err == nil:
@@ -96,8 +100,12 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	if err != nil || method == nil {
 		return err
 	}
-	_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: *method, PSPID: sub.PspID,
-		Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: &charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor}})
+	_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{
+		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: *method, PSPID: sub.PspID,
+		Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID,
+		Lineage:    &charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor},
+		AcceptedAt: acceptedAt,
+	})
 	return err
 }
 
