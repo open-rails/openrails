@@ -39,7 +39,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
         ) AS base_start
     )
     SELECT CASE
-        WHEN sub_status = 'ended' AND book_as_of IS NOT NULL THEN book_as_of
+        WHEN sub_status = 'ended' AND book_as_of IS NOT NULL THEN LEAST(book_as_of, as_of)
         WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
              AND collection_policy <> 'engine' AND period_ends_at IS NULL AND book_as_of IS NOT NULL
             THEN LEAST(book_as_of, as_of)

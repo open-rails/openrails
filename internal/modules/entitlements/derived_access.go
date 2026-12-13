@@ -110,15 +110,20 @@ func synthesizeDerivedAccessRows(
 		out = append(out, row)
 	}
 
-	hasPaidSub := make(map[uuid.UUID]bool, len(paid))
+	latestPaidEnd := make(map[[2]uuid.UUID]time.Time, len(paid))
 	// 1. Paid subscription invoice windows (historical and current).
 	for _, pr := range paid {
 		if pr.StartsAt.IsZero() || !pr.EndsAt.After(pr.StartsAt) {
 			continue
 		}
-		hasPaidSub[pr.SubscriptionID] = true
 		start := pr.StartsAt.UTC()
 		end := pr.EndsAt.UTC()
+		if !pr.RefundAccessRevoked {
+			pk := [2]uuid.UUID{pr.SubscriptionID, pr.ProductID}
+			if cur, ok := latestPaidEnd[pk]; !ok || end.After(cur) {
+				latestPaidEnd[pk] = end
+			}
+		}
 		var revokedAt *time.Time
 		var revokeReason *string
 		if pr.RefundAccessRevoked {
@@ -193,9 +198,11 @@ func synthesizeDerivedAccessRows(
 
 		// 2a. Current subscription period window when not already covered by a
 		// paid invoice row (and not a book-imported cancel holding provisional
-		// book grace with no paid invoices).
+		// book grace not covered through current_period_ends_at by paid invoices).
+		paidEnd, hasPaid := latestPaidEnd[[2]uuid.UUID{subID, r.ProductID}]
+		coveredByPaid := hasPaid && r.CurrentPeriodEndsAt != nil && !paidEnd.Before(r.CurrentPeriodEndsAt.UTC())
 		isBookCancelGrace := r.Status == string(models.StatusActive) && r.CancelAtPeriodEnd &&
-			r.BookAsOf != nil && r.CurrentPeriodEndsAt != nil && !hasPaidSub[subID]
+			r.BookAsOf != nil && r.CurrentPeriodEndsAt != nil && !coveredByPaid
 		if (r.Status == string(models.StatusActive) || r.Status == string(models.StatusPastDue)) &&
 			!isBookCancelGrace && !r.PeriodRefundRevoked && pEnd != nil && pEnd.After(pStart) {
 			k := winKey{subID: subID, productID: r.ProductID, sourceType: string(models.AccessSourceSubscription), startsAt: pStart.UnixMicro()}
@@ -230,9 +237,16 @@ func synthesizeDerivedAccessRows(
 				break
 			}
 			if r.BookAsOf != nil && r.EndedAt != nil {
-				sAt := r.BookAsOf.UTC()
+				bookAt := r.BookAsOf.UTC()
+				sAt := bookAt
+				if at.Before(sAt) {
+					sAt = at
+				}
+				if hasPaid && paidEnd.After(sAt) {
+					sAt = paidEnd
+				}
 				eAt := r.EndedAt.UTC()
-				if eAt.After(sAt) && (eAt.After(at) || r.ProviderReadAt == nil) {
+				if eAt.After(bookAt) && eAt.After(sAt) && (eAt.After(at) || r.ProviderReadAt == nil) {
 					gStart, gEnd = &sAt, &eAt
 				}
 			}
@@ -250,6 +264,9 @@ func synthesizeDerivedAccessRows(
 			sAt := r.BookAsOf.UTC()
 			if at.Before(sAt) {
 				sAt = at
+			}
+			if hasPaid && paidEnd.After(sAt) {
+				sAt = paidEnd
 			}
 			eAt := r.CurrentPeriodEndsAt.UTC()
 			if eAt.After(sAt) {
