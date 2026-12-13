@@ -18,7 +18,7 @@ import (
 func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 	t.Run("period-end-cancel-stays-active-defers-ended-skips-renewal-and-finalizes-at-period-end", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, p, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		due := *sub.CurrentPeriodEndsAt
 		require.Len(t, p.effects(t), 1)
 

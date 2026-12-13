@@ -36,8 +36,6 @@ const (
 	// PendingActionProviderWrite changes state at a provider or custodian
 	// without charging (schedule cancel/pause, card vault, account updater, refund).
 	PendingActionProviderWrite PendingActionCategory = "provider_write"
-	// PendingActionMessage delivers a customer notice while writes are readonly.
-	PendingActionMessage PendingActionCategory = "message"
 )
 
 // PendingActionCategories are the categories in display order.
@@ -46,7 +44,6 @@ func PendingActionCategories() []PendingActionCategory {
 		PendingActionCharge,
 		PendingActionReconcile,
 		PendingActionProviderWrite,
-		PendingActionMessage,
 	}
 }
 
@@ -56,8 +53,6 @@ type PendingActionSource string
 const (
 	// PendingActionSourceAction is a live/held row in billing.actions.
 	PendingActionSourceAction PendingActionSource = "action"
-	// PendingActionSourceMessage is a scheduled openrails.customer_notice River job held by ReadOnly.
-	PendingActionSourceMessage PendingActionSource = "message"
 )
 
 // PendingActionsParams filters GET /v1/pending-actions.
@@ -122,7 +117,7 @@ type PendingActionTotal struct {
 }
 
 // PendingActions is the merchant's live/held staged action queue across
-// billing.actions and held customer notices.
+// billing.actions.
 type PendingActions struct {
 	At       time.Time             `json:"at"`
 	Controls PendingActionControls `json:"controls"`
@@ -161,8 +156,7 @@ type ApprovePendingActionsResult struct {
 }
 
 // DiscardPendingActionsParams permanently discards one or more unsubmitted staged
-// actions or held customer notice jobs. Works under any write posture including
-// ReadOnly.
+// actions. Works under any write posture including ReadOnly.
 type DiscardPendingActionsParams struct {
 	IDs    []string            `json:"ids,omitempty"`
 	Source PendingActionSource `json:"source,omitempty"`

@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/open-rails/authkit/authtest"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -151,26 +149,6 @@ func TestFindingAlerts(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, low[0].NeedsPerson)
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, low[0].ID), "the operator is told once")
-	})
-
-	t.Run("OR-J06-S69/a-rate-limited-customer-tells-the-operator-once", func(t *testing.T) {
-		// Messages are capped only when they would be sent.
-		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-		alice := customerOf(a.alice)
-		lines := messageSale(t, a)
-		for i := range 12 {
-			paidExternally(t, a, alice, lines, fmt.Sprintf("alert-capped-%02d", i))
-		}
-		fleet := startFleet(t, a.world)
-		eventually(t, func() bool {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateScheduled))
-			return err == nil && len(jobs.Jobs) == 2
-		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
-		limited := incidentsOf(t, a.alpha, incidents.MessagesRateLimited, "", "")
-		require.Len(t, limited, 1)
-		require.Equal(t, []string{alice.String()}, incidentItems(t, a.alpha, limited[0].ID), "the customer is its item")
-		require.Equal(t, 1, incidentNoticeJobs(t, fleet, limited[0].ID), "two messages past the cap are told once")
 	})
 
 	t.Run("OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-tells-staff-once", func(t *testing.T) {

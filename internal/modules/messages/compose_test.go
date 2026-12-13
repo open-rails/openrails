@@ -57,19 +57,18 @@ func TestEveryEventTypeComposesAValidMessage(t *testing.T) {
 			if m.To.Email != "" || strings.HasPrefix(m.Body, "Hi ") || m.Value("customer_name") != "" {
 				t.Errorf("%s: a notice names no contact and greets no one: %+v", kind, m)
 			}
-			m = greet(m, "Ada")
 			m.To.Email = "ada@example.test"
 			if err := m.Validate(); err != nil {
 				t.Fatalf("%s: %v", kind, err)
 			}
 			if m.Category != "openrails."+kind || m.Locale != "en" || m.From.Email != "billing@alpha.example" ||
-				!strings.HasPrefix(m.Body, "Hi Ada,\n\n") || strings.Contains(m.Title, " to .") || strings.HasSuffix(m.Title, " ") {
+				strings.Contains(m.Title, " to .") || strings.HasSuffix(m.Title, " ") {
 				t.Errorf("%s: %+v", kind, m)
 			}
 		}
-		bare := greet(compose(fact{EventType: kind, OccurredAt: at, CustomerID: uuid.New()}), "")
+		bare := compose(fact{EventType: kind, OccurredAt: at, CustomerID: uuid.New()})
 		bare.To.Email = "ada@example.test"
-		if err := bare.Validate(); err != nil || bare.From != nil || bare.Link != nil || !strings.HasPrefix(bare.Body, "Hi there,") {
+		if err := bare.Validate(); err != nil || bare.From != nil || bare.Link != nil {
 			t.Errorf("%s without a profile: %v %+v", kind, err, bare)
 		}
 	}

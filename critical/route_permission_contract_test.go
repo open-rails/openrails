@@ -138,7 +138,7 @@ func newCatalogProbe(t *testing.T, configure ...func(*world)) *catalogProbe {
 			}
 			p.others[root] = c.Roles.Root.Role(roleName("others", root), rest...)
 		}
-	}, append([]func(*world){func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil }}, configure...)...)
+	}, append([]func(*world){func(w *world) { w.deps.UserInfo = nil }}, configure...)...)
 	return p
 }
 
@@ -413,7 +413,7 @@ func TestRoutePermissions(t *testing.T) {
 func TestDirectoryAuthority(t *testing.T) {
 	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail))
 		customer := keptCustomer(t, a, "kept")
 		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
 		startFleet(t, a.world)
@@ -493,7 +493,7 @@ func TestDirectoryAuthority(t *testing.T) {
 	})
 	t.Run("OR-J07-S09/a-held-erasure-erases-nothing-until-it-runs", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
+			w.deps.UserInfo = nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
 		})
 		startFleet(t, a.world)
@@ -553,7 +553,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 			operator = c.Roles.Root.Role("hold-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
 		}, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
+			w.deps.UserInfo = nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
 		})
 		// The fleet starts once the hold is resolved and time has passed.

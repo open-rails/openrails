@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/helpers/deps"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/vault"
 	"github.com/redis/go-redis/v9"
 
@@ -52,9 +53,12 @@ const (
 
 // Opened is what Open opened.
 type Opened struct {
-	// Deps is the engine's: Postgres, and Redis, Vault and Email when
+	// Deps is the engine's: Postgres, and Redis, ClickHouse and Vault when
 	// declared and well formed.
 	Deps embedded.Deps
+	// Email is the deployment's outbound email sender when email_smtp is
+	// declared and well formed; passed to server.Deps.Email.
+	Email message.Sender
 	// Degraded are the optional sections that are not served, with why.
 	Degraded []config.Degradation
 	// Keys is AuthKit's key source: auth.keys.path's directory; nil without
@@ -118,7 +122,7 @@ func Open(ctx context.Context, logger *slog.Logger, cfg *hostconfig.Config) (*Op
 		if sender, err := NewEmailSender(*cfg.SMTP); err != nil {
 			o.degrade("smtp", fmt.Errorf("%w; OpenRails sends no email", err))
 		} else {
-			o.Deps.Email = sender
+			o.Email = sender
 		}
 	}
 	source, closeKeys, err := AuthKeys(logger, cfg)

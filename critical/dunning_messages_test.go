@@ -16,7 +16,7 @@ import (
 func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedger, *billing.Subscription, *alertMailbox, func(...func())) {
 	t.Helper()
 	mail := &alertMailbox{}
-	a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+	a, p, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 	enableLifecycleMaintenance(t, a)
 	fleet, held := heldFleet(t, a.world)
 	held.send(t, fleet) // the purchase's messages end on the test PSP

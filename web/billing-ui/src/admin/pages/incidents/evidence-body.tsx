@@ -57,7 +57,6 @@ const HUMAN_EVIDENCE_LABELS: Record<string, string> = {
   stripe_payment_method_domain: "Register Stripe domain",
   stripe_subscription_item: "Update Stripe item",
   solana_pull: "Solana renewal",
-  customer_notice: "Customer notice",
 }
 
 function evidenceKeyLabel(name: string, technical: boolean): string {

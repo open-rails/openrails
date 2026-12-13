@@ -153,7 +153,7 @@ func TestWorkerProcess(t *testing.T) {
 			d.Postgres = pool
 			d.KeySource = keys.Static{Signing: []keys.Signer{signer}}
 		}))
-		deps.UserInfo, deps.Contacts = realAuth.UserInfo(), realAuth.Contacts()
+		deps.UserInfo = realAuth.UserInfo()
 	}
 	engine, err := embedded.New(t.Context(), config.Config, deps)
 	require.NoError(t, err)

@@ -59,7 +59,7 @@ func TestIncidentFilters(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database := incidentDB(t, a.world)
 		config := raised(t, a, incidents.Incident{Type: incidents.ConfigInvalid, Subject: merchantdocs.UndeclaredAccountSubject + "accounts/nmi/1111111"})
-		taken := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
+		taken := raised(t, a, incidents.Incident{Type: incidents.NoticesRefused})
 		repairing := raised(t, a, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck, Repairing: true},
 			incidents.Item{Key: "operation-1"})
 		closed := raised(t, a, incidents.Incident{Type: incidents.LedgerUnbooked}, incidents.Item{Key: "event-1"})
@@ -452,7 +452,7 @@ func TestIncidentConsole(t *testing.T) {
 		fixture := map[string]any{
 			"config":    raised(t, a, incidents.Incident{Type: incidents.ConfigInvalid, Subject: merchantdocs.UndeclaredAccountSubject + "accounts/nmi/1111111"}).String(),
 			"repairing": raised(t, a, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck, Repairing: true}, incidents.Item{Key: "operation-1"}).String(),
-			"messages":  raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited}).String(),
+			"messages":  raised(t, a, incidents.Incident{Type: incidents.NoticesRefused}).String(),
 			"resolved":  raised(t, a, incidents.Incident{Type: incidents.LedgerUnbooked}, incidents.Item{Key: "event-1"}).String(),
 			"snoozed":   raised(t, a, incidents.Incident{Type: incidents.ProviderUnapplied}, incidents.Item{Key: "fact-1"}).String(),
 		}
@@ -540,7 +540,7 @@ func TestIncidentConsole(t *testing.T) {
 		a := newAuthorityWorld(t)
 		// Two open records: the incident itself is dismissed. One open
 		// record is dismissed as that record, with no incident-level Dismiss.
-		id := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited},
+		id := raised(t, a, incidents.Incident{Type: incidents.NoticesRefused},
 			incidents.Item{Key: "message:" + uuid.NewString(), Body: []byte(`{}`)}, incidents.Item{Key: "message:" + uuid.NewString(), Body: []byte(`{}`)})
 		single := raised(t, a, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused},
 			incidents.Item{Key: "subscription:" + uuid.NewString(), Body: []byte(`{}`)})
@@ -567,7 +567,7 @@ func TestIncidentConsole(t *testing.T) {
 			Action: "run one version on every process", Evidence: []byte(`{"disagree_on":"OpenRails version"}`)})
 		require.NoError(t, err)
 		deployment := billing.IncidentID(row.ID)
-		mine := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
+		mine := raised(t, a, incidents.Incident{Type: incidents.NoticesRefused})
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 		staff := consoleStaff(t, a, "console-merchant", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		// A root reader who manages the merchant's configuration.

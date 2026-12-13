@@ -11,10 +11,8 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/helpers/message"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -219,25 +217,11 @@ func (r Ref) Data() models.NotificationData {
 }
 
 // Delivery is what the notice job knows of the notice it hands its
-// merchant's publisher, beyond the notice itself: what a publisher that
-// sends messages direct needs, and the readonly posture a publisher that
-// keeps the notice's state holds it for.
+// merchant's publisher, beyond the notice itself: its fact ID (for the
+// endpoint circuit probe) and the customer's issuer (for destination routing).
 type Delivery struct {
-	// EventID is the fact's (ntf_<id>), a direct message's id.
+	// EventID is the fact's (ntf_<id>).
 	EventID string
-	// Age is how long ago the fact was recorded, on the database's clock: a
-	// direct message's age.
-	Age time.Duration
-	// Send: a direct message tells this notice: its case's first fact, of
-	// an event type the merchant sends, recorded while its writes were not
-	// readonly. An update, a resolution or a publication only an inbox
-	// shows is not sent.
-	Send bool
-	// ReadOnly: the merchant's writes are readonly now; a publisher that
-	// keeps the notice's state holds it, a direct one sends nothing.
-	ReadOnly bool
-	// From is a direct message's sender: the merchant profile's from_email.
-	From *message.Address
 	// Issuer is the customer's issuer, "" for the host's own users.
 	Issuer string
 }

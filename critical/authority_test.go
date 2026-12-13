@@ -113,7 +113,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 		alpha := cfgMerchant(w.cfg, "alpha")
 		alpha.Issuer = authtest.Issuer
 		setCfgMerchant(&w.cfg, "alpha", alpha)
-		w.deps.UserInfo, w.deps.Contacts = a.auth.UserInfo(), a.auth.Contacts()
+		w.deps.UserInfo = a.auth.UserInfo()
 		for _, change := range configure {
 			change(w)
 		}

@@ -348,7 +348,7 @@ func TestCustomerAttachedDiscountsLifecycleConcurrencyAndErasure(t *testing.T) {
 	eraser := erasure.Eraser{
 		DB:         env.db,
 		Admissions: destructive.NewAdmissions(env.db, env.clock, destructive.ProviderOperations{}),
-		Recipients: identity.Notifier{Kept: identity.Kept{DB: env.db}},
+		Contacts:   identity.Kept{DB: env.db},
 		Clock:      env.clock,
 	}
 	require.NoError(t, eraser.Customer(eraseCtx, env.mid, custID))

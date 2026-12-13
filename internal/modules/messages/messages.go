@@ -1,42 +1,25 @@
 // Package messages tells customers their billing facts. Each fact (a
 // notification event) queues its notice job in the transaction that records
 // it (billingfact.Record); the job decides whether the fact is told, writes
-// its message.Message and delivers it to the merchant's notice destination:
-// published, naming the customer by id only, to the merchant document's
-// endpoint or the embedded host's notify.Publisher, whose receiver holds the
-// customer's contact; or sent by the built-in notifier (Direct), which greets
-// the customer and sends through the deployment's sender (Deps.Email) to the
-// address its contact directory holds. OpenRails keeps no record of what it
-// told.
+// its message.Message and publishes it, naming the customer by id only, to
+// the merchant's notice destination (the merchant document's endpoint or the
+// host's notify.Publisher, such as User Intelligence's inbox or DirectEmail).
+// OpenRails keeps no record of what it told.
 package messages
 
 import (
 	"log/slog"
 	"slices"
-	"time"
 
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/helpers/message"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
-)
-
-const (
-	// RateCap is how many messages one customer is sent per RateWindow;
-	// more wait for the next window.
-	RateCap    = 10
-	RateWindow = time.Hour
-	// MaxWait bounds how long a message waits out the cap or a failing
-	// sender, from its fact's recording: one older is dropped.
-	MaxWait = 48 * time.Hour
 )
 
 // defaults is whether each event type sends a message until the merchant
@@ -138,17 +121,10 @@ func Published(s billing.MessageSettings, eventType string, data models.Notifica
 // Service tells customers their billing facts.
 type Service struct {
 	DB *db.DB
-	// Email is the direct destination's sender; nil sends nothing.
-	Email message.Sender
 	// Destinations are the merchants' publishing destinations; a merchant
-	// without one is sent direct.
+	// without one completes as a no-op.
 	Destinations *notificationinbox.Channels
-	// Recipients is where the built-in notifier reaches customers: the
-	// host's directory (Deps.Contacts), then its own contacts.
-	Recipients identity.Notifier
-	Profiles   *merchantconfig.Store
-	// Abuse counts each customer's messages against RateCap.
-	Abuse *abusestate.Store
-	Clock clockwork.Clock
-	Log   *slog.Logger
+	Profiles     *merchantconfig.Store
+	Clock        clockwork.Clock
+	Log          *slog.Logger
 }

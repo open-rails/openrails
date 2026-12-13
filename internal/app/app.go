@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/helpers/message"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -59,8 +58,6 @@ type BootstrapOptions struct {
 	PostgresSession   *pgxpool.Config
 	Redis             redis.UniversalClient
 	Clock             clockwork.Clock
-	// Email sends OpenRails' messages (Deps.Email); nil sends none.
-	Email message.Sender
 	// TaxCalculator is the host's external tax engine (Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
 	// ShippingCalculator is the host's external shipping engine (Deps.ShippingCalculator).
@@ -70,9 +67,6 @@ type BootstrapOptions struct {
 	Network network.Deps
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
-	// Contacts is where the built-in notifier reaches customers
-	// (Deps.Contacts); nil reaches only its kept contacts.
-	Contacts message.Contacts
 	// Notifications are the host's notice channels (Deps.Notifications).
 	Notifications config.NotificationChannels
 	// DeploymentNotifications is the deployment's incident channel

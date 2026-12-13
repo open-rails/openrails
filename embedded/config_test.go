@@ -15,7 +15,6 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -51,11 +50,6 @@ type stub struct {
 }
 
 type clickHouseStub struct{ driver.Conn }
-
-type emailCapture struct{}
-
-func (emailCapture) Send(context.Context, message.Message) error { return nil }
-func (emailCapture) CheckHealth(context.Context) error           { return nil }
 
 type taxCalculatorStub struct{}
 
@@ -97,8 +91,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresRead: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
-		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		Contacts:                message.ContactsFunc(func(context.Context, message.Scope, []string) (map[string]message.Recipient, error) { return nil, nil }),
+		Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
 		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
 		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},
@@ -126,7 +119,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || !slices.Equal(c.Operators, []string{"operator-1"}) {
 		t.Errorf("the deployment's channel reaches the engine as %+v", c)
 	}
-	if none := bootstrapOptions(Deps{}); none.Email != nil || none.Notifications != nil || none.DeploymentNotifications != nil {
+	if none := bootstrapOptions(Deps{}); none.Notifications != nil || none.DeploymentNotifications != nil {
 		t.Error("an unset hook must stay nil")
 	}
 }

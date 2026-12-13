@@ -42,7 +42,7 @@ func openServer(ctx context.Context) (_ *server.Server, _ *app.App, _ *controlpl
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	srv, err := server.New(ctx, cfg, server.Deps{Engine: opened.Deps, Auth: authkit.Deps{KeySource: opened.Keys}})
+	srv, err := server.New(ctx, cfg, server.Deps{Engine: opened.Deps, Auth: authkit.Deps{KeySource: opened.Keys}, Email: opened.Email})
 	if err != nil {
 		opened.Close()
 		return nil, nil, nil, nil, fmt.Errorf("bootstrap server: %w", err)

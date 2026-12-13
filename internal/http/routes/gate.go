@@ -773,7 +773,7 @@ func (e *Env) recordContact(ctx context.Context, mid billing.MerchantID, id bill
 	if !ok {
 		return
 	}
-	publishes, err := e.Runtime.NoticeChannels.Publishes(ctx, mid, issuer)
+	publishes, err := e.Runtime.NoticeChannels.PublishesEndpoint(ctx, mid, issuer)
 	if err != nil || publishes {
 		if err != nil && e.Log != nil {
 			e.Log.WarnContext(ctx, "routes: reading the customer's notice destination failed; its contact claims are not kept", logx.Err(err))

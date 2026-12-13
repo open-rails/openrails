@@ -481,7 +481,7 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 	err = erasure.Eraser{
 		DB:               s.rt.DB,
 		Admissions:       s.rt.DestructiveAdmissions,
-		Recipients:       s.rt.Recipients,
+		Contacts:         s.rt.Contacts,
 		Clock:            s.rt.Clock,
 		OnCustomerErased: s.rt.OnCustomerErased,
 	}.Customer(ctx, mid, id.UUID())

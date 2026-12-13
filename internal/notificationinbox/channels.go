@@ -27,7 +27,7 @@ import (
 // merchant document names for the customer's issuer, else its default
 // endpoint (billing.NotificationsConfig), reached over HTTP and addressing
 // every customer; else the embedded host's channel when it addresses the
-// customer. A customer with neither is sent direct.
+// customer. A customer with neither completes as a no-op.
 type Channels struct {
 	host       config.NotificationChannels
 	deployment *config.NotificationChannel
@@ -97,6 +97,29 @@ func (c *Channels) Publishes(ctx context.Context, merchant billing.MerchantID, i
 	}
 	h := c.hosted(merchant)
 	return h != nil && h.Addresses(issuer), nil
+}
+
+// PublishesEndpoint reports whether merchant's document names a remote
+// notifications endpoint for issuer's customers. Host-level Deps.Notifications
+// channels (such as direct email) still rely on OpenRails' kept contacts when
+// no external directory holds the customer.
+func (c *Channels) PublishesEndpoint(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error) {
+	n, err := c.destination(ctx, merchant)
+	if err != nil {
+		return false, err
+	}
+	_, ok := endpointOf(n, issuer)
+	return ok, nil
+}
+
+// PublishesAnyEndpoint reports whether merchant's document names any remote
+// notifications endpoint.
+func (c *Channels) PublishesAnyEndpoint(ctx context.Context, merchant billing.MerchantID) (bool, error) {
+	n, err := c.destination(ctx, merchant)
+	if err != nil {
+		return false, err
+	}
+	return n != nil && (n.URL != "" || len(n.Issuers) > 0), nil
 }
 
 // PublishesAny reports whether any of merchant's customers has a publishing
@@ -270,11 +293,12 @@ func (c *Channels) destination(ctx context.Context, merchant billing.MerchantID)
 }
 
 // HostChannel is the host's channel for one merchant: customers of the host
-// (no issuer) and of the listed issuers, compared exactly, are addressed, and
-// operators are told of its incidents.
+// (no issuer) and of the listed issuers, compared exactly (or "*" for every
+// issuer), are addressed, and operators are told of its incidents.
 func HostChannel(publisher notify.Publisher, issuers, operators []string) *config.NotificationChannel {
 	allowed := slices.Clone(issuers)
+	all := slices.Contains(allowed, "*")
 	return &config.NotificationChannel{Publisher: publisher, Operators: slices.Clone(operators), Endpoint: HostEndpoint, Addresses: func(issuer string) bool {
-		return issuer == "" || slices.Contains(allowed, issuer)
+		return all || issuer == "" || slices.Contains(allowed, issuer)
 	}}
 }

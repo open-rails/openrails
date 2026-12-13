@@ -21453,7 +21453,7 @@
           "merchant_config"
         ],
         "operationId": "ListPendingActions",
-        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions and held customer notice jobs (while readonly), along with current controls, per-item blockers and capabilities, and totals by category and currency.",
+        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions, along with current controls, per-item blockers and capabilities, and totals by category and currency.",
         "parameters": [
           {
             "name": "category",
@@ -21462,7 +21462,6 @@
               "type": "string",
               "enum": [
                 "charge",
-                "message",
                 "provider_write",
                 "reconcile"
               ]
@@ -21582,7 +21581,7 @@
           "merchant_config"
         ],
         "operationId": "DiscardPendingActions",
-        "description": "DiscardPendingActions permanently discards named unsubmitted staged actions or held customer notice jobs under any write posture including readonly.",
+        "description": "DiscardPendingActions permanently discards named unsubmitted staged actions under any write posture including readonly.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -28769,8 +28768,7 @@
           "source": {
             "type": "string",
             "enum": [
-              "action",
-              "message"
+              "action"
             ]
           },
           "items": {
@@ -36860,15 +36858,13 @@
           "source": {
             "type": "string",
             "enum": [
-              "action",
-              "message"
+              "action"
             ]
           },
           "category": {
             "type": "string",
             "enum": [
               "charge",
-              "message",
               "provider_write",
               "reconcile"
             ]
@@ -37144,8 +37140,7 @@
           "source": {
             "type": "string",
             "enum": [
-              "action",
-              "message"
+              "action"
             ]
           }
         },
@@ -37163,8 +37158,7 @@
           "source": {
             "type": "string",
             "enum": [
-              "action",
-              "message"
+              "action"
             ]
           },
           "reason": {
@@ -37184,7 +37178,6 @@
             "type": "string",
             "enum": [
               "charge",
-              "message",
               "provider_write",
               "reconcile"
             ]

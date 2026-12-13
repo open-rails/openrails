@@ -969,11 +969,9 @@ pkg openrails/billing, const PaymentRefund PaymentKind = "refund"
 pkg openrails/billing, const PaymentRefunded PaymentStatus = "refunded"
 pkg openrails/billing, const PaymentSucceeded PaymentStatus = "succeeded"
 pkg openrails/billing, const PendingActionCharge PendingActionCategory = "charge"
-pkg openrails/billing, const PendingActionMessage PendingActionCategory = "message"
 pkg openrails/billing, const PendingActionProviderWrite PendingActionCategory = "provider_write"
 pkg openrails/billing, const PendingActionReconcile PendingActionCategory = "reconcile"
 pkg openrails/billing, const PendingActionSourceAction PendingActionSource = "action"
-pkg openrails/billing, const PendingActionSourceMessage PendingActionSource = "message"
 pkg openrails/billing, const PlatformCardVault untyped string = "platform"
 pkg openrails/billing, const PortalFailureCSPBlocked PortalFailureReason = "csp_blocked"
 pkg openrails/billing, const PortalFailureCaptchaFailed PortalFailureReason = "captcha_failed"
@@ -6415,10 +6413,8 @@ pkg openrails/embedded, type Deps struct, BasisTheoryTransport http.RoundTripper
 pkg openrails/embedded, type Deps struct, CheckoutAssets fs.FS
 pkg openrails/embedded, type Deps struct, ClickHouse driver.Conn
 pkg openrails/embedded, type Deps struct, Clock clockwork.Clock
-pkg openrails/embedded, type Deps struct, Contacts message.Contacts
 pkg openrails/embedded, type Deps struct, DeploymentConfigPins map[string]string
 pkg openrails/embedded, type Deps struct, DeploymentNotifications *DeploymentNotifications
-pkg openrails/embedded, type Deps struct, Email message.Sender
 pkg openrails/embedded, type Deps struct, FXTransport http.RoundTripper
 pkg openrails/embedded, type Deps struct, Logger *slog.Logger
 pkg openrails/embedded, type Deps struct, Meter metric.MeterProvider
@@ -6457,7 +6453,6 @@ pkg openrails/embedded, type Routes struct
 pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
 pkg openrails/embedded, type Routes struct, Prefix string
 pkg openrails/embedded, type Routes struct, RouteGroups RouteGroups
-pkg openrails/embedded, var ErrContactsRequired error
 pkg openrails/network, const DefaultSchema string = "billing_network"
 pkg openrails/network, const LinkMethodCheckout LinkMethod = "checkout"
 pkg openrails/network, const LinkMethodConnect LinkMethod = "connect"
@@ -6949,6 +6944,7 @@ pkg openrails/server, method (*Server) CompletePendingGroupDeletions(context.Con
 pkg openrails/server, method (*Server) CreatePSP(context.Context, billing.MerchantID, billing.CreatePSPParams) (*billing.PSP, error)
 pkg openrails/server, method (*Server) DeleteMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) DeleteUnusedMerchant(context.Context, billing.MerchantID, string) (billing.UnusedMerchantDeletion, error)
+pkg openrails/server, method (*Server) DirectEmail() *inbox.DirectEmail
 pkg openrails/server, method (*Server) Engine() *embedded.Engine
 pkg openrails/server, method (*Server) EnsureCustomerPermissionGroup(context.Context, string, string) (string, error)
 pkg openrails/server, method (*Server) FleetAnalytics(context.Context, billing.MerchantID, int) (*billing.FleetSnapshot, error)
@@ -7001,6 +6997,7 @@ pkg openrails/server, type Deps struct
 pkg openrails/server, type Deps struct, Auth authkit.Deps
 pkg openrails/server, type Deps struct, ConsoleAssets fs.FS
 pkg openrails/server, type Deps struct, CustomerAdmissionPolicy func(context.Context, auth.Verified, embedded.CustomerBinding) error
+pkg openrails/server, type Deps struct, Email message.Sender
 pkg openrails/server, type Deps struct, Engine embedded.Deps
 pkg openrails/server, type Deps struct, HasVaultedPaymentMethod func(context.Context, string) (bool, error)
 pkg openrails/server, type MerchantCreationConfig struct

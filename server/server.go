@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/user-intelligence/inbox"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -30,7 +31,6 @@ import (
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/router"
-	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 	"github.com/open-rails/openrails/server/internal/controlplane"
@@ -183,11 +183,17 @@ type Deps struct {
 	// Auth is what the server's AuthKit reaches: its email and SMS senders,
 	// its signing key source and the rest of authkit.Deps. Nil Postgres is a
 	// pool of its own on the engine's database, nil Redis the engine's, nil
-	// Logger the engine's, and nil Email the engine's sender, through which
-	// AuthKit sends the email it words. Nil KeySource reads keys.json and
-	// totp.key in /vault/auth, or for a loopback public_url development keys
-	// AuthKit generates.
+	// Logger the engine's, and nil Email reuses Deps.Email. Nil KeySource
+	// reads keys.json and totp.key in /vault/auth, or for a loopback
+	// public_url development keys AuthKit generates.
 	Auth authkit.Deps
+	// Email is the deployment's outbound email sender (helpers/message/email
+	// or another message.Sender). When set, the server wires User Intelligence
+	// direct email delivery (inbox.NewDirectEmail) for merchants without a
+	// custom notifications endpoint or host Notifications channel, and also
+	// supplies it to AuthKit when Auth.Email is nil. Nil disables built-in
+	// direct email delivery.
+	Email message.Sender
 	// CustomerAdmissionPolicy may refuse an otherwise verified ordinary customer
 	// request before automatic customer admission. The original identity and
 	// resolved merchant/customer are preserved. Nil keeps the normal behavior;
@@ -203,12 +209,17 @@ type Deps struct {
 
 // Server is a standalone OpenRails server.
 type Server struct {
-	cfg     Config
-	engine  *embedded.Engine
-	graph   *app.App
-	pool    *pgxpool.Pool
-	cp      *controlplane.ControlPlane
-	surface *httpserver.Server
+	cfg         Config
+	engine      *embedded.Engine
+	graph       *app.App
+	pool        *pgxpool.Pool
+	cp          *controlplane.ControlPlane
+	surface     *httpserver.Server
+	directEmail *inbox.DirectEmail
+
+	directEmailMu   sync.Mutex
+	directEmailStop context.CancelFunc
+	directEmailDone chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -253,8 +264,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if cfg.Engine.CheckoutOrigin != "" && deps.Engine.CheckoutAssets == nil {
 		deps.Engine.CheckoutAssets = paypage.FS()
 	}
-	if deps.Engine.UserInfo != nil || deps.Engine.Contacts != nil {
-		return nil, errors.New("server: Engine.UserInfo and Engine.Contacts read one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
+	if deps.Engine.UserInfo != nil {
+		return nil, errors.New("server: Engine.UserInfo reads one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
 	}
 	if len(deps.Engine.DeploymentConfigPins) == 0 && len(cfg.DeploymentConfigPins) > 0 {
 		deps.Engine.DeploymentConfigPins = cfg.DeploymentConfigPins
@@ -271,7 +282,10 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	logger := logx.New(deps.Engine.Logger)
 	deps.Engine.Logger = logger
 	s := &Server{cfg: cfg, log: logger}
-	deps.Engine.UserInfo, deps.Engine.Contacts = customerDirectory{s}, customerContacts{s}
+	deps.Engine.UserInfo = customerDirectory{s}
+	if deps.Email != nil {
+		deps.Engine.Notifications = &serverNotifications{s: s, host: deps.Engine.Notifications}
+	}
 	eng, err := embedded.New(ctx, cfg.Engine, deps.Engine)
 	if err != nil {
 		return nil, err
@@ -312,8 +326,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if akDeps.Redis == nil && s.graph.RedisClient != nil {
 		akDeps.Redis = s.graph.RedisClient
 	}
-	if akDeps.Email == nil && deps.Engine.Email != nil {
-		akDeps.Email = deps.Engine.Email
+	if akDeps.Email == nil && deps.Email != nil {
+		akDeps.Email = deps.Email
 	}
 	akDeps.Wrap = registrationGuard(akDeps.Wrap)
 	if akDeps.GroupName == nil {
@@ -330,6 +344,9 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	}
 	if err := operator.Join(s.graph, s.cp); err != nil {
 		return fail(err)
+	}
+	if err := s.initDirectEmail(ctx, akDeps.Postgres, deps.Engine.PostgresRead, deps.Email); err != nil {
+		return fail(fmt.Errorf("server: direct email: %w", err))
 	}
 	consoleAssets := deps.ConsoleAssets
 	if consoleEnabled && consoleAssets == nil {
@@ -355,6 +372,10 @@ func (s *Server) Engine() *embedded.Engine { return s.engine }
 
 // AuthKit is the server's own AuthKit client.
 func (s *Server) AuthKit() *authkit.Client { return s.cp.Core() }
+
+// DirectEmail is the server's User Intelligence direct-email inbox and outbox,
+// or nil when Deps.Email is unset.
+func (s *Server) DirectEmail() *inbox.DirectEmail { return s.directEmail }
 
 // Handler is the whole public surface: the summary at /, health, the
 // engine's routes gated by the server's Auth, AuthKit's and the admin
@@ -391,6 +412,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.cp.Core().Start(ctx); err != nil {
 		return fmt.Errorf("server: start AuthKit: %w", err)
 	}
+	s.startDirectEmail()
 	s.log.InfoContext(ctx, "OpenRails background work running")
 	s.surface.Started()
 	return nil
@@ -522,6 +544,7 @@ func shutdown(logger *slog.Logger, deadline time.Time, servers ...*http.Server) 
 // server's pool. The host's own pool, Redis and Vault stay open.
 func (s *Server) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
+		s.stopDirectEmail(ctx)
 		if s.engine != nil {
 			s.closeErr = s.engine.Close(ctx)
 		}
@@ -550,10 +573,9 @@ func (d customerDirectory) Issuers(ctx context.Context, mid billing.MerchantID) 
 	return d.s.cp.TrustedIssuers(ctx, mid)
 }
 
-// customerContacts is where the built-in notifier reaches each merchant's
-// customers (Engine.Contacts): the merchant's customers in AuthKit, read by
-// the server's directory under its rules for each customer's issuer
-// (identity.Live). Scope.Tenant is the merchant.
+// customerContacts resolves each merchant's customers for User Intelligence's
+// direct email delivery: AuthKit's directory per issuer layered over kept
+// contacts (s.graph.Runtime.Contacts). Scope.Tenant is the merchant.
 type customerContacts struct{ s *Server }
 
 func (c customerContacts) Recipients(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
@@ -571,7 +593,7 @@ func (c customerContacts) Recipients(ctx context.Context, scope message.Scope, i
 			customers = append(customers, u)
 		}
 	}
-	found, err := identity.Live{Lookup: customerDirectory{c.s}, DB: c.s.graph.Runtime.DB}.Contacts(ctx, mid, customers)
+	found, err := c.s.graph.Runtime.Contacts.Contacts(ctx, mid, customers)
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,6 @@ package messages
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,18 +17,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventlog"
-	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -55,17 +51,6 @@ type staticChannels struct {
 }
 
 func (s staticChannels) Channel(billing.MerchantID) *config.NotificationChannel { return s.ch }
-
-type capturingSender struct {
-	sent []message.Message
-}
-
-func (s *capturingSender) Send(_ context.Context, m message.Message) error {
-	s.sent = append(s.sent, m)
-	return nil
-}
-
-func (s *capturingSender) CheckHealth(context.Context) error { return nil }
 
 type staticMerchantMessages struct {
 	messages billing.MessageSettings
@@ -180,10 +165,11 @@ func (f *deliverTestPG) seedCustomerAndFact(t *testing.T, eventID, eventType str
 	return cid
 }
 
-// A one-time notice past MaxWait (50 hours old) is still published to a
-// notify.Publisher destination (never dropped during a >48h destination
-// outage), while Direct still drops it at MaxWait.
-func TestOneTimeNoticePastMaxWaitPublishesToPublisherAndDropsOnDirect(t *testing.T) {
+// A one-time notice 50 hours old is still published to a notify.Publisher
+// destination (never dropped for age by OpenRails; queue age is owned by the
+// destination outbox), and completes cleanly as a no-op when no publisher is
+// configured.
+func TestOneTimeNoticePublishesRegardlessOfAgeAndNoOpsWithoutPublisher(t *testing.T) {
 	pg := newDeliverTestPG(t)
 	payload, err := json.Marshal(models.NotificationData{
 		Currency:    "USD",
@@ -193,7 +179,7 @@ func TestOneTimeNoticePastMaxWaitPublishesToPublisherAndDropsOnDirect(t *testing
 	require.NoError(t, err)
 
 	eventID := "ntf_" + uuid.NewString()
-	customerID := pg.seedCustomerAndFact(t, eventID, string(models.NotificationOneOffPurchaseCompleted), payload, MaxWait+2*time.Hour)
+	customerID := pg.seedCustomerAndFact(t, eventID, string(models.NotificationOneOffPurchaseCompleted), payload, 50*time.Hour)
 	clock := clockwork.NewFakeClockAt(time.Now().UTC())
 	args := notice.Args{
 		MerchantID: pg.mid,
@@ -216,25 +202,22 @@ func TestOneTimeNoticePastMaxWaitPublishesToPublisherAndDropsOnDirect(t *testing
 			Log:          pg.logger,
 		}
 		require.NoError(t, svc.Deliver(t.Context(), args))
-		require.Len(t, pub.published, 1, "expected 1 publication past MaxWait")
+		require.Len(t, pub.published, 1, "expected 1 publication")
 		got := pub.published[0]
 		require.Equal(t, customerID.String(), got.RecipientID)
 		require.Equal(t, Category(string(models.NotificationOneOffPurchaseCompleted)), got.Kind)
 	})
 
-	t.Run("direct_destination", func(t *testing.T) {
-		sender := &capturingSender{}
+	t.Run("no_publisher", func(t *testing.T) {
 		channels := notificationinbox.NewChannels(staticChannels{ch: nil}, nil, nil)
 		svc := &Service{
 			DB:           pg.db,
-			Email:        sender,
 			Destinations: channels,
 			Profiles:     merchantconfig.NewStore(pg.db),
 			Clock:        clock,
 			Log:          pg.logger,
 		}
 		require.NoError(t, svc.Deliver(t.Context(), args))
-		require.Empty(t, sender.sent, "expected direct message past MaxWait to be dropped")
 	})
 }
 
@@ -287,8 +270,8 @@ func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
 			Livemode:   true,
 		}))
 		require.Len(t, pub.published, 1)
-		c, err := contentFromData(pub.published[0])
-		require.NoError(t, err)
+		var c content
+		require.NoError(t, json.Unmarshal(pub.published[0].Data, &c))
 		return c
 	}
 
@@ -297,97 +280,16 @@ func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
 	require.Equal(t, "en", run("", "").Locale, "fallback locale should be en")
 }
 
-type staticContacts struct {
-	email string
-}
-
-func (c staticContacts) Recipients(_ context.Context, _ message.Scope, subjects []string) (map[string]message.Recipient, error) {
-	out := make(map[string]message.Recipient, len(subjects))
-	for _, s := range subjects {
-		out[s] = message.Recipient{UserID: s, Email: c.email}
-	}
-	return out, nil
-}
-
-type hookSender struct {
-	onSend func(message.Message) error
-}
-
-func (s *hookSender) Send(_ context.Context, m message.Message) error { return s.onSend(m) }
-func (s *hookSender) CheckHealth(context.Context) error               { return nil }
-
-func TestDirectRollbackAcrossHourBoundaryDoesNotPolluteNextHour(t *testing.T) {
-	pg := newDeliverTestPG(t)
-	t0 := time.Date(2026, 12, 7, 12, 59, 59, 0, time.UTC)
-	clock := clockwork.NewFakeClockAt(t0)
-	abuse := abusestate.New(pg.logger, nil)
-	abuse.SetClock(clock.Now)
-
-	mid := billing.MerchantID(pg.mid)
-	customerID := uuid.New()
-	_, err := pg.db.DataPool().Exec(t.Context(),
-		`INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, $3)`,
-		customerID, pg.mid, "cus-direct-"+customerID.String()[:8])
-	require.NoError(t, err)
-
-	sender := &hookSender{
-		onSend: func(message.Message) error {
-			// Send takes 2 seconds, crossing into 13:00:01 UTC, then fails.
-			clock.Advance(2 * time.Second)
-			return errors.New("smtp timeout")
-		},
-	}
-
-	svc := &Service{
-		Email: sender,
-		Recipients: identity.Notifier{
-			Host: staticContacts{email: "alice@example.com"},
-			Kept: identity.Kept{DB: pg.db},
-		},
-		Abuse: abuse,
-		Clock: clock,
-		Log:   pg.logger,
-	}
-
-	rawData, err := json.Marshal(content{Title: "Receipt", Body: "Thanks", Livemode: true})
-	require.NoError(t, err)
-	pub := notify.Publication{
-		ID:          "pub_1",
-		Kind:        "openrails.one_off_purchase_completed",
-		RecipientID: customerID.String(),
-		Data:        rawData,
-	}
-
-	ctx := merchant.WithID(t.Context(), mid)
-	ctx = notice.WithDelivery(ctx, notice.Delivery{Send: true, EventID: "evt_1", Age: time.Second})
-
-	err = svc.Direct().Publish(ctx, []notify.Publication{pub})
-	require.ErrorIs(t, err, ErrSendFailed)
-
-	// Now in the 13:00 hour: the failed 12:59 send must NOT have written -1 into
-	// the 13:00 hour window (which would allow RateCap+1 sends in 13:00).
-	sent := 0
-	sender.onSend = func(message.Message) error {
-		sent++
-		return nil
-	}
-	for range RateCap {
-		require.NoError(t, svc.Direct().Publish(ctx, []notify.Publication{pub}))
-	}
-	require.Equal(t, RateCap, sent)
-
-	// The (RateCap+1)th send in the 13:00 hour MUST hit the cap (count == RateCap+1).
-	key := "customer_message:" + mid.String() + ":" + customerID.String()
-	nextCount, _ := abuse.Count(ctx, key, 1, RateWindow)
-	require.EqualValues(t, RateCap+1, nextCount, "13:00 window must have exactly RateCap sends, not RateCap-1")
-}
-
-func TestReadOnlyAccessEndedHeldThenDeliveredPastMaxWaitToPublisher(t *testing.T) {
+// Even while writes=readonly, OpenRails publishes ongoing actionable notices
+// straight to the configured notify.Publisher so User Intelligence's outbox
+// owns DeliveryModeHold, and completes cleanly as a no-op when no publisher
+// is configured.
+func TestReadOnlyAccessEndedPublishesToPublisherAndNoOpsWithoutPublisher(t *testing.T) {
 	pg := newDeliverTestPG(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	subID := billing.SubscriptionID(uuid.New())
 	prodID := billing.ProductID(uuid.New())
-	endedAt := now.Add(-(MaxWait + 2*time.Hour))
+	endedAt := now.Add(-50 * time.Hour)
 	payload, err := json.Marshal(models.NotificationData{
 		SubscriptionID: subID,
 		ProductID:      prodID,
@@ -399,7 +301,7 @@ func TestReadOnlyAccessEndedHeldThenDeliveredPastMaxWaitToPublisher(t *testing.T
 	require.NoError(t, err)
 
 	eventID := "ntf_" + uuid.NewString()
-	customerID := pg.seedCustomerAndFact(t, eventID, string(models.NotificationSubscriptionEnded), payload, MaxWait+2*time.Hour)
+	customerID := pg.seedCustomerAndFact(t, eventID, string(models.NotificationSubscriptionEnded), payload, 50*time.Hour)
 	clock := clockwork.NewFakeClockAt(now)
 	args := notice.Args{
 		MerchantID: pg.mid,
@@ -424,36 +326,20 @@ func TestReadOnlyAccessEndedHeldThenDeliveredPastMaxWaitToPublisher(t *testing.T
 		Clock:    clock,
 		Log:      pg.logger,
 	}
-	sender := &capturingSender{}
-	directSvc := &Service{
+	noopSvc := &Service{
 		DB:           pg.db,
-		Email:        sender,
 		Destinations: notificationinbox.NewChannels(staticChannels{ch: nil}, nil, nil),
-		Recipients: identity.Notifier{
-			Host: staticContacts{email: "alice@example.com"},
-			Kept: identity.Kept{DB: pg.db},
-		},
-		Profiles: merchantconfig.NewStore(pg.db),
-		Clock:    clock,
-		Log:      pg.logger,
+		Profiles:     merchantconfig.NewStore(pg.db),
+		Clock:        clock,
+		Log:          pg.logger,
 	}
 
-	// While readonly, both publisher and direct hold the ongoing access-ended notice via ErrHeld.
-	require.ErrorIs(t, pubSvc.Deliver(t.Context(), args), ErrHeld)
-	require.Empty(t, pub.published)
-	require.ErrorIs(t, directSvc.Deliver(t.Context(), args), ErrHeld)
-	require.Empty(t, sender.sent)
-
-	// Flip writes -> full: publishing destination delivers even past MaxWait, while Direct
-	// completes cleanly without sending unsolicited direct email for a readonly-recorded fact.
-	_, err = pg.db.DataPool().Exec(t.Context(), `UPDATE billing.merchants SET writes = 'full' WHERE id = $1`, pg.mid)
-	require.NoError(t, err)
-
+	// While readonly, OpenRails publishes directly to the configured publisher
+	// (the destination owns DeliveryModeHold), and no-ops cleanly with none.
 	require.NoError(t, pubSvc.Deliver(t.Context(), args))
 	require.Len(t, pub.published, 1)
 	require.Equal(t, customerID.String(), pub.published[0].RecipientID)
 	require.Equal(t, Category(string(models.NotificationSubscriptionEnded)), pub.published[0].Kind)
 
-	require.NoError(t, directSvc.Deliver(t.Context(), args))
-	require.Empty(t, sender.sent)
+	require.NoError(t, noopSvc.Deliver(t.Context(), args))
 }

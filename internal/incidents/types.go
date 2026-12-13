@@ -62,8 +62,6 @@ const (
 	// several run with no Redis; for a merchant, on what its provider writes
 	// depend on.
 	ReplicasDisagree = "replicas.disagree"
-	// MessagesRateLimited: a customer reached the hourly message cap.
-	MessagesRateLimited = "messages.rate_limited"
 	// NoticesRefused: a merchant's notice destination refused a customer
 	// notice for good.
 	NoticesRefused = "notices.refused"
@@ -229,8 +227,6 @@ var registry = []Type{
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
 	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Audience: AudienceOps, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,
 		Fix: deployment + "run one version, one configuration and one Redis on every process sharing this database; it resolves when they agree."},
-	{Name: MessagesRateLimited, Label: "Customer messages rate-limited", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,
-		Fix: engineering + "find what records so many billing facts for the customer, then resolve it."},
 	{Name: NoticesEndpoint, Label: "Customer notices wait for their destination", Severity: High, Audience: AudienceMerchant, Resolver: ByRecovery,
 		Fix: operator + "fix the destination an item names (its URL, producer, signing secret or receiver), or what keeps the notice an item names from it (its payload at the receiver, the customer directory, the merchant's configuration); one notice at a time tries it again at most hourly, and every notice at once when its configuration changes or this is resolved; each item clears when its notices are delivered."},
 	{Name: NoticesRefused, Label: "Customer notices refused by their destination", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,

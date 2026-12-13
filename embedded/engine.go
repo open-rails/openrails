@@ -63,14 +63,10 @@ type Engine struct {
 // recover in the background and fail only the features that need them (see
 // Probes). It fails only on what the engine cannot serve without: the
 // database (Deps.Postgres) and its migrations, an invalid River schema, a test seam beside a live PSP, a provider endpoint that is not loopback,
-// declared issuers and tenants that do not pick one merchant each (MerchantDeclaration.Tenants),
-// or Deps.Email and Deps.UserInfo without Deps.Contacts (ErrContactsRequired). Any other setting, merchant
+// declared issuers and tenants that do not pick one merchant each (MerchantDeclaration.Tenants). Any other setting, merchant
 // or document that cannot be served is refused alone and reported by Ready
 // and the openrails_configuration probe.
 func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
-	if deps.Email != nil && deps.UserInfo != nil && deps.Contacts == nil {
-		return nil, ErrContactsRequired
-	}
 	inner, err := engine.New(ctx, cfg.WithDefaults(), bootstrapOptions(deps), deps.CheckoutAssets)
 	if err != nil {
 		return nil, err

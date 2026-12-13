@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/notice"
@@ -287,11 +286,8 @@ func TestCustomerNoticeOutcomeDoesNotSnoozeForeverOnUnclassifiedErrors(t *testin
 	}
 	log := slog.New(slog.DiscardHandler)
 
-	t.Run("known holds and transient errors still snooze", func(t *testing.T) {
+	t.Run("transient errors still snooze", func(t *testing.T) {
 		for _, err := range []error{
-			messages.ErrHeld,
-			messages.ErrDirectory,
-			messages.ErrNoContact,
 			merchantdocs.ErrUnavailable,
 			retry.ErrUnavailable,
 		} {
@@ -309,7 +305,7 @@ func TestCustomerNoticeOutcomeDoesNotSnoozeForeverOnUnclassifiedErrors(t *testin
 
 		// Guard nil job (L3).
 		require.ErrorIs(t, customerNoticeOutcome(t.Context(), log, nil, perm), perm)
-		requireJobSnoozed(t, customerNoticeOutcome(t.Context(), log, nil, messages.ErrDirectory), time.Minute)
+		requireJobSnoozed(t, customerNoticeOutcome(t.Context(), log, nil, merchantdocs.ErrUnavailable), time.Minute)
 	})
 }
 

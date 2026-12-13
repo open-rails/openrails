@@ -22,10 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/notice"
 )
 
-// ErrHeld is a publication a destination that keeps its notices' state
-// holds while the merchant's writes are readonly (notice.Delivery.ReadOnly).
-var ErrHeld = errors.New("customer notice held")
-
 // WaitState is recorded as a waiting customer notice job's River output so
 // circuit recovery and endpoint reconfiguration wake only the jobs waiting on
 // the affected endpoint(s).
@@ -73,9 +69,9 @@ const (
 
 // Publisher is merchant's one notify.Publisher. Each change goes to the
 // destination its recipient's issuer picks (Channel): a document endpoint
-// or the host's channel, else direct, which takes every customer no other
-// does. A destination that keeps its notices' state holds a publication
-// while the merchant's writes are readonly (ErrHeld). A destination that
+// or the host's channel; when none is configured it completes as a no-op.
+// Delivery hold posture (such as readonly dry-run) is owned by the destination
+// publisher (e.g. User Intelligence's DeliveryModeOf). A destination that
 // fails has one circuit (billing.notice_circuits): one notice at a time calls
 // it when its next call is due, the one whose call failed letting another go
 // next, so a notice only it fails holds back no other; the rest wait
@@ -84,20 +80,19 @@ const (
 // the notices that waited. The issuer is the job's (notice.Delivery), else
 // the customer's row; a notice job's withdrawals, one customer's, go in one
 // call.
-func (c *Channels) Publisher(d *db.DB, merchant billing.MerchantID, direct notify.Publisher) notify.Publisher {
-	return router{channels: c, db: d, merchant: merchant, direct: direct}
+func (c *Channels) Publisher(d *db.DB, merchant billing.MerchantID) notify.Publisher {
+	return router{channels: c, db: d, merchant: merchant}
 }
 
 type router struct {
 	channels *Channels
 	db       *db.DB
 	merchant billing.MerchantID
-	direct   notify.Publisher
 }
 
 func (r router) Publish(ctx context.Context, batch []notify.Publication, tx ...pgx.Tx) error {
 	for _, p := range batch {
-		err := r.to(ctx, p.RecipientID, true, func(ctx context.Context, to notify.Publisher) error {
+		err := r.to(ctx, p.RecipientID, func(ctx context.Context, to notify.Publisher) error {
 			return to.Publish(ctx, []notify.Publication{p}, tx...)
 		})
 		if err != nil {
@@ -110,12 +105,12 @@ func (r router) Publish(ctx context.Context, batch []notify.Publication, tx ...p
 func (r router) Withdraw(ctx context.Context, batch []notify.Withdrawal, tx ...pgx.Tx) error {
 	if _, known := notice.DeliveryOf(ctx); known && len(batch) > 0 {
 		// A notice job's batch is one customer's: one call to its destination.
-		return r.to(ctx, batch[0].RecipientID, false, func(ctx context.Context, to notify.Publisher) error {
+		return r.to(ctx, batch[0].RecipientID, func(ctx context.Context, to notify.Publisher) error {
 			return to.Withdraw(ctx, batch, tx...)
 		})
 	}
 	for _, w := range batch {
-		err := r.to(ctx, w.RecipientID, false, func(ctx context.Context, to notify.Publisher) error {
+		err := r.to(ctx, w.RecipientID, func(ctx context.Context, to notify.Publisher) error {
 			return to.Withdraw(ctx, []notify.Withdrawal{w}, tx...)
 		})
 		if err != nil {
@@ -125,7 +120,7 @@ func (r router) Withdraw(ctx context.Context, batch []notify.Withdrawal, tx ...p
 	return nil
 }
 
-func (r router) to(ctx context.Context, recipient string, publication bool, call func(context.Context, notify.Publisher) error) error {
+func (r router) to(ctx context.Context, recipient string, call func(context.Context, notify.Publisher) error) error {
 	d, known := notice.DeliveryOf(ctx)
 	issuer := d.Issuer
 	if !known {
@@ -144,12 +139,7 @@ func (r router) to(ctx context.Context, recipient string, publication bool, call
 	case err != nil:
 		return err
 	case ch == nil || ch.Publisher == nil:
-		if r.direct == nil {
-			return nil
-		}
-		return call(ctx, r.direct)
-	case publication && d.ReadOnly:
-		return ErrHeld
+		return nil
 	case !known:
 		return call(ctx, ch.Publisher)
 	}

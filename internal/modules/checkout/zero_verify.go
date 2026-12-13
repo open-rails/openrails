@@ -158,7 +158,7 @@ func (h *CardSaleIntentHandler) handleNMIZeroVerifyError(
 	}
 	var refusal *rails.CardRefusal
 	evidence := map[string]any{"request_refused": true}
-	reason := "provider refused the verification request"
+	var reason string
 	switch {
 	case errors.Is(callErr, charge.ErrNotDispatched):
 		reason = "the custodian refused the verification before sending it"

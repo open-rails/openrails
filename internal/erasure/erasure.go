@@ -44,13 +44,12 @@ var ErrDirectory = errors.New("erasure: the customer directory did not answer")
 const DirectoryLate = 24 * time.Hour
 
 // Eraser erases merchants' customers in DB, admitted by Admissions.
-// Recipients is where the built-in notifier reaches a customer
-// (identity.Notifier: Deps.Contacts, then the kept contact): the email it
-// holds finds, with the kept one, the import records that name it.
+// Contacts is the customer directory (Deps.UserInfo over the kept copy): the
+// email it holds finds, with the kept one, the import records that name it.
 type Eraser struct {
 	DB               *db.DB
 	Admissions       *destructive.Admissions
-	Recipients       identity.Notifier
+	Contacts         identity.Directory
 	Clock            clockwork.Clock
 	OnCustomerErased func(ctx context.Context, merchantID billing.MerchantID, customerID billing.CustomerID) error
 }
@@ -192,11 +191,14 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	return EraseUsage(ctx, d.EventStore(), customer, customerKey)
 }
 
-// emails are the addresses the notifier's lookup holds for customer, read
+// emails are the addresses the customer directory holds for customer, read
 // outside any transaction of the erasure's (ErrDirectory when it does not
 // answer).
 func (e Eraser) emails(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) ([]string, error) {
-	found, err := e.Recipients.Recipients(ctx, mid, []uuid.UUID{customer})
+	if e.Contacts == nil {
+		return nil, nil
+	}
+	found, err := e.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrDirectory, err)
 	}

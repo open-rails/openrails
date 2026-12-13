@@ -19,9 +19,6 @@ import (
 // Category is the message category of a fact of eventType.
 func Category(eventType string) string { return "openrails." + eventType }
 
-// factKind is the event type of a category.
-func factKind(category string) string { return strings.TrimPrefix(category, "openrails.") }
-
 // fact is what a message is about and whom: the customer by id only, its
 // receiver holding its contact.
 type fact struct {
@@ -139,8 +136,7 @@ func or(vs ...string) string {
 }
 
 // compose writes f's message in English: its words, facts and one action,
-// from the merchant's profile, greeting no one (greet). Layout is the
-// sender's.
+// from the merchant's profile, greeting no one. Layout is the sender's.
 func compose(f fact) message.Message {
 	d, p := f.Data, f.Profile
 	amount := func(v *int64) string {
@@ -406,13 +402,6 @@ func compose(f fact) message.Message {
 		out.From = &message.Address{Name: p.DisplayName, Email: p.FromEmail}
 	}
 	return out
-}
-
-// greet is m as the built-in notifier sends it to the customer named name:
-// greeted first, by name when it has one.
-func greet(m message.Message, name string) message.Message {
-	m.Body = "Hi " + or(strings.TrimSpace(name), "there") + ",\n\n" + m.Body
-	return m
 }
 
 func day(t *time.Time) string {

@@ -315,7 +315,7 @@ func TestRouterRecoveryWakesOnlyRecoveredEndpoint(t *testing.T) {
 	j41 := pg.seedScheduledNoticeJob(t, merchantA.UUID(), map[string]any{"snoozes": 1, "output": WaitState{}})
 	j51 := pg.seedScheduledNoticeJob(t, merchantB.UUID(), waitMeta(epOne))
 
-	pub := channels.Publisher(pg.db, merchantA, nil)
+	pub := channels.Publisher(pg.db, merchantA)
 
 	// 1. Misconfigured endpoint (epTwo -> 403) fails and wakes nothing.
 	ctxTwo := notice.WithDelivery(mctxA, notice.Delivery{EventID: "ntf_probe_two", Issuer: issuerTwo})
@@ -506,7 +506,7 @@ func TestRouterConcurrentRecoveryIsRaceFreeAndIsolated(t *testing.T) {
 		mid := merchants[i]
 		issuerGood := fmt.Sprintf("https://good-%d.example", i)
 		issuerBad := fmt.Sprintf("https://bad-%d.example", i)
-		pub := channels.Publisher(pg.db, mid, nil)
+		pub := channels.Publisher(pg.db, mid)
 
 		wg.Add(2)
 		go func(idx int) {

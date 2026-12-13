@@ -39,6 +39,7 @@ import (
 	"github.com/open-rails/user-intelligence/inbox"
 	uinotify "github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
+	"github.com/open-rails/user-intelligence/outbox"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
@@ -1001,10 +1002,10 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, sub.ID.String(), noticeField(t, item.Data, "subscription_id"))
 		require.NotContains(t, string(item.Data), a.alice.Email, "the notice names its recipient by ID, never by address")
 
-		// A merchant naming no endpoint, on an engine whose host passes no
-		// publisher, is sent its notices direct.
+		// A merchant naming no endpoint, on an engine whose host wires User
+		// Intelligence DirectEmail, emails the customer directly.
 		mail := &alertMailbox{}
-		b, q, other := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		b, q, other := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		held, release := heldFleet(t, b.world)
 		release.send(t, held) // the purchase's messages end on the test PSP
 		q.core.SetDecline("4242", "insufficient_funds")
@@ -1086,79 +1087,73 @@ func TestNoticesFollowState(t *testing.T) {
 	})
 
 	t.Run("OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through", func(t *testing.T) {
-		// The notice is Stripe's card updater asking for a card in Stripe's
-		// dunning. A Stripe decline webhook cannot be it: a renewal Stripe
-		// retries is moved past due without a payment fact (Stripe tells its
-		// customer), and the Stripe fixture's failed renewal carries no decline.
-		card := func(a *authorityWorld, sub *billing.Subscription) string {
-			return noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":payment_method_update_required")
-		}
-		// held is the ask's notice job, run once and waiting for writes.
-		held := func(t *testing.T, w *world) *rivertype.JobRow {
+		// OpenRails always publishes to User Intelligence (inbox.NewDirectEmail)
+		// even when writes=readonly; User Intelligence's DeliveryModeOf maps
+		// writes=readonly to DeliveryModeHold, holding outbound emails until
+		// operator release or cancelling them cleanly on Withdraw.
+		asked := func(t *testing.T) (*authorityWorld, *stripeAccounts, *river.Client[pgx.Tx], *heldMessages, *billing.Subscription, *inbox.DirectEmail, *alertMailbox) {
 			t.Helper()
-			var job *rivertype.JobRow
-			eventually(t, func() bool {
-				for _, j := range customerNoticeJobs(t, w) {
-					var meta struct {
-						Snoozes int `json:"snoozes"`
-					}
-					if j.State == rivertype.JobStateScheduled && json.Unmarshal(j.Metadata, &meta) == nil && meta.Snoozes > 0 {
-						job = j
-						return true
-					}
-				}
-				return false
-			}, 20*time.Second, 20*time.Millisecond, "the ask's notice job runs and waits for writes")
-			return job
-		}
-		// asked is a Stripe membership in Stripe's dunning whose card the
-		// updater replaces while the merchant's writes are readonly.
-		asked := func(t *testing.T) (*authorityWorld, *stripeAccounts, *river.Client[pgx.Tx], *billing.Subscription, *notifypg.Store) {
-			t.Helper()
-			var inbox *notifypg.Store
-			a, accounts, sub := stripeMembership(t, accountInbox(t, &inbox))
-			fleet := quietFleet(t, a.world)
+			mail := &alertMailbox{}
+			var de *inbox.DirectEmail
+			a, accounts, sub := stripeMembership(t, withDirectEmail(t, mail, captureDirectEmail(&de), manualDirectEmail()))
+			fleet, held := heldFleet(t, a.world)
 			stripeDecline(t, a, accounts, fleet, sub)
+			held.send(t, fleet)
 			changePosture(t, a, ops.ProviderWritesReadOnly)
 			stripeCardUpdated(t, a, accounts, sub, "mastercard", "4444")
-			return a, accounts, fleet, sub, inbox
+			// Mark the queued card-update notice livemode=true without mutating
+			// the test PSP so Stripe test webhooks continue to verify.
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
+				" SET args = jsonb_set(args, '{livemode}', 'true') WHERE kind = 'openrails.customer_notice' AND args->>'merchant_id' = $1::text"+
+				" AND state NOT IN ('completed', 'cancelled', 'discarded')", a.alpha.MerchantID().UUID())
+			require.NoError(t, err)
+			held.send(t, fleet)
+			return a, accounts, fleet, held, sub, de, mail
 		}
 
 		t.Run("a-notice-waits-for-writes", func(t *testing.T) {
-			a, _, _, sub, inbox := asked(t)
-			held(t, a.world)
-			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "a readonly merchant's notice reaches no inbox")
+			a, _, _, _, _, de, mail := asked(t)
+			scope := a.alpha.MerchantID().String()
+			scopedOut, err := de.Outbox().ForScope(scope)
+			require.NoError(t, err)
+			heldPage, err := scopedOut.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusHeld})
+			require.NoError(t, err)
+			require.Len(t, heldPage.Items, 1, "readonly merchant's notice is held in User Intelligence outbox")
+			claimed, err := de.Process(t.Context())
+			require.NoError(t, err)
+			require.Zero(t, claimed, "Process never sends held outbox rows")
+			require.Empty(t, mail.all(), "a readonly merchant sends no customer email")
 
-			// Writes come back: the held notice arrives at once.
-			changePosture(t, a, ops.ProviderWritesFull)
-			eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, a.alice.ID), []string{card(a, sub)}) }, 20*time.Second, 20*time.Millisecond,
-				"raised writes wake the held notice")
-			noticesDelivered(t, a.world)
+			// Operator releases the held row -> Process delivers it.
+			released, err := de.Outbox().Release(t.Context(), scope, []string{heldPage.Items[0].ID})
+			require.NoError(t, err)
+			require.Equal(t, int64(1), released)
+			claimed, err = de.Process(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, claimed)
+			require.Len(t, mail.to(a.alice.Email), 1, "released notice is delivered")
 		})
 
 		t.Run("a-resolution-passes-and-the-held-notice-stays-withdrawn", func(t *testing.T) {
-			a, accounts, fleet, sub, inbox := asked(t)
-			ask := held(t, a.world)
+			a, accounts, fleet, held, sub, de, mail := asked(t)
+			scope := a.alpha.MerchantID().String()
+			scopedOut, err := de.Outbox().ForScope(scope)
+			require.NoError(t, err)
+			heldPage, err := scopedOut.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusHeld})
+			require.NoError(t, err)
+			require.Len(t, heldPage.Items, 1)
 
-			// Stripe collects while writes are still readonly: the resolution
-			// only removes stale content, and is delivered at once.
+			// Stripe collects while writes are still readonly: OpenRails
+			// publishes Withdraw, which cancels the held outbox row cleanly.
 			stripeCollects(t, a, accounts, fleet, sub)
-			eventually(t, func() bool {
-				for _, j := range customerNoticeJobs(t, a.world) {
-					if j.ID != ask.ID && j.State != rivertype.JobStateCompleted {
-						return false
-					}
-				}
-				var withdrawn bool
-				err := a.pool.QueryRow(t.Context(), "SELECT withdrawn FROM "+pgx.Identifier{a.schema + "_inbox", "notifications"}.Sanitize()+
-					" WHERE source_id = $1", card(a, sub)).Scan(&withdrawn)
-				return err == nil && withdrawn
-			}, 20*time.Second, 20*time.Millisecond, "the resolution is delivered while writes are readonly")
-
-			// Writes come back: the older, held ask arrives and is ignored.
-			changePosture(t, a, ops.ProviderWritesFull)
-			noticesDelivered(t, a.world)
-			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "the held ask cannot revive a resolved notice")
+			held.send(t, fleet)
+			heldAfter, err := scopedOut.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusHeld})
+			require.NoError(t, err)
+			require.Empty(t, heldAfter.Items, "withdrawal cancels the held outbox email")
+			claimed, err := de.Process(t.Context())
+			require.NoError(t, err)
+			require.Zero(t, claimed)
+			require.Empty(t, mail.all(), "withdrawn notice never sends")
 		})
 	})
 

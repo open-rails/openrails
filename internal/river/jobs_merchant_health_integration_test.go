@@ -35,6 +35,10 @@ func (noPubDestinations) Publishes(context.Context, billing.MerchantID, string) 
 	return false, nil
 }
 
+func (noPubDestinations) PublishesEndpoint(context.Context, billing.MerchantID, string) (bool, error) {
+	return false, nil
+}
+
 func TestObserveStillBillingSurfacesDuplicateSubscriptionsWhenReadOnlyPG(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {

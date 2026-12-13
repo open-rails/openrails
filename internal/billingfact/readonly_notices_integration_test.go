@@ -34,6 +34,10 @@ func (noPublishingDestinations) Publishes(context.Context, billing.MerchantID, s
 	return false, nil
 }
 
+func (noPublishingDestinations) PublishesEndpoint(context.Context, billing.MerchantID, string) (bool, error) {
+	return false, nil
+}
+
 func TestReadOnlyQueuesOngoingNoticesWithoutDestinationAndDropsOneTimeReceipts(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {

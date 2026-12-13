@@ -344,9 +344,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		admission = admissionstate.New(redisClient)
 	}
 
-	// One sender for all of OpenRails' messages: the host's.
-	sender := opts.Email
-
 	// Card-abuse guard: the captcha accelerator over the ledger below.
 	// Always constructed and gated dynamically on live Captcha configuration
 	// so enabling captcha via Vault takes effect immediately without restart.
@@ -534,9 +531,8 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
-	runtime.Recipients = identity.Notifier{Host: opts.Contacts, Kept: kept}
-	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Recipients: runtime.Recipients,
-		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
+	runtime.Messages = &messages.Service{DB: database, Destinations: noticeChannels,
+		Profiles: merchantconfig.NewStore(database), Clock: clock, Log: logger}
 
 	// Initialize the opt-in deployment-global network service ONLY when enabled.
 	if cfg.Network.Enabled {

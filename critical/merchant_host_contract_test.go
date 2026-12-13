@@ -878,7 +878,7 @@ products:
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts-and-customer-keys", func(t *testing.T) {
-		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		kept := keptCustomer(t, a, "purged-contact")
 		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
 		rows := func(table string) int {

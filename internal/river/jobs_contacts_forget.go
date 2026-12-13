@@ -15,18 +15,18 @@ import (
 // NoticeDestinations are the merchants' notice destinations as this process
 // serves them (notificationinbox.Channels).
 type NoticeDestinations interface {
-	// Publishes: merchant's customers of issuer have a publishing destination.
-	Publishes(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
-	// PublishesAny: some customer of merchant has one.
-	PublishesAny(ctx context.Context, merchant billing.MerchantID) (bool, error)
+	// PublishesEndpoint: merchant's document names a remote endpoint for issuer.
+	PublishesEndpoint(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
+	// PublishesAnyEndpoint: merchant's document names any remote endpoint.
+	PublishesAnyEndpoint(ctx context.Context, merchant billing.MerchantID) (bool, error)
 }
 
-// ContactsForgetWorker forgets the contacts the built-in notifier keeps of a
-// merchant's customers whose notices a publishing destination now takes,
-// ContactsForgetDelay after the change of its notifications was recorded. It
-// reads the merchant's configuration fresh first, and decides by what this
-// process then serves: a contact written before that read is forgotten with
-// the rest. An erasure's mark stays.
+// ContactsForgetWorker forgets the kept contacts of a merchant's customers
+// whose notices a remote document endpoint now takes, ContactsForgetDelay
+// after the change of its notifications was recorded. It reads the merchant's
+// configuration fresh first, and decides by what this process then serves: a
+// contact written before that read is forgotten with the rest. An erasure's
+// mark stays.
 type ContactsForgetWorker struct {
 	WorkerDefaults[merchants.ContactsForgetArgs]
 	DB           *db.DB
@@ -43,11 +43,11 @@ func (w *ContactsForgetWorker) Work(ctx context.Context, job *river.Job[merchant
 		}
 	}
 	return w.DB.RunInMerchantScope(ctx, mid, "contacts forget", func(ctx context.Context) error {
-		publishes, err := w.Destinations.PublishesAny(ctx, mid)
+		publishes, err := w.Destinations.PublishesAnyEndpoint(ctx, mid)
 		if err != nil || !publishes {
 			return err
 		}
-		_, err = identity.Kept{DB: w.DB}.Forget(ctx, mid, func(issuer string) (bool, error) { return w.Destinations.Publishes(ctx, mid, issuer) })
+		_, err = identity.Kept{DB: w.DB}.Forget(ctx, mid, func(issuer string) (bool, error) { return w.Destinations.PublishesEndpoint(ctx, mid, issuer) })
 		return err
 	})
 }

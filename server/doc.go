@@ -12,7 +12,7 @@
 // owner), the API-key prefix and audience, the resource's scopes, AuthKit's
 // River schema, invitation-only local registration and, when unset, the
 // engine's trusted proxies; a declared merchant's Issuer is refused. Deps.Auth
-// with nil Postgres, Redis or Email reuses the engine's. Run serves Handler
+// with nil Postgres or Redis reuses the engine's, and nil Email reuses Deps.Email. Run serves Handler
 // and the workers, Serve only the handler; a product with its own router
 // mounts Routes and adds RiverJobs to its fleet before Start.
 //

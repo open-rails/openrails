@@ -65,7 +65,7 @@ func run(configPath, manifest, nmiGateway string, lifetime time.Duration) error 
 	}
 	defer opened.Close()
 	opened.Deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: nmiGateway}
-	srv, err := server.New(ctx, cfg.Server, server.Deps{Engine: opened.Deps})
+	srv, err := server.New(ctx, cfg.Server, server.Deps{Engine: opened.Deps, Email: opened.Email})
 	if err != nil {
 		return fmt.Errorf("bootstrap server: %w", err)
 	}

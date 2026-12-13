@@ -1373,7 +1373,7 @@ export type DeploymentSurfaceFunnel = {
 
 export type DiscardPendingActionsParams = {
   ids?: string[]
-  source?: "action" | "message"
+  source?: "action"
   items?: PendingActionRef[]
   reason?: string
 }
@@ -2835,8 +2835,8 @@ export type PendingActionControls = {
 
 export type PendingActionItem = {
   id: string
-  source: "action" | "message"
-  category: "charge" | "message" | "provider_write" | "reconcile"
+  source: "action"
+  category: "charge" | "provider_write" | "reconcile"
   kind: string
   status: string
   origin: string
@@ -2872,17 +2872,17 @@ export type PendingActionPaymentMethod = {
 
 export type PendingActionRef = {
   id: string
-  source: "action" | "message"
+  source: "action"
 }
 
 export type PendingActionSkip = {
   id: string
-  source: "action" | "message"
+  source: "action"
   reason: string
 }
 
 export type PendingActionTotal = {
-  category: "charge" | "message" | "provider_write" | "reconcile"
+  category: "charge" | "provider_write" | "reconcile"
   count: number
   currency: string | null
   amount: string | null

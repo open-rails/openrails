@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river/rivertype"
@@ -350,8 +351,7 @@ func failedRenewal(t *testing.T, a *authorityWorld, p *providerLedger, sub *bill
 func TestNoticeDestinations(t *testing.T) {
 	t.Run("OR-J39-S70/a-failed-payment-is-published-to-the-embedded-hosts-publisher-in-its-words-and-no-email-is-sent", func(t *testing.T) {
 		var inbox *notifypg.Store
-		mail := &alertMailbox{}
-		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox), func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox), alphaProfile)
 		fleet, held := heldFleet(t, a.world)
 		held.send(t, fleet)
 
@@ -389,7 +389,6 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Equal(t, "Membership", noticeField(t, item.Data, "product_name"))
 		require.Equal(t, "Alpha", noticeField(t, item.Data, "merchant_name"))
 		require.NotEmpty(t, noticeField(t, item.Data, "retries_left"))
-		require.Empty(t, mail.all(), "a merchant the host publishes for is emailed nothing by OpenRails")
 	})
 
 	t.Run("OR-J39-S71/an-embedded-engine-publishes-to-the-endpoint-its-merchant-document-names-signed-before-the-hosts-publisher", func(t *testing.T) {
@@ -479,7 +478,7 @@ func TestNoticeDestinations(t *testing.T) {
 
 	t.Run("OR-J39-S74/an-erased-customer-is-told-nothing", func(t *testing.T) {
 		var endpoint *signedEndpoint
-		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
 		erased, alice := keptCustomer(t, a, "erased-notices"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-notice")
 		paidExternally(t, a, alice, messageSale(t, a), "kept-notice")
@@ -575,12 +574,10 @@ func TestNoticeDestinations(t *testing.T) {
 
 	t.Run("OR-J39-S76/a-merchant-two-hosts-share-tells-each-customer-at-its-issuers-endpoint-whichever-engine-runs-it", func(t *testing.T) {
 		const one, two, three = "https://one.example", "https://two.example", "https://three.example"
-		mail := &alertMailbox{}
 		stray := &strayPublisher{}
 		var atOne, atTwo *signedEndpoint
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
-			w.deps.Email = mail
+			w.deps.UserInfo = nil
 			atOne, atTwo = issuerEndpoint(t, w, one), issuerEndpoint(t, w, two)
 			// The first host's own channel takes its users and the first
 			// issuer's; the document's endpoints come before it.
@@ -602,8 +599,7 @@ func TestNoticeDestinations(t *testing.T) {
 		told := func(n int) {
 			t.Helper()
 			eventually(t, func() bool {
-				return len(atOne.to(customers[one].String())) == n && len(atTwo.to(customers[two].String())) == n &&
-					len(mail.to("issuer-three@directory.invalid")) == n
+				return len(atOne.to(customers[one].String())) == n && len(atTwo.to(customers[two].String())) == n
 			}, 30*time.Second, 20*time.Millisecond, "each customer is told %d receipts at its issuer's destination", n)
 			noticesDelivered(t, a.world)
 			require.Empty(t, atOne.to(customers[two].String()), "one issuer's endpoint hears nothing of another's customers")
@@ -684,10 +680,10 @@ func TestNoticeDestinations(t *testing.T) {
 			require.False(t, args.Livemode, "the job carries the livemode of its fact's time")
 		}
 
-		// A customer told direct is sent nothing of it, though its PSP went
-		// live before the job ran.
+		// A customer told via User Intelligence DirectEmail is sent nothing of
+		// a livemode=false notice, even if its PSP went live before the job ran.
 		mail := &alertMailbox{}
-		b, q, other := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		b, q, other := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		heldB, releaseB := heldFleet(t, b.world)
 		failedRenewal(t, b, q, other, func() { runRegistered(t, heldB, "openrails.billing_pass", 2) })
 		pspsGoLive(t, b.world)
@@ -804,10 +800,9 @@ func TestNoticeDestinations(t *testing.T) {
 	t.Run("OR-J39-S82/a-directory-outage-holds-a-direct-message-until-the-directory-answers", func(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
-			w.deps.UserInfo, w.deps.Contacts = directory, directory
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "directory-outage")
 		directory.down.Store(true)
@@ -828,6 +823,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, mail.all())
 
 		directory.down.Store(false)
+		callDue(t, a.world)
 		retryNotices(t, fleet, a.world)
 		eventually(t, func() bool { return len(mail.to(a.alice.Email)) == 1 }, 20*time.Second, 20*time.Millisecond,
 			"once the directory answers, the message is sent")
@@ -878,8 +874,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		var endpoint *signedEndpoint
 		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) {
-			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
-			w.deps.UserInfo, w.deps.Contacts = directory, directory
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
 		})
 		alice := customerOf(a.alice)
 		paidExternally(t, a, alice, messageSale(t, a), "no-contact")
@@ -931,10 +927,9 @@ func TestNoticeDestinations(t *testing.T) {
 	t.Run("OR-J39-S86/a-notice-held-a-day-raises-its-own-item-which-clears-when-it-is-sent", func(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
-			w.deps.UserInfo, w.deps.Contacts = directory, directory
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "held-a-day")
 		args, service := messageJob(t, a)
@@ -943,17 +938,18 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", ""), "not raised before a day")
 
 		// A day later it is still held: its own item says why.
+		callDue(t, a.world)
 		agedFact(t, a.world, args.EventID, messages.HeldLate+time.Hour)
 		require.Error(t, service.Deliver(t.Context(), args))
 		held := incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
 		require.Len(t, held, 1)
 		require.Equal(t, args.EventID, held[0].ItemKey, "the item names the notice's fact")
-		require.Contains(t, deref(held[0].Action), "the customer directory did not answer")
 
 		// The directory answers: the message is sent and the item clears.
 		directory.down.Store(false)
+		callDue(t, a.world)
 		require.NoError(t, service.Deliver(t.Context(), args))
-		require.Len(t, mail.to(a.alice.Email), 1)
+		eventually(t, func() bool { return len(mail.to(a.alice.Email)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		eventually(t, func() bool {
 			return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentResolved)) == 1
 		},
@@ -962,7 +958,33 @@ func TestNoticeDestinations(t *testing.T) {
 
 	t.Run("OR-J39-S88/the-built-in-notifier-reaches-a-customer-through-the-hosts-lookup-by-its-issuer", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		var a *authorityWorld
+		a, _ = newPaymentWorld(t, withDirectEmail(t, mail, withDirectEmailContacts(message.ContactsFunc(func(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+			out, err := a.auth.Contacts().Recipients(ctx, scope, ids)
+			if err != nil {
+				return nil, err
+			}
+			// Look up pushed customers under their issuer in AuthKit.
+			if len(out) < len(ids) {
+				mid, perr := billing.ParseMerchantID(scope.Tenant)
+				if perr == nil {
+					for _, id := range ids {
+						if _, ok := out[id]; ok {
+							continue
+						}
+						var iss *string
+						if qerr := a.pool.QueryRow(ctx, "SELECT issuer FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", mid.UUID(), id).Scan(&iss); qerr == nil && iss != nil && *iss != "" {
+							if found, ferr := a.auth.Contacts().Recipients(ctx, message.Scope{Tenant: scope.Tenant, Issuer: *iss}, []string{id}); ferr == nil {
+								if r, ok := found[id]; ok {
+									out[id] = r
+								}
+							}
+						}
+					}
+				}
+			}
+			return out, nil
+		}))))
 		// The merchant's application pushed its customer into the host's
 		// AuthKit; Alice is the host's own. Neither is copied into OpenRails.
 		pushed, alice := pushedCustomer(t, a, "pushed-dana@app.invalid"), customerOf(a.alice)
@@ -971,22 +993,11 @@ func TestNoticeDestinations(t *testing.T) {
 		paidExternally(t, a, alice, lines, "native-receipt")
 		startFleet(t, a.world)
 		messageJobsSettled(t, a.world, 2)
-		require.Len(t, mail.to("pushed-dana@app.invalid"), 1, "the pushed customer is emailed where its application said, read by its issuer")
-		require.Len(t, mail.to(a.alice.Email), 1, "the host's own customer at its verified address")
+		eventually(t, func() bool {
+			return len(mail.to("pushed-dana@app.invalid")) == 1 && len(mail.to(a.alice.Email)) == 1
+		}, 20*time.Second, 20*time.Millisecond, "both pushed and native customers are emailed")
 		require.Len(t, mail.all(), 2)
 		require.Empty(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "nothing is copied")
-	})
-
-	t.Run("OR-J39-S93/new-refuses-a-host-that-emails-with-a-directory-but-passes-no-contacts", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
-		deps := a.deps
-		deps.Email, deps.Contacts = &alertMailbox{}, nil
-		e, err := embedded.New(t.Context(), a.cfg, deps)
-		if e != nil {
-			require.NoError(t, e.Close(context.Background()))
-		}
-		require.ErrorIs(t, err, embedded.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
-		require.Contains(t, err.Error(), "Deps.Contacts")
 	})
 
 	t.Run("OR-J39-S87/replicas-on-two-configurations-keep-one-circuit-and-its-age", func(t *testing.T) {

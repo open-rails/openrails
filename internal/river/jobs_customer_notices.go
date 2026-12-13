@@ -21,15 +21,13 @@ import (
 
 // CustomerNoticeWorker tells one fact through its merchant's notice
 // publisher (messages.Service.Deliver), queued with the fact
-// (billingfact.Record). A direct send that fails is retried with River's
-// backoff, notice.Attempts in all. A notice waiting for a failing endpoint's
-// next call (messages.Waiting) sleeps until it, at most noticeHoldCap, so
-// one that decided to wait as the endpoint recovered is late by an hour at
-// most; the endpoint's recovery, a change to its configuration or the close
-// of its notices.endpoint incident wakes it sooner. Explicit holds and
-// transient dependencies (readonly writes, missing contact, unavailable
-// directory/config/database) snooze with exponential backoff up to
-// noticeHoldCap; unclassified permanent errors return to River so bounded
+// (billingfact.Record). A notice waiting for a failing endpoint's next call
+// (messages.Waiting) sleeps until it, at most noticeHoldCap, so one that
+// decided to wait as the endpoint recovered is late by an hour at most; the
+// endpoint's recovery, a change to its configuration or the close of its
+// notices.endpoint incident wakes it sooner. Transient dependencies
+// (unavailable merchant config or database) snooze with exponential backoff up
+// to noticeHoldCap; unclassified permanent errors return to River so bounded
 // retries apply instead of snoozing forever.
 type CustomerNoticeWorker struct {
 	WorkerDefaults[notice.Args]
@@ -60,7 +58,7 @@ func customerNoticeOutcome(ctx context.Context, log *slog.Logger, job *river.Job
 	var cancel *rivertype.JobCancelError
 	var waiting *messages.Waiting
 	switch {
-	case err == nil, errors.As(err, &cancel), errors.Is(err, messages.ErrSendFailed):
+	case err == nil, errors.As(err, &cancel):
 		return err
 	case errors.As(err, &snooze):
 		_ = river.RecordOutput(ctx, notificationinbox.WaitState{})
@@ -69,13 +67,13 @@ func customerNoticeOutcome(ctx context.Context, log *slog.Logger, job *river.Job
 		_ = river.RecordOutput(ctx, notificationinbox.WaitState{Endpoint: waiting.Endpoint})
 		return river.JobSnooze(min(max(waiting.For, noticeWaitFloor), noticeHoldCap))
 	case isCustomerNoticeHeldOrTransient(err):
-		if !errors.Is(err, messages.ErrHeld) && log != nil {
+		if log != nil {
 			var mid uuid.UUID
 			var eventID string
 			if job != nil {
 				mid, eventID = job.Args.MerchantID, job.Args.EventID
 			}
-			log.WarnContext(ctx, "customer notices: held; tried again", "merchant_id", mid, "event_id", eventID, "error", err)
+			log.WarnContext(ctx, "customer notices: transient failure; tried again", "merchant_id", mid, "event_id", eventID, "error", err)
 		}
 		_ = river.RecordOutput(ctx, notificationinbox.WaitState{})
 		var held struct {
@@ -102,9 +100,6 @@ func customerNoticeOutcome(ctx context.Context, log *slog.Logger, job *river.Job
 }
 
 func isCustomerNoticeHeldOrTransient(err error) bool {
-	return errors.Is(err, messages.ErrHeld) ||
-		errors.Is(err, messages.ErrDirectory) ||
-		errors.Is(err, messages.ErrNoContact) ||
-		errors.Is(err, merchantdocs.ErrUnavailable) ||
+	return errors.Is(err, merchantdocs.ErrUnavailable) ||
 		retry.IsTransient(err)
 }

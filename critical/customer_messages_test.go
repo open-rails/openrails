@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -42,6 +41,8 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/open-rails/user-intelligence/inbox"
+	"github.com/open-rails/user-intelligence/outbox"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -450,8 +451,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
 		mail := &alertMailbox{}
 		on := true
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
-			w.deps.Email = mail
+		a, p, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), func(w *world) {
 			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {Enabled: &on}}})
 		})
 		executeEngineRenewal(t, a, sub)
@@ -511,7 +511,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S09/each-cancellation-cause-sends-one-confirmation-in-its-words", func(t *testing.T) {
 		t.Run("the-customer-canceled", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			liveMoney(t, a.world)
@@ -526,7 +526,7 @@ func TestCustomerMessages(t *testing.T) {
 		})
 		t.Run("staff-canceled", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 			_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends future service"})
 			require.NoError(t, err)
 			liveMoney(t, a.world)
@@ -541,7 +541,7 @@ func TestCustomerMessages(t *testing.T) {
 		})
 		t.Run("a-usage-invoices-collection-stopped-after-failed-payments", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a, p, customer := usageBillingWorld(t, false, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+			a, p, customer := usageBillingWorld(t, false, withDirectEmail(t, mail), alphaProfile)
 			p.core.SetDecline("4242", "252")
 			oneUsage(t, a.alpha, usageInput(customer, "stolen-card-usage", 3))
 			a.clock.Advance(time.Hour)
@@ -557,7 +557,9 @@ func TestCustomerMessages(t *testing.T) {
 			require.Equal(t, "https://alpha.example/billing", confirmation.Link.URL)
 			// The collection attempt names its outcome's fact, so a replayed
 			// outcome records the same one.
-			stopped := uuid.MustParse(strings.TrimPrefix(confirmation.ID, "ntf_"))
+			facts := loggedFacts(t, a.world, "invoice_collection_stopped")
+			require.Len(t, facts, 1)
+			stopped := uuid.MustParse(strings.TrimPrefix(facts[0].ID, "ntf_"))
 			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
 			intents, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
@@ -568,7 +570,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
@@ -585,7 +587,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S11/a-refund-sends-one-refund-receipt", func(t *testing.T) {
 		t.Run("staff-refund", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			a, p := newPaymentWorld(t, withDirectEmail(t, mail))
 			armDestructive(t, a, true)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
@@ -606,7 +608,7 @@ func TestCustomerMessages(t *testing.T) {
 		})
 		t.Run("provider-reported-refund", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+			a := ccbillWebhookWorld(t, withDirectEmail(t, mail), func(w *world) { w.posture = "limited" })
 			price := ccbillMemberPrice(t, a.alpha)
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			const ref, sale = "556677889900112244", "0812233445566778822"
@@ -624,7 +626,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S13/a-subscription-ended-by-failed-payments-sends-one-confirmation", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, p, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		enableLifecycleMaintenance(t, a)
 		// The purchase's messages end on the test PSP; the decline's are held
 		// until the PSP is live.
@@ -651,7 +653,7 @@ func TestCustomerMessages(t *testing.T) {
 		// which the stored start loses: the period it saves still ends after
 		// it starts.
 		inMicrosecond := func(w *world) { w.clock.Advance(time.Duration((1200 - w.clock.Now().Nanosecond()%1000) % 1000)) }
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) }, inMicrosecond)
+		a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile, inMicrosecond)
 		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Terms violation", RevokeAccess: true})
 		require.NoError(t, err)
 		liveMoney(t, a.world)
@@ -666,7 +668,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
@@ -702,7 +704,7 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		t.Run("off-by-default", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+			a := ccbillWebhookWorld(t, withDirectEmail(t, mail), func(w *world) { w.posture = "limited" })
 			decline(t, a, "0912233445566778801")
 			liveMoney(t, a.world)
 			startFleet(t, a.world)
@@ -713,8 +715,7 @@ func TestCustomerMessages(t *testing.T) {
 		t.Run("turned-on-on-a-sandbox-psp", func(t *testing.T) {
 			mail := &alertMailbox{}
 			on := true
-			a := ccbillWebhookWorld(t, func(w *world) {
-				w.deps.Email = mail
+			a := ccbillWebhookWorld(t, withDirectEmail(t, mail), func(w *world) {
 				w.posture = "limited"
 				declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"payment_method_failed": {Enabled: &on}}})
 			})
@@ -732,7 +733,7 @@ func TestCustomerMessages(t *testing.T) {
 		refundFound := func(t *testing.T, late time.Duration) (*authorityWorld, *alertMailbox) {
 			t.Helper()
 			mail := &alertMailbox{}
-			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			a, p := newPaymentWorld(t, withDirectEmail(t, mail))
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := paidCheckoutInvoice(t, a, raw)
@@ -777,7 +778,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S23/a-void-is-confirmed-as-a-canceled-charge", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
+		a := ccbillWebhookWorld(t, withDirectEmail(t, mail), func(w *world) { w.posture = "limited" })
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112255", "0812233445566778833"
@@ -796,7 +797,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S24/a-subscriptions-first-payment-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		a, _, sub := purchasedMembershipWith(t, 7*24, withDirectEmail(t, mail), alphaProfile)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "subscription_started", "Your subscription to Alpha has started")
@@ -811,7 +812,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		a, p := newPaymentWorld(t, withDirectEmail(t, mail))
 		armDestructive(t, a, true)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -852,7 +853,8 @@ func TestCustomerMessages(t *testing.T) {
 func TestCustomerMessageDelivery(t *testing.T) {
 	t.Run("OR-J39-S01/a-paid-invoice-sends-one-receipt-message-across-retries", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		var de *inbox.DirectEmail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail, captureDirectEmail(&de), manualDirectEmail()), alphaProfile)
 		alice := customerOf(a.alice)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: messageSale(t, a)}, openrails.WithIdempotencyKey("receipt-invoice"))
 		require.NoError(t, err)
@@ -863,16 +865,23 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, first.ID, replay.ID, "a replayed settlement is the same payment and the same fact")
 		startFleet(t, a.world)
+		messageJobsSettled(t, a.world, 1)
+		n, err := de.Process(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Equal(t, 1, mail.refusals(), "the outbox retried the send the sender refused")
+		a.clock.Advance(time.Minute)
+		n, err = de.Process(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 		receipt := sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
-		require.Equal(t, 1, mail.refusals(), "the job retried the send the sender refused")
-		jobs := messageJobsSettled(t, a.world, 1)
-		require.Equal(t, 2, jobs[0].Attempt, "one job, retried once")
 		events := loggedFacts(t, a.world, receiptEvent)
 		require.Len(t, events, 1)
-		require.Equal(t, events[0].ID, receipt.ID, "the message names its fact")
+		require.True(t, strings.HasPrefix(receipt.ID, "notice:"), "the outbox message carries a notice id: %s", receipt.ID)
 		notInEventStream(t, a.alpha, receiptEvent)
 		require.Equal(t, "openrails."+receiptEvent, receipt.Category)
-		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
+		require.Equal(t, alice.String(), receipt.To.UserID)
+		require.Equal(t, a.alice.Email, receipt.To.Email)
 		require.Equal(t, &message.Address{Name: "Alpha", Email: "billing@alpha.example"}, receipt.From)
 		require.Equal(t, "en", receipt.Locale)
 		require.False(t, receipt.Sensitive)
@@ -906,29 +915,25 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, jobs(target), "the restore queues no message")
 	})
-	t.Run("OR-J39-S03/a-customer-without-an-address-is-held-until-one-appears-and-the-fact-is-emitted", func(t *testing.T) {
+	t.Run("OR-J39-S03/a-customer-without-an-address-sends-nothing-and-the-fact-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail))
 		stranger := billing.CustomerID(uuid.New())
 		paidExternally(t, a, stranger, messageSale(t, a), "stranger-receipt")
-		fleet := startFleet(t, a.world)
-		eventually(t, func() bool {
-			held := customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
-			return len(held) == 1 && snoozed(held[0])
-		}, 20*time.Second, 20*time.Millisecond, "the message waits for an address, never dropped")
+		startFleet(t, a.world)
+		messageJobsSettled(t, a.world, 1)
 		require.Empty(t, mail.all())
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, stranger), "the event is emitted whether or not a message is sent")
-		// The merchant's import names the customer's address: the held
-		// message is sent there, once.
+		// Once the customer has an address, subsequent notices deliver to it.
 		declareContact(t, a.alpha, stranger, "stranger", "stranger@directory.invalid")
-		retryNotices(t, fleet, a.world)
-		eventually(t, func() bool { return len(mail.to("stranger@directory.invalid")) == 1 }, 20*time.Second, 20*time.Millisecond, "sent once it has an address")
-		noticesDelivered(t, a.world)
+		paidExternally(t, a, stranger, messageSale(t, a), "stranger-receipt-with-address")
+		eventually(t, func() bool { return len(mail.to("stranger@directory.invalid")) == 1 }, 20*time.Second, 20*time.Millisecond, "sent once the customer has an address")
+		messageJobsSettled(t, a.world, 2)
 		require.Len(t, mail.all(), 1)
 	})
 	t.Run("OR-J39-S04/a-fact-on-a-test-psp-sends-nothing-and-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		a, p := newPaymentWorld(t, withDirectEmail(t, mail))
 		alice := customerOf(a.alice)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "test-psp-receipt"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -938,45 +943,57 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.Empty(t, mail.all(), "a test PSP's facts send no message")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
 	})
-	t.Run("OR-J39-S05/a-message-past-the-hourly-cap-waits-with-an-incident", func(t *testing.T) {
-		clearOfCapWindowEdge(t)
+	t.Run("OR-J39-S05/a-message-past-the-rate-cap-waits-until-the-next-window", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		var de *inbox.DirectEmail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail, captureDirectEmail(&de), manualDirectEmail(), withDirectEmailRateCap(6, 24*time.Hour)))
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
-		for i := range 11 {
+		for i := range 7 {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("capped-%02d", i))
 		}
-		fleet := startFleet(t, a.world)
-		var waiting []*rivertype.JobRow
-		eventually(t, func() bool {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateScheduled))
-			waiting = jobs.Jobs
-			return err == nil && len(waiting) == 1 && len(mail.to(a.alice.Email)) == 10
-		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
-		require.WithinDuration(t, riverNow(fleet), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
-		require.Len(t, mail.to(a.alice.Email), 10)
-		limited := incidentsOf(t, a.alpha, incidents.MessagesRateLimited, "", "")
-		require.Len(t, limited, 1)
-		require.Equal(t, alice.String(), limited[0].ItemKey)
-		require.True(t, limited[0].NeedsPerson)
+		startFleet(t, a.world)
+		messageJobsSettled(t, a.world, 7)
+		for {
+			n, err := de.Process(t.Context())
+			require.NoError(t, err)
+			if n == 0 {
+				break
+			}
+		}
+		require.Len(t, mail.to(a.alice.Email), 6, "first 6 transactional emails send immediately")
+		scoped, err := de.Outbox().ForScope(a.alpha.MerchantID().String())
+		require.NoError(t, err)
+		waiting, err := scoped.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusQueued})
+		require.NoError(t, err)
+		require.Len(t, waiting.Items, 1, "the 7th email stays queued until the rate-cap window rolls")
+		a.clock.Advance(24*time.Hour + time.Minute)
+		n, err := de.Process(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.Len(t, mail.to(a.alice.Email), 7)
 	})
 	t.Run("OR-J39-S41/a-failing-sender-is-retried-and-a-deployment-without-one-sends-nothing", func(t *testing.T) {
 		t.Run("a-mail-outage", func(t *testing.T) {
 			server := smtptest.Start(t, smtptest.Options{})
 			server.Outage("421 4.3.2 service unavailable")
-			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
+			var de *inbox.DirectEmail
+			a, _ := newPaymentWorld(t, withDirectEmail(t, smtpSender(t, server), captureDirectEmail(&de), manualDirectEmail()))
 			alice := customerOf(a.alice)
 			paidExternally(t, a, alice, messageSale(t, a), "outage-receipt")
 			args, service := messageJob(t, a)
+			require.NoError(t, service.Deliver(t.Context(), args))
 			for range 3 {
-				err := service.Deliver(t.Context(), args)
-				require.Error(t, err, "the job fails, to be retried with River's backoff")
-				var snooze *rivertype.JobSnoozeError
-				require.False(t, errors.As(err, &snooze))
+				n, err := de.Process(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+				require.Empty(t, server.Messages(), "outage retries rather than dropping")
+				a.clock.Advance(10 * time.Minute)
 			}
 			server.Outage("")
-			require.NoError(t, service.Deliver(t.Context(), args))
+			n, err := de.Process(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
 			sent := server.Messages()
 			require.Len(t, sent, 1)
 			require.Equal(t, []string{a.alice.Email}, sent[0].To)
@@ -984,7 +1001,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 			require.Contains(t, sent[0].Text, "Amount paid: 10.00 USD")
 		})
 		t.Run("no-sender", func(t *testing.T) {
-			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = nil })
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Notifications = nil })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "no-sender-receipt")
 			args, service := messageJob(t, a)
 			require.NoError(t, service.Deliver(t.Context(), args), "nothing to send through: the job completes")
@@ -1032,43 +1049,66 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		t.Run("outage", func(t *testing.T) {
 			server := smtptest.Start(t, smtptest.Options{})
 			server.Outage("421 4.3.2 service unavailable")
-			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
+			var de *inbox.DirectEmail
+			a, _ := newPaymentWorld(t, withDirectEmail(t, smtpSender(t, server), captureDirectEmail(&de), manualDirectEmail(), withDirectEmailMaxQueueAge(72*time.Hour)))
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "outage-expires")
 			args, service := messageJob(t, a)
-			require.Error(t, service.Deliver(t.Context(), args))
-			agedFact(t, a.world, args.EventID, messages.MaxWait+time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), args), "too old to retry, it is dropped and its job completes")
+			require.NoError(t, service.Deliver(t.Context(), args))
+			n, err := de.Process(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			a.clock.Advance(73 * time.Hour)
 			server.Outage("")
-			require.Empty(t, server.Messages())
+			n, err = de.Process(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			require.Empty(t, server.Messages(), "too old to retry, it is aborted without sending")
+			scoped, err := de.Outbox().ForScope(a.alpha.MerchantID().String())
+			require.NoError(t, err)
+			aborted, err := scoped.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusAborted})
+			require.NoError(t, err)
+			require.Len(t, aborted.Items, 1)
 		})
 		t.Run("cap", func(t *testing.T) {
-			clearOfCapWindowEdge(t)
 			mail := &alertMailbox{}
-			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			var de *inbox.DirectEmail
+			a, _ := newPaymentWorld(t, withDirectEmail(t, mail, captureDirectEmail(&de), manualDirectEmail(), withDirectEmailRateCap(6, 24*time.Hour), withDirectEmailMaxQueueAge(72*time.Hour)))
 			alice := customerOf(a.alice)
 			lines := messageSale(t, a)
-			for i := range 11 {
+			for i := range 7 {
 				paidExternally(t, a, alice, lines, fmt.Sprintf("capped-expires-%02d", i))
 			}
 			all := messageArgs(t, a.world)
-			require.Len(t, all, 11)
+			require.Len(t, all, 7)
 			service := internalengine.Graph(a.engine).Runtime.Messages
-			for _, args := range all[:10] {
+			for _, args := range all {
 				require.NoError(t, service.Deliver(t.Context(), args))
 			}
-			var snooze *rivertype.JobSnoozeError
-			require.ErrorAs(t, service.Deliver(t.Context(), all[10]), &snooze, "past the cap it waits")
-			require.LessOrEqual(t, snooze.Duration, messages.RateWindow)
-			agedFact(t, a.world, all[10].EventID, messages.MaxWait+time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
-			require.Len(t, mail.to(a.alice.Email), 10)
+			for {
+				n, err := de.Process(t.Context())
+				require.NoError(t, err)
+				if n == 0 {
+					break
+				}
+			}
+			require.Len(t, mail.to(a.alice.Email), 6)
+			// Advance past the snoozed due_at + MaxQueueAge so the 7th message expires.
+			a.clock.Advance(97 * time.Hour)
+			n, err := de.Process(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			require.Len(t, mail.to(a.alice.Email), 6, "past the cap and too old to wait, it is aborted")
+			scoped, err := de.Outbox().ForScope(a.alpha.MerchantID().String())
+			require.NoError(t, err)
+			aborted, err := scoped.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusAborted})
+			require.NoError(t, err)
+			require.Len(t, aborted.Items, 1)
 		})
 	})
 	t.Run("OR-J39-S08/a-messages-document-naming-an-unknown-event-type-is-refused-on-load", func(t *testing.T) {
 		mail := &alertMailbox{}
 		off := false
-		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
 			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{
 				"invoice.paid": {Enabled: &off},
 				receiptEvent:   {Enabled: &off},
@@ -1086,17 +1126,25 @@ func TestCustomerMessageDelivery(t *testing.T) {
 	})
 	t.Run("OR-J39-S19/a-refused-recipient-is-not-retried", func(t *testing.T) {
 		server := smtptest.Start(t, smtptest.Options{RefuseRecipient: func(string) string { return "550 5.1.1 no such user" }})
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
+		var de *inbox.DirectEmail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, smtpSender(t, server), captureDirectEmail(&de), manualDirectEmail()))
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "refused-recipient")
 		startFleet(t, a.world)
-		jobs := messageJobsSettled(t, a.world, 1)
-		require.Equal(t, rivertype.JobStateCompleted, jobs[0].State)
-		require.Equal(t, 1, jobs[0].Attempt, "a destination refused for good is not retried")
+		messageJobsSettled(t, a.world, 1)
+		n, err := de.Process(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		scoped, err := de.Outbox().ForScope(a.alpha.MerchantID().String())
+		require.NoError(t, err)
+		failed, err := scoped.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusFailed})
+		require.NoError(t, err)
+		require.Len(t, failed.Items, 1)
+		require.Equal(t, 1, failed.Items[0].Attempts, "a destination refused for good is not retried")
 		require.Empty(t, server.Messages())
 	})
 	t.Run("OR-J39-S26/a-facts-message-is-sent-with-no-dispatcher-running", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail))
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "undispatched-receipt")
 		// A fleet the engine never started: nothing listens for the fact's
 		// commit, and no periodic pass runs.
@@ -1121,9 +1169,8 @@ func TestCustomerMessageDelivery(t *testing.T) {
 	})
 	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
+			w.deps.UserInfo = nil
 		})
 		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
@@ -1179,9 +1226,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 func TestRenewalReminderMessages(t *testing.T) {
 	t.Run("OR-J39-S95/annual-renewal-reminder-emits-once-with-structured-fields-and-locale", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, provider := newPaymentWorld(t, func(w *world) {
-			w.deps.Email = mail
-			alphaProfile(w)
+		a, provider := newPaymentWorld(t, withDirectEmail(t, mail), alphaProfile, func(w *world) {
 			declareMessages(w, billing.MessageSettings{DefaultLocale: "es"})
 		})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
@@ -1260,10 +1305,7 @@ func TestRenewalReminderMessages(t *testing.T) {
 	t.Run("OR-J39-S96/non-annual-and-canceled-subscriptions-skip-annual-reminders-and-opt-in-lead-time-honors-config", func(t *testing.T) {
 		t.Run("default-skips-monthly-and-canceled-annual", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a, provider := newPaymentWorld(t, func(w *world) {
-				w.deps.Email = mail
-				alphaProfile(w)
-			})
+			a, provider := newPaymentWorld(t, withDirectEmail(t, mail), alphaProfile)
 			monthlyProd, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 				Key: "monthly-plan", DisplayName: "Monthly Plan", Entitlements: []string{"plan:monthly"},
 			})
@@ -1327,9 +1369,7 @@ func TestRenewalReminderMessages(t *testing.T) {
 			mail := &alertMailbox{}
 			on := true
 			leadDays := 10
-			a, _, sub := purchasedMembershipWith(t, 30*24, func(w *world) {
-				w.deps.Email = mail
-				alphaProfile(w)
+			a, _, sub := purchasedMembershipWith(t, 30*24, withDirectEmail(t, mail), alphaProfile, func(w *world) {
 				declareMessages(w, billing.MessageSettings{
 					DefaultLocale: "fr",
 					Events: map[string]billing.MessageEventSettings{
@@ -1545,15 +1585,6 @@ func agedFact(t *testing.T, w *world, eventID string, d time.Duration) {
 	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER eventlog_immutable")
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
-}
-
-// clearOfCapWindowEdge waits out the end of the current RateWindow when it
-// is near: the cap counts in clock-aligned windows.
-func clearOfCapWindowEdge(t *testing.T) {
-	t.Helper()
-	if left := time.Until(time.Now().Truncate(messages.RateWindow).Add(messages.RateWindow)); left < 2*time.Minute {
-		time.Sleep(left + time.Second)
-	}
 }
 
 // heldFleet starts a fleet that holds customer message sends until the

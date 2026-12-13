@@ -5,14 +5,12 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -335,7 +333,7 @@ func TestStagedActions(t *testing.T) {
 				" WHERE merchant_id = $1 AND subscription_id = $2",
 			a.alpha.MerchantID().UUID(), cancelSub.ID.UUID()).Scan(&cancelActions))
 		require.Zero(t, cancelActions, "local period-end cancel must not create any billing.actions row")
-		require.GreaterOrEqual(t, sources[billing.PendingActionSourceMessage], 1, "held customer notice must appear under ReadOnly")
+		require.GreaterOrEqual(t, sources[billing.PendingActionSourceAction], 3, "staged provider writes must appear under ReadOnly")
 
 		// Check direct indexed columns populated on staged charge.
 		chg := kinds["subscription_collection"]
@@ -486,26 +484,22 @@ func TestStagedActions(t *testing.T) {
 		}
 		require.NotEmpty(t, chargeID)
 
-		// Discard both sources (action, message) in one call while ReadOnly!
+		// Discard the staged charge while ReadOnly!
 		discRes, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
 			Items: []billing.PendingActionRef{
 				{ID: chargeID, Source: billing.PendingActionSourceAction},
-				{ID: strconv.FormatInt(noticeJob.Job.ID, 10), Source: billing.PendingActionSourceMessage},
 			},
 			Reason: "operator discarded before opening controls",
 		})
 		require.NoError(t, err)
-		require.Len(t, discRes.Discarded, 2)
+		require.Len(t, discRes.Discarded, 1)
 		require.Empty(t, discRes.Skipped)
 
-		// Verify DB statuses: action='discarded', River job='cancelled'.
+		// Verify DB status: action='discarded'.
 		opID, err := billing.ParseProviderOperationID(chargeID)
 		require.NoError(t, err)
 		require.Equal(t, "discarded", merchantIntents(t, a)[opID.UUID()].Status)
-
-		jobRow, err := fleet.JobGet(t.Context(), noticeJob.Job.ID)
-		require.NoError(t, err)
-		require.Equal(t, rivertype.JobStateCancelled, jobRow.State)
+		_ = noticeJob
 
 		// Run billing pass AGAIN — discarded charge MUST NOT be re-staged!
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -733,12 +727,12 @@ func TestStagedActions(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		// H3: Batch containing one valid action ID + one malformed message ID must fail validation
+		// H3: Batch containing one valid action ID + one malformed action ID must fail validation
 		// BEFORE mutating the valid action!
 		_, err = a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
 			Items: []billing.PendingActionRef{
 				{ID: endOpID.String(), Source: billing.PendingActionSourceAction},
-				{ID: "not-a-valid-message-id", Source: billing.PendingActionSourceMessage},
+				{ID: "not-a-valid-action-id", Source: billing.PendingActionSourceAction},
 			},
 			Reason: "mixed batch validation check",
 		})
@@ -759,26 +753,21 @@ func TestStagedActions(t *testing.T) {
 			"SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE id = $1", daID).Scan(&daState))
 		require.Equal(t, "no_effect", daState, "discarded destructive action must release admission as no_effect")
 
-		// M1: Discarding another merchant's notice job must return the exact same neutral "customer notice job not found"
-		// as a nonexistent job ID (zero cross-tenant existence oracle).
-		otherNotice, err := fleet.Insert(t.Context(), notice.Args{
-			MerchantID: a.beta.MerchantID().UUID(),
-			EventID:    "evt_other_" + uuid.NewString(),
-			ReadOnly:   true,
-		}, &river.InsertOpts{ScheduledAt: a.clock.Now().Add(365 * 24 * time.Hour)})
-		require.NoError(t, err)
+		// M1: Discarding another merchant's action must return the exact same neutral skip reason
+		// as a nonexistent action ID (zero cross-tenant existence oracle).
+		otherActionID := billing.ProviderOperationID(uuid.New())
+		nonexistentID := billing.ProviderOperationID(uuid.New())
 		oracleRes, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
 			Items: []billing.PendingActionRef{
-				{ID: strconv.FormatInt(otherNotice.Job.ID, 10), Source: billing.PendingActionSourceMessage},
-				{ID: "999999999", Source: billing.PendingActionSourceMessage},
+				{ID: otherActionID.String(), Source: billing.PendingActionSourceAction},
+				{ID: nonexistentID.String(), Source: billing.PendingActionSourceAction},
 			},
 			Reason: "cross-tenant oracle check",
 		})
 		require.NoError(t, err)
 		require.Empty(t, oracleRes.Discarded)
 		require.Len(t, oracleRes.Skipped, 2)
-		require.Equal(t, oracleRes.Skipped[0].Reason, oracleRes.Skipped[1].Reason, "cross-tenant and nonexistent job IDs must return identical skip reason")
-		require.Equal(t, "customer notice job not found", oracleRes.Skipped[0].Reason)
+		require.Equal(t, oracleRes.Skipped[0].Reason, oracleRes.Skipped[1].Reason, "cross-tenant and nonexistent action IDs must return identical skip reason")
 
 		// B4: Apply a $4 partial credit (reducing collectible from $10 to $6) while the $10 invoice_collection
 		// is held under ReadOnly, then open controls — CheckRelevance must supersede the stale $10 action

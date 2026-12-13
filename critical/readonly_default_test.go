@@ -16,6 +16,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/user-intelligence/inbox"
+	"github.com/open-rails/user-intelligence/outbox"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -374,7 +376,8 @@ func TestReadonlyGates(t *testing.T) {
 func TestReadonlyMessages(t *testing.T) {
 	t.Run("OR-J39-S28/a-readonly-merchant-sends-its-customers-nothing", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		var de *inbox.DirectEmail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail, captureDirectEmail(&de)))
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
 		// Readonly takes no new bill, so each is opened while the merchant writes.
@@ -392,25 +395,32 @@ func TestReadonlyMessages(t *testing.T) {
 		fleet, held := heldFleet(t, a.world)
 
 		// Queued while the merchant wrote, its job runs after it turned
-		// readonly and sends nothing.
+		// readonly: published to User Intelligence, held by DeliveryModeOf,
+		// so zero emails send.
 		paid("queued-then-readonly")
 		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "legacy system still emails")
 		held.send(t, fleet)
-		// Recorded while readonly: no job.
+		// Recorded while readonly: one-time historical receipt queues no job.
 		paid("recorded-readonly")
 		messagesSettled(t, fleet)
-		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no notice")
+		require.Len(t, messageArgs(t, a.world), 1, "a one-time fact recorded while readonly queues no notice")
+		scopedOut, err := de.Outbox().ForScope(a.alpha.MerchantID().String())
+		require.NoError(t, err)
+		heldPage, err := scopedOut.ListDeliveries(t.Context(), outbox.ListDeliveriesOptions{Status: outbox.StatusHeld})
+		require.NoError(t, err)
+		require.Len(t, heldPage.Items, 1, "the queued-then-readonly notice is held in User Intelligence outbox")
 		require.Empty(t, mail.all())
 
-		// Turning writes on sends neither of them later.
+		// Turning writes on sends only the new live message (held items wait for operator release/discard).
 		operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "cut over")
 		held.send(t, fleet)
 		paid("after-writes")
 		held.send(t, fleet)
 		jobs := messageArgs(t, a.world)
 		require.Len(t, jobs, 2)
+		eventually(t, func() bool { return len(mail.to(a.alice.Email)) == 1 }, 20*time.Second, 20*time.Millisecond,
+			"only the message recorded once writes were on is sent")
 		sent := mail.to(a.alice.Email)
-		require.Len(t, sent, 1, "only the message recorded once writes were on is sent")
-		require.Equal(t, jobs[1].EventID, sent[0].ID)
+		require.Len(t, sent, 1)
 	})
 }

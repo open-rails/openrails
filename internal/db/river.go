@@ -46,9 +46,12 @@ type runtimeBinding struct {
 
 // NoticeDestinations say whether a merchant's customers of an issuer have a
 // publishing destination: a fact only such a destination takes queues its
-// notice job only then.
+// notice job only then. PublishesEndpoint reports whether a remote merchant
+// document endpoint publishes for issuer (so OpenRails skips keeping local
+// contacts for those customers).
 type NoticeDestinations interface {
 	Publishes(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
+	PublishesEndpoint(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
 }
 
 // SetNoticeDestinations binds the merchants' notice destinations before

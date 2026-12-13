@@ -61,20 +61,14 @@ type PendingActionRow = PendingActionItem & {
 
 type Category = PendingActionItem["category"]
 
-const PRIMARY_CATEGORIES: Category[] = ["charge", "provider_write", "message"]
+const PRIMARY_CATEGORIES: Category[] = ["charge", "provider_write"]
 
-const CATEGORY_ORDER: Category[] = [
-  "charge",
-  "provider_write",
-  "message",
-  "reconcile",
-]
+const CATEGORY_ORDER: Category[] = ["charge", "provider_write", "reconcile"]
 
 const CATEGORIES: Record<Category, string> = {
   charge: "Charges",
   reconcile: "Reconcile",
   provider_write: "Provider writes",
-  message: "Messages",
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -96,7 +90,6 @@ const KIND_LABELS: Record<string, string> = {
   stripe_resume_subscription: "Resume Stripe subscription",
   stripe_payment_method_domain: "Register Stripe domain",
   stripe_subscription_item: "Update Stripe item",
-  customer_notice: "Customer notice",
 }
 
 export function kindLabel(kind: string): string {
@@ -175,7 +168,7 @@ export function approveModalDescription(
     return "This database is a disarmed copy of the billing book. Pre-approvals stay parked until the book is armed. Discard works now."
   }
   if (readOnlyWrites) {
-    return "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now."
+    return "No outbound PSP write sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now."
   }
   return "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved."
 }
@@ -201,9 +194,8 @@ function PendingActionsView() {
           Provider Outbox
         </h1>
         <p className="text-sm text-muted-foreground">
-          Outbound PSP writes and held customer notices waiting on writes mode
-          or approval required for cancels, deletes, and refunds. Future dunning
-          retries live under{" "}
+          Outbound PSP writes waiting on writes mode or approval required for
+          cancels, deletes, and refunds. Future dunning retries live under{" "}
           {canReadSupport ? (
             <Link className="underline" to="/subscriptions/dunning">
               Subscriptions › Dunning
@@ -279,9 +271,9 @@ function Controls({
         )}
         {controls.writes === "readonly" && (
           <p className="text-held">
-            No outbound PSP write or customer notice sends under readonly
-            writes. Pre-approvals stay parked until writes are raised to limited
-            or full in {providerAccessLink}. Discard works now.
+            No outbound PSP write sends under readonly writes. Pre-approvals
+            stay parked until writes are raised to limited or full in{" "}
+            {providerAccessLink}. Discard works now.
           </p>
         )}
       </CardContent>
@@ -636,7 +628,7 @@ function PendingActionsSection({
           {trimmedSearch
             ? "No queued items match this filter."
             : category === "all"
-              ? "No outbound provider writes or held notices are queued."
+              ? "No outbound provider writes are queued."
               : "No queued items in this category."}
         </p>
       ) : (

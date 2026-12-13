@@ -2,7 +2,6 @@ package embedded
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/metric"
@@ -71,27 +69,6 @@ type Deps struct {
 	// cards, spend windows and usage history answer event_store_required.
 	ClickHouse driver.Conn
 
-	// Email is the direct notice destination: a customer no endpoint or
-	// Notifications channel takes is sent each notice OpenRails words as a
-	// message (receipts, payment problems, cancellations, price changes), as
-	// a message.Message to their email address, once per case. A direct
-	// sender (helpers/message/email) or the host's own. OpenRails keeps no
-	// record of what it sent. Nil sends none.
-	Email message.Sender
-
-	// Contacts is where Email reaches a customer: the host's directory
-	// (AuthKit's Client.Contacts()), asked with message.Scope{Tenant: the
-	// merchant's id, Issuer: the customer's issuer} each time a message is
-	// sent, and never copied. Host-supplied directory emails (including SCIM
-	// and UserInfo-backed directories) are trusted as given. A customer it
-	// does not hold is sent to the contact OpenRails keeps for customers no
-	// publishing destination takes (what imports declared, and verified token
-	// claims where there is no UserInfo); a customer with neither is held
-	// until one appears, or the message is too old to send. Nil reads only
-	// those: a host with a directory passes it, or New refuses Email
-	// (ErrContactsRequired). User Intelligence takes the same value.
-	Contacts message.Contacts
-
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
 	// once by New; OpenRails never changes the default.
 	Logger *slog.Logger
@@ -105,8 +82,8 @@ type Deps struct {
 	Meter metric.MeterProvider
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
-	// each customer is, asked whenever OpenRails shows, searches or matches
-	// one, and never copied (Email reaches them through Contacts). OpenRails
+	// each customer is, asked whenever OpenRails shows, searches, erases or matches
+	// one, and never copied. OpenRails
 	// trusts host-supplied directory emails (including AuthKit SCIM
 	// provisioning) as given, while credential token claims require
 	// email_verified; a PSP import links a provider's cards and subscriptions
@@ -118,11 +95,12 @@ type Deps struct {
 
 	// Notifications are the host's in-process notice destinations: a
 	// merchant's customer notices are published to its channel's Publisher
-	// (the host's User Intelligence) for each customer it addresses (its own
-	// users and listed issuers'), and its incidents told to its Operators, by
+	// (such as User Intelligence's inbox.Inbox.Publisher or inbox.DirectEmail.Publisher)
+	// for each customer it addresses (its own
+	// users and listed issuers', or "*" for every issuer), and its incidents told to its Operators, by
 	// a job after the change that made them commits. The merchant document's
 	// notifications endpoints come first, by the customer's issuer; a
-	// customer neither takes is sent direct through Email. A merchant several
+	// customer neither takes completes as a no-op. A merchant several
 	// hosts share names each host's receiver in its document, by issuer,
 	// rather than here: any host's process may run a notice's job.
 	Notifications NotificationChannels
@@ -171,11 +149,6 @@ type Deps struct {
 	Clock                clockwork.Clock
 	ProviderEndpoints    ProviderEndpoints
 }
-
-// ErrContactsRequired is New refusing a host that passes Email and
-// UserInfo but no Contacts: its built-in notifier would read only the
-// contacts OpenRails keeps, and send nothing to the host's own users.
-var ErrContactsRequired = errors.New("openrails: Deps.Email reaches customers through Deps.Contacts: pass your directory's message.Contacts (AuthKit's Client.Contacts()) beside Deps.UserInfo")
 
 // ProviderEndpoints are loopback fakes the provider clients reach instead
 // of the providers (Deps.ProviderEndpoints). Each URL is absolute http(s)
@@ -274,14 +247,12 @@ func bootstrapOptions(deps Deps) app.BootstrapOptions {
 		Vault:                deps.Vault,
 		ClickHouse:           deps.ClickHouse,
 		UserInfo:             deps.UserInfo,
-		Contacts:             deps.Contacts,
 		StripeTransport:      deps.StripeTransport,
 		BasisTheoryTransport: deps.BasisTheoryTransport,
 		NMITransport:         deps.NMITransport,
 		FXTransport:          deps.FXTransport,
 		Clock:                deps.Clock,
 		ProviderEndpoints:    deps.ProviderEndpoints,
-		Email:                deps.Email,
 		Meter:                deps.Meter,
 		TaxCalculator:        deps.TaxCalculator,
 		DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),

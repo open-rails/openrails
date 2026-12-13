@@ -882,7 +882,7 @@ products:
 	})
 
 	t.Run("OR-J24-S53/erasure-clears-invoker-and-properties-and-keeps-quantities-and-money", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		walletMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
@@ -927,7 +927,7 @@ products:
 		// allowances count then, and its other allowances read the windows
 		// stamped on it. The erasure clears the copy's properties, which
 		// carry the units the meter reads; its resend still counts them.
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}

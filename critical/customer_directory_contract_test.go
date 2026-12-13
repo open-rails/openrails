@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
-	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -181,7 +180,7 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 	})
 	t.Run("OR-J07-S11/a-kept-search-lists-the-exact-match-first-then-the-newest", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		named := map[billing.CustomerID]string{}
 		for _, name := range []string{"joanne", "ann", "annabel", "hannah"} {
 			named[keptCustomer(t, a, name)] = name
@@ -198,9 +197,8 @@ func TestCustomerDirectory(t *testing.T) {
 	})
 	t.Run("OR-J07-S12/a-customer-tokens-verified-email-is-its-kept-contact-and-its-receipts-address", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
+			w.deps.UserInfo = nil
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
@@ -213,7 +211,8 @@ func TestCustomerDirectory(t *testing.T) {
 		paidExternally(t, a, alice, messageSale(t, a), "claimed-receipt")
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
-		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
+		require.Equal(t, alice.String(), receipt.To.UserID)
+		require.Equal(t, a.alice.Email, receipt.To.Email)
 	})
 	t.Run("OR-J07-S24/an-erasure-tombstones-a-contact-never-kept-and-clears-the-customers-billing-details", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
@@ -266,9 +265,8 @@ func TestCustomerDirectory(t *testing.T) {
 	})
 	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
-			w.deps.Email = mail
+		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
+			w.deps.UserInfo = nil
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		signedIn := func(token string) *billing.CustomerContact {
@@ -524,13 +522,16 @@ func TestCustomerDirectory(t *testing.T) {
 		t.Run("embedded", func(t *testing.T) {
 			// Alice is the host directory's; Bob only a book declares.
 			mail := &alertMailbox{}
-			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			a, _ := newPaymentWorld(t, withDirectEmail(t, mail))
 			alice, bob := customerOf(a.alice), keptCustomer(t, a, "kept-bob")
 			lines := messageSale(t, a)
 			paidExternally(t, a, alice, lines, "notifier-alice")
 			paidExternally(t, a, bob, lines, "notifier-bob")
 			startFleet(t, a.world)
 			messageJobsSettled(t, a.world, 2)
+			eventually(t, func() bool {
+				return len(mail.to(a.alice.Email)) == 1 && len(mail.to("kept-bob@directory.invalid")) == 1
+			}, 20*time.Second, 20*time.Millisecond, "the notifier sends to both the host directory and kept contacts")
 			require.Len(t, mail.to(a.alice.Email), 1, "the notifier sends to the address the host's directory holds")
 			require.Len(t, mail.to("kept-bob@directory.invalid"), 1, "and to the one its own contacts keep")
 			require.Equal(t, []uuid.UUID{bob.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "it keeps only what no live directory names")
@@ -564,7 +565,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// The first issuer's customers are told at its endpoint; the host's
 		// own, with no directory, are emailed direct.
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo, w.deps.Contacts = nil, nil
+			w.deps.UserInfo = nil
 			issuerEndpoint(t, w, one)
 		})
 		published := issuedCustomer(t, a, "published-erin", one)
@@ -624,7 +625,7 @@ func TestCustomerDirectory(t *testing.T) {
 	t.Run("OR-J07-S04/an-embedded-host-serves-no-scim-of-its-own", func(t *testing.T) {
 		// With or without the host's directory, a customer's contact comes
 		// from Deps.UserInfo or the kept copy, never a push to OpenRails.
-		for _, profile := range []func(*world){nil, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil }} {
+		for _, profile := range []func(*world){nil, func(w *world) { w.deps.UserInfo = nil }} {
 			var a *authorityWorld
 			if profile == nil {
 				a = newAuthorityWorld(t)

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/open-rails/authkit"
+	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
+	"github.com/open-rails/user-intelligence/outbox"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
 
@@ -268,5 +270,12 @@ func applyStandaloneMigrations(ctx context.Context, host *hostconfig.Config) err
 	if err != nil {
 		return err
 	}
-	return authkit.Migrate(ctx, database.Pool(), auth.Database, authkit.MigrationOptions{Tenancy: auth.Tenancy, Logger: slog.Default()})
+	if err := authkit.Migrate(ctx, database.Pool(), auth.Database, authkit.MigrationOptions{Tenancy: auth.Tenancy, Logger: slog.Default()}); err != nil {
+		return err
+	}
+	msgSchema := config.SchemaName(&host.Server.Engine) + "_messages"
+	if err := notifypg.Migrate(ctx, database.Pool(), msgSchema); err != nil {
+		return err
+	}
+	return outbox.Migrate(ctx, database.Pool(), msgSchema)
 }

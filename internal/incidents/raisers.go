@@ -171,38 +171,6 @@ func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas C
 	return nil
 }
 
-// MessageRateLimit is a customer message held back by the hourly cap.
-type MessageRateLimit struct {
-	CustomerID uuid.UUID
-	// EventID is the fact's (ntf_<id>).
-	EventID   string
-	EventType string
-	Cap       int
-	Window    time.Duration
-	MaxWait   time.Duration
-}
-
-// RecordMessageRateLimit raises the customer as an item of the merchant's
-// messages.rate_limited incident; a later message held back sees it again.
-func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time, limit MessageRateLimit) error {
-	if database == nil {
-		return fmt.Errorf("message rate limit: database is required")
-	}
-	customer := billing.CustomerID(limit.CustomerID).String()
-	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": limit.EventID, "event_type": limit.EventType,
-		"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)})
-	if err != nil {
-		return err
-	}
-	err = RaiseOn(ctx, database, Incident{Type: MessagesRateLimited, Evidence: raw,
-		Action: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message waits for the next window, for up to %.0f hours, then is dropped. Find what records so many billing facts for them.",
-			customer, limit.Cap, limit.Window, limit.EventType, limit.MaxWait.Hours())}, Item{Key: customer, Body: raw})
-	if err != nil {
-		return fmt.Errorf("message rate limit: %w", err)
-	}
-	return nil
-}
-
 // NoticeRefused is a customer notice its destination refused for good
 // (notify.ErrInvalid or notify.ErrConflict), or an erasure's withdrawals it
 // refused (Notices).

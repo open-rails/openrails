@@ -11,9 +11,9 @@ import (
 )
 
 // UserInfo is an in-memory directory for a host's tests: an
-// authkit/userinfo.Lookup and a helpers/message.Contacts to pass as
-// embedded.Deps.UserInfo and Deps.Contacts in place of AuthKit. It is safe
-// for concurrent use.
+// authkit/userinfo.Lookup to pass as embedded.Deps.UserInfo and a
+// helpers/message.Contacts for User Intelligence in place of AuthKit. It is
+// safe for concurrent use.
 type UserInfo struct {
 	mu   sync.Mutex
 	held map[string]userinfo.User

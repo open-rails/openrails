@@ -377,7 +377,7 @@ func (l *landing) published(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID
 		}
 		p, seen := publishes[issuer]
 		if !seen {
-			if p, err = destinations.Publishes(ctx, billing.MerchantID(l.merchant), issuer); err != nil {
+			if p, err = destinations.PublishesEndpoint(ctx, billing.MerchantID(l.merchant), issuer); err != nil {
 				return nil, err
 			}
 			publishes[issuer] = p

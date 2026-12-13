@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -27,17 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
-
-// Why a fact sends no message.
-const (
-	skipTestEnvironment = "test_environment"
-	skipNoSender        = "no_sender"
-	skipNoContact       = "no_contact"
-)
-
-// ErrHeld is a notice that waits and is tried again with backoff, never
-// given up: its merchant's writes are readonly.
-var ErrHeld = notificationinbox.ErrHeld
 
 // Waiting is a notice that waits For before it is tried again, never given
 // up: its endpoint's next call is not due, or its own call failed (Called),
@@ -57,18 +44,6 @@ func (w *Waiting) Error() string {
 
 func (w *Waiting) Unwrap() error { return w.Err }
 
-// ErrSendFailed is a direct send the sender failed: the one failure River's
-// backoff retries, notice.Attempts in all.
-var ErrSendFailed = errors.New("customer message send failed")
-
-// ErrDirectory is a direct send whose contact directory did not answer.
-var ErrDirectory = errors.New("customer directory unavailable")
-
-// ErrNoContact is a direct send to a customer neither the host's directory
-// nor the notifier's own contacts give an email address: held until one
-// does, or the message is MaxWait old.
-var ErrNoContact = errors.New("customer has no email address")
-
 // HeldLate is how old a held notice's fact is when its notices.endpoint item
 // is raised.
 const HeldLate = 24 * time.Hour
@@ -76,30 +51,28 @@ const HeldLate = 24 * time.Hour
 // Deliver tells the customer the job's fact: it decides what every
 // destination is told, builds the notice and hands it to the merchant's one
 // publisher (Channels.Publisher), which takes it to the destination the
-// customer's issuer picks: a document endpoint, the embedded host's
-// publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
-// a customer erased (its row gone, or its erasure on the log: nothing
-// recorded after it is told), an event type the merchant does not tell (Published), or a
-// one-time fact recorded or told while the merchant's writes are readonly;
-// direct also drops any message MaxWait old, while a publishing destination
-// never drops one for age. A notice carries the
-// livemode its fact was recorded with (notice.Args): the destination
-// decides, and direct sends none not in livemode. A withdrawal is always
-// handed on, a customer's erasure's too (withdrawErased). A publication
-// names its recipient and looks up no contact: its receiver holds the
-// customer's.
+// customer's issuer picks: a document endpoint or the host's publisher
+// (completing cleanly as a no-op when neither is configured). Delivery hold
+// posture (such as readonly dry-run) is owned by the destination publisher.
+// Nothing is told of a fact erased or pruned, a customer erased (its row
+// gone, or its erasure on the log: nothing recorded after it is told), an
+// event type the merchant does not tell (Published), or a one-time fact
+// recorded while the merchant's writes were readonly. A notice carries the
+// livemode its fact was recorded with (notice.Args): the destination decides.
+// A withdrawal is always handed on, a customer's erasure's too
+// (withdrawErased). A publication names its recipient and looks up no
+// contact: its receiver holds the customer's.
 //
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
 // notify.ErrConflict) cancels the job with notices.refused; an endpoint that
 // fails (notificationinbox.EndpointError) raises notices.endpoint at once
 // when misconfigured, else once it has failed for a day, and the notice
-// waits for its next call (Waiting); a direct send's failure is
-// ErrSendFailed. Anything else (the configuration, the database, the
-// directory) is returned as is, and the job holds it with backoff.
+// waits for its next call (Waiting). Anything else (the configuration, the
+// database) is returned as is.
 //
-// A notice held a day past its fact, but by readonly writes, a failed send
-// or an endpoint that is late itself, is an item of notices.endpoint named by
-// its fact, which clears when it is told.
+// A notice held a day past its fact, other than for an endpoint that is late
+// itself, is an item of notices.endpoint named by its fact, which clears when
+// it is told.
 func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	var fact gen.GetNoticeFactRow
@@ -123,23 +96,16 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 func age(fact gen.GetNoticeFactRow) time.Duration { return fact.ReadAt.Sub(fact.RecordedAt) }
 
 // heldFor is what a person may read of why a notice is held, when its own
-// item tells it: not a hold of readonly writes or of the rate cap, a direct
-// send River retries, nor a wait for an endpoint late itself, whose own item
+// item tells it: not a wait for an endpoint late itself, whose own item
 // tells it.
 func heldFor(err error) (string, bool) {
 	var snooze *rivertype.JobSnoozeError
 	var waiting *Waiting
 	switch {
-	case errors.As(err, &snooze), errors.Is(err, ErrSendFailed):
+	case errors.As(err, &snooze):
 		return "", false
 	case errors.As(err, &waiting):
 		return waiting.Detail, waiting.Called && !waiting.Late
-	case errors.Is(err, ErrHeld):
-		return "", false
-	case errors.Is(err, ErrDirectory):
-		return "the customer directory did not answer", true
-	case errors.Is(err, ErrNoContact):
-		return "the customer directory holds no email address for the customer", true
 	}
 	return "the merchant's configuration or OpenRails' database could not be read; the logs name the error", true
 }
@@ -184,12 +150,12 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if err != nil {
 		return err
 	}
-	delivery := notice.Delivery{EventID: args.EventID, Age: age(fact)}
+	delivery := notice.Delivery{EventID: args.EventID}
 	if row.Issuer != nil {
 		delivery.Issuer = *row.Issuer
 	}
 	id, sequence := notice.ID(mid.UUID(), change.Key), fact.RecordedAt.UnixMicro()
-	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
+	publisher := s.Destinations.Publisher(s.DB, mid)
 	if change.Withdrawn {
 		err = publisher.Withdraw(notice.WithDelivery(ctx, delivery), []notify.Withdrawal{{RecipientID: customer.String(), ID: id, Sequence: sequence}})
 		return s.failed(ctx, args, change, customer, err)
@@ -201,15 +167,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if !Published(settings, change.Kind, data, changesNotice) {
 		return nil
 	}
-	posture, err := (controls.View{DB: s.DB}).Read(ctx, args.MerchantID)
-	if err != nil {
-		return err
-	}
-	if delivery.ReadOnly = posture.ReadOnly(); delivery.ReadOnly && oneTime {
-		return nil
-	}
-	delivery.Send = !notice.IsNoticeFact(fact.EventType) && !args.ReadOnly && Enabled(settings, fact.EventType, data)
-	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, settings.DefaultLocale, &delivery)
+	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, settings.DefaultLocale)
 	if err != nil || !ok {
 		return err
 	}
@@ -248,11 +206,11 @@ func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen
 	if err != nil {
 		return err
 	}
-	delivery := notice.Delivery{EventID: args.EventID, Age: age(*out)}
+	delivery := notice.Delivery{EventID: args.EventID}
 	if row.Issuer != nil {
 		delivery.Issuer = *row.Issuer
 	}
-	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
+	publisher := s.Destinations.Publisher(s.DB, mid)
 	sequence := fact.RecordedAt.UnixMicro()
 	var refused []string
 	var refusal error
@@ -313,9 +271,8 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 }
 
 // publication is the fact's notice of kind to customer, its id and sequence
-// unset; false when its merchant is gone. It names the customer by id only
-// and notes in d the message's sender, for a direct send.
-func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, defaultLocale string, d *notice.Delivery) (notify.Publication, bool, error) {
+// unset; false when its merchant is gone. It names the customer by id only.
+func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, defaultLocale string) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -332,50 +289,12 @@ func (s *Service) publication(ctx context.Context, kind string, data models.Noti
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
-	d.From = m.From
 	raw, err := json.Marshal(contentOf(m, merchantRow.Slug, livemode))
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
 	return notify.Publication{RecipientID: customer.String(), Kind: Category(kind), Data: raw, CreatedAt: fact.OccurredAt,
 		ActionRequested: billing.CustomerNotificationActionRequested(kind)}, true, nil
-}
-
-// capped holds a message past the customer's cap until the window ends,
-// with the merchant's finding, or drops one too old to wait.
-func (s *Service) capped(ctx context.Context, customer uuid.UUID, eventType, eventID string, expired bool, left time.Duration) error {
-	if err := incidents.RecordMessageRateLimit(ctx, s.DB, s.Clock.Now(), incidents.MessageRateLimit{
-		CustomerID: customer, EventID: eventID, EventType: eventType, Cap: RateCap, Window: RateWindow, MaxWait: MaxWait,
-	}); err != nil {
-		return err
-	}
-	if expired {
-		return nil
-	}
-	return river.JobSnooze(left)
-}
-
-// recipient is why a direct send of a fact with data to customerID sends
-// nothing: a PSP that moves no real money, no sender, no address.
-func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data models.NotificationData) (string, error) {
-	test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
-		MerchantID: merchantID, PaymentID: optional(data.PaymentID.UUID()),
-		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
-	})
-	if err != nil || test {
-		return skipTestEnvironment, err
-	}
-	if s.Email == nil {
-		return skipNoSender, nil
-	}
-	found, err := s.Recipients.Recipients(ctx, billing.MerchantID(merchantID), []uuid.UUID{customerID})
-	if err != nil {
-		return "", err
-	}
-	if _, err := mail.ParseAddress(found[customerID].Email); err != nil {
-		return skipNoContact, nil
-	}
-	return "", nil
 }
 
 // compose is the fact's message to customer, from the merchant's profile.

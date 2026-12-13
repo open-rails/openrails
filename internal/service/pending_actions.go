@@ -2,39 +2,30 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 const pendingActionsPage = 500
 
 // ListPendingActions reads the merchant's live/held durable action queue
-// directly from billing.actions (without decoding JSONB payloads), unioned with
-// scheduled openrails.customer_notice River jobs while writes are ReadOnly.
+// directly from billing.actions (without decoding JSONB payloads).
 func (s *Service) ListPendingActions(ctx context.Context, params billing.PendingActionsParams) (*billing.PendingActions, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -64,42 +55,29 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 	items := []billing.PendingActionItem{}
 	methods := map[uuid.UUID]*billing.PendingActionPaymentMethod{}
 
-	// 1. Live/held billing.actions rows (read directly from indexed columns).
-	if catFilter == nil || *catFilter != string(billing.PendingActionMessage) {
-		after := uuid.Nil
-		for {
-			rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
-				MerchantID: mid.UUID(),
-				Category:   catFilter,
-				AfterID:    after,
-				RowLimit:   pendingActionsPage,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("pending actions: list actions: %w", err)
-			}
-			for _, r := range rows {
-				item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, methods)
-				if err != nil {
-					return nil, err
-				}
-				items = append(items, item)
-			}
-			if len(rows) < pendingActionsPage {
-				break
-			}
-			after = rows[len(rows)-1].BillingAction.ID
+	// Live/held billing.actions rows (read directly from indexed columns).
+	after := uuid.Nil
+	for {
+		rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
+			MerchantID: mid.UUID(),
+			Category:   catFilter,
+			AfterID:    after,
+			RowLimit:   pendingActionsPage,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("pending actions: list actions: %w", err)
 		}
-	}
-
-	// 2. While ReadOnly, union held customer notices.
-	if current.Posture().ReadOnly() {
-		if catFilter == nil || *catFilter == string(billing.PendingActionMessage) {
-			msgItems, err := s.listHeldCustomerNotices(ctx, mid.UUID())
+		for _, r := range rows {
+			item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, methods)
 			if err != nil {
 				return nil, err
 			}
-			items = append(items, msgItems...)
+			items = append(items, item)
 		}
+		if len(rows) < pendingActionsPage {
+			break
+		}
+		after = rows[len(rows)-1].BillingAction.ID
 	}
 
 	order := map[billing.PendingActionCategory]int{}
@@ -244,74 +222,6 @@ func loadPendingMethod(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, c
 	return out
 }
 
-func (s *Service) listHeldCustomerNotices(ctx context.Context, mid uuid.UUID) ([]billing.PendingActionItem, error) {
-	var items []billing.PendingActionItem
-	err := s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.rt.DB.NewWithPgxTx(tx).Gen(ctx)
-		var cursor *river.JobListCursor
-		for {
-			params := river.NewJobListParams().
-				Kinds(notice.JobKind).
-				States(rivertype.JobStateScheduled, rivertype.JobStateAvailable, rivertype.JobStateRetryable).
-				Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": mid.String()}).
-				First(pendingActionsPage)
-			if cursor != nil {
-				params = params.After(cursor)
-			}
-			page, err := db.ListRiverJobsWith(ctx, q, params)
-			if errors.Is(err, db.ErrNoRiverProducer) {
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("pending actions: list customer notices: %w", err)
-			}
-			for _, job := range page.Jobs {
-				var args notice.Args
-				if uerr := json.Unmarshal(job.EncodedArgs, &args); uerr != nil || args.MerchantID != mid {
-					continue
-				}
-				kind := "customer_notice"
-				reason := "customer notice " + args.EventID
-				var custID *billing.CustomerID
-				if fact, ferr := q.GetNoticeFact(ctx, gen.GetNoticeFactParams{MerchantID: mid, ID: args.EventID}); ferr == nil {
-					kind = fact.EventType
-					reason = "customer notice (" + fact.EventType + ")"
-					if parsed, perr := uuid.Parse(fact.CustomerID); perr == nil && parsed != uuid.Nil {
-						cid := billing.CustomerID(parsed)
-						custID = &cid
-					}
-				}
-				at := job.ScheduledAt.UTC()
-				if at.IsZero() {
-					at = job.CreatedAt.UTC()
-				}
-				nextAt := at
-				items = append(items, billing.PendingActionItem{
-					ID:            strconv.FormatInt(job.ID, 10),
-					Source:        billing.PendingActionSourceMessage,
-					Category:      billing.PendingActionMessage,
-					Kind:          kind,
-					Status:        string(job.State),
-					Origin:        string(intents.OriginSystem),
-					Reason:        reason,
-					At:            at,
-					NextAttemptAt: &nextAt,
-					CustomerID:    custID,
-					Blockers:      []billing.PendingActionBlocker{billing.BlockerReadonly},
-					CanApprove:    false,
-					CanDiscard:    true,
-				})
-			}
-			if page.LastCursor == nil || len(page.Jobs) < pendingActionsPage {
-				break
-			}
-			cursor = page.LastCursor
-		}
-		return nil
-	})
-	return items, err
-}
-
 // ApprovePendingActions approves one or more waiting system actions.
 // INVIOLABLE RULE: Per-action Approve NEVER bypasses ReadOnly or BookArmed=false
 // (records pre-approval only; stays parked until Writes >= Limited and BookArmed = true).
@@ -367,8 +277,8 @@ func (s *Service) ApprovePendingActions(ctx context.Context, req billing.Approve
 	return out, nil
 }
 
-// DiscardPendingActions permanently discards unsubmitted staged actions or
-// held customer notice jobs. Works under any write posture including ReadOnly.
+// DiscardPendingActions permanently discards unsubmitted staged actions.
+// Works under any write posture including ReadOnly.
 func (s *Service) DiscardPendingActions(ctx context.Context, req billing.DiscardPendingActionsParams) (*billing.DiscardPendingActionsResult, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -378,8 +288,7 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 	if s.rt.DestructiveAdmissions != nil {
 		ctx = destructive.BindAdmissions(ctx, s.rt.DestructiveAdmissions)
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return nil, err
 	}
 	reason, err := intents.ValidateOperatorReason(req.Reason)
@@ -395,13 +304,8 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 		return nil, api.Coded(billing.CodeInvalidParam, fmt.Sprintf("must name 1 to %d items to discard", billing.MaxBatchItems)).WithParam("ids")
 	}
 
-	// Parse and validate EVERY ref across all sources before performing any writes.
-	type parsedMessageRef struct {
-		ref   billing.PendingActionRef
-		jobID int64
-	}
+	// Parse and validate EVERY ref before performing any writes.
 	var actionIDs []uuid.UUID
-	var messageRefs []parsedMessageRef
 	for _, ref := range refs {
 		switch ref.Source {
 		case billing.PendingActionSourceAction:
@@ -410,12 +314,6 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 				return nil, api.Coded(billing.CodeInvalidParam, "invalid action id "+ref.ID).WithParam("ids")
 			}
 			actionIDs = append(actionIDs, id)
-		case billing.PendingActionSourceMessage:
-			jobID, perr := strconv.ParseInt(strings.TrimSpace(ref.ID), 10, 64)
-			if perr != nil || jobID <= 0 {
-				return nil, api.Coded(billing.CodeInvalidParam, "invalid message job id "+ref.ID).WithParam("ids")
-			}
-			messageRefs = append(messageRefs, parsedMessageRef{ref: ref, jobID: jobID})
 		default:
 			return nil, api.Coded(billing.CodeInvalidParam, "unknown pending action source "+string(ref.Source)).WithParam("source")
 		}
@@ -461,60 +359,6 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 		}
 	}
 
-	if len(messageRefs) > 0 {
-		if err := s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := s.rt.DB.NewWithPgxTx(tx).Gen(ctx)
-			for _, mref := range messageRefs {
-				job, gerr := db.GetRiverJobWith(ctx, q, mref.jobID)
-				if errors.Is(gerr, rivertype.ErrNotFound) || errors.Is(gerr, db.ErrNoRiverProducer) {
-					out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-						ID: mref.ref.ID, Source: billing.PendingActionSourceMessage, Reason: "customer notice job not found",
-					})
-					continue
-				}
-				if gerr != nil {
-					return fmt.Errorf("load message job %d: %w", mref.jobID, gerr)
-				}
-				var args notice.Args
-				if job.Kind != notice.JobKind || json.Unmarshal(job.EncodedArgs, &args) != nil || args.MerchantID != mid.UUID() {
-					// Return the exact same neutral message as ErrNotFound to avoid cross-tenant existence oracle.
-					out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-						ID: mref.ref.ID, Source: billing.PendingActionSourceMessage, Reason: "customer notice job not found",
-					})
-					continue
-				}
-				if job.State != rivertype.JobStateScheduled && job.State != rivertype.JobStateAvailable && job.State != rivertype.JobStateRetryable {
-					out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-						ID: mref.ref.ID, Source: billing.PendingActionSourceMessage, Reason: "customer notice job is already " + string(job.State),
-					})
-					continue
-				}
-				canceled, cerr := db.CancelRiverJobWith(ctx, q, mref.jobID)
-				if cerr != nil {
-					if errors.Is(cerr, rivertype.ErrNotFound) {
-						out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-							ID: mref.ref.ID, Source: billing.PendingActionSourceMessage, Reason: "customer notice job already completed",
-						})
-						continue
-					}
-					return fmt.Errorf("cancel message job %d: %w", mref.jobID, cerr)
-				}
-				if canceled != nil && canceled.State != rivertype.JobStateCancelled {
-					out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-						ID: mref.ref.ID, Source: billing.PendingActionSourceMessage, Reason: "customer notice job is already " + string(canceled.State),
-					})
-					continue
-				}
-				out.Discarded = append(out.Discarded, billing.PendingActionRef{
-					ID: strconv.FormatInt(mref.jobID, 10), Source: billing.PendingActionSourceMessage,
-				})
-			}
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-	}
-
 	return out, nil
 }
 
@@ -527,7 +371,7 @@ func resolveDiscardRefs(req billing.DiscardPendingActionsParams) ([]billing.Pend
 			return
 		}
 		if src == "" {
-			src = inferPendingSource(id)
+			src = billing.PendingActionSourceAction
 		}
 		k := string(src) + ":" + id
 		if !seen[k] {
@@ -542,18 +386,6 @@ func resolveDiscardRefs(req billing.DiscardPendingActionsParams) ([]billing.Pend
 		add(id, req.Source)
 	}
 	return refs, nil
-}
-
-func inferPendingSource(id string) billing.PendingActionSource {
-	switch {
-	case strings.HasPrefix(id, "pop_"):
-		return billing.PendingActionSourceAction
-	default:
-		if _, err := strconv.ParseInt(id, 10, 64); err == nil {
-			return billing.PendingActionSourceMessage
-		}
-		return billing.PendingActionSourceAction
-	}
 }
 
 func parseActionRefID(raw string) (uuid.UUID, error) {
