@@ -116,6 +116,10 @@ type CardLifecycle struct {
 	// Reissued: the card's number, expiry or holder handle changed, so
 	// billing waiting on the old card can resume.
 	Reissued bool
+	// Subscriptions are the live subscriptions the card paid before the event,
+	// its own and those following it as the customer's default; populated when
+	// Change is non-empty.
+	Subscriptions []uuid.UUID
 }
 
 // StoredCardRefreshArgs is the River job that asks a stored card's holder for
@@ -287,6 +291,14 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	default:
 		return out, fmt.Errorf("card lifecycle: unknown advice %q", ev.Advice)
 	}
+	subs, err := q.ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{
+		MerchantID:      ev.MerchantID,
+		PaymentMethodID: m.ID,
+	})
+	if err != nil {
+		return out, err
+	}
+	out.Subscriptions = subs
 	switch out.Change {
 	case CardClosed:
 		next.Status = CardStatusClosed

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -37,8 +38,13 @@ func deliverACU(t *testing.T, a *authorityWorld, summary []byte) {
 // storedCard is the subscription's card as the merchant reads it.
 func storedCard(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.PaymentMethod {
 	t.Helper()
-	card := chargedCard(t, a, sub)
-	page, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+	return storedCardByID(t, a, sub.CustomerID, chargedCard(t, a, sub))
+}
+
+// storedCardByID is card as the merchant reads it for customer.
+func storedCardByID(t *testing.T, a *authorityWorld, customer billing.CustomerID, card billing.PaymentMethodID) billing.PaymentMethod {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", customer, billing.PaymentMethodListParams{})
 	require.NoError(t, err)
 	for _, m := range page.Items {
 		if m.ID == card {
@@ -47,6 +53,31 @@ func storedCard(t *testing.T, a *authorityWorld, sub *billing.Subscription) bill
 	}
 	t.Fatalf("payment method %s is not the customer's", card)
 	return billing.PaymentMethod{}
+}
+
+// awaitSubscriptionActions waits until every action for sub has finished.
+func awaitSubscriptionActions(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) {
+	t.Helper()
+	eventually(t, func() bool {
+		var open int
+		err := a.pool.QueryRow(t.Context(),
+			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status NOT IN ('succeeded', 'superseded', 'failed_terminal')",
+			a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&open)
+		require.NoError(t, err)
+		return open == 0
+	}, 20*time.Second, 20*time.Millisecond, "the subscription's queued actions finish")
+}
+
+// providerCancelCount counts provider_cancel actions recorded for sub.
+func providerCancelCount(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) int {
+	t.Helper()
+	var count int
+	require.NoError(t, a.pool.QueryRow(t.Context(),
+		"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'",
+		a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&count))
+	return count
 }
 
 // NMI's Automatic Card Updater replaces vault cards on its own schedule and
@@ -311,5 +342,68 @@ func TestNMIAccountUpdater(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "renewal collects under the re-consented mandate")
+	})
+	t.Run("OR-J12-S243/a-closed-default-card-asks-every-subscription-following-it-and-never-cancels", func(t *testing.T) {
+		t.Run("an-imported-nmi-schedule", func(t *testing.T) {
+			a, p := newNMIWorld(t)
+			sub, card := followingSchedule(t, a, p)
+			quietFleet(t, a.world)
+			awaitSubscriptionActions(t, a, sub.ID)
+			// NMI's updater reports after the swap, not at its instant.
+			a.clock.Advance(time.Hour)
+			vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
+			runAccountUpdater(t, a, p, nmimock.ACUClosedAccount, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID})
+			require.True(t, p.core.Schedule(*sub.RailSubscriptionID).Paused, "NMI pauses the schedule")
+			require.Equal(t, billing.PaymentMethodClosed, storedCardByID(t, a, sub.CustomerID, card.ID).Status)
+			require.Nil(t, defaultCard(t, a.alpha, sub.CustomerID), "a closed default is released")
+			eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
+				"the customer following the closed default is asked for a card")
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, current.Status, "advice never cancels")
+			require.Zero(t, providerCancelCount(t, a, sub.ID), "advice never cancels")
+		})
+		t.Run("an-engine-subscription", func(t *testing.T) {
+			a, p := newNMIWorld(t)
+			sub := buyWithNewCard(t, a, p, "closed-default", "1881", false)
+			require.Nil(t, ownCard(t, a, sub.ID))
+			cardID := defaultCard(t, a.alpha, sub.CustomerID)
+			require.NotNil(t, cardID)
+			quietFleet(t, a.world)
+			vault := p.core.Vault(vaultHolding(t, p, "1881"))
+			runAccountUpdater(t, a, p, nmimock.ACUClosedAccount, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID})
+			require.Equal(t, billing.PaymentMethodClosed, storedCardByID(t, a, sub.CustomerID, *cardID).Status)
+			require.Nil(t, defaultCard(t, a.alpha, sub.CustomerID), "a closed default is released")
+			eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
+				"the customer following the closed default is asked for a card")
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, current.Status, "advice never cancels")
+			require.Zero(t, providerCancelCount(t, a, sub.ID), "advice never cancels")
+		})
+	})
+	t.Run("OR-J12-S244/a-schedule-following-a-closed-default-waits-for-another-card-and-is-never-ended", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub, _ := followingSchedule(t, a, p)
+		fleet := quietFleet(t, a.world)
+		awaitSubscriptionActions(t, a, sub.ID)
+		// NMI's updater reports after the swap, not at its instant.
+		a.clock.Advance(time.Hour)
+		vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		// The updater pauses the schedule: its renewal never charges.
+		runAccountUpdater(t, a, p, nmimock.ACUClosedAccount, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID})
+		due := *sub.CurrentPeriodEndsAt
+		sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		convergeNMISubscription(t, a, fleet, sub)
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
+		require.Nil(t, waiting.EndReason, "a closed default never ends the schedule")
+		require.NotNil(t, waiting.Dunning)
+		require.True(t, waiting.Dunning.WaitingForNewCard)
+		require.Nil(t, waiting.Dunning.NextRetryAt, "nothing is charged on the advised card")
+		require.Zero(t, providerCancelCount(t, a, sub.ID), "advice never cancels")
+		eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 2 }, 20*time.Second, 20*time.Millisecond,
+			"the customer is asked at the notice and again for the renewal")
+		require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "no charge is sent")
 	})
 }

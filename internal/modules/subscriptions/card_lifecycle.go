@@ -27,21 +27,22 @@ func (s *SubscriptionLifecycleService) ApplyCardLifecycle(ctx context.Context, d
 	return life, notices, err
 }
 
-// FollowCardChange carries a card's change to the subscriptions it pays. A
-// reissue wakes those waiting on the card. A brand change, closure or contact
-// advice asks their members to act; renewals then wait for the customer
-// (mandates hold or end), and a closed card never cancels a subscription.
+// FollowCardChange carries a card's change to life.Subscriptions (the
+// subscriptions the card paid before the event). A reissue wakes those waiting
+// on the card. A brand change, closure or contact advice asks their members to
+// act; renewals then wait for the customer (mandates hold or end), and a closed
+// card never cancels a subscription.
 func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *db.DB, life payments.CardLifecycle, now time.Time) ([]*models.NotificationEvent, error) {
 	switch {
 	case life.Change.NeedsCustomer():
 		if reason := cardAdviceReasonForChange(life.Change); reason != "" {
-			if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, reason, true, now); err != nil {
+			if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, life.Subscriptions, reason, true, now); err != nil {
 				return nil, err
 			}
 		}
-		return s.AskForCard(ctx, d, life.Method.MerchantID, life.Method.ID, now)
+		return s.AskForCard(ctx, d, life.Subscriptions, now)
 	case life.Reissued:
-		if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, "", false, now); err != nil {
+		if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, life.Subscriptions, "", false, now); err != nil {
 			return nil, err
 		}
 		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now, s.providerCancel)
@@ -60,15 +61,8 @@ func cardAdviceReasonForChange(change payments.CardChange) billing.DeclineReason
 	}
 }
 
-func appendNMICardAdviceFacts(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, reason billing.DeclineReason, skipCAPE bool, now time.Time) error {
+func appendNMICardAdviceFacts(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, ids []uuid.UUID, reason billing.DeclineReason, skipCAPE bool, now time.Time) error {
 	q := d.Gen(ctx)
-	ids, err := q.ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{
-		MerchantID:      merchantID,
-		PaymentMethodID: methodID,
-	})
-	if err != nil {
-		return err
-	}
 	repo := NewSubscriptionRepo(d)
 	nowUTC := now.UTC()
 	for _, id := range ids {
@@ -106,10 +100,10 @@ func appendNMICardAdviceFacts(ctx context.Context, d *db.DB, merchantID, methodI
 	return nil
 }
 
-// AskForCard queues the update-your-card notice for each live subscription
-// the card pays, once per paid period.
-func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
-	return s.askForCard(ctx, d, merchantID, methodID, now, false)
+// AskForCard queues the update-your-card notice for each live subscription in
+// ids, once per paid period.
+func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB, ids []uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
+	return s.askForCard(ctx, d, ids, now, false)
 }
 
 // AskForDeclinedCard is AskForCard after a decline its holder had no new card
@@ -117,14 +111,14 @@ func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB,
 // case. One the card still pays is asked when its own renewal declines, so
 // its customer hears once, in that case.
 func (s *SubscriptionLifecycleService) AskForDeclinedCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
-	return s.askForCard(ctx, d, merchantID, methodID, now, true)
-}
-
-func (s *SubscriptionLifecycleService) askForCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time, dunningOnly bool) ([]*models.NotificationEvent, error) {
 	ids, err := d.Gen(ctx).ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{MerchantID: merchantID, PaymentMethodID: methodID})
 	if err != nil {
 		return nil, err
 	}
+	return s.askForCard(ctx, d, ids, now, true)
+}
+
+func (s *SubscriptionLifecycleService) askForCard(ctx context.Context, d *db.DB, ids []uuid.UUID, now time.Time, dunningOnly bool) ([]*models.NotificationEvent, error) {
 	repo := NewSubscriptionRepo(d)
 	var out []*models.NotificationEvent
 	for _, id := range ids {
