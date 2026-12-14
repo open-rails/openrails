@@ -355,7 +355,7 @@ type providerAccountPin struct {
 // pinProviderAccount re-establishes the same-PSP invariant where provider
 // traffic is sent. Under FOR SHARE on the target method (conflicting with the
 // custody remap's FOR UPDATE, so the two serialize) it re-reads the
-// subscription and the target and requires
+// subscription and target, refuses pending or completed erasure, and requires
 //
 //	subscription.psp_id == intent.psp_id == payload.new_psp_id == target.psp_id
 //
@@ -411,6 +411,10 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 		}
 		if targetFound && locked.Custodian != models.CustodianNMI {
 			refused = ptr(intents.TerminalWithEvidence(subscriptions.ErrPaymentMethodNotPSPVaulted.Error(), map[string]any{"code": string(subscriptions.ErrPaymentMethodNotPSPVaulted.Code)}))
+			return nil
+		}
+		if targetFound && (locked.ErasureOperationID != nil || locked.ErasedAt != nil) {
+			refused = ptr(intents.Terminal("target payment method is being removed or has been erased"))
 			return nil
 		}
 		pin = providerAccountPin{sub: sub, newRailCustomerRef: ref}

@@ -881,6 +881,82 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.True(t, c.p.core.ScheduleLive(m.schedule))
 	})
 
+	t.Run("OR-J12-S245/a-read-during-a-cards-pending-removal-neither-links-nor-recreates-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		alice := customerOf(c.a.alice)
+		linkedVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+		bareVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"})
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{{Customer: alice}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "vault-" + linkedVault, Customer: alice, Rail: "nmi", RailCustomerRef: linkedVault, RailMethodRef: c.p.core.Vault(linkedVault).BillingID},
+				{SourceID: "vault-" + bareVault, Customer: alice, Rail: "nmi", RailCustomerRef: bareVault},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		linkedID := importedCardID(t, c, linkedVault)
+		bareID := importedCardID(t, c, bareVault)
+
+		armRetentionMerchant(t, c.a, ops.ProviderWritesReadOnly, false)
+
+		fences := make(map[uuid.UUID]uuid.UUID, 2)
+		methods := pgx.Identifier{c.a.schema, "payment_methods"}.Sanitize()
+		for _, id := range []uuid.UUID{linkedID, bareID} {
+			status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(id).String(), c.a.aliceToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			removal := readCardRemoval(t, raw)
+			require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
+			var cardStatus string
+			var fence *uuid.UUID
+			require.NoError(t, c.a.pool.QueryRow(t.Context(),
+				"SELECT status, erasure_operation_id FROM "+methods+" WHERE merchant_id = $1 AND id = $2",
+				c.a.alpha.MerchantID().UUID(), id).Scan(&cardStatus, &fence))
+			require.Equal(t, "removed", cardStatus)
+			require.NotNil(t, fence)
+			require.Equal(t, removal.Reference.UUID(), *fence)
+			fences[id] = *fence
+		}
+
+		start := c.now.Add(-20 * claimDay)
+		var ms []claimed
+		var subs []billing.DeclaredSubscription
+		for _, vault := range []string{linkedVault, bareVault} {
+			sched := c.p.core.AddSchedule(nmimock.Schedule{
+				Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7,
+				Created: start, NextBilling: c.now.Add(2 * claimDay), Order: "legacy-" + vault,
+			})
+			c.p.core.AddScheduleSale(sched, start)
+			m := claimed{customer: alice, schedule: sched, vault: vault, start: start, end: start.Add(7 * claimDay)}
+			ms = append(ms, m)
+			subs = append(subs, c.subscription(m, "legacy-"+sched, nil))
+		}
+		res = c.post(t, billing.DeclaredBilling{
+			Customers:     []billing.DeclaredCustomer{{Customer: alice}},
+			Subscriptions: subs,
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.readAll(t, ms...)
+
+		for _, m := range ms {
+			require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND payment_method_id IS NULL", m.schedule),
+				"read must not link subscription %s onto a card whose removal is pending", m.schedule)
+			require.Equal(t, 1, c.count(t, "payment_methods", "rail_customer_ref = $2", m.vault),
+				"read must not recreate a card row on vault %s while its removal is pending", m.vault)
+		}
+		for _, id := range []uuid.UUID{linkedID, bareID} {
+			var cardStatus string
+			var fence *uuid.UUID
+			var erasedAt *time.Time
+			require.NoError(t, c.a.pool.QueryRow(t.Context(),
+				"SELECT status, erasure_operation_id, erased_at FROM "+methods+" WHERE merchant_id = $1 AND id = $2",
+				c.a.alpha.MerchantID().UUID(), id).Scan(&cardStatus, &fence, &erasedAt))
+			require.Equal(t, "removed", cardStatus)
+			require.NotNil(t, fence)
+			require.Equal(t, fences[id], *fence)
+			require.Nil(t, erasedAt)
+		}
+	})
+
 	t.Run("OR-J12-S222/owner-delete-stamps-erasure-columns-and-reconcile-skips-erased-cards", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
