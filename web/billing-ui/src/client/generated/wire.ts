@@ -34,6 +34,7 @@ export type AdminAccess = {
   pending_actions: "none" | "read" | "update"
   metrics: boolean
   deployment_incidents: "none" | "read" | "update"
+  hold_resets: HoldResets
   scope_id: string
   catalog_source: "dashboard" | "file"
   application_permissions: ("merchant:catalog:manage" | "merchant:catalog:read" | "merchant:checkout-sessions:manage" | "merchant:config:manage" | "merchant:config:read" | "merchant:customer:manage" | "merchant:customer:read" | "merchant:entitlements:read" | "merchant:events:read" | "merchant:invoices:manage" | "merchant:metrics:read" | "merchant:pending-actions:manage" | "merchant:pending-actions:read" | "merchant:usage:manage" | "merchant:usage:read" | "root:admin-rate-limits:unlock" | "root:catalog:manage" | "root:catalog:read" | "root:checkout-sessions:manage" | "root:config:manage" | "root:config:read" | "root:customer:manage" | "root:customer:read" | "root:deployment-config:manage" | "root:deployment-config:read" | "root:entitlements:read" | "root:events:read" | "root:invoices:manage" | "root:merchants:create" | "root:merchants:delete" | "root:merchants:read" | "root:merchants:restore" | "root:metrics:read" | "root:pending-actions:manage" | "root:pending-actions:read" | "root:usage:manage" | "root:usage:read" | "root:worker-health:read")[]
@@ -1794,6 +1795,12 @@ export type Health = {
 export type HeldEntitlements = {
   keys: string[]
   truncated: boolean
+}
+
+export type HoldResets = {
+  merchant_breaker: boolean
+  merchant_erasures: boolean
+  deployment_breaker: boolean
 }
 
 export type HyperSwitchPatch = {

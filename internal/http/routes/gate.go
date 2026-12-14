@@ -1271,6 +1271,14 @@ func adminAccess(e *Env) router.Handler {
 			ScopeID:                merchantScope(root, staff.Merchant).ID,
 			ApplicationPermissions: []billing.Permission{},
 		}
+		person := billingauth.Interactive(staff.Identity) || hostNamedPerson(r, staff.Identity)
+		config := has(g.MerchantConfig, needMerchantConfig)
+		unlocks := has(g.MerchantConfig, unlock)
+		access.HoldResets = billing.HoldResets{
+			MerchantBreaker:   person && config,
+			MerchantErasures:  person && config && (unlocks || has(g.MerchantConfig, needAdminUpdate)),
+			DeploymentBreaker: person && has(g.MerchantConfig, Pair{Root: needMerchantConfig.Root}) && unlocks,
+		}
 		if staff.Identity.SubjectKind == billingauth.SubjectApplication {
 			for _, pair := range e.applicationPermissions {
 				if has(true, pair) {

@@ -2698,3 +2698,28 @@ test("console-deployment-incidents-are-roots-alone", async ({ page }) => {
     "Incident not found"
   )
 })
+
+test("console-offers-resolve-only-where-a-hold-reset-works", async ({
+  page,
+}) => {
+  const fx = await fixture<{ deployment: string; erasures: string }>(page)
+  const controls = page.getByTestId("incident-controls")
+  const acknowledge = controls.getByRole("button", { name: "Acknowledge" })
+  const resolve = controls.getByRole("button", { name: "Resolve" })
+
+  await open(page, `/ops/incidents/${fx.erasures}`, "configOnly")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+
+  await open(page, `/ops/incidents/${fx.deployment}`, "rootManager")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+  await open(page, `/ops/incidents/${fx.erasures}`, "rootManager")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+
+  await open(page, `/ops/incidents/${fx.deployment}`, "unlocker")
+  await expect(resolve).toBeVisible()
+  await open(page, `/ops/incidents/${fx.erasures}`, "unlocker")
+  await expect(resolve).toBeVisible()
+})

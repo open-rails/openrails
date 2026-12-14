@@ -235,6 +235,15 @@ func configManager(t *testing.T, a *authorityWorld) (authtest.User, string) {
 	return user, signIn(t, a.auth, user).AccessToken
 }
 
+func holdResets(t *testing.T, a *authorityWorld, credential string) billing.HoldResets {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/access", credential, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var access billing.AdminAccess
+	require.NoError(t, json.Unmarshal(raw, &access))
+	return access.HoldResets
+}
+
 func TestDestructiveBreaker(t *testing.T) {
 	t.Run("OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker", func(t *testing.T) {
 		a, journal := newNMIWorld(t, merchantHourly(3))
@@ -559,9 +568,15 @@ func TestDestructiveBreaker(t *testing.T) {
 			require.Equal(t, a.alice.ID, trigger.ID)
 			resolve := resolveHoldPath(trip.ID)
 
+			manager, managerToken := configManager(t, a)
+			managerResets := holdResets(t, a, managerToken)
+			require.True(t, managerResets.MerchantBreaker)
+			require.False(t, managerResets.DeploymentBreaker)
+			require.Equal(t, billing.HoldResets{}, holdResets(t, a, a.alphaKey.Secret))
+			require.True(t, holdResets(t, a, a.aliceToken).MerchantBreaker)
+
 			// Not by the person who tripped it, an application, or an
 			// application naming a manager as its invoker: it takes a person.
-			manager, managerToken := configManager(t, a)
 			for _, c := range []struct {
 				who, credential string
 				headers         []map[string]string
@@ -602,9 +617,10 @@ func TestDestructiveBreaker(t *testing.T) {
 			require.EqualValues(t, 2, onlyTrip(t, a.alpha).Episode)
 		})
 		t.Run("deployment", func(t *testing.T) {
-			var operator iam.Role
+			var operator, rootManager iam.Role
 			a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 				operator = c.Roles.Root.Role("breaker-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
+				rootManager = c.Roles.Root.Role("breaker-root-manager", mustPermission(t, string(billing.RootConfigManage)))
 			}, withGamma, func(w *world) {
 				w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
 			})
@@ -632,10 +648,20 @@ func TestDestructiveBreaker(t *testing.T) {
 			}
 			require.Equal(t, billing.IncidentOpen, onlyDeploymentTrip(t, a.alpha).Status)
 
+			manager := authtest.NewUser(t, a.auth)
+			authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(manager.ID), rootManager)
+			rootManagerToken := signIn(t, a.auth, manager).AccessToken
+			require.False(t, holdResets(t, a, rootManagerToken).DeploymentBreaker)
+			status, raw := a.request(t, "POST", resolve, rootManagerToken, reason)
+			require.Equal(t, http.StatusForbidden, status, string(raw))
+			require.Contains(t, string(raw), `"code":"permission_required"`)
+
 			// A root operator holding the unlock resets it.
 			user := authtest.NewUser(t, a.auth)
 			authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
-			status, raw := a.request(t, "POST", resolve, signIn(t, a.auth, user).AccessToken, reason)
+			operatorToken := signIn(t, a.auth, user).AccessToken
+			require.True(t, holdResets(t, a, operatorToken).DeploymentBreaker)
+			status, raw = a.request(t, "POST", resolve, operatorToken, reason)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			_, _, resolvedBy := holdEvidence(t, a.alpha, trip)
 			require.NotNil(t, resolvedBy)

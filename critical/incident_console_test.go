@@ -598,4 +598,42 @@ func TestIncidentConsole(t *testing.T) {
 		require.NotZero(t, counts["GET /v1/incidents/"+deployment.String()+"/items"], "root opened it")
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
+
+	t.Run("OR-J38-S172/console-offers-resolve-only-where-a-hold-reset-works", func(t *testing.T) {
+		var unlockRole, rootManagerRole iam.Role
+		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
+			read := mustPermission(t, string(billing.RootConfigRead))
+			manage := mustPermission(t, string(billing.RootConfigManage))
+			unlockRole = c.Roles.Root.Role("console-unlocker", read, manage, mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
+			rootManagerRole = c.Roles.Root.Role("console-root-manager", read, manage)
+		})
+		database := incidentDB(t, a.world)
+		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.HoldBreaker, Merchant: uuid.Nil},
+			incidents.Item{Key: "deployment-breaker"})
+		require.NoError(t, err)
+		deployment := billing.IncidentID(row.ID)
+		erasures := raised(t, a, incidents.Incident{Type: incidents.HoldErasures}, incidents.Item{Key: "merchant-erasures"})
+
+		role, err := a.auth.Groups().CreateRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "console-hold-manager",
+			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))}})
+		require.NoError(t, err)
+		rootStaff := func(rootRole iam.Role) string {
+			t.Helper()
+			user := authtest.NewUser(t, a.auth)
+			_, err := a.auth.Groups().SetRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
+			require.NoError(t, err)
+			authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), rootRole)
+			return signIn(t, a.auth, user).AccessToken
+		}
+		unlocker := rootStaff(unlockRole)
+		rootManager := rootStaff(rootManagerRole)
+		configOnly := consoleStaff(t, a, "console-config-only", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		require.Equal(t, billing.HoldResets{MerchantBreaker: true, MerchantErasures: true, DeploymentBreaker: true}, holdResets(t, a, unlocker))
+		require.Equal(t, billing.HoldResets{MerchantBreaker: true}, holdResets(t, a, rootManager))
+		require.Equal(t, billing.HoldResets{MerchantBreaker: true}, holdResets(t, a, configOnly))
+
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"unlocker": unlocker, "rootManager": rootManager, "configOnly": configOnly},
+			"deployment": deployment.String(), "erasures": erasures.String()}, nil, "console-offers-resolve-only-where-a-hold-reset-works")
+		require.Empty(t, writes(counts), "looking writes nothing")
+	})
 }

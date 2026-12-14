@@ -22706,6 +22706,9 @@
               "update"
             ]
           },
+          "hold_resets": {
+            "$ref": "#/components/schemas/HoldResets"
+          },
           "scope_id": {
             "type": "string"
           },
@@ -22770,6 +22773,7 @@
           "pending_actions",
           "metrics",
           "deployment_incidents",
+          "hold_resets",
           "scope_id",
           "catalog_source",
           "application_permissions"
@@ -31179,6 +31183,25 @@
         "required": [
           "keys",
           "truncated"
+        ]
+      },
+      "HoldResets": {
+        "type": "object",
+        "properties": {
+          "merchant_breaker": {
+            "type": "boolean"
+          },
+          "merchant_erasures": {
+            "type": "boolean"
+          },
+          "deployment_breaker": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "merchant_breaker",
+          "merchant_erasures",
+          "deployment_breaker"
         ]
       },
       "HyperSwitchPatch": {

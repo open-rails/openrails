@@ -27,7 +27,11 @@ type AdminAccess struct {
 	PendingActions      AccessLevel `json:"pending_actions"`
 	Metrics             bool        `json:"metrics"`
 	DeploymentIncidents AccessLevel `json:"deployment_incidents"`
-	ScopeID             string      `json:"scope_id"`
+	// HoldResets says which holds the caller may resolve (ResolveIncident).
+	// A signed-in person holding the scope's authority resets a breaker trip
+	// or an erasure hold. The person whose action opened one still cannot.
+	HoldResets HoldResets `json:"hold_resets"`
+	ScopeID    string     `json:"scope_id"`
 	// CatalogSource is where the merchant's catalog comes from: from a file,
 	// the catalog area is read-only.
 	CatalogSource CatalogSource `json:"catalog_source"`
@@ -35,4 +39,14 @@ type AdminAccess struct {
 	// It is empty for human callers, even when their role holds these permissions.
 	// Root grants are expressed as their merchant-scoped equivalents.
 	ApplicationPermissions []Permission `json:"application_permissions"`
+}
+
+// HoldResets is the caller's authority to reset holds by scope and type.
+type HoldResets struct {
+	// MerchantBreaker is whether the caller may reset the merchant's breaker trip.
+	MerchantBreaker bool `json:"merchant_breaker"`
+	// MerchantErasures is whether the caller may reset the merchant's erasure hold.
+	MerchantErasures bool `json:"merchant_erasures"`
+	// DeploymentBreaker is whether the caller may reset the deployment's breaker trip.
+	DeploymentBreaker bool `json:"deployment_breaker"`
 }

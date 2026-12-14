@@ -1559,6 +1559,7 @@ pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permiss
 pkg openrails/billing, type AdminAccess struct, Catalog AccessLevel `json:"catalog"`
 pkg openrails/billing, type AdminAccess struct, CatalogSource CatalogSource `json:"catalog_source"`
 pkg openrails/billing, type AdminAccess struct, DeploymentIncidents AccessLevel `json:"deployment_incidents"`
+pkg openrails/billing, type AdminAccess struct, HoldResets HoldResets `json:"hold_resets"`
 pkg openrails/billing, type AdminAccess struct, MerchantConfig AccessLevel `json:"merchant_config"`
 pkg openrails/billing, type AdminAccess struct, Metrics bool `json:"metrics"`
 pkg openrails/billing, type AdminAccess struct, PendingActions AccessLevel `json:"pending_actions"`
@@ -3153,6 +3154,10 @@ pkg openrails/billing, type GrantReason string
 pkg openrails/billing, type HeldEntitlements struct
 pkg openrails/billing, type HeldEntitlements struct, Keys []string `json:"keys"`
 pkg openrails/billing, type HeldEntitlements struct, Truncated bool `json:"truncated"`
+pkg openrails/billing, type HoldResets struct
+pkg openrails/billing, type HoldResets struct, DeploymentBreaker bool `json:"deployment_breaker"`
+pkg openrails/billing, type HoldResets struct, MerchantBreaker bool `json:"merchant_breaker"`
+pkg openrails/billing, type HoldResets struct, MerchantErasures bool `json:"merchant_erasures"`
 pkg openrails/billing, type HostEventID [16]byte
 pkg openrails/billing, type HostEventType string
 pkg openrails/billing, type HyperSwitchConfig struct

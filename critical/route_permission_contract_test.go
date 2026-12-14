@@ -662,11 +662,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		// merchant's trip stays open.
 		resolve := resolveHoldPath(hold.ID)
 		for _, alone := range []billing.Permission{billing.MerchantConfigManage, billing.MerchantCustomerManage} {
-			status, raw := a.request(t, "POST", resolve, consoleStaff(t, a, roleName("alone", alone), alone), billing.ResolveIncidentParams{Reason: "reviewed"})
+			token := consoleStaff(t, a, roleName("alone", alone), alone)
+			require.False(t, holdResets(t, a, token).MerchantErasures, "%s alone", alone)
+			status, raw := a.request(t, "POST", resolve, token, billing.ResolveIncidentParams{Reason: "reviewed"})
 			require.Equal(t, http.StatusForbidden, status, string(raw))
 			require.Contains(t, string(raw), `"code":"permission_required"`)
 		}
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		require.True(t, holdResets(t, a, reviewer).MerchantErasures)
 		status, raw := a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// The budget restarts at the reset: what the drain runs after it
@@ -696,7 +699,9 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.EqualValues(t, 2, again.Episode, "a second episode of the erasure hold")
 		user := authtest.NewUser(t, a.auth)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
-		status, raw = a.request(t, "POST", resolveHoldPath(again.ID), signIn(t, a.auth, user).AccessToken, billing.ResolveIncidentParams{Reason: "reviewed by the operator"})
+		operatorToken := signIn(t, a.auth, user).AccessToken
+		require.True(t, holdResets(t, a, operatorToken).MerchantErasures)
+		status, raw = a.request(t, "POST", resolveHoldPath(again.ID), operatorToken, billing.ResolveIncidentParams{Reason: "reviewed by the operator"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		eventually(t, func() bool {
 			_, _, state := erasure(users[4])
