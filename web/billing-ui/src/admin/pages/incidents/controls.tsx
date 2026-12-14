@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import { useAdminServices } from "#orba/context"
-import { useCatalogWrites } from "#orba/lib/capabilities"
+import { useAdminUpdates, useCatalogWrites } from "#orba/lib/capabilities"
 import { Link } from "#orba/router"
 import type { Incident } from "#orck/wire"
 
@@ -40,6 +40,7 @@ export function IncidentControls({
   const queryClient = useQueryClient()
   const canUpdate = useIncidentUpdates(f)
   const catalogWrites = useCatalogWrites()
+  const customerUpdates = useAdminUpdates()
   const may = useActionGrant()
   const acknowledge = useMutation(
     adminMutations.acknowledgeIncident(queryClient)
@@ -63,7 +64,14 @@ export function IncidentControls({
   const price = unmappedPrice(f)
   const held = holdActions(f).filter(may)
   const hold = Boolean(f.hold) && !personReset(f)
-  const resolvable = canUpdate && !kept(f) && !hold && f.status !== "resolved"
+  // An erasure hold also needs the customer manager's authority, so whoever
+  // erases cannot release erasures alone.
+  const resolvable =
+    canUpdate &&
+    (f.type !== "hold.erasures" || customerUpdates) &&
+    !kept(f) &&
+    !hold &&
+    f.status !== "resolved"
   const dismissible =
     canUpdate && open && !kept(f) && !f.hold && !hideDismiss
 
