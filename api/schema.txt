@@ -9,6 +9,7 @@ migration 0005_collapse_mrr_projection.up.sql sha256:ef7d7fcb7f0eef14c12c39f7bcb
 migration 0006_duplicate_resolutions.up.sql sha256:5128f60e154111d47c5db4a40e87aa07f43866da88b4b9a9ca0b9a45bb9bbf45
 migration 0007_import_first_active_as_of.up.sql sha256:42100033102a86551a2bf232a2749d76d5ac33819cd65aee7c59f9f2f33d8c05
 migration 0008_fix_derived_access_helpers.up.sql sha256:7e3b4dadece790f342083329f7773613e237a428de884c64db9d4bff279f01c3
+migration 0009_subscription_facts.up.sql sha256:820db61fa20e868ed280191a7f450e2c5872fc915efcb43fde7998e56fc6bad5
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2503,6 +2504,61 @@ table billing.products
   trigger CREATE TRIGGER no_product_delete BEFORE DELETE ON billing.products FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER no_product_truncate BEFORE TRUNCATE ON billing.products FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
+table billing.provider_schedule_observations
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column psp_id uuid NOT NULL
+  column rail text NOT NULL
+  column rail_subscription_id text NOT NULL
+  column rail_subscription_key text GENERATED ALWAYS AS (billing.rail_subscription_key(rail, rail_subscription_id)) STORED
+  column status text NOT NULL
+  column raw_status text
+  column remote_customer_ref text
+  column remote_plan_id text
+  column remote_item_count integer
+  column amount bigint
+  column raw_amount text
+  column currency text
+  column interval_days integer
+  column interval_months integer
+  column period_starts_at timestamp with time zone
+  column next_billing_at timestamp with time zone
+  column last_billed_at timestamp with time zone
+  column started_at timestamp with time zone
+  column canceled_at timestamp with time zone
+  column end_reason text
+  column observed_at timestamp with time zone NOT NULL
+  column observation_source text NOT NULL
+  column exhaustive_roster boolean NOT NULL DEFAULT false
+  column state_digest bytea NOT NULL
+  column recorded_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint provider_schedule_observations_amount_check CHECK ((amount >= 0))
+  constraint provider_schedule_observations_amount_currency_check CHECK (((amount IS NULL) OR (currency IS NOT NULL)))
+  constraint provider_schedule_observations_cadence_exclusive_check CHECK ((NOT ((interval_days IS NOT NULL) AND (interval_months IS NOT NULL))))
+  constraint provider_schedule_observations_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint provider_schedule_observations_end_reason_check CHECK ((end_reason = ANY (ARRAY['user'::text, 'merchant'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'abandoned'::text, 'unknown'::text])))
+  constraint provider_schedule_observations_exhaustive_roster_check CHECK (((NOT exhaustive_roster) OR (observation_source = 'roster'::text)))
+  constraint provider_schedule_observations_interval_days_check CHECK ((interval_days > 0))
+  constraint provider_schedule_observations_interval_months_check CHECK (((interval_months > 0) AND (interval_months <= 1200)))
+  constraint provider_schedule_observations_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint provider_schedule_observations_observation_source_check CHECK ((observation_source = ANY (ARRAY['roster'::text, 'probe'::text, 'webhook'::text, 'history'::text, 'action'::text, 'migration'::text])))
+  constraint provider_schedule_observations_pkey PRIMARY KEY (merchant_id, id)
+  constraint provider_schedule_observations_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
+  constraint provider_schedule_observations_rail_check CHECK ((rail = ANY (ARRAY['nmi'::text, 'stripe'::text, 'ccbill'::text])))
+  constraint provider_schedule_observations_rail_subscription_id_check CHECK ((rail_subscription_id <> ''::text))
+  constraint provider_schedule_observations_raw_amount_check CHECK ((raw_amount <> ''::text))
+  constraint provider_schedule_observations_raw_status_check CHECK ((raw_status <> ''::text))
+  constraint provider_schedule_observations_remote_customer_ref_check CHECK ((remote_customer_ref <> ''::text))
+  constraint provider_schedule_observations_remote_item_count_check CHECK ((remote_item_count >= 0))
+  constraint provider_schedule_observations_remote_plan_id_check CHECK ((remote_plan_id <> ''::text))
+  constraint provider_schedule_observations_state_digest_check CHECK ((octet_length(state_digest) = 32))
+  constraint provider_schedule_observations_status_check CHECK ((status = ANY (ARRAY['active'::text, 'past_due'::text, 'paused'::text, 'canceled'::text, 'absent'::text])))
+  index CREATE INDEX provider_schedule_observations_key_observed_idx ON billing.provider_schedule_observations USING btree (merchant_id, psp_id, rail_subscription_key, observed_at, id)
+  index CREATE UNIQUE INDEX provider_schedule_observations_once_key ON billing.provider_schedule_observations USING btree (merchant_id, psp_id, rail_subscription_key, observation_source, observed_at, state_digest)
+  index CREATE UNIQUE INDEX provider_schedule_observations_pkey ON billing.provider_schedule_observations USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_provider_schedule_observations BEFORE DELETE OR UPDATE ON billing.provider_schedule_observations FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_provider_schedule_observations_truncate BEFORE TRUNCATE ON billing.provider_schedule_observations FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
 table billing.provider_schedules
   column merchant_id uuid NOT NULL
   column psp_id uuid NOT NULL
@@ -2999,6 +3055,57 @@ table billing.subscription_discounts
   index CREATE UNIQUE INDEX subscription_discounts_active_sub_key ON billing.subscription_discounts USING btree (merchant_id, subscription_id) WHERE (status = 'active'::text)
   index CREATE UNIQUE INDEX subscription_discounts_pkey ON billing.subscription_discounts USING btree (merchant_id, id)
   index CREATE INDEX subscription_discounts_subscription_idx ON billing.subscription_discounts USING btree (merchant_id, subscription_id, applied_at DESC, id DESC)
+
+table billing.subscription_facts
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column subscription_id uuid NOT NULL
+  column fact_type text NOT NULL
+  column effective_at timestamp with time zone NOT NULL
+  column observed_at timestamp with time zone NOT NULL DEFAULT now()
+  column tx_xid xid8 NOT NULL DEFAULT pg_current_xact_id()
+  column dedupe_key text NOT NULL
+  column source text NOT NULL
+  column actor text
+  column executor text
+  column operation_id uuid
+  column end_reason text
+  column immediate boolean
+  column certainty_leg text
+  column reason text
+  column price_id uuid
+  column product_id uuid
+  column subscription_item_id uuid
+  column payment_method_id uuid
+  column invoice_id uuid
+  column payment_id uuid
+  column action_id uuid
+  column import_id uuid
+  column payload jsonb NOT NULL DEFAULT '{}'::jsonb
+  constraint subscription_facts_actor_check CHECK ((actor <> ''::text))
+  constraint subscription_facts_cancel_requested_check CHECK (((fact_type <> 'cancel_requested'::text) OR ((end_reason IS NOT NULL) AND (immediate IS NOT NULL))))
+  constraint subscription_facts_certainty_leg_check CHECK ((certainty_leg = ANY (ARRAY['provider_confirmed_dead'::text, 'non_retryable_decline'::text, 'dunning_exhausted'::text, 'resume_cutoff'::text, 'provider_paused'::text])))
+  constraint subscription_facts_dedupe_key_check CHECK (((octet_length(dedupe_key) >= 1) AND (octet_length(dedupe_key) <= 512)))
+  constraint subscription_facts_end_reason_check CHECK ((end_reason = ANY (ARRAY['user'::text, 'merchant'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'abandoned'::text, 'unknown'::text])))
+  constraint subscription_facts_executor_check CHECK ((executor <> ''::text))
+  constraint subscription_facts_fact_type_check CHECK ((fact_type = ANY (ARRAY['opening_agreement'::text, 'import_declared'::text, 'provider_read_settled'::text, 'provider_terms_observed'::text, 'plan_changed'::text, 'scheduled_change_set'::text, 'scheduled_change_canceled'::text, 'scheduled_change_applied'::text, 'cancel_requested'::text, 'resume_requested'::text, 'reinstate_requested'::text, 'payment_method_updated'::text, 'recurring_agreement_restored'::text, 'card_advice_observed'::text, 'renewal_skipped'::text, 'collection_resumed'::text, 'renewal_reanchored'::text, 'renewal_missed'::text, 'nmi_pass_over'::text, 'takeover_completed'::text, 'terminal_hold_recorded'::text, 'notice_disputed'::text, 'schedule_bound'::text, 'pruned'::text])))
+  constraint subscription_facts_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint subscription_facts_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text))
+  constraint subscription_facts_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_pkey PRIMARY KEY (merchant_id, id)
+  constraint subscription_facts_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_reason_check CHECK ((reason <> ''::text))
+  constraint subscription_facts_source_check CHECK ((source = ANY (ARRAY['checkout'::text, 'api'::text, 'user'::text, 'admin'::text, 'staff'::text, 'system'::text, 'import'::text, 'provider'::text, 'webhook'::text, 'roster'::text, 'probe'::text, 'history'::text, 'action'::text])))
+  constraint subscription_facts_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_facts_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
+  index CREATE UNIQUE INDEX subscription_facts_dedupe_key ON billing.subscription_facts USING btree (merchant_id, subscription_id, fact_type, dedupe_key)
+  index CREATE UNIQUE INDEX subscription_facts_pkey ON billing.subscription_facts USING btree (merchant_id, id)
+  index CREATE INDEX subscription_facts_sub_effective_idx ON billing.subscription_facts USING btree (merchant_id, subscription_id, effective_at, id)
+  trigger CREATE TRIGGER immutable_subscription_facts BEFORE DELETE OR UPDATE ON billing.subscription_facts FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_subscription_facts_truncate BEFORE TRUNCATE ON billing.subscription_facts FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.subscription_items
   column merchant_id uuid NOT NULL

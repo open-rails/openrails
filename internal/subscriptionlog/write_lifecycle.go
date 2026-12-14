@@ -2,9 +2,11 @@ package subscriptionlog
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
@@ -50,6 +52,7 @@ func MarkProviderEnded(ctx context.Context, q *gen.Queries, by Attribution, p ge
 // EndCanceledAccess immediately ends an already-canceled subscription when
 // staff revokes its remaining access window.
 func EndCanceledAccess(ctx context.Context, q *gen.Queries, by Attribution, p gen.EndCanceledSubscriptionAccessParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "end_canceled_access"
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.EndCanceledSubscriptionAccess(ctx, p)
 	})
@@ -64,7 +67,49 @@ func EndCanceledAccess(ctx context.Context, q *gen.Queries, by Attribution, p ge
 // MRR, host-event, or open-renewal state changes until the scheduled change
 // takes effect.
 func SetPendingChange(ctx context.Context, q *gen.Queries, p gen.SetPendingChangeParams) (uuid.UUID, error) {
-	return q.SetPendingChange(ctx, p)
+	var changeID uuid.UUID
+	err := db.Atomic(ctx, q, func(q *gen.Queries) error {
+		id, err := q.SetPendingChange(ctx, p)
+		if err != nil {
+			return err
+		}
+		changeID = id
+		factType := FactScheduledChangeCanceled
+		dedupeKey := "pending_cancel:" + id.String()
+		payload := map[string]any{
+			"decision": p.Decision,
+		}
+		if p.PriceID != nil {
+			factType = FactScheduledChangeSet
+			dedupeKey = "pending_set:" + id.String()
+			payload = map[string]any{
+				"price_id":     p.PriceID,
+				"quantity":     p.Quantity,
+				"effective_at": utcPtr(p.EffectiveAt),
+				"created_at":   p.Now.UTC(),
+				"decision":     p.Decision,
+			}
+		}
+		if err := AppendFact(ctx, q, FactParams{
+			MerchantID:     p.MerchantID,
+			SubscriptionID: p.SubscriptionID,
+			FactType:       factType,
+			EffectiveAt:    p.Now.UTC(),
+			ObservedAt:     p.Now.UTC(),
+			DedupeKey:      dedupeKey,
+			Source:         NormalizeFactSource(derefStr(p.Origin), "api"),
+			Actor:          derefStr(p.Actor),
+			Executor:       derefStr(p.Executor),
+			OperationID:    p.OperationID,
+			Reason:         derefStr(p.Reason),
+			PriceID:        p.PriceID,
+			Payload:        payload,
+		}); err != nil {
+			return fmt.Errorf("append %s fact for %s: %w", factType, p.SubscriptionID, err)
+		}
+		return nil
+	})
+	return changeID, err
 }
 
 // SetTierChangeReceipt records a confirmed Solana plan-change receipt on the

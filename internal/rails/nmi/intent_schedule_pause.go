@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // nmiDenialMaxAttempts bounds retries of explicit NMI auth refusals before an
@@ -314,7 +315,8 @@ func (h *NMISchedulePauseHandler) mirrorPauseState(ctx context.Context, intent g
 	if paused {
 		status = "paused"
 	}
-	_ = h.DB.Gen(ctx).UpsertProviderSchedule(ctx, gen.UpsertProviderScheduleParams{
+	q := h.DB.Gen(ctx)
+	_ = q.UpsertProviderSchedule(ctx, gen.UpsertProviderScheduleParams{
 		MerchantID:         intent.MerchantID,
 		PspID:              *intent.PspID,
 		Rail:               string(models.RailNMI),
@@ -322,5 +324,15 @@ func (h *NMISchedulePauseHandler) mirrorPauseState(ctx context.Context, intent g
 		Status:             status,
 		ObservedAt:         now,
 		ObservationSource:  string(reconcile.ObservationSourceAction),
+	})
+	_ = subscriptionlog.RecordScheduleObservation(ctx, q, subscriptionlog.ScheduleObservationParams{
+		MerchantID:         intent.MerchantID,
+		PspID:              *intent.PspID,
+		Rail:               string(models.RailNMI),
+		RailSubscriptionID: railSubscriptionID,
+		Status:             status,
+		ObservedAt:         now,
+		ObservationSource:  string(reconcile.ObservationSourceAction),
+		ExhaustiveRoster:   false,
 	})
 }

@@ -1,0 +1,988 @@
+package subscriptionderive
+
+import (
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
+)
+
+// Derive computes the complete, deterministic subscription projection from
+// immutable domain facts via the compiled causal graph. Identical fact sets
+// produce byte-identical output regardless of input slice ordering or
+// Fact.ObservedAt.
+func Derive(in Input) DerivedSubscription {
+	out, _ := DeriveWithExplanation(in)
+	return out
+}
+
+type lcEventKind int
+
+const (
+	lcEvSpan lcEventKind = iota + 1
+	lcEvCancel
+	lcEvDispute
+	lcEvProviderDead
+	lcEvProviderPaused
+	lcEvResume
+	lcEvReinstate
+)
+
+type lcEvent struct {
+	at      time.Time
+	kind    lcEventKind
+	id      uuid.UUID
+	span    *PaidSpan
+	fact    *Fact
+	dispute *DisputeFact
+	obs     *ObservationFact
+}
+
+func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *DerivedDunningCase) DerivedSubscription {
+	out := DerivedSubscription{
+		SubscriptionID:                ci.in.SubscriptionID,
+		MerchantID:                    ci.in.MerchantID,
+		CustomerID:                    ci.in.CustomerID,
+		PspID:                         st.pspID,
+		Rail:                          st.rail,
+		CollectionPolicy:              st.collectionPolicy,
+		RailSubscriptionID:            st.railSubscriptionID,
+		PriceID:                       st.priceID,
+		ProductID:                     st.productID,
+		Quantity:                      cloneIntPtr(st.quantity),
+		PaymentMethodID:               cloneUUIDPtr(st.paymentMethodID),
+		CalendarAnchorAt:              cloneTimePtr(st.calendarAnchorAt),
+		AccessDurationHoursSnapshot:   cloneIntPtr(st.accessDurationHoursSnapshot),
+		ProviderAccessDefaultSnapshot: st.providerAccessDefaultSnapshot,
+		Pending:                       cloneScheduledChange(st.pending),
+		ProviderTerms:                 cloneProviderTerms(st.providerTerms),
+		Status:                        models.StatusActive,
+		StartedAt:                     cloneTimePtr(st.startedAt),
+		UnpaidCycleDue:                cloneTimePtr(s2.unpaidCycleDue),
+		ProviderReadAt:                cloneTimePtr(st.providerReadAt),
+		DeletedAt:                     cloneTimePtr(st.deletedAt),
+		PaidSpans:                     slices.Clone(s2.spans),
+	}
+
+	// Unread import baseline (status / cancel_at_period_end).
+	if st.hasImport {
+		if st.providerReadAt == nil && st.importStatus == models.StatusEnded {
+			out.Status = models.StatusEnded
+			r := models.EndReasonUnknown
+			if st.importReason != nil && *st.importReason != "" {
+				r = *st.importReason
+			}
+			out.EndReason = &r
+			out.CanceledAt = cloneTimePtr(st.importCancelAt)
+			out.EndedAt = cloneTimePtr(st.importEndedAt)
+		} else if st.importCAPE {
+			out.Status = models.StatusActive
+			out.CancelAtPeriodEnd = true
+			r := models.EndReasonUser
+			if st.importReason != nil && *st.importReason != "" {
+				r = *st.importReason
+			}
+			out.EndReason = &r
+			if st.importCancelAt != nil {
+				out.CanceledAt = cloneTimePtr(st.importCancelAt)
+			} else if !ci.in.CreatedAt.IsZero() {
+				t := ci.in.CreatedAt.UTC()
+				out.CanceledAt = &t
+			} else {
+				t := ci.now
+				out.CanceledAt = &t
+			}
+		}
+	}
+
+	var events []lcEvent
+
+	for i := range s2.spans {
+		sp := s2.spans[i]
+		if sp.Source == "ccbill_cancel_paid_through" {
+			// Carried by the CCBill cancel observation itself.
+			continue
+		}
+		evAt := sp.EvidenceAt
+		if evAt.IsZero() && sp.Start != nil {
+			evAt = *sp.Start
+		}
+		if evAt.IsZero() {
+			evAt = sp.End
+		}
+		var id uuid.UUID
+		if sp.PaymentID != nil {
+			id = *sp.PaymentID
+		} else if sp.InvoiceID != nil {
+			id = *sp.InvoiceID
+		}
+		cp := sp
+		events = append(events, lcEvent{at: evAt.UTC(), kind: lcEvSpan, id: id, span: &cp})
+	}
+
+	var latestReinstateAt time.Time
+	var latestNoticeDisputedAt time.Time
+	var latestTerminalHoldFact *Fact
+
+	for i := range ci.facts {
+		f := &ci.facts[i]
+		at := f.EffectiveAt.UTC()
+		switch f.Type {
+		case FactCancelRequested:
+			events = append(events, lcEvent{at: at, kind: lcEvCancel, id: f.ID, fact: f})
+		case FactResumeRequested:
+			events = append(events, lcEvent{at: at, kind: lcEvResume, id: f.ID, fact: f})
+		case FactReinstateRequested:
+			if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
+				if at.After(latestReinstateAt) {
+					latestReinstateAt = at
+				}
+				events = append(events, lcEvent{at: at, kind: lcEvReinstate, id: f.ID, fact: f})
+			}
+		case FactNoticeDisputed:
+			if at.After(latestNoticeDisputedAt) {
+				latestNoticeDisputedAt = at
+			}
+		case FactTerminalHoldRecorded:
+			latestTerminalHoldFact = f
+		}
+	}
+
+	for i := range ci.disputes {
+		d := &ci.disputes[i]
+		if d.Status == "opened" || d.Status == "lost" || d.Status == "chargeback" {
+			events = append(events, lcEvent{at: d.OccurredAt.UTC(), kind: lcEvDispute, id: d.ID, dispute: d})
+		}
+	}
+
+	// Include provider-confirmed dead observations and externally paused NMI observations.
+	for i := range st.activeObs {
+		o := &st.activeObs[i]
+		isDead := o.Status == ObsStatusCanceled || o.Status == ObsStatusExpired || (o.Status == ObsStatusAbsent && o.ExhaustiveRoster)
+		if isDead {
+			at := o.ObservedAt.UTC()
+			if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
+				at = o.CanceledAt.UTC()
+			}
+			events = append(events, lcEvent{at: at, kind: lcEvProviderDead, id: o.ID, obs: o})
+			continue
+		}
+		isLatest := st.latestObs != nil && o.ID == st.latestObs.ID && o.ObservedAt.Equal(st.latestObs.ObservedAt)
+		if isLatest && st.rail == models.RailNMI && st.collectionPolicy == models.CollectionPolicyNMISchedule && o.Paused {
+			events = append(events, lcEvent{at: o.ObservedAt.UTC(), kind: lcEvProviderPaused, id: o.ID, obs: o})
+		}
+	}
+
+	slices.SortFunc(events, func(a, b lcEvent) int {
+		if cmp := compareTime(a.at, b.at); cmp != 0 {
+			return cmp
+		}
+		if a.kind != b.kind {
+			return int(a.kind) - int(b.kind)
+		}
+		return compareUUID(a.id, b.id)
+	})
+
+	chargeAfterCancelSeen := make(map[uuid.UUID]bool)
+	var providerConfirmedGone bool
+
+	for _, ev := range events {
+		switch ev.kind {
+		case lcEvSpan:
+			sp := ev.span
+			if out.Status == models.StatusActive && !out.CancelAtPeriodEnd {
+				adoptSpan(&out, *sp)
+				continue
+			}
+			// Subscription is Ended or CancelAtPeriodEnd.
+			if !sp.FromPayment {
+				// Non-payment spans (e.g. provider observation or reanchor) do
+				// not revive a canceled subscription, except pre-cancel spans
+				// that date the period before the cancellation.
+				if out.CanceledAt == nil || !sp.EvidenceAt.After(*out.CanceledAt) {
+					if out.CancelAtPeriodEnd || (out.EndedAt == nil || !out.EndedAt.Before(sp.End)) {
+						adoptSpan(&out, *sp)
+					}
+				}
+				continue
+			}
+			// Payment occurred before or at cancellation: pre-cancel paid period.
+			if out.CanceledAt != nil && !sp.EvidenceAt.After(*out.CanceledAt) {
+				if out.CancelAtPeriodEnd || out.EndedAt == nil || !out.EndedAt.Before(sp.End) {
+					adoptSpan(&out, *sp)
+				}
+				continue
+			}
+			// Payment occurred after cancel/end.
+			var curReason models.EndReason
+			if out.EndReason != nil {
+				curReason = *out.EndReason
+			}
+			// KeepCanceled: in-flight engine payment accepted before non-revoking user/merchant cancel.
+			if sp.KeepCanceled && st.collectionPolicy == models.CollectionPolicyEngine &&
+				(curReason == models.EndReasonUser || curReason == models.EndReasonMerchant) &&
+				(out.CancelAtPeriodEnd || (out.EndedAt != nil && (out.CurrentPeriodEndsAt == nil || !out.EndedAt.Before(*out.CurrentPeriodEndsAt)))) {
+				adoptSpan(&out, *sp)
+				if out.Status == models.StatusEnded && (out.EndedAt == nil || sp.End.After(*out.EndedAt)) {
+					e := sp.End
+					out.EndedAt = &e
+				}
+				continue
+			}
+			// Revivable end: later settled payment restores Active!
+			if isRevivableEnd(st.collectionPolicy, curReason) {
+				out.Status = models.StatusActive
+				out.CancelAtPeriodEnd = false
+				out.EndReason = nil
+				out.CanceledAt = nil
+				out.EndedAt = nil
+				out.DeletionScheduledAt = nil
+				providerConfirmedGone = false
+				adoptSpan(&out, *sp)
+				continue
+			}
+			// Non-revivable terminal end: keep ended/canceling, emit ChargeAfterCancelIDs.
+			if sp.PaymentID != nil && !chargeAfterCancelSeen[*sp.PaymentID] {
+				chargeAfterCancelSeen[*sp.PaymentID] = true
+				out.ChargeAfterCancelIDs = append(out.ChargeAfterCancelIDs, *sp.PaymentID)
+			}
+
+		case lcEvCancel:
+			reason := models.EndReasonUser
+			immediate := false
+			var providerPaidThrough *time.Time
+			if ev.fact.Cancel != nil {
+				if ev.fact.Cancel.Reason != "" {
+					reason = ev.fact.Cancel.Reason
+				}
+				immediate = ev.fact.Cancel.Immediate
+				providerPaidThrough = cloneTimePtr(ev.fact.Cancel.ProviderPaidThrough)
+			}
+			applyCancel(&out, ev.at, reason, immediate, providerPaidThrough)
+
+		case lcEvDispute:
+			applyCancel(&out, ev.at, models.EndReasonChargeback, true, nil)
+
+		case lcEvResume:
+			if canResume(out, ev.at) {
+				out.Status = models.StatusActive
+				out.CancelAtPeriodEnd = false
+				out.EndReason = nil
+				out.CanceledAt = nil
+				out.EndedAt = nil
+				out.DeletionScheduledAt = nil
+				providerConfirmedGone = false
+			}
+
+		case lcEvReinstate:
+			p := ev.fact.Reinstate
+			out.Status = models.StatusActive
+			out.CancelAtPeriodEnd = false
+			out.EndReason = nil
+			out.CanceledAt = nil
+			out.EndedAt = nil
+			out.DeletionScheduledAt = nil
+			providerConfirmedGone = false
+			s := p.PeriodStart.UTC()
+			e := p.PeriodEnd.UTC()
+			out.CurrentPeriodStartsAt = &s
+			out.CurrentPeriodEndsAt = &e
+
+		case lcEvProviderDead:
+			obs := ev.obs
+			// While paid time remains on a scheduled period-end cancel, a
+			// provider reporting canceled/absent is expected (except chargeback).
+			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(ci.now) && obs.EndReason != models.EndReasonChargeback {
+				providerConfirmedGone = true
+				continue
+			}
+			if !out.Status.Live() {
+				providerConfirmedGone = true
+				continue
+			}
+			// Gate by certainty + EvidenceFloor + !Controls.PSPStale.
+			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC())
+			if !ok {
+				out.UnverifiedRisk = true
+				if floored {
+					out.EvidenceFloored = true
+				}
+				if ci.in.Controls.PSPStale {
+					out.TerminalHold = &DerivedTerminalHold{
+						Held:      true,
+						Reason:    "psp_stale",
+						Certainty: collection.CertaintyProviderConfirmedDead,
+						Stale:     true,
+					}
+				}
+				continue
+			}
+
+			providerConfirmedGone = true
+			reason := models.EndReasonProviderEnded
+			if obs.EndReason != "" {
+				reason = obs.EndReason
+			} else if out.CancelAtPeriodEnd && out.EndReason != nil && out.EndReason.Reasoned() {
+				reason = *out.EndReason
+			}
+
+			decisionAt := obs.ObservedAt.UTC()
+			if obs.CanceledAt != nil && !obs.CanceledAt.IsZero() {
+				decisionAt = obs.CanceledAt.UTC()
+			}
+			canceledAt := decisionAt
+
+			if obs.KeepsPaidTime {
+				if obs.NextBillingAt != nil {
+					pt := obs.NextBillingAt.UTC()
+					if out.CurrentPeriodEndsAt == nil || pt.After(*out.CurrentPeriodEndsAt) {
+						var start *time.Time
+						if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.Before(pt) {
+							s := *out.CurrentPeriodEndsAt
+							start = &s
+						} else if st.cycle.known() {
+							s := st.cycle.add(pt, -1)
+							if s.Before(pt) {
+								start = &s
+							}
+						}
+						out.CurrentPeriodStartsAt = start
+						out.CurrentPeriodEndsAt = &pt
+					}
+				}
+				end := decisionAt
+				if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+					end = *out.CurrentPeriodEndsAt
+				}
+				out.Status = models.StatusEnded
+				out.CancelAtPeriodEnd = false
+				out.EndReason = &reason
+				out.CanceledAt = &canceledAt
+				out.EndedAt = &end
+			} else {
+				end := decisionAt
+				if reason == models.EndReasonChargeback {
+					end = canceledAt
+					if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+						t := end
+						out.CurrentPeriodEndsAt = &t
+						if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(end) {
+							out.CurrentPeriodStartsAt = nil
+						}
+					}
+				} else if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+					end = *out.CurrentPeriodEndsAt
+				}
+				out.Status = models.StatusEnded
+				out.CancelAtPeriodEnd = false
+				out.EndReason = &reason
+				out.CanceledAt = &canceledAt
+				out.EndedAt = &end
+			}
+
+		case lcEvProviderPaused:
+			obs := ev.obs
+			if !out.Status.Live() || out.CancelAtPeriodEnd {
+				continue
+			}
+			// Keep OpenRails's own dunning (awaiting_method), pending card-replacement
+			// wakeups, or updater card-advice pauses untouched.
+			if isIntentionallyPaused(ci, st, dunning, obs.ObservedAt.UTC()) {
+				continue
+			}
+			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC())
+			if !ok {
+				out.UnverifiedRisk = true
+				if floored {
+					out.EvidenceFloored = true
+				}
+				if ci.in.Controls.PSPStale {
+					out.TerminalHold = &DerivedTerminalHold{
+						Held:      true,
+						Reason:    "psp_stale",
+						Certainty: collection.CertaintyProviderPaused,
+						Stale:     true,
+					}
+				}
+				continue
+			}
+			at := obs.ObservedAt.UTC()
+			reason := models.EndReasonProviderEnded
+			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(ci.now) {
+				// Paid time remains: active + cancel_at_period_end through PaidThrough.
+				out.Status = models.StatusActive
+				out.CancelAtPeriodEnd = true
+				out.EndReason = &reason
+				out.CanceledAt = &at
+				out.EndedAt = nil
+			} else {
+				// Paid time elapsed or never paid: requires transaction coverage to prove dead.
+				if !pausedHasTxnCoverage(obs, st.cycle, out.CurrentPeriodStartsAt, out.CurrentPeriodEndsAt, ci.now) {
+					out.UnverifiedRisk = true
+					continue
+				}
+				end := at
+				if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+					end = *out.CurrentPeriodEndsAt
+				}
+				out.Status = models.StatusEnded
+				out.CancelAtPeriodEnd = false
+				out.EndReason = &reason
+				out.CanceledAt = &at
+				out.EndedAt = &end
+			}
+		}
+	}
+
+	// Period-end auto-finalization: once Now >= PaidThrough, active + cancel_at_period_end -> ended.
+	if out.Status == models.StatusActive && out.CancelAtPeriodEnd &&
+		out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodEndsAt.After(ci.now) {
+		end := *out.CurrentPeriodEndsAt
+		out.Status = models.StatusEnded
+		out.CancelAtPeriodEnd = false
+		out.EndedAt = &end
+	}
+
+	// Disputed provider notice (e.g. CCBill cancel contradicting newer reactivation):
+	// never revokes access; marks UnverifiedRisk so a provider probe resolves it.
+	if out.Status.Live() && !out.CancelAtPeriodEnd && st.collectionPolicy != models.CollectionPolicyEngine &&
+		!latestNoticeDisputedAt.IsZero() && (st.latestObs == nil || !st.latestObs.ObservedAt.UTC().After(latestNoticeDisputedAt)) {
+		out.UnverifiedRisk = true
+	}
+
+	// Apply Stage 3 dunning state only while live and not cancel_at_period_end,
+	// and never let declines predating a reinstatement re-end or mark past_due.
+	if out.Status.Live() && !out.CancelAtPeriodEnd && dunning != nil && dunning.Open {
+		supersededByReinstate := !latestReinstateAt.IsZero() &&
+			((dunning.TerminalAt != nil && !dunning.TerminalAt.After(latestReinstateAt)) ||
+				(dunning.DeclinedAt != nil && !dunning.DeclinedAt.After(latestReinstateAt)) ||
+				!dunning.Due.After(latestReinstateAt))
+		if !supersededByReinstate {
+			applyDunningStage4(ci, st, dunning, latestTerminalHoldFact, &out)
+		}
+	}
+
+	// Clock-only overdue check on non-engine subscriptions (LIFE law):
+	// stays active, sets UnverifiedRisk = true so Stage 5 emits a provider probe.
+	if out.Status == models.StatusActive && !out.CancelAtPeriodEnd &&
+		st.collectionPolicy != models.CollectionPolicyEngine &&
+		out.ProviderReadAt != nil && out.CurrentPeriodEndsAt != nil &&
+		ci.now.Sub(*out.CurrentPeriodEndsAt) > PeriodGrace {
+		out.UnverifiedRisk = true
+	}
+	if out.Status == models.StatusPastDue &&
+		st.collectionPolicy != models.CollectionPolicyEngine &&
+		out.Dunning != nil && out.Dunning.Wait == collection.WaitNone &&
+		out.Dunning.NextAttemptAt == nil && out.Dunning.EndsAt != nil &&
+		out.Dunning.EndsAt.Before(ci.now) {
+		out.UnverifiedRisk = true
+	}
+
+	// Final invariant clamps so ValidateDerivedInvariants holds by construction.
+	clampInvariants(ci, st, &out, providerConfirmedGone)
+
+	return out
+}
+
+func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, holdFact *Fact, out *DerivedSubscription) {
+	dc := *dunning
+
+	if dc.TerminalOutcome != 0 {
+		hold, floored := evaluateTerminalHold(ci, st, dc, holdFact)
+		if hold != nil {
+			out.TerminalHold = hold
+			out.Status = models.StatusPastDue
+			if out.CurrentPeriodEndsAt == nil {
+				d := dc.Due
+				out.CurrentPeriodEndsAt = &d
+			}
+			if floored {
+				out.EvidenceFloored = true
+			}
+			if st.collectionPolicy == models.CollectionPolicyEngine {
+				dc.Wait = collection.WaitHeld
+				t := ci.now
+				dc.EndsAt = &t
+				dc.NextAttemptAt = nil
+			} else {
+				dc.NextAttemptAt = nil
+				out.UnverifiedRisk = true
+			}
+			c := dunningToCollectionCase(dc)
+			dc.State = collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
+			out.Dunning = &dc
+			out.DunningState = dc.State
+			return
+		}
+
+		// Terminal outcome cleared all gates: transition to Ended.
+		reason := models.EndReasonDunningExhausted
+		if dc.TerminalCertainty == collection.CertaintyResumeCutoff {
+			reason = models.EndReasonUnpaidCutoff
+		}
+		at := ci.now
+		if dc.TerminalAt != nil && !dc.TerminalAt.IsZero() {
+			at = dc.TerminalAt.UTC()
+		}
+		end := at
+		if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+			end = *out.CurrentPeriodEndsAt
+		}
+		out.Status = models.StatusEnded
+		out.CancelAtPeriodEnd = false
+		out.EndReason = &reason
+		out.CanceledAt = &at
+		out.EndedAt = &end
+		dc.Open = false
+		dc.State = nil
+		out.Dunning = &dc
+		out.DunningState = nil
+		return
+	}
+
+	// Active recovery (past_due).
+	out.Status = models.StatusPastDue
+	if out.CurrentPeriodEndsAt == nil {
+		d := dc.Due
+		out.CurrentPeriodEndsAt = &d
+		// Never-paid delayed-start decline has Start = nil, End = Due.
+		out.CurrentPeriodStartsAt = nil
+	}
+	if dc.UnknownCycle {
+		out.UnverifiedRisk = true
+	}
+	out.Dunning = &dc
+	out.DunningState = dc.State
+}
+
+func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCase, holdFact *Fact) (*DerivedTerminalHold, bool) {
+	if dc.TerminalCertainty == "" {
+		return &DerivedTerminalHold{
+			Held:   true,
+			Reason: "no certainty leg for terminal outcome",
+		}, false
+	}
+	if !ci.in.Controls.TerminalCancelsArmed {
+		reason := ci.in.Controls.TerminalBlockedReason
+		if reason == "" {
+			reason = "terminal_cancels_disarmed"
+		}
+		return &DerivedTerminalHold{
+			Held:      true,
+			Reason:    reason,
+			Control:   ci.in.Controls.TerminalHoldControl,
+			Certainty: dc.TerminalCertainty,
+		}, false
+	}
+	if ci.in.Controls.PSPStale {
+		return &DerivedTerminalHold{
+			Held:      true,
+			Reason:    "psp_stale",
+			Certainty: dc.TerminalCertainty,
+			Stale:     true,
+		}, false
+	}
+	if st.collectionPolicy != models.CollectionPolicyEngine && !ci.in.Controls.EvidenceFloor.IsZero() {
+		evAt := time.Time{}
+		if dc.TerminalAt != nil {
+			evAt = dc.TerminalAt.UTC()
+		}
+		if evAt.IsZero() || evAt.Before(ci.in.Controls.EvidenceFloor.UTC()) {
+			return &DerivedTerminalHold{
+				Held:      true,
+				Reason:    "evidence_predates_first_pull",
+				Certainty: dc.TerminalCertainty,
+			}, true
+		}
+	}
+	if holdFact != nil && holdFact.Hold != nil && dc.TerminalAt != nil && !holdFact.EffectiveAt.UTC().Before(*dc.TerminalAt) {
+		return &DerivedTerminalHold{
+			Held:      true,
+			Reason:    holdFact.Hold.Reason,
+			Control:   holdFact.Hold.Control,
+			Certainty: holdFact.Hold.Certainty,
+			Stale:     holdFact.Hold.Stale,
+		}, false
+	}
+	return nil, false
+}
+
+func applyCancel(out *DerivedSubscription, at time.Time, reason models.EndReason, immediate bool, providerPaidThrough *time.Time) {
+	at = at.UTC()
+	if reason == "" {
+		reason = models.EndReasonUser
+	}
+	isChargeback := reason == models.EndReasonChargeback
+	isLapse := reason.IsPaymentLapse()
+	isImmediate := immediate || isChargeback
+
+	if providerPaidThrough != nil && !providerPaidThrough.IsZero() && !isImmediate {
+		pt := providerPaidThrough.UTC()
+		if out.CurrentPeriodEndsAt == nil || pt.After(*out.CurrentPeriodEndsAt) {
+			out.CurrentPeriodEndsAt = &pt
+		}
+	}
+
+	if out.Status == models.StatusEnded {
+		if isImmediate {
+			if !isLapse && (out.EndReason == nil || *out.EndReason != models.EndReasonChargeback) {
+				r := reason
+				out.EndReason = &r
+			}
+			if out.EndedAt == nil || out.EndedAt.After(at) {
+				t := at
+				out.EndedAt = &t
+			}
+			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+				t := at
+				out.CurrentPeriodEndsAt = &t
+				if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
+					out.CurrentPeriodStartsAt = nil
+				}
+			}
+		}
+		return
+	}
+
+	if out.CancelAtPeriodEnd {
+		if isImmediate {
+			if !isLapse && (out.EndReason == nil || *out.EndReason != models.EndReasonChargeback) {
+				r := reason
+				out.EndReason = &r
+			}
+			out.Status = models.StatusEnded
+			out.CancelAtPeriodEnd = false
+			t := at
+			out.EndedAt = &t
+			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+				pt := at
+				out.CurrentPeriodEndsAt = &pt
+				if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
+					out.CurrentPeriodStartsAt = nil
+				}
+			}
+		}
+		return
+	}
+
+	r := reason
+	cAt := at
+	out.EndReason = &r
+	out.CanceledAt = &cAt
+
+	if out.Status == models.StatusActive && !isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+		out.Status = models.StatusActive
+		out.CancelAtPeriodEnd = true
+		out.EndedAt = nil
+		return
+	}
+
+	end := at
+	if !isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+		end = *out.CurrentPeriodEndsAt
+	}
+	if isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+		pt := at
+		out.CurrentPeriodEndsAt = &pt
+		if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
+			out.CurrentPeriodStartsAt = nil
+		}
+	}
+	out.Status = models.StatusEnded
+	out.CancelAtPeriodEnd = false
+	out.EndedAt = &end
+}
+
+func canResume(out DerivedSubscription, at time.Time) bool {
+	if out.EndReason == nil || out.CurrentPeriodEndsAt == nil || !out.CurrentPeriodEndsAt.After(at.UTC()) {
+		return false
+	}
+	switch *out.EndReason {
+	case models.EndReasonUser, models.EndReasonMerchant, models.EndReasonDunningExhausted, models.EndReasonUnpaidCutoff, models.EndReasonUnknown:
+	default:
+		return false
+	}
+	if out.Status == models.StatusActive && out.CancelAtPeriodEnd {
+		return true
+	}
+	if out.Status == models.StatusEnded && out.EndedAt != nil && !out.EndedAt.Before(*out.CurrentPeriodEndsAt) {
+		return true
+	}
+	return false
+}
+
+func isRevivableEnd(policy models.CollectionPolicy, reason models.EndReason) bool {
+	if reason == models.EndReasonDunningExhausted || reason == models.EndReasonUnpaidCutoff || reason == models.EndReasonUnknown {
+		return true
+	}
+	if policy == models.CollectionPolicyProvider && reason == models.EndReasonUser {
+		return true
+	}
+	return false
+}
+
+func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, obsAt time.Time) bool {
+	if dunning != nil && dunning.Open && dunning.Wait == collection.WaitPaymentMethod {
+		return true
+	}
+	if st.activeAdvice != "" {
+		return true
+	}
+	// If a card-replacement wakeup occurred at or after this paused observation
+	// while dunning is active, the pause is awaiting our resume intent rather
+	// than an external cancellation.
+	if dunning != nil && dunning.Open && dunning.WakeFactID != nil {
+		for _, f := range ci.facts {
+			if f.ID == *dunning.WakeFactID && !f.EffectiveAt.UTC().Before(obsAt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pausedHasTxnCoverage(obs *ObservationFact, cycle billingCycle, periodStart, periodEnd *time.Time, now time.Time) bool {
+	if obs == nil || !obs.HasTransactionCoverage {
+		return false
+	}
+	since := obs.TransactionWindowSince
+	if since == nil {
+		return true
+	}
+	if cycle.known() && !since.UTC().After(cycle.add(now, -1)) {
+		return true
+	}
+	if periodEnd != nil && !since.UTC().After(periodEnd.Add(-AlignmentSlack(periodStart, periodEnd))) {
+		return true
+	}
+	if obs.StartedAt != nil && !since.UTC().After(obs.StartedAt.UTC()) {
+		return true
+	}
+	return false
+}
+
+func gateProviderTerminal(ctrl MerchantControls, evidenceAt time.Time) (ok bool, floored bool) {
+	if ctrl.PSPStale {
+		return false, false
+	}
+	if !ctrl.EvidenceFloor.IsZero() {
+		if evidenceAt.IsZero() || evidenceAt.UTC().Before(ctrl.EvidenceFloor.UTC()) {
+			return false, true
+		}
+	}
+	return true, false
+}
+
+func adoptSpan(out *DerivedSubscription, sp PaidSpan) {
+	if sp.End.IsZero() {
+		return
+	}
+	if out.CurrentPeriodEndsAt == nil || sp.End.After(*out.CurrentPeriodEndsAt) ||
+		(sp.End.Equal(*out.CurrentPeriodEndsAt) && out.CurrentPeriodStartsAt == nil && sp.Start != nil) {
+		e := sp.End.UTC()
+		out.CurrentPeriodEndsAt = &e
+		if sp.Start != nil && sp.Start.Before(e) {
+			s := sp.Start.UTC()
+			out.CurrentPeriodStartsAt = &s
+		} else if sp.Start == nil {
+			out.CurrentPeriodStartsAt = nil
+		}
+	}
+}
+
+func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, providerConfirmedGone bool) {
+	// Ensure valid period (Start < End).
+	if out.CurrentPeriodStartsAt != nil && out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodStartsAt.Before(*out.CurrentPeriodEndsAt) {
+		out.CurrentPeriodStartsAt = nil
+	}
+
+	// Ensure CanceledAt <= EndedAt.
+	if out.EndedAt != nil && out.CanceledAt != nil && out.CanceledAt.After(*out.EndedAt) {
+		t := out.EndedAt.UTC()
+		out.CanceledAt = &t
+	}
+
+	// Ensure Ended has EndedAt whenever ProviderReadAt != nil or engine.
+	if out.Status == models.StatusEnded && out.EndedAt == nil && (out.ProviderReadAt != nil || out.CollectionPolicy == models.CollectionPolicyEngine) {
+		var fallback time.Time
+		for _, cand := range []*time.Time{out.CurrentPeriodEndsAt, out.CanceledAt, out.StartedAt} {
+			if cand != nil && !cand.IsZero() && cand.After(fallback) {
+				fallback = cand.UTC()
+			}
+		}
+		if fallback.IsZero() && !ci.in.CreatedAt.IsZero() {
+			fallback = ci.in.CreatedAt.UTC()
+		}
+		if fallback.IsZero() {
+			fallback = ci.now
+		}
+		out.EndedAt = &fallback
+		if out.CanceledAt != nil && out.CanceledAt.After(*out.EndedAt) {
+			t := *out.EndedAt
+			out.CanceledAt = &t
+		}
+	}
+
+	// Ensure CancelAtPeriodEnd has required fields.
+	if out.CancelAtPeriodEnd {
+		if out.CurrentPeriodEndsAt == nil {
+			// Cannot be cancel_at_period_end without a period end; finalize to ended.
+			out.CancelAtPeriodEnd = false
+			out.Status = models.StatusEnded
+			end := ci.now
+			if out.CanceledAt != nil {
+				end = *out.CanceledAt
+			}
+			out.EndedAt = &end
+		} else {
+			out.Status = models.StatusActive
+			out.EndedAt = nil
+			if out.CanceledAt == nil {
+				t := ci.now
+				out.CanceledAt = &t
+			}
+			if out.EndReason == nil {
+				r := models.EndReasonUser
+				out.EndReason = &r
+			}
+		}
+	}
+
+	// Ensure EndReason matches status / CancelAtPeriodEnd.
+	if out.Status == models.StatusEnded || out.CancelAtPeriodEnd {
+		if out.EndReason == nil || !validEndReason(*out.EndReason) {
+			r := models.EndReasonUnknown
+			out.EndReason = &r
+		}
+	} else {
+		out.EndReason = nil
+		out.CanceledAt = nil
+		out.EndedAt = nil
+		out.DeletionScheduledAt = nil
+	}
+
+	// Ensure StartedAt incorporates any earlier derived period start <= Now,
+	// and is always non-nil whenever ProviderReadAt != nil.
+	if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.UTC().After(ci.now) {
+		if out.StartedAt == nil || out.CurrentPeriodStartsAt.UTC().Before(*out.StartedAt) {
+			s := out.CurrentPeriodStartsAt.UTC()
+			out.StartedAt = &s
+		}
+	}
+	if out.ProviderReadAt != nil && out.StartedAt == nil {
+		var best *time.Time
+		consider := func(t *time.Time) {
+			if t == nil || t.IsZero() || t.UTC().After(ci.now) {
+				return
+			}
+			u := t.UTC()
+			if best == nil || u.Before(*best) {
+				cp := u
+				best = &cp
+			}
+		}
+		consider(out.CurrentPeriodStartsAt)
+		consider(out.CurrentPeriodEndsAt)
+		consider(out.CanceledAt)
+		consider(out.EndedAt)
+		if !ci.in.CreatedAt.IsZero() {
+			t := ci.in.CreatedAt
+			consider(&t)
+		}
+		consider(out.ProviderReadAt)
+		if best == nil {
+			t := ci.now
+			best = &t
+		}
+		out.StartedAt = best
+	}
+
+	// Ensure non-past_due has nil DunningState.
+	if out.Status != models.StatusPastDue {
+		out.DunningState = nil
+	}
+
+	// Compute deterministic DeletionScheduledAt for NMI schedules that still need remote deletion.
+	if (out.Status == models.StatusEnded || out.CancelAtPeriodEnd) &&
+		out.Rail == models.RailNMI &&
+		out.RailSubscriptionID != "" &&
+		out.CollectionPolicy != models.CollectionPolicyEngine &&
+		!providerConfirmedGone {
+		var anchor time.Time
+		switch {
+		case out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil:
+			anchor = out.CurrentPeriodEndsAt.UTC()
+		case out.CanceledAt != nil:
+			anchor = out.CanceledAt.UTC().Add(ci.in.Controls.DeferredDeleteCoolingOff)
+		case out.EndedAt != nil:
+			anchor = out.EndedAt.UTC().Add(ci.in.Controls.DeferredDeleteCoolingOff)
+		default:
+			anchor = ci.now.Add(ci.in.Controls.DeferredDeleteCoolingOff)
+		}
+		out.DeletionScheduledAt = &anchor
+	} else {
+		out.DeletionScheduledAt = nil
+	}
+}
+
+func reconcileDeletionScheduledAt(ci canonicalInput, out *DerivedSubscription) {
+	if out.DeletionScheduledAt == nil {
+		return
+	}
+	for _, act := range ci.actions {
+		if act.Kind == IntentProviderCancel && act.Status == "succeeded" {
+			out.DeletionScheduledAt = nil
+			return
+		}
+	}
+	// If Stage 5 did not emit a provider_cancel intent, no deletion is pending.
+	hasCancelIntent := false
+	for _, intent := range out.DesiredIntents {
+		if intent.Kind == IntentProviderCancel {
+			hasCancelIntent = true
+			break
+		}
+	}
+	if !hasCancelIntent {
+		out.DeletionScheduledAt = nil
+	}
+}
+
+func dunningToCollectionCase(dc DerivedDunningCase) collection.Case {
+	return collection.Case{
+		Due:               dc.Due,
+		PeriodStart:       dc.PeriodStart,
+		PeriodEnd:         dc.PeriodEnd,
+		Renewal:           true,
+		Method:            dc.Method,
+		NextAttemptAt:     cloneTimePtr(dc.NextAttemptAt),
+		Declines:          dc.Declines,
+		TransientDeclines: dc.TransientDeclines,
+		DeclinedAt:        cloneTimePtr(dc.DeclinedAt),
+		AdvisedAt:         cloneTimePtr(dc.AdvisedAt),
+		Wait:              dc.Wait,
+		EndsAt:            cloneTimePtr(dc.EndsAt),
+		ResumedAt:         cloneTimePtr(dc.ResumedAt),
+	}
+}
+
+func cloneScheduledChange(sc *models.ScheduledChange) *models.ScheduledChange {
+	if sc == nil {
+		return nil
+	}
+	cp := *sc
+	cp.Quantity = cloneIntPtr(sc.Quantity)
+	cp.PriceMigrationID = cloneUUIDPtr(sc.PriceMigrationID)
+	return &cp
+}
+
+func cloneProviderTerms(pt *models.ProviderTerms) *models.ProviderTerms {
+	if pt == nil {
+		return nil
+	}
+	cp := *pt
+	return &cp
+}

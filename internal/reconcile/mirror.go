@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ProviderScheduleStatus is the normalized status stored in
@@ -90,7 +91,11 @@ func MirrorProviderSchedule(
 	if !ok {
 		return nil
 	}
-	return q.UpsertProviderSchedule(ctx, params)
+	if err := q.UpsertProviderSchedule(ctx, params); err != nil {
+		return err
+	}
+	exhaustive := source == ObservationSourceRoster && rosterSeenAt != nil
+	return subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(params, exhaustive))
 }
 
 // MirrorProviderSnapshot mirrors every external schedule in snap into
@@ -159,8 +164,15 @@ func MirrorProviderSnapshot(
 			if uErr := q.UpsertProviderSchedule(ctx, paramsList[i]); uErr != nil {
 				return uErr
 			}
+			if oErr := subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(paramsList[i], sweepAbsent)); oErr != nil {
+				return oErr
+			}
 		}
 		if sweepAbsent {
+			missing, lErr := listMissingProviderSchedules(ctx, q, merchantID, pspID, observedAt)
+			if lErr != nil {
+				return lErr
+			}
 			n, mErr := q.MarkMissingProviderSchedulesAbsent(ctx, gen.MarkMissingProviderSchedulesAbsentParams{
 				MerchantID:    merchantID,
 				PspID:         pspID,
@@ -168,6 +180,20 @@ func MirrorProviderSnapshot(
 			})
 			if mErr != nil {
 				return mErr
+			}
+			for _, ref := range missing {
+				if oErr := subscriptionlog.RecordScheduleObservation(ctx, q, subscriptionlog.ScheduleObservationParams{
+					MerchantID:         merchantID,
+					PspID:              pspID,
+					Rail:               ref.rail,
+					RailSubscriptionID: ref.railSubscriptionID,
+					Status:             string(ProviderScheduleAbsent),
+					ObservedAt:         observedAt,
+					ObservationSource:  string(ObservationSourceRoster),
+					ExhaustiveRoster:   true,
+				}); oErr != nil {
+					return oErr
+				}
 			}
 			absentCount = n
 		}
@@ -202,6 +228,10 @@ func SweepAbsentProviderSchedules(
 			breakerTripped = true
 			return nil
 		}
+		missing, lErr := listMissingProviderSchedules(ctx, q, merchantID, pspID, passStartedAt)
+		if lErr != nil {
+			return lErr
+		}
 		n, mErr := q.MarkMissingProviderSchedulesAbsent(ctx, gen.MarkMissingProviderSchedulesAbsentParams{
 			MerchantID:    merchantID,
 			PspID:         pspID,
@@ -209,6 +239,20 @@ func SweepAbsentProviderSchedules(
 		})
 		if mErr != nil {
 			return mErr
+		}
+		for _, ref := range missing {
+			if oErr := subscriptionlog.RecordScheduleObservation(ctx, q, subscriptionlog.ScheduleObservationParams{
+				MerchantID:         merchantID,
+				PspID:              pspID,
+				Rail:               ref.rail,
+				RailSubscriptionID: ref.railSubscriptionID,
+				Status:             string(ProviderScheduleAbsent),
+				ObservedAt:         passStartedAt,
+				ObservationSource:  string(ObservationSourceRoster),
+				ExhaustiveRoster:   true,
+			}); oErr != nil {
+				return oErr
+			}
 		}
 		absentCount = n
 		return nil
@@ -250,7 +294,22 @@ func MarkProviderScheduleCanceled(
 	if endReason != nil {
 		params.EndReason = validEndReason(string(*endReason))
 	}
-	return q.MarkProviderScheduleCanceled(ctx, params)
+	if err := q.MarkProviderScheduleCanceled(ctx, params); err != nil {
+		return err
+	}
+	return subscriptionlog.RecordScheduleObservation(ctx, q, subscriptionlog.ScheduleObservationParams{
+		MerchantID:         params.MerchantID,
+		PspID:              params.PspID,
+		Rail:               params.Rail,
+		RailSubscriptionID: params.RailSubscriptionID,
+		Status:             string(ProviderScheduleCanceled),
+		RawStatus:          params.RawStatus,
+		CanceledAt:         params.CanceledAt,
+		EndReason:          params.EndReason,
+		ObservedAt:         params.ObservedAt,
+		ObservationSource:  params.ObservationSource,
+		ExhaustiveRoster:   false,
+	})
 }
 
 // MarkProviderScheduleAbsent records a direct probe E_NOT_FOUND, Stripe 404
@@ -272,13 +331,26 @@ func MarkProviderScheduleAbsent(
 	if id == "" {
 		return nil
 	}
-	return q.MarkProviderScheduleAbsent(ctx, gen.MarkProviderScheduleAbsentParams{
+	params := gen.MarkProviderScheduleAbsentParams{
 		MerchantID:         merchantID,
 		PspID:              pspID,
 		Rail:               strings.ToLower(strings.TrimSpace(string(rail))),
 		RailSubscriptionID: id,
 		ObservedAt:         observedAt.UTC(),
 		ObservationSource:  string(source),
+	}
+	if err := q.MarkProviderScheduleAbsent(ctx, params); err != nil {
+		return err
+	}
+	return subscriptionlog.RecordScheduleObservation(ctx, q, subscriptionlog.ScheduleObservationParams{
+		MerchantID:         params.MerchantID,
+		PspID:              params.PspID,
+		Rail:               params.Rail,
+		RailSubscriptionID: params.RailSubscriptionID,
+		Status:             string(ProviderScheduleAbsent),
+		ObservedAt:         params.ObservedAt,
+		ObservationSource:  params.ObservationSource,
+		ExhaustiveRoster:   false,
 	})
 }
 
@@ -670,4 +742,62 @@ func validEndReason(s string) *string {
 	default:
 		return nil
 	}
+}
+
+func scheduleObservationFromUpsert(p gen.UpsertProviderScheduleParams, exhaustiveRoster bool) subscriptionlog.ScheduleObservationParams {
+	return subscriptionlog.ScheduleObservationParams{
+		MerchantID:         p.MerchantID,
+		PspID:              p.PspID,
+		Rail:               p.Rail,
+		RailSubscriptionID: p.RailSubscriptionID,
+		Status:             p.Status,
+		RawStatus:          p.RawStatus,
+		RemoteCustomerRef:  p.RemoteCustomerRef,
+		RemotePlanID:       p.RemotePlanID,
+		RemoteItemCount:    p.RemoteItemCount,
+		Amount:             p.Amount,
+		RawAmount:          p.RawAmount,
+		Currency:           p.Currency,
+		IntervalDays:       p.IntervalDays,
+		IntervalMonths:     p.IntervalMonths,
+		PeriodStartsAt:     p.PeriodStartsAt,
+		NextBillingAt:      p.NextBillingAt,
+		LastBilledAt:       p.LastBilledAt,
+		StartedAt:          p.StartedAt,
+		CanceledAt:         p.CanceledAt,
+		EndReason:          p.EndReason,
+		ObservedAt:         p.ObservedAt,
+		ObservationSource:  p.ObservationSource,
+		ExhaustiveRoster:   exhaustiveRoster,
+	}
+}
+
+type missingScheduleRef struct {
+	rail               string
+	railSubscriptionID string
+}
+
+func listMissingProviderSchedules(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, passStartedAt time.Time) ([]missingScheduleRef, error) {
+	rows, err := q.DBTX().Query(ctx, `
+SELECT rail, rail_subscription_id
+FROM billing.provider_schedules
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND status IN ('active', 'past_due', 'paused')
+  AND (last_roster_seen_at IS NULL OR last_roster_seen_at < $3::timestamptz)
+  AND observed_at <= $3::timestamptz`,
+		merchantID, pspID, passStartedAt.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []missingScheduleRef
+	for rows.Next() {
+		var r missingScheduleRef
+		if err := rows.Scan(&r.rail, &r.railSubscriptionID); err != nil {
+			return nil, err
+		}
+		refs = append(refs, r)
+	}
+	return refs, rows.Err()
 }

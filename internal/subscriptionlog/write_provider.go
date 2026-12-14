@@ -2,15 +2,19 @@ package subscriptionlog
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 // StampProviderRead records that a provider read settled the subscription at
 // read_at, filling missing evidence-based start/end bounds when needed.
 func StampProviderRead(ctx context.Context, q *gen.Queries, by Attribution, p gen.StampProviderReadParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "provider_read_settled"
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.StampProviderRead(ctx, p)
 	})
@@ -34,6 +38,7 @@ func HydratePeriodStart(ctx context.Context, q *gen.Queries, by Attribution, p g
 // Materialize inserts a local subscription row for a discovered remote
 // provider subscription, idempotently returning no rows if it already exists.
 func Materialize(ctx context.Context, q *gen.Queries, by Attribution, p gen.ReconcileMaterializeSubscriptionParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "materialize"
 	return writeLocked(ctx, q, p.MerchantID, nil, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ReconcileMaterializeSubscription(ctx, p)
 	})
@@ -47,12 +52,45 @@ func Materialize(ctx context.Context, q *gen.Queries, by Attribution, p gen.Reco
 // writeLocked/Changed because accepted billing terms do not alter status,
 // active price, MRR, host events, or open renewals.
 func AcceptTerms(ctx context.Context, q *gen.Queries, p gen.AcceptSubscriptionTermsParams) error {
-	return q.AcceptSubscriptionTerms(ctx, p)
+	return db.Atomic(ctx, q, func(q *gen.Queries) error {
+		if err := q.AcceptSubscriptionTerms(ctx, p); err != nil {
+			return err
+		}
+		eff := p.DueAt.UTC()
+		if eff.IsZero() {
+			eff = p.Now.UTC()
+		}
+		priceID := p.PriceID
+		if err := AppendFact(ctx, q, FactParams{
+			MerchantID:     p.MerchantID,
+			SubscriptionID: p.SubscriptionID,
+			FactType:       FactProviderTermsObserved,
+			EffectiveAt:    eff,
+			ObservedAt:     p.Now.UTC(),
+			DedupeKey:      fmt.Sprintf("terms:%s:%s", p.Source, eff.Format(time.RFC3339Nano)),
+			Source:         "provider",
+			PriceID:        &priceID,
+			Payload: map[string]any{
+				"source":    p.Source,
+				"price_id":  p.PriceID,
+				"amount":    p.Amount,
+				"currency":  p.Currency,
+				"hours":     p.CadenceHours,
+				"months":    p.CadenceMonths,
+				"anchor_at": p.AnchorAt.UTC(),
+				"due_at":    p.DueAt.UTC(),
+			},
+		}); err != nil {
+			return fmt.Errorf("append provider_terms_observed fact for %s: %w", p.SubscriptionID, err)
+		}
+		return nil
+	})
 }
 
 // Respell updates a single subscription's rail_subscription_id to the
 // provider's canonical spelling.
 func Respell(ctx context.Context, q *gen.Queries, by Attribution, p gen.RespellSubscriptionParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "schedule_bound"
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RespellSubscription(ctx, p)
 	})
@@ -61,6 +99,7 @@ func Respell(ctx context.Context, q *gen.Queries, by Attribution, p gen.RespellS
 // RespellBatch updates a batch of subscriptions on a PSP to the provider's
 // canonical rail_subscription_id spelling.
 func RespellBatch(ctx context.Context, q *gen.Queries, by Attribution, p gen.RespellPSPSubscriptionsParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "schedule_bound"
 	return writeLocked(ctx, q, p.MerchantID, p.Ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RespellPSPSubscriptions(ctx, p)
 	})
@@ -108,7 +147,27 @@ func SetCCBillSubacc(ctx context.Context, q *gen.Queries, p gen.SetSubscriptionC
 // terminal row without advancing row_version or triggering change-log, MRR,
 // host-event, or renewal side effects.
 func MarkCCBillSignupRead(ctx context.Context, q *gen.Queries, p gen.MarkCCBillSignupReadParams) error {
-	return q.MarkCCBillSignupRead(ctx, p)
+	return db.Atomic(ctx, q, func(q *gen.Queries) error {
+		if err := q.MarkCCBillSignupRead(ctx, p); err != nil {
+			return err
+		}
+		readAt := p.Now.UTC()
+		if err := AppendFact(ctx, q, FactParams{
+			MerchantID:     p.MerchantID,
+			SubscriptionID: p.ID,
+			FactType:       FactProviderReadSettled,
+			EffectiveAt:    readAt,
+			ObservedAt:     readAt,
+			DedupeKey:      "ccbill_signup_read:" + p.ID.String(),
+			Source:         "provider",
+			Payload: map[string]any{
+				"read_at": readAt,
+			},
+		}); err != nil {
+			return fmt.Errorf("append ccbill signup provider_read_settled fact for %s: %w", p.ID, err)
+		}
+		return nil
+	})
 }
 
 // RecoverCCBillEndReason assigns a provider-confirmed end_reason (and optional
@@ -123,6 +182,7 @@ func RecoverCCBillEndReason(ctx context.Context, q *gen.Queries, by Attribution,
 // to engine-owned billing (clearing rail_subscription_id) after its NMI
 // recurring schedule has been verified deleted at the provider.
 func TakeoverToEngine(ctx context.Context, q *gen.Queries, by Attribution, p gen.TakeoverSubscriptionToEngineParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "takeover_completed"
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.TakeoverSubscriptionToEngine(ctx, p)
 	})
@@ -131,6 +191,7 @@ func TakeoverToEngine(ctx context.Context, q *gen.Queries, by Attribution, p gen
 // RecoverCCBillChargebackEndReason upgrades an ended subscription with unknown
 // or user end_reason to chargeback when CCBill confirms a chargeback.
 func RecoverCCBillChargebackEndReason(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverCCBillChargebackEndReasonParams) ([]gen.BillingSubscription, error) {
+	by.factKind = "recover_chargeback_end_reason"
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RecoverCCBillChargebackEndReason(ctx, p)
 	})

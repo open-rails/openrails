@@ -1,0 +1,136 @@
+package subscriptionderive
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+)
+
+func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-30 * 24 * time.Hour)
+	readAt := now.Add(-24 * time.Hour)
+	periodEnd := now.Add(5 * 24 * time.Hour)
+	priceID := uuid.New()
+	prodID := uuid.New()
+
+	openPayload, err := json.Marshal(map[string]any{
+		"collection_policy":        "nmi_schedule",
+		"price_id":                 priceID.String(),
+		"product_id":               prodID.String(),
+		"started_at":               started,
+		"current_period_starts_at": started,
+		"current_period_ends_at":   periodEnd,
+		"rail_subscription_id":     "nmi-sub-1",
+		"provider_read_at":         readAt,
+	})
+	require.NoError(t, err)
+
+	endReason := "user"
+	imm := false
+	cancelPayload, err := json.Marshal(map[string]any{
+		"canceled_at":          now.Add(-time.Hour),
+		"cancel_at_period_end": true,
+	})
+	require.NoError(t, err)
+
+	facts := shadowDecodeFacts([]gen.ListSubscriptionFactsBySubscriptionIDsRow{
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactOpeningAgreement),
+			EffectiveAt: started,
+			ObservedAt:  started,
+			Source:      "system",
+			PriceID:     &priceID,
+			ProductID:   &prodID,
+			Payload:     openPayload,
+		},
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactCancelRequested),
+			EffectiveAt: now.Add(-time.Hour),
+			ObservedAt:  now.Add(-time.Hour),
+			Source:      "system",
+			EndReason:   &endReason,
+			Immediate:   &imm,
+			Payload:     cancelPayload,
+		},
+	})
+
+	// Expect opening_agreement + synthesized provider_read_settled + cancel_requested.
+	require.Len(t, facts, 3)
+	require.Equal(t, FactProviderReadSettled, facts[0].Type)
+	require.NotNil(t, facts[0].ProviderRead)
+	require.Equal(t, readAt, facts[0].ProviderRead.ReadAt)
+
+	require.Equal(t, FactOpeningAgreement, facts[1].Type)
+	require.NotNil(t, facts[1].Opening)
+	require.Equal(t, models.CollectionPolicyNMISchedule, facts[1].Opening.CollectionPolicy)
+	require.Equal(t, "nmi-sub-1", facts[1].Opening.RailSubscriptionID)
+
+	require.Equal(t, FactCancelRequested, facts[2].Type)
+	require.NotNil(t, facts[2].Cancel)
+	require.Equal(t, models.EndReasonUser, facts[2].Cancel.Reason)
+	require.False(t, facts[2].Cancel.Immediate)
+}
+
+func TestShadowCompareSubscription_ToleranceAndSampleCap(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-10 * 24 * time.Hour)
+	end := now.Add(20 * 24 * time.Hour)
+	endPlus500ms := end.Add(500 * time.Millisecond)
+
+	rep := &ParityReport{
+		MerchantID:     uuid.New(),
+		CheckedAt:      now,
+		CategoryCounts: map[string]int{},
+		Categories:     map[string]ParityCategorySummary{},
+	}
+
+	// Within 1s tolerance -> exact match.
+	shadowCompareSubscription(rep, gen.BillingSubscription{
+		ID:                    uuid.New(),
+		Rail:                  "nmi",
+		CollectionPolicy:      "engine",
+		Status:                "active",
+		CurrentPeriodStartsAt: &start,
+		CurrentPeriodEndsAt:   &end,
+	}, DerivedSubscription{
+		Status:                models.StatusActive,
+		CurrentPeriodStartsAt: &start,
+		CurrentPeriodEndsAt:   &endPlus500ms,
+	}, nil)
+	require.Equal(t, 1, rep.Checked)
+	require.Equal(t, 1, rep.Matched)
+	require.Equal(t, 0, rep.Mismatched)
+
+	// 12 status mismatches -> count=12, samples capped at 10.
+	for i := 0; i < 12; i++ {
+		var invErr error
+		if i == 0 {
+			invErr = errors.New("bad invariant")
+		}
+		shadowCompareSubscription(rep, gen.BillingSubscription{
+			ID:               uuid.New(),
+			Rail:             "nmi",
+			CollectionPolicy: "nmi_schedule",
+			Status:           "active",
+		}, DerivedSubscription{
+			Status: models.StatusPastDue,
+		}, invErr)
+	}
+	require.Equal(t, 13, rep.Checked)
+	require.Equal(t, 1, rep.Matched)
+	require.Equal(t, 12, rep.Mismatched)
+	require.Equal(t, 1, rep.InvariantErrors)
+	require.Equal(t, 12, rep.CategoryCounts[ParityCategoryStatusDiff])
+	require.Len(t, rep.Categories[ParityCategoryStatusDiff].Samples, shadowMaxSamples)
+	require.Equal(t, 1, rep.CategoryCounts[ParityCategoryInvariantError])
+}

@@ -38,6 +38,7 @@ func newAuditCmd() *cobra.Command {
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (default: every active merchant)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit JSON output instead of a table")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any invariant violation, including medium/low")
+	cmd.AddCommand(newAuditSubscriptionParityCmd())
 	return cmd
 }
 

@@ -1,0 +1,350 @@
+-- Append-only subscription causal facts, provider schedule observations, and
+-- batched primary-truth loaders for subscription derivation and reprojection.
+
+-- name: AppendSubscriptionFact :exec
+INSERT INTO billing.subscription_facts (
+    merchant_id,
+    subscription_id,
+    fact_type,
+    effective_at,
+    observed_at,
+    dedupe_key,
+    source,
+    actor,
+    executor,
+    operation_id,
+    end_reason,
+    immediate,
+    certainty_leg,
+    reason,
+    price_id,
+    product_id,
+    subscription_item_id,
+    payment_method_id,
+    invoice_id,
+    payment_id,
+    action_id,
+    import_id,
+    payload
+) VALUES (
+    sqlc.arg(merchant_id)::uuid,
+    sqlc.arg(subscription_id)::uuid,
+    sqlc.arg(fact_type)::text,
+    sqlc.arg(effective_at)::timestamptz,
+    sqlc.arg(observed_at)::timestamptz,
+    sqlc.arg(dedupe_key)::text,
+    sqlc.arg(source)::text,
+    sqlc.narg(actor)::text,
+    sqlc.narg(executor)::text,
+    sqlc.narg(operation_id)::uuid,
+    sqlc.narg(end_reason)::text,
+    sqlc.narg(immediate)::boolean,
+    sqlc.narg(certainty_leg)::text,
+    sqlc.narg(reason)::text,
+    sqlc.narg(price_id)::uuid,
+    sqlc.narg(product_id)::uuid,
+    sqlc.narg(subscription_item_id)::uuid,
+    sqlc.narg(payment_method_id)::uuid,
+    sqlc.narg(invoice_id)::uuid,
+    sqlc.narg(payment_id)::uuid,
+    sqlc.narg(action_id)::uuid,
+    sqlc.narg(import_id)::uuid,
+    COALESCE(sqlc.narg(payload)::jsonb, '{}'::jsonb)
+)
+ON CONFLICT (merchant_id, subscription_id, fact_type, dedupe_key) DO NOTHING;
+
+-- name: ListSubscriptionFactsBySubscriptionIDs :many
+SELECT
+    id,
+    subscription_id,
+    fact_type,
+    effective_at,
+    observed_at,
+    tx_xid::text AS tx_xid,
+    dedupe_key,
+    source,
+    actor,
+    executor,
+    operation_id,
+    end_reason,
+    immediate,
+    certainty_leg,
+    reason,
+    price_id,
+    product_id,
+    subscription_item_id,
+    payment_method_id,
+    invoice_id,
+    payment_id,
+    action_id,
+    import_id,
+    payload
+FROM billing.subscription_facts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY subscription_id, effective_at, id;
+
+-- name: AppendProviderScheduleObservation :exec
+INSERT INTO billing.provider_schedule_observations (
+    merchant_id,
+    psp_id,
+    rail,
+    rail_subscription_id,
+    status,
+    raw_status,
+    remote_customer_ref,
+    remote_plan_id,
+    remote_item_count,
+    amount,
+    raw_amount,
+    currency,
+    interval_days,
+    interval_months,
+    period_starts_at,
+    next_billing_at,
+    last_billed_at,
+    started_at,
+    canceled_at,
+    end_reason,
+    observed_at,
+    observation_source,
+    exhaustive_roster,
+    state_digest
+) VALUES (
+    sqlc.arg(merchant_id)::uuid,
+    sqlc.arg(psp_id)::uuid,
+    sqlc.arg(rail)::text,
+    sqlc.arg(rail_subscription_id)::text,
+    sqlc.arg(status)::text,
+    sqlc.narg(raw_status)::text,
+    sqlc.narg(remote_customer_ref)::text,
+    sqlc.narg(remote_plan_id)::text,
+    sqlc.narg(remote_item_count)::integer,
+    sqlc.narg(amount)::bigint,
+    sqlc.narg(raw_amount)::text,
+    sqlc.narg(currency)::text,
+    sqlc.narg(interval_days)::integer,
+    sqlc.narg(interval_months)::integer,
+    sqlc.narg(period_starts_at)::timestamptz,
+    sqlc.narg(next_billing_at)::timestamptz,
+    sqlc.narg(last_billed_at)::timestamptz,
+    sqlc.narg(started_at)::timestamptz,
+    sqlc.narg(canceled_at)::timestamptz,
+    sqlc.narg(end_reason)::text,
+    sqlc.arg(observed_at)::timestamptz,
+    sqlc.arg(observation_source)::text,
+    sqlc.arg(exhaustive_roster)::boolean,
+    sqlc.arg(state_digest)::bytea
+)
+ON CONFLICT (merchant_id, psp_id, rail_subscription_key, observation_source, observed_at, state_digest) DO NOTHING;
+
+-- name: GetLatestProviderScheduleObservationDigest :one
+SELECT state_digest, observed_at, exhaustive_roster
+FROM billing.provider_schedule_observations
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail_subscription_key = billing.rail_subscription_key(sqlc.arg(rail)::text, sqlc.arg(rail_subscription_id)::text)
+ORDER BY observed_at DESC, id DESC
+LIMIT 1;
+
+-- name: ListProviderScheduleObservationsByKeys :many
+SELECT
+    id,
+    psp_id,
+    rail,
+    rail_subscription_id,
+    rail_subscription_key,
+    status,
+    raw_status,
+    remote_customer_ref,
+    remote_plan_id,
+    remote_item_count,
+    amount,
+    raw_amount,
+    currency,
+    interval_days,
+    interval_months,
+    period_starts_at,
+    next_billing_at,
+    last_billed_at,
+    started_at,
+    canceled_at,
+    end_reason,
+    observed_at,
+    observation_source,
+    exhaustive_roster,
+    state_digest,
+    recorded_at
+FROM billing.provider_schedule_observations
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail_subscription_key = ANY(sqlc.arg(rail_subscription_keys)::text[])
+ORDER BY rail_subscription_key, observed_at, id;
+
+-- name: ListSubscriptionDerivationPage :many
+SELECT *
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(after_id)::uuid IS NULL OR id > sqlc.narg(after_id)::uuid)
+ORDER BY id
+LIMIT sqlc.arg(page_limit)::int;
+
+-- name: ListSubscriptionInvoicesForDerivation :many
+SELECT
+    id,
+    subscription_id,
+    origin,
+    status,
+    payment_status,
+    collection_owner,
+    subscription_bill_kind,
+    currency,
+    total,
+    amount_paid,
+    credited_amount,
+    period_starts_at,
+    period_ends_at,
+    due_at,
+    completed_at,
+    voided_at,
+    uncollectible_at,
+    next_collection_attempt_at,
+    dunning_declines,
+    dunning_transient_declines,
+    dunning_declined_at,
+    dunning_advised_at,
+    dunning_wait,
+    dunning_ends_at,
+    dunning_resumed_at,
+    created_at,
+    updated_at
+FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY subscription_id, COALESCE(period_starts_at, created_at), id;
+
+-- name: ListSubscriptionPaymentsForDerivation :many
+SELECT
+    id,
+    subscription_id,
+    invoice_id,
+    checkout_session_id,
+    psp_id,
+    payment_method_id,
+    channel,
+    rail,
+    transaction_id,
+    amount,
+    currency,
+    status,
+    reversal_kind,
+    refunded_payment_id,
+    refund_reason,
+    occurred_at,
+    created_at
+FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND deleted_at IS NULL
+ORDER BY subscription_id, occurred_at, id;
+
+-- name: ListSubscriptionAttemptsForDerivation :many
+SELECT
+    id,
+    subscription_id,
+    invoice_id,
+    payment_id,
+    payment_method_id,
+    action_id,
+    psp_id,
+    rail,
+    kind,
+    owner,
+    source,
+    observed_via,
+    outcome,
+    decline_cause,
+    reason,
+    action,
+    advice_code,
+    network_advice_code,
+    amount,
+    currency,
+    renewal_due_at,
+    attempted_at,
+    provider_listed_at
+FROM billing.payment_attempts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY subscription_id, attempted_at, id;
+
+-- name: ListSubscriptionDisputesForDerivation :many
+SELECT
+    d.id,
+    p.subscription_id::uuid AS subscription_id,
+    d.payment_id,
+    d.psp_id,
+    d.rail,
+    d.provider_ref,
+    d.kind,
+    d.reason,
+    d.status,
+    d.amount,
+    d.currency,
+    d.disputed_at,
+    d.chargeback_at,
+    d.closed_at,
+    d.ended_at,
+    d.sync_status
+FROM billing.disputes d
+JOIN billing.payments p
+  ON p.merchant_id = d.merchant_id
+ AND p.id = d.payment_id
+WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND p.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND p.deleted_at IS NULL
+ORDER BY p.subscription_id, d.disputed_at, d.id;
+
+-- name: ListSubscriptionActionsForDerivation :many
+SELECT
+    id,
+    subscription_id,
+    invoice_id,
+    payment_id,
+    psp_id,
+    rail,
+    intent_type,
+    status,
+    origin,
+    origin_reason,
+    actor,
+    idempotency_key,
+    next_attempt_at,
+    executed_at,
+    created_at,
+    updated_at
+FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY subscription_id, created_at, id;
+
+-- name: ListSubscriptionImportsForDerivation :many
+SELECT
+    id,
+    import_id,
+    object_id::uuid AS subscription_id,
+    psp_id,
+    provider_ref,
+    state,
+    reason,
+    occurred_at,
+    applied_as_of,
+    first_active_as_of,
+    pending_end,
+    created_at,
+    updated_at
+FROM billing.import_records
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND kind = 'subscription'
+  AND object_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY object_id, created_at, id;

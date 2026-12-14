@@ -54,6 +54,8 @@ type Attribution struct {
 	// write, supplied when the caller already mutated or settled the renewal
 	// invoice before writing billing.subscriptions.
 	FromDunningState string
+	// factKind tags wrapper-specific immutable facts emitted inside Changed.
+	factKind string
 }
 
 // HeldNotice is what a held provider cancel notice stated: the end reason
@@ -182,6 +184,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := billingChanges(ctx, q, old, s, occurredAt, by); err != nil {
 		return err
 	}
+	if err := emitFactsForChange(ctx, q, old, s, occurredAt, by); err != nil {
+		return err
+	}
 	if err := clearUnverifiedRiskIfOpen(ctx, q, old, s, occurredAt, by); err != nil {
 		return err
 	}
@@ -250,6 +255,9 @@ func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.Billin
 	p.FromCurrentPeriodEndsAt, p.ToCurrentPeriodEndsAt = s.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record dunning phase change of %s: %w", s.ID, err)
+	}
+	if err := emitFactForDunningPhase(ctx, q, s, at, by); err != nil {
+		return fmt.Errorf("append dunning phase fact of %s: %w", s.ID, err)
 	}
 	dedupeKey := fmt.Sprintf("subscription.updated:%s:%d:dunning:%s:%s:%s", s.ID, s.RowVersion, fromDunning, toDunning, at.UTC().Format(time.RFC3339Nano))
 	return record(ctx, q, s, s, text(string(toDunning)), billing.HostEventSubscriptionUpdated, dedupeKey, at.UTC(), s.EndedAt)
@@ -690,6 +698,27 @@ func RenewalMissed(ctx context.Context, q *gen.Queries, merchantID, subscription
 		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID})
 	if err != nil {
 		return false, fmt.Errorf("record renewal missed of %s: %w", subscriptionID, err)
+	}
+	if n == 1 {
+		if err := AppendFact(ctx, q, FactParams{
+			MerchantID:     merchantID,
+			SubscriptionID: subscriptionID,
+			FactType:       FactRenewalMissed,
+			EffectiveAt:    at.UTC(),
+			ObservedAt:     at.UTC(),
+			DedupeKey:      "renewal_missed:" + due.UTC().Format(time.RFC3339),
+			Source:         NormalizeFactSource(by.Origin, "system"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Reason:         reason,
+			Payload: map[string]any{
+				"period_start": due.UTC(),
+				"reason":       reason,
+			},
+		}); err != nil {
+			return false, fmt.Errorf("append renewal_missed fact of %s: %w", subscriptionID, err)
+		}
 	}
 	return n == 1, nil
 }

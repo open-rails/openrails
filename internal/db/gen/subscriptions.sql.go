@@ -537,7 +537,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 const endCanceledSubscriptionAccess = `-- name: EndCanceledSubscriptionAccess :many
 UPDATE billing.subscriptions
 SET status = 'ended',
-    end_reason = COALESCE(end_reason, 'admin'),
+    end_reason = COALESCE(end_reason, 'merchant'),
     cancel_at_period_end = false,
     ended_at = LEAST(COALESCE(ended_at, $1::timestamptz), $1::timestamptz),
     row_version = row_version + 1,

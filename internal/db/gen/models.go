@@ -1752,6 +1752,40 @@ type BillingProviderSchedule struct {
 	EndReason        *string
 }
 
+// Append-only log of external recurring schedule observations from PSP rosters, probes, webhooks, history reads, and confirmed provider actions. Retention: permanent, never pruned.
+type BillingProviderScheduleObservation struct {
+	MerchantID         uuid.UUID
+	ID                 uuid.UUID
+	PspID              uuid.UUID
+	Rail               string
+	RailSubscriptionID string
+	// Normalized identity of rail_subscription_id on its rail (billing.rail_subscription_key).
+	RailSubscriptionKey *string
+	Status              string
+	RawStatus           *string
+	RemoteCustomerRef   *string
+	RemotePlanID        *string
+	RemoteItemCount     *int32
+	Amount              *int64
+	RawAmount           *string
+	Currency            *string
+	IntervalDays        *int32
+	IntervalMonths      *int32
+	PeriodStartsAt      *time.Time
+	NextBillingAt       *time.Time
+	LastBilledAt        *time.Time
+	StartedAt           *time.Time
+	CanceledAt          *time.Time
+	EndReason           *string
+	ObservedAt          time.Time
+	ObservationSource   string
+	// True when this observation came from a plausible exhaustive roster pass.
+	ExhaustiveRoster bool
+	// SHA-256 digest of the observed schedule state fields used for state-change deduplication.
+	StateDigest []byte
+	RecordedAt  time.Time
+}
+
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.
 type BillingPsp struct {
 	ID         uuid.UUID
@@ -2165,6 +2199,41 @@ type BillingSubscriptionDiscount struct {
 	ExhaustedAt    *time.Time
 	RemovedAt      *time.Time
 	UpdatedAt      time.Time
+}
+
+// Append-only causal fact log for subscriptions: opening agreements, declarations, decisions, provider settlements, term updates, card updates, and holds from which subscription state is derived. Retention: permanent, never pruned.
+type BillingSubscriptionFact struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	FactType       string
+	// Causal domain instant when this fact took effect.
+	EffectiveAt time.Time
+	// Engine-clock instant when OpenRails observed and recorded this fact.
+	ObservedAt time.Time
+	// PostgreSQL transaction id (pg_current_xact_id()) grouping same-transaction subscription facts.
+	TxXid pgtype.Uint64
+	// Per-(merchant, subscription, fact_type) idempotency key preventing duplicate fact appends.
+	DedupeKey          string
+	Source             string
+	Actor              *string
+	Executor           *string
+	OperationID        *uuid.UUID
+	EndReason          *string
+	Immediate          *bool
+	CertaintyLeg       *string
+	Reason             *string
+	PriceID            *uuid.UUID
+	ProductID          *uuid.UUID
+	SubscriptionItemID *uuid.UUID
+	PaymentMethodID    *uuid.UUID
+	InvoiceID          *uuid.UUID
+	PaymentID          *uuid.UUID
+	// Provenance pointer to the billing.actions row that produced this fact; intentionally un-constrained so finished operational actions remain prunable.
+	ActionID *uuid.UUID
+	// Provenance pointer to the billing.imports row that produced this fact; intentionally un-constrained so roster imports remain deletable and excluded from merchant archives.
+	ImportID *uuid.UUID
+	Payload  []byte
 }
 
 // Recurring line items billed together on one subscription: one primary item mirrored with billing.subscriptions plus optional add-on items on supported rails.

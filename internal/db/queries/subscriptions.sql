@@ -938,7 +938,7 @@ RETURNING *;
 -- immediately at `at` so derived access and merchant deletion checks close.
 UPDATE billing.subscriptions
 SET status = 'ended',
-    end_reason = COALESCE(end_reason, 'admin'),
+    end_reason = COALESCE(end_reason, 'merchant'),
     cancel_at_period_end = false,
     ended_at = LEAST(COALESCE(ended_at, sqlc.arg(at)::timestamptz), sqlc.arg(at)::timestamptz),
     row_version = row_version + 1,
