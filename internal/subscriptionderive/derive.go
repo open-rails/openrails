@@ -561,7 +561,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		}
 	}
 
-	if out.Status.Live() && !out.CancelAtPeriodEnd && st.collectionPolicy != models.CollectionPolicyEngine &&
+	if st.collectionPolicy != models.CollectionPolicyEngine &&
 		st.providerReadAt != nil && !st.providerReadAt.Before(st.bookCutover) &&
 		st.bookAccessEnd != nil && st.bookAccessEnd.Before(st.bookCutover) {
 		paidThrough := *st.bookAccessEnd

@@ -96,7 +96,7 @@ func previewFiatCredit(ctx context.Context, q *gen.Queries, merchantID, customer
 // customerHasFiatCreditBalance reports whether the customer currently has a
 // positive fiat credit balance in the exact currency (fast read used to decide
 // whether to acquire LockCustomerForSpend before freezing a checkout).
-func customerHasFiatCreditBalance(ctx context.Context, d *db.DB, customerID uuid.UUID, currency string, clock clockwork.Clock) (bool, error) {
+func customerHasFiatCreditBalance(ctx context.Context, d *db.DB, customerID uuid.UUID, currency string, now time.Time) (bool, error) {
 	if customerID == uuid.Nil || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
 		return false, nil
 	}
@@ -104,7 +104,7 @@ func customerHasFiatCreditBalance(ctx context.Context, d *db.DB, customerID uuid
 	if err != nil {
 		return false, err
 	}
-	row, found, err := ledger.NewBook(d.Gen(ctx), mid.UUID(), clock.Now).Get(ctx, customerID, currency)
+	row, found, err := ledger.NewBook(d.Gen(ctx), mid.UUID(), func() time.Time { return now }).Get(ctx, customerID, currency)
 	if err != nil {
 		return false, err
 	}
@@ -127,7 +127,7 @@ func upgradeCreditDraw(key string) ledger.Draw {
 // fiat prepaid credit balance under the caller's LockCustomerForSpend tx.
 // Returns the amount actually drawn in this call (0 on replay or when no
 // spendable balance is available).
-func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, customerID uuid.UUID, currency string, need int64, resource string, coord ledger.Coord, into *ledger.SpendLine) (int64, error) {
+func drawFiatCredit(ctx context.Context, d *db.DB, now time.Time, customerID uuid.UUID, currency string, need int64, resource string, coord ledger.Coord, into *ledger.SpendLine) (int64, error) {
 	if customerID == uuid.Nil || need <= 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
 		return 0, nil
 	}
@@ -136,9 +136,8 @@ func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, custom
 		return 0, err
 	}
 	q := d.Gen(ctx)
-	book := ledger.NewBook(q, mid.UUID(), clock.Now)
+	book := ledger.NewBook(q, mid.UUID(), func() time.Time { return now })
 	book.ExcludeRecurring()
-	now := clock.Now().UTC()
 	live, err := settleBeforeFiatDraw(ctx, book, customerID, currency, now)
 	if err != nil || !live {
 		return 0, err
@@ -206,11 +205,8 @@ func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 // freezeCheckoutCredit draws the live amount under the same locks as payment
 // admission. A changed amount rolls the entire admission back.
 func freezeCheckoutCredit(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, lines []gen.BillingCheckoutSessionLine, draw ledger.Draw, now time.Time) error {
-	if err := releaseCheckoutCredit(ctx, d.Gen(ctx), row, uuid.Nil, now); err != nil {
-		return err
-	}
 	limit := checkoutCreditLimit(models.DerefInt64(row.Total), lines)
-	drawn, err := drawFiatCredit(ctx, d, clockwork.NewFakeClockAt(now), sessionCustomerUUID(row), models.DerefStr(row.Currency), limit, "checkout", draw.Coord, nil)
+	drawn, err := drawFiatCredit(ctx, d, now, sessionCustomerUUID(row), models.DerefStr(row.Currency), limit, "checkout", draw.Coord, nil)
 	if err == nil && drawn != row.CreditedAmount {
 		return invoices.ErrTotalChanged
 	}

@@ -275,6 +275,7 @@ export const subscriptionSchema = z.object({
   /** `reversible | destructive | external_portal` */
   cancel_mode: z.string().nullish(),
   cancel_portal_url: z.string().nullish(),
+  can_cancel: z.boolean().optional(),
   access: z.object({ starts_at: time, ends_at: time.nullish() }).nullish(),
   /** Null unless the subscription is `past_due`. */
   dunning: subscriptionDunningSchema.nullish(),

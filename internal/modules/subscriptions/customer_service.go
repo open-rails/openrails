@@ -98,6 +98,7 @@ type CustomerSubscriptionResponse struct {
 	Price            *models.Price
 	ScheduledPrice   *models.Price
 	ScheduledProduct *models.Product
+	CanCancel        bool
 	Access           *billing.SubscriptionAccess
 	Dunning          *billing.SubscriptionDunning
 }
@@ -188,6 +189,13 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 	ids := make([]uuid.UUID, 0, 2*len(responses))
 	for _, resp := range responses {
 		resp.EvaluatedAt = at
+		if CancelModeFor(resp.Subscription, at) != CancelModeExternalPortal {
+			err := checkCustomerCancel(ctx, s.SubscriptionRepo.Database(), resp.Subscription, at)
+			if err != nil && !errors.Is(err, ErrSubscriptionNotActive) {
+				return err
+			}
+			resp.CanCancel = err == nil
+		}
 		if resp.Subscription.PriceID != uuid.Nil {
 			ids = append(ids, resp.Subscription.PriceID)
 		}

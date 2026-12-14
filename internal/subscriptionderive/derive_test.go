@@ -405,6 +405,16 @@ func TestLapsedImportNeedsPaidCoverage(t *testing.T) {
 	require.NotNil(t, declined.GraceCutoffAt)
 	require.True(t, declined.GraceCutoffAt.Equal(lapse))
 
+	in.Facts = []Fact{{
+		ID: fixedUUID(60), Type: FactCancelRequested, EffectiveAt: now, Source: "customer",
+		Cancel: &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: true},
+	}}
+	canceled := Derive(in)
+	require.Equal(t, models.StatusEnded, canceled.Status)
+	require.NotNil(t, canceled.GraceCutoffAt)
+	require.True(t, canceled.GraceCutoffAt.Equal(lapse))
+	in.Facts = nil
+
 	in.Payments = append(in.Payments, PaymentFact{
 		ID: fixedUUID(59), TransactionID: "renewal", OccurredAt: cutover.Add(time.Minute),
 		AmountCents: 1000, Succeeded: true,

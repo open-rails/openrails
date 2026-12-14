@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
@@ -211,7 +210,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			}
 			readOnlySystem := customer == uuid.Nil && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly()
 			if terms.Amount > creditedAmount && !terms.BuysCredit() {
-				hasBalance, berr := customerHasFiatCreditBalance(ctx, d, sub.CustomerID, terms.Currency, clockwork.NewFakeClockAt(admittedAt))
+				hasBalance, berr := customerHasFiatCreditBalance(ctx, d, sub.CustomerID, terms.Currency, admittedAt)
 				if berr != nil {
 					return berr
 				}
@@ -235,7 +234,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 						}
 						need := max(inv.Total-inv.CreditedAmount, 0)
 						if need > 0 {
-							drawn, derr := drawFiatCredit(ctx, d, clockwork.NewFakeClockAt(admittedAt), sub.CustomerID, inv.Currency, need, "renewal", ledger.Coord{
+							drawn, derr := drawFiatCredit(ctx, d, admittedAt, sub.CustomerID, inv.Currency, need, "renewal", ledger.Coord{
 								Operation: ledger.OpInvoice,
 								Source:    "renewal_credit",
 								SourceID:  fmt.Sprintf("%s:%d", inv.ID, inv.CreditedAmount),

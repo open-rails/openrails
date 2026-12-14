@@ -272,10 +272,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if errors.Is(err, rails.ErrCredentialsRejected) && errors.Is(err, charge.ErrNotDispatched) {
-		if clearErr := intents.NewStore(h.DB).TakeBackProgress(ctx, in, "submitted_at"); clearErr != nil {
-			return intents.Ambiguous("record renewal credential refusal: " + clearErr.Error())
-		}
-		return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, p.Instrument.PSPID, "NMI renewal refused credentials: "+err.Error()))
+		return holdNMICollection(ctx, h.DB, in, "NMI renewal refused credentials", "submitted_at", intents.SubmittedDBAtKey)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)

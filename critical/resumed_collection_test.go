@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -119,6 +121,90 @@ func TestResumedCollection(t *testing.T) {
 		require.False(t, ended.EndedAt.Before(first.Add(48*time.Hour)), "the case's window ran from the first own attempt")
 		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "the failed case stops NMI's schedule")
+	})
+
+	t.Run("OR-J16-S229/a-fresh-decline-restarts-budgeted-retries-after-discard", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.pause(t, 4, "202")
+		a := n.a
+		limited := ops.ProviderWritesLimited
+		setMerchantControls(t, a, &limited, nil, "stage the resumed retry")
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		first := subscriptionState(t, a, n.sub.ID, "past_due")
+		require.NotNil(t, first.Dunning)
+		require.NotNil(t, first.Dunning.NextRetryAt)
+		if first.Dunning.NextRetryAt.After(a.clock.Now()) {
+			a.clock.advanceTo(first.Dunning.NextRetryAt.Add(time.Minute))
+		}
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+		pending := opsOf(t, a.world, "manual_rebill")
+		require.Len(t, pending, 1)
+		require.Equal(t, "pending", pending[0].Status)
+
+		// Hold the rows a staff cancellation locks first. A concurrent
+		// discard must wait without locking the action the cancel supersedes.
+		tx, err := a.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer tx.Rollback(t.Context())
+		var pid int32
+		require.NoError(t, tx.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&pid))
+		for _, row := range []struct {
+			table string
+			id    uuid.UUID
+		}{{"customers", n.sub.CustomerID.UUID()}, {"subscriptions", n.sub.ID.UUID()}} {
+			_, err := tx.Exec(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, row.table}.Sanitize()+
+				" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", a.alpha.MerchantID().UUID(), row.id)
+			require.NoError(t, err)
+		}
+		discarded := make(chan error, 1)
+		go func() {
+			result, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
+				Items:  []billing.PendingActionRef{{ID: pending[0].ID.String(), Source: billing.PendingActionSourceAction}},
+				Reason: "discard the resumed retry",
+			})
+			if err == nil && len(result.Discarded) != 1 {
+				err = fmt.Errorf("discarded %d actions, want 1", len(result.Discarded))
+			}
+			discarded <- err
+		}()
+		eventually(t, func() bool {
+			var waiting bool
+			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE $1 = ANY(pg_blocking_pids(pid)) AND (query LIKE '%LockActionCustomers%' OR query LIKE '%StallDiscardedRenewals%'))`, pid).Scan(&waiting))
+			return waiting
+		}, 5*time.Second, 20*time.Millisecond, "the discard waits for the staff cancel's locks")
+		_, err = tx.Exec(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE NOWAIT", a.alpha.MerchantID().UUID(), pending[0].ID)
+		require.NoError(t, err, "staff cancellation can acquire the pending action")
+		require.NoError(t, tx.Commit(t.Context()))
+		select {
+		case err := <-discarded:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("discard stayed blocked after the locks were released")
+		}
+		stalled := subscriptionState(t, a, n.sub.ID, "past_due")
+		require.NotNil(t, stalled.Dunning)
+		require.Nil(t, stalled.Dunning.NextRetryAt)
+
+		full := ops.ProviderWritesFull
+		setMerchantControls(t, a, &full, nil, "enable recovery")
+		a.clock.Advance(time.Minute)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+n.sub.ID.String()+"/retry-now",
+			a.aliceToken, billing.RetrySubscriptionNowParams{}, map[string]string{"Idempotency-Key": "retry-after-discard"})
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		recovered := subscriptionState(t, a, n.sub.ID, "past_due")
+		require.NotNil(t, recovered.Dunning)
+		require.NotNil(t, recovered.Dunning.NextRetryAt)
+		a.clock.advanceTo(recovered.Dunning.NextRetryAt.Add(time.Minute))
+		n.card("")
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		subscriptionState(t, a, n.sub.ID, "active")
+		require.Equal(t, 3, n.rebills(t, n.sub.ID), "discarded, customer-initiated, and budgeted retry")
 	})
 
 	t.Run("OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once", func(t *testing.T) {

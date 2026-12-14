@@ -27,7 +27,6 @@ import {
   intervalLabel,
   isEnding,
   isLive,
-  LIVE_STATUSES,
   subscriptionName,
 } from "./format"
 import { EmptyState, ErrorState, ListSkeleton, Section } from "./section"
@@ -158,6 +157,8 @@ export function SubscriptionsPanel({
             locale
           )
           const scheduled = isEnding(s)
+          const canCancel = s.can_cancel
+          const bookEndNeedsCancel = s.cancel_at_period_end && canCancel
           const renews =
             live &&
             !scheduled &&
@@ -174,6 +175,11 @@ export function SubscriptionsPanel({
             Date.parse(s.current_period_ends_at) <= now
               ? formatDate(s.current_period_starts_at, locale)
               : null
+          const accessSummary = accessEnd
+            ? t("subscriptions.endsOn", { date: accessEnd })
+            : bookEndNeedsCancel
+              ? null
+              : t("subscriptions.noMorePayments")
           const when = !live
             ? s.status === "ended"
               ? t("subscriptions.noMorePayments")
@@ -182,9 +188,7 @@ export function SubscriptionsPanel({
               ? t("subscriptions.lastPayment", { date: lastPaid })
               : renews && periodEnd
                 ? t("subscriptions.renews", { date: periodEnd })
-                : accessEnd
-                  ? t("subscriptions.endsOn", { date: accessEnd })
-                  : t("subscriptions.noMorePayments")
+                : accessSummary
           const paidWith = !renews
             ? null
             : s.rail === "solana"
@@ -199,7 +203,6 @@ export function SubscriptionsPanel({
                   })
                 : null
           const portal = live && !scheduled ? s.cancel_portal_url : null
-          const canCancel = LIVE_STATUSES.has(s.status) && !scheduled && !portal
           const canChangeCard =
             ((s.resumable && s.collection_policy === "engine") ||
               ((s.status === "active" || s.status === "past_due") &&
@@ -209,7 +212,9 @@ export function SubscriptionsPanel({
             (s.collection_policy === "engine" ||
               s.collection_policy === "nmi_schedule")
           const status =
-            s.status !== "ended" && s.cancel_at_period_end
+            s.status !== "ended" &&
+            s.cancel_at_period_end &&
+            !bookEndNeedsCancel
               ? "cancel_scheduled"
               : s.status === "past_due" && s.dunning_state === "awaiting_method"
                 ? "awaiting_method"
@@ -234,10 +239,12 @@ export function SubscriptionsPanel({
                   </span>
                   <BillingStatusBadge status={status} />
                 </div>
-                <p className="text-sm text-muted-foreground tabular-nums">
-                  {[when, paidWith].filter(Boolean).join(" · ") ||
-                    t("common.notAvailable")}
-                </p>
+                {(!bookEndNeedsCancel || when) && (
+                  <p className="text-sm text-muted-foreground tabular-nums">
+                    {[when, paidWith].filter(Boolean).join(" · ") ||
+                      t("common.notAvailable")}
+                  </p>
+                )}
                 {price ? (
                   <p
                     className={cn(
@@ -263,7 +270,7 @@ export function SubscriptionsPanel({
                 ) : null}
               </div>
               <div className="flex flex-wrap gap-2 @md:justify-end">
-                {s.resumable ? (
+                {s.resumable && !bookEndNeedsCancel ? (
                   <Button
                     variant="outline"
                     size="sm"

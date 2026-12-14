@@ -210,6 +210,9 @@ func (s *Collector) openCheckoutSolana(ctx context.Context, d *db.DB, merchantID
 		if prior.Status != models.OperationRequiresAction && prior.Status != models.OperationExpired {
 			return invoices.ErrInProgress
 		}
+		if err := s.deps.invoices.CheckoutStillBuyable(ctx, q, current, target.session.Lines, now); err != nil {
+			return err
+		}
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
 			MerchantID: merchantID, ID: replaces, Status: models.OperationExpired, Reason: &requoted, Now: now,
 		}); err != nil {

@@ -605,8 +605,12 @@ func TestSolanaContracts(t *testing.T) {
 
 	t.Run("OR-J08-S148/a-replaced-solana-quote-keeps-its-credit-until-the-chain-proves-it-unpaid", func(t *testing.T) {
 		s := newSolanaWorld(t, false)
+		pass, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "pass-s148", DisplayName: "Pass", Entitlements: []string{"pass:s148"},
+		})
+		require.NoError(t, err)
 		product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
-			Key: "chain-s148", DisplayName: "Chain S148", Ownership: catalog.OwnershipConsumable,
+			Key: "chain-s148", DisplayName: "Chain S148", Ownership: catalog.OwnershipConsumable, RequiredEntitlements: []string{"pass:s148"},
 		})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{
@@ -615,6 +619,15 @@ func TestSolanaContracts(t *testing.T) {
 		})
 		require.NoError(t, err)
 		aliceID := customerOf(s.alice)
+		grantPass := func(key string) {
+			t.Helper()
+			ends := s.clock.Now().Add(15 * time.Minute)
+			_, err := s.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
+				CustomerID: aliceID, ProductID: pass.ID, Reason: billing.GrantReasonComp, EndsAt: &ends,
+			}}, openrails.WithIdempotencyKey(key))
+			require.NoError(t, err)
+		}
+		grantPass("wallet-pass")
 		_, err = s.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
 			CustomerID: aliceID, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "s148",
 		}})
@@ -651,6 +664,12 @@ func TestSolanaContracts(t *testing.T) {
 		first := s.walletPayable(t, walletPath)
 		s.clock.Advance(16 * time.Minute)
 		s.node.AdvanceBlocks(200)
+		status, raw = s.request(t, http.MethodPost, walletPath, s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"entitlement_required"`)
+		require.Equal(t, decUSD(0), balance())
+
+		grantPass("renewed-wallet-pass")
 		fresh := s.walletPayable(t, walletPath)
 		require.NotEqual(t, solanaMemo(t, first), solanaMemo(t, fresh))
 		require.Equal(t, decUSD(0), balance())

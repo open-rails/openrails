@@ -3,10 +3,13 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -622,6 +625,70 @@ func TestBlocks(t *testing.T) {
 		same(t, 1, len(sentWith(c.p, "sale", "critical-nmi-key-rotated")))
 		same(t, billing.InvoicePaid, renewalInvoice(t, c.a, sub.ID, due).Status)
 		same(t, billing.IncidentResolved, incidentByID(t, c.a.alpha, held).Status)
+	})
+
+	t.Run("OR-J62-S26/a-refused-key-holds-an-accepted-saved-card-sale-until-rotation", func(t *testing.T) {
+		h := newHeldWorld(t)
+		c := h.claimWorld
+		h.takeNewPayments(t)
+		a, p := c.a, c.p
+		method := saveStoredCard(t, a, a.aliceToken, onlyPSP(t, a.alpha),
+			p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}))
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "held-sale", DisplayName: "Held sale", Ownership: catalog.OwnershipConsumable,
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
+		})
+		require.NoError(t, err)
+
+		sales := len(p.core.Sales())
+		p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, err := url.ParseQuery(string(body))
+			if err != nil {
+				return nil, err
+			}
+			if form.Get("security_key") == "critical-nmi-key" && form.Get("type") == "sale" {
+				return answer(r, http.StatusOK, "response=3&response_code=300&responsetext=Invalid+security+key"), nil
+			}
+			return serve(), nil
+		})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID}},
+			ExpectedTotal: ptr(decUSD(5_000_000)),
+			Payment:       &billing.PaymentParams{PaymentMethodID: &method.ID},
+		}, map[string]string{"Idempotency-Key": "held-sale"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		held := heldOn(t, a.world, "card_sale", 1)
+		require.False(t, held.IsZero())
+		op := opsOf(t, a.world, "card_sale")[0]
+		require.Zero(t, op.Attempts)
+		var submitted bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result_evidence ? 'sale_submitted' OR result_evidence ? 'submitted_at' FROM "+
+			pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), op.ID).Scan(&submitted))
+		require.False(t, submitted, "proven refusal removes the submission fence")
+		require.Len(t, p.core.Sales(), sales)
+
+		fleet := quietFleet(t, a.world, 1)
+		h.putPSPKey(t, "critical-nmi-key-rotated")
+		h.announce(t)
+		eventually(t, func() bool {
+			current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+			require.NoError(t, err)
+			return current.Status == billing.CheckoutSessionComplete
+		}, 20*time.Second, 50*time.Millisecond, "the existing operation runs after rotation")
+		settleOperations(t, fleet)
+		require.Len(t, p.core.Sales(), sales+1)
+		same(t, billing.IncidentResolved, incidentByID(t, a.alpha, held).Status)
 	})
 
 	t.Run("OR-J62-S24/a-refused-key-holds-a-staff-refund-and-a-new-key-refunds-it-once", func(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -127,11 +128,15 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest, at time.Time) (
 		}
 		after = page[len(page)-1].ID
 		was := make(map[uuid.UUID]string, len(page))
-		var ids []uuid.UUID
+		var ids, renewals []uuid.UUID
 		for _, row := range page {
 			if Discardable(row) {
 				was[row.ID] = row.Status
 				ids = append(ids, row.ID)
+				if row.Origin == "system" && row.SubscriptionID != nil &&
+					(row.IntentType == subscriptions.TypeManualRebill || row.IntentType == subscriptions.TypeSubscriptionCollection) {
+					renewals = append(renewals, *row.SubscriptionID)
+				}
 			} else {
 				out.Skipped = append(out.Skipped, row)
 			}
@@ -143,7 +148,7 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest, at time.Time) (
 				}
 			}
 		} else if len(ids) > 0 {
-			discarded, err := s.discardPage(ctx, mid.UUID(), ids, note, actor, reason, at)
+			discarded, err := s.discardPage(ctx, mid.UUID(), ids, renewals, note, actor, reason, at)
 			if err != nil {
 				return out, err
 			}
@@ -164,13 +169,18 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest, at time.Time) (
 	}
 }
 
-func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string, at time.Time) ([]gen.BillingAction, error) {
+func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids, renewals []uuid.UUID, note string, by billing.LogActor, reason string, at time.Time) ([]gen.BillingAction, error) {
 	var discarded []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
-		lockedCustomers, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: mid, Ids: ids})
+		lockedCustomers, err := q.LockActionCustomers(ctx, gen.LockActionCustomersParams{MerchantID: mid, Ids: ids, RenewalIds: renewals})
 		if err != nil {
-			return fmt.Errorf("intents: lock conversion refund customers: %w", err)
+			return fmt.Errorf("intents: lock discard customers: %w", err)
+		}
+		if len(renewals) > 0 {
+			if _, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: renewals}); err != nil {
+				return fmt.Errorf("intents: lock discarded renewals: %w", err)
+			}
 		}
 		rows, err := q.DiscardActions(ctx, gen.DiscardActionsParams{
 			Reason: note, CanceledBy: string(by), CancelReason: reason, CanceledAt: at.UTC(),

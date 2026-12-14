@@ -470,7 +470,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		hasFiatCredit := false
 		if in.CustomerID != uuid.Nil {
-			hasFiatCredit, err = customerHasFiatCreditBalance(ctx, txDB, in.CustomerID, quote.Currency, s.deps.clock)
+			hasFiatCredit, err = customerHasFiatCreditBalance(ctx, txDB, in.CustomerID, quote.Currency, now)
 			if err != nil {
 				return err
 			}
@@ -833,9 +833,6 @@ func (s *Service) RequoteCredit(ctx context.Context, session *Session) (*Session
 		if row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) || !row.ExpiresAt.After(now) {
 			return nil
 		}
-		if err := releaseCheckoutCredit(ctx, q, row, uuid.Nil, now); err != nil {
-			return err
-		}
 		limit := checkoutCreditLimit(models.DerefInt64(row.Total), session.Lines)
 		var credit int64
 		if limit > 0 && moneyutil.RequireFiatCurrency(cur) == nil {
@@ -1083,41 +1080,6 @@ func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) err
 	}
 }
 
-// ReconcileOpenCredit returns the draws that predate payment admission on
-// open sessions which are waiting for a payment method.
-func (s *Service) ReconcileOpenCredit(ctx context.Context, now time.Time, batch int32) error {
-	database := s.deps.db
-	rows, err := database.GenDirectory().ListCheckoutCreditToReconcile(ctx, batch)
-	if err != nil {
-		return err
-	}
-	for _, candidate := range rows {
-		err := database.RunInMerchantScope(ctx, billing.MerchantID(candidate.MerchantID), "checkout credit reconciliation", func(ctx context.Context) error {
-			return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				q := database.NewWithPgxTx(tx).Gen(ctx)
-				if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: candidate.MerchantID, ID: *candidate.CustomerID}); err != nil {
-					return err
-				}
-				row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: candidate.MerchantID, ID: candidate.ID})
-				if db.IsNotFound(err) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				if row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) {
-					return nil
-				}
-				return releaseCheckoutCredit(ctx, q, row, uuid.Nil, now)
-			})
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -1179,11 +1141,6 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	}
 	if n != 1 {
 		return nil, ErrNotExpirable
-	}
-	if row.PaymentStatus == string(billing.PaymentIntentRequiresPaymentMethod) {
-		if err := releaseCheckoutCredit(ctx, q, row, uuid.Nil, now); err != nil {
-			return nil, err
-		}
 	}
 	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
 		return nil, err

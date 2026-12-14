@@ -191,6 +191,9 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return h.finalizeNotExecuted(ctx, intent, p, "instrument_changed", err.Error())
 	}
 	if err != nil {
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials")
+		}
 		// Nothing reached the provider: park without consuming the attempt.
 		return intents.Parked("collection not armed: " + err.Error())
 	}
@@ -255,6 +258,9 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// charger raises this refusal before entering its provider callback.
 		// An existing marker never reaches this path or authorizes nonexecution.
 		return h.finalizeNotExecuted(ctx, intent, p, "instrument_changed", err.Error(), proof)
+	}
+	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+		return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials", collectionEvidenceSubmittedAt, intents.SubmittedDBAtKey)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		// This fresh owner alone knows its call never entered a provider POST.

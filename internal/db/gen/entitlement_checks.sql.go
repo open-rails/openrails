@@ -46,7 +46,8 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                    CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
                          THEN GREATEST(book.as_of, s.started_at)
                          ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
@@ -68,7 +69,7 @@ CROSS JOIN LATERAL (
                              OR EXISTS (SELECT 1 FROM billing.product_access bh
                                         WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                           AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                          AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $3::timestamptz))))
+                                          AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                         ELSE true END,
                         (s.collection_policy = 'engine' AND s.status = 'active' AND $4::boolean AND EXISTS (
                             SELECT 1 FROM billing.actions a
@@ -281,7 +282,8 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                    CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
                          THEN GREATEST(book.as_of, s.started_at)
                          ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
@@ -303,7 +305,7 @@ CROSS JOIN LATERAL (
                              OR EXISTS (SELECT 1 FROM billing.product_access bh
                                         WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                           AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                          AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
+                                          AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                         ELSE true END,
                         (s.collection_policy = 'engine' AND s.status = 'active' AND $4::boolean AND EXISTS (
                             SELECT 1 FROM billing.actions a
@@ -529,7 +531,8 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                    CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
                          THEN GREATEST(book.as_of, s.started_at)
                          ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
@@ -551,7 +554,7 @@ CROSS JOIN LATERAL (
                              OR EXISTS (SELECT 1 FROM billing.product_access bh
                                         WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                           AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                          AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $3::timestamptz))))
+                                          AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                         ELSE true END,
                         (s.collection_policy = 'engine' AND s.status = 'active' AND $4::boolean AND EXISTS (
                             SELECT 1 FROM billing.actions a
@@ -742,7 +745,8 @@ WITH owned AS MATERIALIZED (
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT
-                CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
                      THEN GREATEST(book.as_of, s.started_at)
                      ELSE billing.derive_sub_item_window_start(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
@@ -764,7 +768,7 @@ WITH owned AS MATERIALIZED (
                          OR EXISTS (SELECT 1 FROM billing.product_access bh
                                     WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                       AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                      AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $8::timestamptz))))
+                                      AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                     ELSE true END,
                     (s.collection_policy = 'engine' AND s.status = 'active' AND $9::boolean AND EXISTS (
                         SELECT 1 FROM billing.actions a

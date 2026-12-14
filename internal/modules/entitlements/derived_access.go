@@ -45,6 +45,13 @@ func derivePeriodStartGo(r gen.ListDerivedSubscriptionAccessSourcesRow, spec Acc
 		}
 		return start
 	}
+	if r.BookAsOf != nil {
+		start := r.BookAsOf.UTC()
+		if r.StartedAt != nil && r.StartedAt.After(start) {
+			start = r.StartedAt.UTC()
+		}
+		return start
+	}
 	if r.CurrentPeriodEndsAt != nil {
 		end := r.CurrentPeriodEndsAt.UTC()
 		if span := PeriodSpan(spec, r.CurrentPeriodStartsAt, r.CurrentPeriodEndsAt); span > 0 {
@@ -260,14 +267,14 @@ func synthesizeDerivedAccessRows(
 			r.CollectionPolicy != string(models.CollectionPolicyEngine) && r.CurrentPeriodEndsAt == nil &&
 			r.BookAsOf != nil && r.KeepsBookAccess:
 			sAt := r.BookAsOf.UTC()
-			if at.Before(sAt) {
-				sAt = at
+			if r.StartedAt != nil && r.StartedAt.After(sAt) {
+				sAt = r.StartedAt.UTC()
 			}
 			gStart = &sAt
 		case isBookCancelGrace:
 			sAt := r.BookAsOf.UTC()
-			if at.Before(sAt) {
-				sAt = at
+			if r.StartedAt != nil && r.StartedAt.After(sAt) {
+				sAt = r.StartedAt.UTC()
 			}
 			if hasPaid && paidEnd.After(sAt) {
 				sAt = paidEnd

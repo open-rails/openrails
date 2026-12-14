@@ -194,7 +194,7 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 	var canceled []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
-		lockedCustomers, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: mid, Ids: ids})
+		lockedCustomers, err := q.LockActionCustomers(ctx, gen.LockActionCustomersParams{MerchantID: mid, Ids: ids})
 		if err != nil {
 			return fmt.Errorf("intents: lock conversion refund customers: %w", err)
 		}

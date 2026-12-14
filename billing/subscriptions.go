@@ -247,6 +247,9 @@ type Subscription struct {
 	// CancelPortalURL is where the customer cancels when CancelMode is
 	// external_portal (rails that keep cancellation on their own site).
 	CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
+	// CanCancel reports whether the customer can request a stop through OpenRails.
+	// The self routes fill it.
+	CanCancel *bool `json:"can_cancel,omitempty"`
 	// Access summarizes the paid access this subscription grants; the self
 	// routes fill it.
 	Access *SubscriptionAccess `json:"access,omitempty"`

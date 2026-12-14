@@ -3156,6 +3156,54 @@ func (q *Queries) ListUnresolvedOperationOrders(ctx context.Context, arg ListUnr
 	return items, nil
 }
 
+const lockActionCustomers = `-- name: LockActionCustomers :many
+SELECT c.id
+FROM billing.customers c
+WHERE c.merchant_id = $1::uuid
+  AND (c.id IN (
+    SELECT s.customer_id FROM billing.subscriptions s
+    WHERE s.merchant_id = c.merchant_id AND s.id = ANY($2::uuid[])
+  ) OR c.id IN (
+    SELECT unnest(ARRAY[d.customer_id, r.customer_id])
+    FROM billing.actions i
+    JOIN billing.payments r ON r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+      AND r.id::text = i.payload->>'reservation_id'
+    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
+      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
+    WHERE i.merchant_id = $1::uuid AND i.id = ANY($3::uuid[])
+      AND i.intent_type = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  ))
+ORDER BY c.id
+FOR NO KEY UPDATE
+`
+
+type LockActionCustomersParams struct {
+	MerchantID uuid.UUID
+	RenewalIds []uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Lock renewal customers and both owners of any conversion refunds in id order.
+func (q *Queries) LockActionCustomers(ctx context.Context, arg LockActionCustomersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockActionCustomers, arg.MerchantID, arg.RenewalIds, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActionForCollectionCompletion = `-- name: LockActionForCollectionCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at FROM billing.actions
 WHERE id = $1::uuid AND merchant_id = $2::uuid
@@ -3419,50 +3467,6 @@ func (q *Queries) LockActionForTierCompletion(ctx context.Context, arg LockActio
 		&i.CollectionBoundAt,
 	)
 	return i, err
-}
-
-const lockConversionRefundCustomers = `-- name: LockConversionRefundCustomers :many
-SELECT c.id
-FROM billing.customers c
-WHERE c.merchant_id = $1::uuid
-  AND c.id IN (
-    SELECT unnest(ARRAY[d.customer_id, r.customer_id])
-    FROM billing.actions i
-    JOIN billing.payments r ON r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
-      AND r.id::text = i.payload->>'reservation_id'
-    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
-      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
-    WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[])
-      AND i.intent_type = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
-  )
-ORDER BY c.id
-FOR NO KEY UPDATE
-`
-
-type LockConversionRefundCustomersParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// Lock both the credit owner and the payment owner before releasing conversion refunds.
-func (q *Queries) LockConversionRefundCustomers(ctx context.Context, arg LockConversionRefundCustomersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockConversionRefundCustomers, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const markActionFailedRetryable = `-- name: MarkActionFailedRetryable :execrows
@@ -4426,8 +4430,6 @@ WITH discarded AS (
       JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = d.subscription_id
      WHERE s.deleted_at IS NULL AND s.canceled_at IS NULL AND NOT s.cancel_at_period_end
        AND s.status IN ('active', 'past_due') AND s.current_period_ends_at = d.due_at
-     ORDER BY s.id, d.action_id
-     FOR NO KEY UPDATE OF s
 ), stalled AS (
     SELECT DISTINCT ON (id) id, status, collection_policy, due_at, action_id
       FROM current_due
@@ -4461,8 +4463,7 @@ type StallDiscardedRenewalsRow struct {
 }
 
 // Clears the next retry of each discarded system renewal still due and returns
-// those subscriptions. Lock them until their incident items are raised so a
-// verified outcome moving the period can clear them.
+// those subscriptions. The caller holds their locks through incident creation.
 // A data-modifying WITH runs whether or not the SELECT reads it.
 func (q *Queries) StallDiscardedRenewals(ctx context.Context, arg StallDiscardedRenewalsParams) ([]StallDiscardedRenewalsRow, error) {
 	rows, err := q.db.Query(ctx, stallDiscardedRenewals, arg.MerchantID, arg.Ids, arg.Now)
@@ -4662,13 +4663,14 @@ func (q *Queries) SupersedeUnsubmittedSystemAction(ctx context.Context, arg Supe
 
 const takeBackActionProgress = `-- name: TakeBackActionProgress :execrows
 UPDATE billing.actions
-SET result_evidence = result_evidence - $1::text, updated_at = now()
+SET result_evidence = result_evidence - $1::text[], updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND status = 'in_flight' AND claim_token = $4::int
+  AND lease_expires_at > now()
 `
 
 type TakeBackActionProgressParams struct {
-	Key        string
+	Keys       []string
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	ClaimToken int32
@@ -4678,7 +4680,7 @@ type TakeBackActionProgressParams struct {
 // send was refused before the wire.
 func (q *Queries) TakeBackActionProgress(ctx context.Context, arg TakeBackActionProgressParams) (int64, error) {
 	result, err := q.db.Exec(ctx, takeBackActionProgress,
-		arg.Key,
+		arg.Keys,
 		arg.ID,
 		arg.MerchantID,
 		arg.ClaimToken,

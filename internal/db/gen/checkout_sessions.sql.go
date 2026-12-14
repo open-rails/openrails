@@ -119,39 +119,6 @@ func (q *Queries) BindCheckoutSessionCustomer(ctx context.Context, arg BindCheck
 	return i, err
 }
 
-const checkoutCreditStillHeld = `-- name: CheckoutCreditStillHeld :one
-SELECT (EXISTS (
-    SELECT 1 FROM billing.credit_transactions
-    WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-      AND currency = $3::text AND operation = 'order' AND source = 'checkout_credit'
-      AND source_id = 'checkout:' || $4::uuid::text AND type = 'spend'
-) AND NOT EXISTS (
-    SELECT 1 FROM billing.credit_grants
-    WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-      AND source_id LIKE 'checkout_expire:' || $4::uuid::text || '/%'
-))::boolean AS held
-`
-
-type CheckoutCreditStillHeldParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	ID         uuid.UUID
-}
-
-// Sessions opened before credit moved to payment admission can still hold a draw.
-func (q *Queries) CheckoutCreditStillHeld(ctx context.Context, arg CheckoutCreditStillHeldParams) (bool, error) {
-	row := q.db.QueryRow(ctx, checkoutCreditStillHeld,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.ID,
-	)
-	var held bool
-	err := row.Scan(&held)
-	return held, err
-}
-
 const clearCheckoutDraftShippingCache = `-- name: ClearCheckoutDraftShippingCache :exec
 UPDATE billing.checkout_sessions
 SET shipping_options = NULL,
@@ -1299,50 +1266,6 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 		&i.CreditedAmount,
 	)
 	return i, err
-}
-
-const listCheckoutCreditToReconcile = `-- name: ListCheckoutCreditToReconcile :many
-SELECT s.merchant_id, s.id, s.customer_id
-FROM billing.checkout_sessions s
-WHERE s.status = 'open' AND s.payment_status = 'requires_payment_method'
-  AND s.credited_amount > 0 AND s.customer_id IS NOT NULL
-  AND EXISTS (
-      SELECT 1 FROM billing.credit_transactions t
-      WHERE t.merchant_id = s.merchant_id AND t.customer_id = s.customer_id AND t.currency = s.currency
-        AND t.operation = 'order' AND t.source = 'checkout_credit' AND t.source_id = 'checkout:' || s.id::text AND t.type = 'spend'
-  ) AND NOT EXISTS (
-      SELECT 1 FROM billing.credit_grants g
-      WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
-        AND g.source_id LIKE 'checkout_expire:' || s.id::text || '/%'
-  )
-ORDER BY s.merchant_id, s.expires_at, s.id
-LIMIT $1::integer
-`
-
-type ListCheckoutCreditToReconcileRow struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID *uuid.UUID
-}
-
-func (q *Queries) ListCheckoutCreditToReconcile(ctx context.Context, rowLimit int32) ([]ListCheckoutCreditToReconcileRow, error) {
-	rows, err := q.db.Query(ctx, listCheckoutCreditToReconcile, rowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCheckoutCreditToReconcileRow
-	for rows.Next() {
-		var i ListCheckoutCreditToReconcileRow
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.CustomerID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listCheckoutSessionLines = `-- name: ListCheckoutSessionLines :many

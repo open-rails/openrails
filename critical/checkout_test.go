@@ -12,13 +12,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/open-rails/openrails/network"
 	"github.com/stretchr/testify/require"
 )
 
@@ -763,44 +764,56 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, decUSD(8_000_000), balance())
 	})
 
-	t.Run("OR-J08-S149/an-open-checkout-with-an-old-draw-gives-it-back-before-it-expires", func(t *testing.T) {
-		a, _ := newNMIWorld(t)
+	t.Run("OR-J08-S153/shared-checkout-paid-from-credit-needs-no-vault-or-card", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.cfg.Network.Enabled = true
+			m := cfgMerchant(w.cfg, "alpha")
+			m.CustomerAccountMode = billing.CustomerAccountModeShared
+			setCfgMerchant(&w.cfg, "alpha", m)
+			t.Cleanup(func() {
+				_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_network"}.Sanitize()+" CASCADE")
+				require.NoError(t, err)
+			})
+		})
+		status, raw := a.request(t, http.MethodGet, "/v1/network/profile", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var profile handlers.NetworkProfile
+		require.NoError(t, json.Unmarshal(raw, &profile))
+		require.Nil(t, profile.DefaultPaymentMethodID)
+		net := internalengine.Graph(a.engine).Runtime.Network
+		link, err := net.EnsureLink(t.Context(), network.EnsureLinkParams{
+			ProfileID: profile.ID, MerchantID: a.alpha.MerchantID(), Method: network.LinkMethodCheckout,
+		})
+		require.NoError(t, err)
+		_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: link.CustomerID, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s153",
+		}})
+		require.NoError(t, err)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
-			Key: "item-s149", DisplayName: "Item S149", Ownership: catalog.OwnershipConsumable,
+			Key: "shared-item", DisplayName: "Shared item", Ownership: catalog.OwnershipConsumable,
 		})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
-			ProductID: product.ID, Key: "once-s149", Currency: "USD", Kind: "fixed",
+			ProductID: product.ID, Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
 		})
 		require.NoError(t, err)
-		customer := customerOf(a.alice)
-		_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
-			CustomerID: customer, Currency: "USD", Amount: decUSD(2_000_000), Source: "critical", SourceID: "s149",
-		}})
+		session, err := a.alpha.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{
+			CustomerID: link.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}},
+		}, openrails.WithIdempotencyKey("network-credit-session"))
 		require.NoError(t, err)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
-			Lines: []billing.LineParams{{PriceID: price.ID}},
-		})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		session := readCheckout(t, raw)
-		mid := a.alpha.MerchantID()
-		rt := internalengine.Graph(a.engine).Runtime
-		ctx := merchant.WithID(t.Context(), mid)
-		require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			book := ledger.NewBook(rt.DB.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), a.clock.Now)
-			_, err := book.Spend(ctx, customer.UUID(), "USD", 2_000_000, "openrails", "checkout",
-				ledger.Coord{Operation: ledger.OpInvoice, Source: "checkout_credit", SourceID: "checkout:" + session.ID.UUID().String()})
-			return err
-		}))
-		require.NoError(t, rt.Checkouts.ReconcileOpenCredit(t.Context(), a.clock.Now(), 10))
-		require.NoError(t, rt.Checkouts.ReconcileOpenCredit(t.Context(), a.clock.Now(), 10))
-		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.Equal(t, decUSD(0), session.AmountDue)
+
+		status, raw = a.request(t, http.MethodPost, "/v1/network/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken,
+			map[string]any{"expected_total": "0"}, map[string]string{"Idempotency-Key": "network-credit"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var result handlers.PayNetworkCheckoutResponse
+		require.NoError(t, json.Unmarshal(raw, &result))
+		require.Equal(t, billing.CheckoutSessionComplete, result.CheckoutSession.Status)
+		require.Nil(t, result.PaymentMethodID)
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", link.CustomerID, billing.GetCreditBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Equal(t, decUSD(2_000_000), funds.Balance)
-		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.CheckoutSessionOpen, current.Status)
+		require.Equal(t, decUSD(0), funds.Balance)
 	})
 
 	t.Run("OR-J08-S150/a-credit-top-up-leaves-existing-promotional-credit-in-the-wallet", func(t *testing.T) {

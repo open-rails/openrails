@@ -538,9 +538,6 @@ func (s *Service) commitSessionUpdate(
 
 		newCredited := row.CreditedAmount
 		if row.CustomerID != nil {
-			if err := releaseCheckoutCredit(ctx, q, row, uuid.Nil, now); err != nil {
-				return err
-			}
 			newCredited, err = previewFiatCredit(ctx, q, merchantID, *row.CustomerID, models.DerefStr(row.Currency), checkoutCreditLimit(newTotal, lines), now)
 			if err != nil {
 				return err

@@ -887,14 +887,13 @@ func (s *Store) MarkInvoiceClosed(ctx context.Context, id uuid.UUID) error {
 	return s.db.Gen(ctx).MarkActionInvoiceClosed(ctx, gen.MarkActionInvoiceClosedParams{ID: id, MerchantID: mid.UUID()})
 }
 
-// TakeBackProgress removes the progress marker key in's claim wrote, while
-// that claim still holds the operation.
-func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key string) error {
+// TakeBackProgress removes progress markers in's claim wrote while it still holds the operation.
+func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, keys ...string) error {
 	token, err := ClaimTokenForRow(ctx, in)
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).TakeBackActionProgress(ctx, gen.TakeBackActionProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token})
+	n, err := s.db.Gen(ctx).TakeBackActionProgress(ctx, gen.TakeBackActionProgressParams{Keys: keys, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token})
 	if err != nil {
 		return err
 	}

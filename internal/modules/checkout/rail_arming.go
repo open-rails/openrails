@@ -11,6 +11,9 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -640,4 +643,15 @@ func submitProxiedStripeZeroVerify(
 		return "", errors.Join(charge.ErrNotDispatched, err)
 	}
 	return rawCharger.VerifyRawCard(ctx, target, transport, src, "engine-setup:"+setupParams.SessionID.String(), true)
+}
+
+// holdNMICollection parks a proven credential refusal. Only the submitting
+// claim can remove its write-ahead markers.
+func holdNMICollection(ctx context.Context, d *db.DB, in gen.BillingAction, reason string, markers ...string) intents.Outcome {
+	if len(markers) > 0 {
+		if err := intents.NewStore(d).TakeBackProgress(ctx, in, markers...); err != nil {
+			return intents.Ambiguous("record NMI credential refusal: " + err.Error())
+		}
+	}
+	return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, uuidOf(in.PspID), reason))
 }

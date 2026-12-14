@@ -3,7 +3,7 @@
 -- attempt, in the order its daily budget takes them: cases already attempted
 -- first, so their retries keep their window; then a card its account updater
 -- answered for since the renewal was due; then the most recently paid. One
--- page.
+-- page. The projected next attempt is cleared while a discard stalls the case.
 SELECT sub.* FROM billing.subscriptions sub
 JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
@@ -13,9 +13,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.next_collection_attempt_at <= sqlc.arg(now)::timestamptz
   AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                   AND p.intent_type = 'manual_rebill'
-                  AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                       OR (p.status = 'discarded' AND p.origin = 'system'
-                           AND (p.payload->'renewal'->>'period_start')::timestamptz = sub.current_period_ends_at)))
+                  AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)
 ORDER BY i.dunning_declines + i.dunning_transient_declines = 0,
          NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm

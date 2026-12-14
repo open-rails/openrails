@@ -254,6 +254,7 @@ func TestBookAccess(t *testing.T) {
 		start := c.now.Add(-3 * claimDay).Truncate(time.Second)
 		paid := start.Add(7 * claimDay)
 		dee := c.schedule(t, start, paid)
+		dee.customer = customerOf(c.a.alice)
 		c.p.core.AddScheduleSale(dee.schedule, start)
 		canceled := c.now.Add(-claimDay)
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
@@ -317,10 +318,15 @@ func TestBookAccess(t *testing.T) {
 		require.Equal(t, sub.String(), local["subscription_id"])
 		c.accessUntil(t, dee, paid)
 
+		mine := mySubscription(t, c.a, sub)
+		require.True(t, mine.CancelAtPeriodEnd)
+		require.Equal(t, ptr(true), mine.CanCancel, "the book's end leaves a fresh cancel available")
+
 		stop := c.p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodDelete }, nmimock.HoldRequest)
 		defer stop.Release()
-		_, err = c.a.alpha.Subscriptions().Cancel(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "member asked"})
-		require.NoError(t, err)
+		status, raw := c.a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", c.a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, ptr(false), mySubscription(t, c.a, sub).CanCancel)
 		wakeOperations(t, fleet)
 		select {
 		case <-stop.Arrived():
@@ -377,6 +383,15 @@ func TestBookAccess(t *testing.T) {
 		reads(nil)
 		require.Equal(t, "past_due", c.stored(t, m).Status)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "the first read preserves the lapse")
+
+		members := metricTable(t, c.a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"members"},
+			Range: &billing.MetricsRange{
+				From: c.now.Add(-time.Hour).Format(time.RFC3339),
+				To:   c.now.Add(time.Minute).Format(time.RFC3339),
+			},
+		})
+		require.Zero(t, whole(t, only(t, members)["members"]), "the lapse also excludes the customer from membership metrics")
 
 		c.a.clock.advanceTo(next.Add(2 * time.Hour))
 		declined = c.p.core.AddScheduleSale(m.schedule, next)
@@ -501,6 +516,32 @@ func TestBookAccess(t *testing.T) {
 		require.Len(t, currentGrace, 1, "history reaching book.AsOf hands off to open-ended grace")
 		require.Nil(t, currentGrace[0].EndsAt, "provisional grace is open-ended")
 		require.True(t, entitled(t, c.a.alpha, current.customer, "nmi:member"), "current member keeps access while awaiting provider read")
+	})
+
+	t.Run("OR-J61-S57/an-undated-book-does-not-grant-access-before-cutover", func(t *testing.T) {
+		c := newClaimWorld(t)
+		cutover := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		m := c.schedule(t, cutover.Add(-30*claimDay), cutover.Add(5*claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf: cutover, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "undated", nil)},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"undated"}, res.Imported)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		grace := graceGrantsFor(t, c.a.world, m.customer, sub.ID.UUID())
+		require.Len(t, grace, 1)
+		sameInstant(t, cutover, grace[0].StartsAt)
+
+		for _, at := range []time.Time{cutover.Add(-time.Hour), cutover} {
+			check, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+				CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: at,
+			})
+			require.NoError(t, err)
+			require.Equal(t, !at.Before(cutover), check.Entitlements["nmi:member"])
+		}
 	})
 
 	t.Run("OR-J61-S45/a-redeclared-unread-import-keeps-its-open-grace", func(t *testing.T) {

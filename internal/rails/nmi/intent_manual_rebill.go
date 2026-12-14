@@ -239,7 +239,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingAction)
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if classifyNMIWriteError(err, nmiWriteCredentialsRejected) == nmiWriteCredentialsRejected {
-		if clearErr := intents.NewStore(h.DB).TakeBackProgress(ctx, in, intents.RebillSubmittedAtKey); clearErr != nil {
+		if clearErr := intents.NewStore(h.DB).TakeBackProgress(ctx, in, intents.RebillSubmittedAtKey, intents.SubmittedDBAtKey); clearErr != nil {
 			return intents.Ambiguous("record rebill credential refusal: " + clearErr.Error())
 		}
 		return nmiAuthDenialOutcome(in, "NMI rebill", err)

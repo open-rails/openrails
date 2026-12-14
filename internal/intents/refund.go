@@ -344,7 +344,7 @@ func (r RefundReservations) Terminally(ctx context.Context, intent gen.BillingAc
 	if err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
-		lockedCustomers, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: intent.MerchantID, Ids: []uuid.UUID{intent.ID}})
+		lockedCustomers, err := q.LockActionCustomers(ctx, gen.LockActionCustomersParams{MerchantID: intent.MerchantID, Ids: []uuid.UUID{intent.ID}})
 		if err != nil {
 			return fmt.Errorf("lock conversion refund customers: %w", err)
 		}
