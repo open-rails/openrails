@@ -303,6 +303,7 @@ type stage1State struct {
 	awaitingMethodOpening         bool
 	cycle                         billingCycle
 	providerReadAt                *time.Time
+	settledProviderReadAt         *time.Time
 	startedAt                     *time.Time
 	statedStartedAt               *time.Time
 	deletedAt                     *time.Time
@@ -470,6 +471,10 @@ func resolveStage1(ci canonicalInput) stage1State {
 			if !at.IsZero() && (st.providerReadAt == nil || at.After(*st.providerReadAt)) {
 				t := at
 				st.providerReadAt = &t
+			}
+			if !at.IsZero() && (st.settledProviderReadAt == nil || at.After(*st.settledProviderReadAt)) {
+				t := at
+				st.settledProviderReadAt = &t
 			}
 			if f.ProviderRead != nil && f.ProviderRead.HasTransactionCoverage {
 				if !st.providerReadHasTxnCoverage {

@@ -793,6 +793,7 @@ func stage1Eq(a, b stage1State) bool {
 		a.awaitingMethodOpening == b.awaitingMethodOpening &&
 		a.cycle == b.cycle &&
 		equalTimePtr(a.providerReadAt, b.providerReadAt) &&
+		equalTimePtr(a.settledProviderReadAt, b.settledProviderReadAt) &&
 		equalTimePtr(a.startedAt, b.startedAt) &&
 		equalTimePtr(a.statedStartedAt, b.statedStartedAt) &&
 		equalTimePtr(a.deletedAt, b.deletedAt) &&

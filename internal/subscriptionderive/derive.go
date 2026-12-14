@@ -378,14 +378,16 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				providerConfirmedGone = true
 				continue
 			}
-			// Gate by certainty + EvidenceFloor + !Controls.PSPStale.
-			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC())
+			// Gate by certainty + EvidenceFloor + !Controls.PSPStale (unless a direct
+			// provider read already settled this live observation).
+			settledByRead := obsSettledByProviderRead(obs, st.settledProviderReadAt)
+			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC(), settledByRead)
 			if !ok {
 				out.UnverifiedRisk = true
 				if floored {
 					out.EvidenceFloored = true
 				}
-				if ci.in.Controls.PSPStale {
+				if ci.in.Controls.PSPStale && !settledByRead {
 					out.TerminalHold = &DerivedTerminalHold{
 						Held:      true,
 						Reason:    "psp_stale",
@@ -482,13 +484,14 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			if isIntentionallyPaused(ci, st, dunning, obs.ObservedAt.UTC()) {
 				continue
 			}
-			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC())
+			settledByRead := obsSettledByProviderRead(obs, st.settledProviderReadAt)
+			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC(), settledByRead)
 			if !ok {
 				out.UnverifiedRisk = true
 				if floored {
 					out.EvidenceFloored = true
 				}
-				if ci.in.Controls.PSPStale {
+				if ci.in.Controls.PSPStale && !settledByRead {
 					out.TerminalHold = &DerivedTerminalHold{
 						Held:      true,
 						Reason:    "psp_stale",
@@ -1014,8 +1017,15 @@ func pausedHasTxnCoverage(
 	return false
 }
 
-func gateProviderTerminal(ctrl MerchantControls, evidenceAt time.Time) (ok bool, floored bool) {
-	if ctrl.PSPStale {
+func obsSettledByProviderRead(obs *ObservationFact, settledReadAt *time.Time) bool {
+	return obs != nil &&
+		isLiveProviderRead(obs.Source) &&
+		settledReadAt != nil &&
+		!settledReadAt.UTC().Truncate(time.Microsecond).Before(obs.ObservedAt.UTC().Truncate(time.Microsecond))
+}
+
+func gateProviderTerminal(ctrl MerchantControls, evidenceAt time.Time, settledByRead bool) (ok bool, floored bool) {
+	if ctrl.PSPStale && !settledByRead {
 		return false, false
 	}
 	if !ctrl.EvidenceFloor.IsZero() {

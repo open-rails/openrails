@@ -4169,4 +4169,74 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.NotNil(t, gotLive.DeletionScheduledAt)
 		require.True(t, hasIntentKind(gotLive.DesiredIntents, IntentProviderCancel))
 	})
+
+	t.Run("settled_probe_cancel_remains_ended_when_psp_stale_while_webhook_or_older_read_holds", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+		start := now.Add(-20 * 24 * time.Hour)
+
+		makeBase := func(obsSource string, readAt *time.Time) Input {
+			in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+			in.CreatedAt = start
+			in.Controls.PSPStale = true
+			in.Facts = []Fact{
+				{
+					ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("stale_probe_imp_"+obsSource)),
+					Type:        FactImportDeclared,
+					EffectiveAt: start,
+					Source:      "import",
+					ImportDecl: &ImportDeclaredPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "nmi-sub-stale-1",
+						PriceID:            fixedUUID(10),
+						ProductID:          fixedUUID(11),
+						Status:             models.StatusActive,
+						StartedAt:          tPtr(start),
+						PeriodEnd:          tPtr(start.Add(7 * 24 * time.Hour)),
+					},
+				},
+			}
+			if readAt != nil {
+				in.Facts = append(in.Facts, Fact{
+					ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("stale_probe_read_"+obsSource)),
+					Type:        FactProviderReadSettled,
+					EffectiveAt: *readAt,
+					Source:      "provider",
+					ProviderRead: &ProviderReadPayload{
+						ReadAt: *readAt,
+					},
+				})
+			}
+			in.Observations = []ObservationFact{
+				{
+					ID:         uuid.NewSHA1(uuid.NameSpaceOID, []byte("stale_probe_obs_"+obsSource)),
+					ObservedAt: now,
+					Status:     ObsStatusCanceled,
+					Source:     obsSource,
+				},
+			}
+			return in
+		}
+
+		// Direct probe settled by FactProviderReadSettled(ReadAt >= ObservedAt) stays ended even under PSPStale.
+		gotSettled := Derive(makeBase("probe", tPtr(now)))
+		require.NoError(t, ValidateDerivedInvariants(gotSettled))
+		require.Equal(t, models.StatusEnded, gotSettled.Status)
+		require.Nil(t, gotSettled.TerminalHold)
+
+		// Webhook observation (not a live provider read) remains held by PSPStale.
+		gotWebhook := Derive(makeBase("webhook", tPtr(now)))
+		require.NoError(t, ValidateDerivedInvariants(gotWebhook))
+		require.Equal(t, models.StatusActive, gotWebhook.Status)
+		require.NotNil(t, gotWebhook.TerminalHold)
+		require.True(t, gotWebhook.TerminalHold.Stale)
+
+		// Probe newer than the last settled read remains held by PSPStale.
+		olderRead := now.Add(-time.Hour)
+		gotOlder := Derive(makeBase("probe", &olderRead))
+		require.NoError(t, ValidateDerivedInvariants(gotOlder))
+		require.Equal(t, models.StatusActive, gotOlder.Status)
+		require.NotNil(t, gotOlder.TerminalHold)
+		require.True(t, gotOlder.TerminalHold.Stale)
+	})
 }
