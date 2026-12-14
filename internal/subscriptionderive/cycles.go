@@ -601,6 +601,8 @@ func resolveStage1(ci canonicalInput) stage1State {
 				if p.PaymentMethodID != nil {
 					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
 					st.awaitingMethodOpening = false
+				} else if p.Clear {
+					st.paymentMethodID = nil
 				}
 				if p.Replaced {
 					st.activeAdvice = ""
@@ -822,8 +824,10 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 				consider(f.ProviderRead.StartedAt)
 			}
 		case FactCancelRequested:
-			t := f.EffectiveAt
-			consider(&t)
+			if f.Source != "import" && (f.Cancel == nil || !f.Cancel.ReasonOnly) {
+				t := f.EffectiveAt
+				consider(&t)
+			}
 		}
 	}
 	for _, ib := range ci.importBooks {
@@ -1121,14 +1125,26 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 
 	case models.CollectionPolicyNMISchedule:
 		for _, f := range ci.facts {
-			if f.Type == FactReinstateRequested && f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
-				s := f.Reinstate.PeriodStart.UTC()
-				addSpan(PaidSpan{
-					Start:      &s,
-					End:        f.Reinstate.PeriodEnd.UTC(),
-					Source:     "reinstate_requested",
-					EvidenceAt: f.EffectiveAt.UTC(),
-				})
+			switch f.Type {
+			case FactPlanChanged:
+				if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
+					addSpan(PaidSpan{
+						Start:      cloneTimePtr(p.PeriodStart),
+						End:        p.PeriodEnd.UTC(),
+						Source:     "plan_changed",
+						EvidenceAt: f.EffectiveAt.UTC(),
+					})
+				}
+			case FactReinstateRequested:
+				if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
+					s := f.Reinstate.PeriodStart.UTC()
+					addSpan(PaidSpan{
+						Start:      &s,
+						End:        f.Reinstate.PeriodEnd.UTC(),
+						Source:     "reinstate_requested",
+						EvidenceAt: f.EffectiveAt.UTC(),
+					})
+				}
 			}
 		}
 
@@ -1239,14 +1255,26 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 
 	case models.CollectionPolicyProvider:
 		for _, f := range ci.facts {
-			if f.Type == FactReinstateRequested && f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
-				s := f.Reinstate.PeriodStart.UTC()
-				addSpan(PaidSpan{
-					Start:      &s,
-					End:        f.Reinstate.PeriodEnd.UTC(),
-					Source:     "reinstate_requested",
-					EvidenceAt: f.EffectiveAt.UTC(),
-				})
+			switch f.Type {
+			case FactPlanChanged:
+				if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
+					addSpan(PaidSpan{
+						Start:      cloneTimePtr(p.PeriodStart),
+						End:        p.PeriodEnd.UTC(),
+						Source:     "plan_changed",
+						EvidenceAt: f.EffectiveAt.UTC(),
+					})
+				}
+			case FactReinstateRequested:
+				if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
+					s := f.Reinstate.PeriodStart.UTC()
+					addSpan(PaidSpan{
+						Start:      &s,
+						End:        f.Reinstate.PeriodEnd.UTC(),
+						Source:     "reinstate_requested",
+						EvidenceAt: f.EffectiveAt.UTC(),
+					})
+				}
 			}
 		}
 
@@ -1343,15 +1371,26 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 }
 
 func addUnreadImportSpans(ci canonicalInput, addSpan func(PaidSpan)) {
-	for _, f := range ci.facts {
-		if f.Type == FactImportDeclared && f.ImportDecl != nil && f.ImportDecl.PeriodEnd != nil && !f.ImportDecl.PeriodEnd.IsZero() {
+	var latestDecl *Fact
+	for i := range ci.facts {
+		if ci.facts[i].Type == FactImportDeclared && ci.facts[i].ImportDecl != nil {
+			latestDecl = &ci.facts[i]
+		}
+	}
+	if latestDecl != nil {
+		if latestDecl.ImportDecl.PeriodEnd != nil && !latestDecl.ImportDecl.PeriodEnd.IsZero() {
+			evAt := latestDecl.EffectiveAt.UTC()
+			if latestDecl.ImportDecl.CanceledAt != nil && !latestDecl.ImportDecl.CanceledAt.IsZero() && latestDecl.ImportDecl.CanceledAt.UTC().Before(evAt) {
+				evAt = latestDecl.ImportDecl.CanceledAt.UTC()
+			}
 			addSpan(PaidSpan{
-				Start:      cloneTimePtr(f.ImportDecl.PeriodStart),
-				End:        f.ImportDecl.PeriodEnd.UTC(),
+				Start:      cloneTimePtr(latestDecl.ImportDecl.PeriodStart),
+				End:        latestDecl.ImportDecl.PeriodEnd.UTC(),
 				Source:     "import_provisional",
-				EvidenceAt: f.EffectiveAt.UTC(),
+				EvidenceAt: evAt,
 			})
 		}
+		return
 	}
 	for _, ib := range ci.importBooks {
 		if ib.PeriodEndsAt != nil && !ib.PeriodEndsAt.IsZero() {

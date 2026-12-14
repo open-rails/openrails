@@ -367,10 +367,37 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 		return err
 	}
 	priorProductID := sub.ProductID
-	sub.PriceID, sub.ProductID = c.PriceID, c.ProductID
-	sub.AccessDurationHoursSnapshot = c.AccessDurationHours
-	sub.ProviderAccessDefaultSnapshot = c.ProviderAccessDefault
-	if err := repo.UpdateAt(ctx, sub, c.At); err != nil {
+	q := txDB.Gen(ctx)
+	by := subscriptionlog.By(ctx, "")
+	factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, c.At, subscriptionlog.FactPlanChanged)
+	if err != nil {
+		return err
+	}
+	priceID := c.PriceID
+	productID := c.ProductID
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       subscriptionlog.FactPlanChanged,
+		EffectiveAt:    factAt,
+		ObservedAt:     c.At.UTC(),
+		DedupeKey:      "tier_change_in_place:" + sub.ID.String() + ":" + uuidutil.NewV7().String(),
+		Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		PriceID:        &priceID,
+		ProductID:      &productID,
+		Payload: map[string]any{
+			"price_id":                         c.PriceID,
+			"product_id":                       c.ProductID,
+			"access_duration_hours_snapshot":   c.AccessDurationHours,
+			"provider_access_default_snapshot": c.ProviderAccessDefault,
+		},
+	}); err != nil {
+		return err
+	}
+	if _, err := ReprojectEngine(ctx, txDB, sub, maxTime(c.At, factAt), by, subscriptionlog.WithSkipVerification()); err != nil {
 		return err
 	}
 	if priorProductID != uuid.Nil && priorProductID != c.ProductID {

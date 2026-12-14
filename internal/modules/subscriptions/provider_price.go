@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -35,7 +36,37 @@ func AdoptProviderPrice(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if migration != nil {
 		ctx = subscriptionlog.WithPriceMigration(ctx, *migration)
 	}
-	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
+	q := d.Gen(ctx)
+	by := subscriptionlog.By(ctx, "")
+	factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPlanChanged)
+	if err != nil {
+		return fmt.Errorf("write the provider price: %w", err)
+	}
+	priceID := price.ID
+	productID := price.ProductID
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       subscriptionlog.FactPlanChanged,
+		EffectiveAt:    factAt,
+		ObservedAt:     now.UTC(),
+		DedupeKey:      "adopt_provider_price:" + sub.ID.String() + ":" + uuidutil.NewV7().String(),
+		Source:         "provider",
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		PriceID:        &priceID,
+		ProductID:      &productID,
+		Payload: map[string]any{
+			"price_id":                         price.ID,
+			"product_id":                       price.ProductID,
+			"access_duration_hours_snapshot":   price.AccessDurationHours,
+			"provider_access_default_snapshot": price.ProviderAccessDefault,
+		},
+	}); err != nil {
+		return fmt.Errorf("write the provider price: %w", err)
+	}
+	if _, err := ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by, subscriptionlog.WithSkipVerification()); err != nil {
 		return fmt.Errorf("write the provider price: %w", err)
 	}
 	return nil

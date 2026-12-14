@@ -201,6 +201,8 @@ type CancelRequestPayload struct {
 	ProviderPaidThrough *time.Time
 	CanceledAt          *time.Time
 	EndedAt             *time.Time
+	ReasonOnly          bool
+	OverwriteImport     bool
 }
 
 type ReinstatePayload struct {
@@ -211,6 +213,7 @@ type ReinstatePayload struct {
 type PaymentMethodPayload struct {
 	PaymentMethodID *uuid.UUID
 	Replaced        bool
+	Clear           bool
 }
 
 type CardAdvicePayload struct {
@@ -407,6 +410,7 @@ type ActionFact struct {
 	RailSubscriptionID string
 	Submitted          bool
 	CreatedAt          time.Time
+	NextAttemptAt      *time.Time
 	CompletedAt        *time.Time
 	Pause              bool
 }

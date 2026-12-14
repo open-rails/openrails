@@ -11,15 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// StampProviderRead records that a provider read settled the subscription at
-// read_at, filling missing evidence-based start/end bounds when needed.
-func StampProviderRead(ctx context.Context, q *gen.Queries, by Attribution, p gen.StampProviderReadParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "provider_read_settled"
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.StampProviderRead(ctx, p)
-	})
-}
-
 // RecoverStart records a provider-confirmed earlier start date on a subscription.
 func RecoverStart(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverSubscriptionStartParams) ([]gen.BillingSubscription, error) {
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
@@ -100,22 +91,6 @@ func RespellBatch(ctx context.Context, q *gen.Queries, by Attribution, p gen.Res
 	})
 }
 
-// MarkStopPending stamps deletion_scheduled_at while a provider stop action is
-// pending.
-func MarkStopPending(ctx context.Context, q *gen.Queries, by Attribution, p gen.MarkProviderStopPendingParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.MarkProviderStopPending(ctx, p)
-	})
-}
-
-// ClearDeletionMarker clears deletion_scheduled_at once a provider stop is
-// confirmed or released.
-func ClearDeletionMarker(ctx context.Context, q *gen.Queries, by Attribution, p gen.ClearSubscriptionDeletionMarkerParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ClearSubscriptionDeletionMarker(ctx, p)
-	})
-}
-
 // SetRailState replaces a subscription's rail_state JSONB metadata.
 //
 // Non-lifecycle metadata write: rail_state holds rail-private bookkeeping
@@ -162,32 +137,6 @@ func MarkCCBillSignupRead(ctx context.Context, q *gen.Queries, p gen.MarkCCBillS
 			return fmt.Errorf("append ccbill signup provider_read_settled fact for %s: %w", p.ID, err)
 		}
 		return nil
-	})
-}
-
-// RecoverCCBillEndReason assigns a provider-confirmed end_reason (and optional
-// canceled_at) to an ended subscription whose end_reason was unknown.
-func RecoverCCBillEndReason(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverCCBillEndReasonParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RecoverCCBillEndReason(ctx, p)
-	})
-}
-
-// RecoverCCBillChargebackEndReason upgrades an ended subscription with unknown
-// or user end_reason to chargeback when CCBill confirms a chargeback.
-func RecoverCCBillChargebackEndReason(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverCCBillChargebackEndReasonParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "recover_chargeback_end_reason"
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RecoverCCBillChargebackEndReason(ctx, p)
-	})
-}
-
-// BackdateCanceledAt updates canceled_at to the provider-dated cancel instant
-// on an ended or period-end-canceled subscription, incrementing row_version
-// and recording any MRR cancel-decision amendment through Changed.
-func BackdateCanceledAt(ctx context.Context, q *gen.Queries, by Attribution, p gen.BackdateSubscriptionCanceledAtParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.BackdateSubscriptionCanceledAt(ctx, p)
 	})
 }
 

@@ -21,6 +21,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // intents.TypeNMIPaymentSourceUpdate is the durable NMI payment-source swap:
@@ -202,8 +204,42 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 					if err != nil || def == nil || *def != p.NewPaymentMethodID {
 						return err
 					}
-					sub.PaymentMethodID = p.OldPaymentMethodID
-					return repo.UpdateAt(ctx, sub, h.now())
+					now := h.now()
+					q := d.Gen(ctx)
+					by := subscriptionlog.By(ctx, "")
+					factAt := now.UTC()
+					if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+						MerchantID:      sub.MerchantID,
+						SubscriptionIds: []uuid.UUID{sub.ID},
+					}); ferr == nil {
+						for i := range facts {
+							if !facts[i].EffectiveAt.UTC().Before(factAt) {
+								factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+							}
+						}
+					}
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:      sub.MerchantID,
+						SubscriptionID:  sub.ID,
+						FactType:        subscriptionlog.FactPaymentMethodUpdated,
+						EffectiveAt:     factAt,
+						ObservedAt:      now.UTC(),
+						DedupeKey:       "nmi_pm_swap_keep_old:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
+						Source:          "system",
+						PaymentMethodID: p.OldPaymentMethodID,
+						Payload: map[string]any{
+							"payment_method_id": p.OldPaymentMethodID,
+							"replaced":          false,
+						},
+					}); err != nil {
+						return err
+					}
+					reprojNow := now.UTC()
+					if factAt.After(reprojNow) {
+						reprojNow = factAt
+					}
+					_, err = subscriptions.ReprojectEngine(ctx, d, sub, reprojNow, by, subscriptionlog.WithSkipVerification())
+					return err
 				}); err != nil {
 					return intents.Retryable("keep subscription on its old payment method: " + err.Error())
 				}
@@ -413,25 +449,60 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 			Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: now}, now); err != nil {
 			return err
 		}
-		sub.PaymentMethodID = &newID
-		if p.Follow {
-			sub.PaymentMethodID = nil
+		var pmID *uuid.UUID
+		if !p.Follow {
+			pmID = &newID
 		}
+		txdb := h.DB.NewWithPgxTx(tx)
 		// The durable origin survives retries and delayed finalization. Staff
 		// can select the future instrument, never advance its dunning clock.
-		if intent.Origin != string(intents.OriginAdmin) {
-			if err := subscriptions.ReplaceMethod(ctx, h.DB.NewWithPgxTx(tx), sub, now); err != nil {
+		replaced := intent.Origin != string(intents.OriginAdmin)
+		if replaced {
+			if err := subscriptions.ReplaceMethod(ctx, txdb, sub, now); err != nil {
 				return err
 			}
-		} else if err := subscriptions.ForgetAdvice(ctx, h.DB.NewWithPgxTx(tx), sub); err != nil {
+		} else if err := subscriptions.ForgetAdvice(ctx, txdb, sub); err != nil {
 			return err
 		}
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		by := subscriptionlog.By(ctx, sub.HistoryDecision())
+		factAt := now.UTC()
+		if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionIds: []uuid.UUID{sub.ID},
+		}); ferr == nil {
+			for i := range facts {
+				if !facts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     factAt,
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "nmi_pm_swap:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
+			Source:          subscriptionlog.NormalizeFactSource(intent.Origin, "system"),
+			PaymentMethodID: pmID,
+			Payload: map[string]any{
+				"payment_method_id": pmID,
+				"replaced":          replaced,
+				"clear":             p.Follow,
+			},
+		}); err != nil {
+			return err
+		}
+		reprojNow := now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		if _, err := subscriptions.ReprojectEngine(ctx, txdb, sub, reprojNow, by, subscriptionlog.WithSkipVerification()); err != nil {
 			return err
 		}
 		// The new card is on the schedule: whoever paused it on the old one,
 		// NMI or OpenRails, it may bill again. The resume reads first.
-		return intents.NewProviderCancelScheduler(h.DB.NewWithPgxTx(tx), intents.Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
+		return intents.NewProviderCancelScheduler(txdb, intents.Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
 	})
 }
 

@@ -52,9 +52,9 @@ type canonicalSlices struct {
 }
 
 type desiredOutbox struct {
-	intents                  []DesiredIntent
-	notifications            []DesiredNotification
-	clearDeletionScheduledAt bool
+	intents             []DesiredIntent
+	notifications       []DesiredNotification
+	deletionScheduledAt *time.Time
 }
 
 type subscriptionDAG struct {
@@ -512,12 +512,12 @@ func buildSubscriptionDAG() *subscriptionDAG {
 			// Check reconcileDeletionScheduledAt on a shallow copy without mutating cached sub.
 			probe := sub
 			probe.DesiredIntents = intents
-			reconcileDeletionScheduledAt(ci, &probe)
+			reconcileDeletionScheduledAt(ci, st, &probe)
 
 			return desiredOutbox{
-				intents:                  intents,
-				notifications:            notifications,
-				clearDeletionScheduledAt: sub.DeletionScheduledAt != nil && probe.DeletionScheduledAt == nil,
+				intents:             intents,
+				notifications:       notifications,
+				deletionScheduledAt: cloneTimePtr(probe.DeletionScheduledAt),
 			}
 		},
 	)
@@ -650,9 +650,7 @@ func (s *SubscriptionSession) Result() DerivedSubscription {
 	res.ChargeAfterCancelIDs = slices.Clone(sub.ChargeAfterCancelIDs)
 	res.DesiredIntents = slices.Clone(outbox.intents)
 	res.DesiredNotifications = slices.Clone(outbox.notifications)
-	if outbox.clearDeletionScheduledAt {
-		res.DeletionScheduledAt = nil
-	}
+	res.DeletionScheduledAt = cloneTimePtr(outbox.deletionScheduledAt)
 	return res
 }
 
@@ -946,7 +944,7 @@ func derivedSubEq(a, b DerivedSubscription) bool {
 }
 
 func desiredOutboxEq(a, b desiredOutbox) bool {
-	return a.clearDeletionScheduledAt == b.clearDeletionScheduledAt &&
+	return equalTimePtr(a.deletionScheduledAt, b.deletionScheduledAt) &&
 		slices.EqualFunc(a.intents, b.intents, desiredIntentEq) &&
 		slices.EqualFunc(a.notifications, b.notifications, desiredNotificationEq)
 }

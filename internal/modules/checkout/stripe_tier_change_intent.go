@@ -22,6 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // stripeTierChangeReplayWindow bounds idempotent replay to well inside
@@ -603,11 +605,50 @@ func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.Bi
 		default:
 			return fmt.Errorf("subscription %s is on price %s, neither the frozen predecessor %s nor the target %s", sub.ID, sub.PriceID, p.OldPriceID, p.PriceID)
 		}
-		sub.AccessDurationHoursSnapshot = p.AccessDurationHours
-		sub.ProviderAccessDefaultSnapshot = p.ProviderAccessDefault
-		sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt = &start, &end
-		sub.MarkLifecycleDecision("tier_change_paid")
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		q := bound.Gen(ctx)
+		by := subscriptionlog.By(ctx, "tier_change_paid")
+		factAt := now.UTC()
+		if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionIds: []uuid.UUID{sub.ID},
+		}); ferr == nil {
+			for i := range facts {
+				if !facts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		priceID := p.PriceID
+		productID := p.ProductID
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactPlanChanged,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "stripe_tier_change_paid:" + in.ID.String() + ":" + uuidutil.NewV7().String(),
+			Source:         "provider",
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			PriceID:        &priceID,
+			ProductID:      &productID,
+			Payload: map[string]any{
+				"price_id":                         p.PriceID,
+				"product_id":                       p.ProductID,
+				"access_duration_hours_snapshot":   p.AccessDurationHours,
+				"provider_access_default_snapshot": p.ProviderAccessDefault,
+				"period_start":                     start.UTC(),
+				"period_end":                       end.UTC(),
+			},
+		}); err != nil {
+			return err
+		}
+		reprojNow := now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		if _, err := subscriptions.ReprojectEngine(ctx, bound, sub, reprojNow, by, subscriptionlog.WithSkipVerification()); err != nil {
 			return err
 		}
 		return completion.commit(ctx)

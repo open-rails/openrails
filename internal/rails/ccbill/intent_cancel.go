@@ -207,9 +207,6 @@ func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *c
 // still rebill it.
 func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
 	now := timeutil.FirstClock(h.Clock).Now()
-	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
-		return intents.Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
-	}
 	if h.DB != nil && intent.PspID != nil && *intent.PspID != uuid.Nil && psid != "" {
 		rawStatus, _ := evidence["raw_status"].(string)
 		if strings.TrimSpace(rawStatus) == "" {
@@ -218,6 +215,9 @@ func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingAct
 		if err := reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailCCBill, psid, rawStatus, &now, nil, now, reconcile.ObservationSourceAction); err != nil {
 			return intents.Ambiguous("ccbill rebilling stopped, but mirroring provider schedule failed: " + err.Error())
 		}
+	}
+	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
+		return intents.Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
 	}
 	return intents.Succeeded(evidence)
 }

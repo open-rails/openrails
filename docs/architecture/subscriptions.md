@@ -213,10 +213,8 @@ Journeys:
 - OR-J18-S01–S06: preview, stale preview, customer action, fences, seats.
 - Related: OR-J04-S42, OR-J04-S70, OR-J34-S05/S06, OR-J27-S08, OR-J37-S64–S68, OR-J37-S79 (an upgrade after a pulled renewal credits what the pull paid).
 
-Other tests: none; `internal/lifecycle`, `internal/modules/subscriptions` and
-`internal/modules/checkout` have no package tests.
+Other tests: `internal/subscriptionderive` has pure derivation table tests (`internal/subscriptionderive/derive_test.go`); `internal/modules/subscriptions` and `internal/modules/checkout` rely primarily on `critical/` scenarios.
 
 Gaps:
-- No table test of `lifecycle.Apply`; rare transitions run only in scenarios.
 - OR-J18-S03 checks a seat increase's payment and card, not its amount.
 - Stripe `trialing` counts at list price: no trial is recorded for a provider-run subscription.

@@ -115,10 +115,6 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if sub.DeletionScheduledAt != nil {
 		at = *sub.DeletionScheduledAt
 	}
-	sub.DeletionScheduledAt = &at
-	if _, err := subscriptionlog.MarkStopPending(ctx, s.db.Gen(ctx), subscriptionlog.By(ctx, ""), gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at}); err != nil {
-		return fmt.Errorf("hold slot for provider stop: %w", err)
-	}
 	var (
 		row gen.BillingAction
 		err error
@@ -140,14 +136,16 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if err != nil {
 		return err
 	}
-	// If a previously staged provider_cancel for this exact target already
-	// executed and succeeded before local cancellation ran, release the
-	// DeletionScheduledAt marker immediately instead of leaving it dangling.
-	if row.Status == StatusSucceeded {
+	results, err := reprojectProviderStop(ctx, s.db, sub.MerchantID, sub.ID, now)
+	if err != nil {
+		return fmt.Errorf("hold slot for provider stop: %w", err)
+	}
+	if len(results) > 0 {
+		sub.DeletionScheduledAt = results[0].Derived.DeletionScheduledAt
+	} else if row.Status == StatusSucceeded {
 		sub.DeletionScheduledAt = nil
-		return clearDeletionMarker(ctx, s.db.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{
-			MerchantID: sub.MerchantID, ID: sub.ID, PspID: sub.PspID, RailSubscriptionID: sub.RailSubscriptionID, Now: now,
-		})
+	} else {
+		sub.DeletionScheduledAt = &at
 	}
 	return nil
 }
@@ -519,21 +517,55 @@ func ReleaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingAction
 }
 
 func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingAction, railSubscriptionID string, now time.Time) error {
-	if intent.SubscriptionID == nil || intent.PspID == nil || railSubscriptionID == "" {
+	if d == nil || intent.SubscriptionID == nil || intent.PspID == nil || railSubscriptionID == "" {
 		return nil
 	}
-	return clearDeletionMarker(ctx, d.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: railSubscriptionID, Now: now})
+	subID := *intent.SubscriptionID
+	pspID := *intent.PspID
+	run := func(ctx context.Context, txdb *db.DB) error {
+		q := txdb.Gen(ctx)
+		cur, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
+			MerchantID: intent.MerchantID,
+			ID:         subID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if cur.PspID != pspID || !rails.SameSubscription(cur.Rail, models.DerefStr(cur.RailSubscriptionID), railSubscriptionID) || cur.DeletionScheduledAt == nil {
+			return nil
+		}
+		_, err = subscriptionlog.ReprojectInTx(
+			ctx,
+			txdb,
+			intent.MerchantID,
+			[]uuid.UUID{subID},
+			now.UTC(),
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
+		return err
+	}
+	if d.Pool() == nil {
+		return run(ctx, d)
+	}
+	mctx := merchant.WithID(ctx, billing.MerchantID(intent.MerchantID))
+	return d.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		return run(ctx, d.NewWithPgxTx(tx))
+	})
 }
 
-// clearDeletionMarker clears a verified provider stop's marker.
-// ClearDeletionMarker clears a subscription's deletion_scheduled_at marker.
-func ClearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
-	return clearDeletionMarker(ctx, q, p)
-}
-
-func clearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
-	_, err := subscriptionlog.ClearDeletionMarker(ctx, q, subscriptionlog.By(ctx, ""), p)
-	return err
+func reprojectProviderStop(ctx context.Context, d *db.DB, merchantID, subID uuid.UUID, now time.Time) ([]subscriptionlog.ReprojectResult, error) {
+	opts := []subscriptionlog.ReprojectOption{
+		subscriptionlog.WithSkipActions(),
+		subscriptionlog.WithSkipVerification(),
+	}
+	if d.Pool() == nil {
+		return subscriptionlog.ReprojectInTx(ctx, d, merchantID, []uuid.UUID{subID}, now.UTC(), opts...)
+	}
+	return subscriptionlog.Reproject(ctx, d, merchantID, []uuid.UUID{subID}, now.UTC(), opts...)
 }
 
 // A later cancel after resume is a distinct admitted command. Its provider

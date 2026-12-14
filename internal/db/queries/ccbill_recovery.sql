@@ -9,26 +9,6 @@ WHERE binding.merchant_id = sqlc.arg(merchant_id)::uuid AND binding.psp_id = sql
   AND price.provider_owned AND price.product_id = sqlc.arg(product_id)::uuid
 ORDER BY price.created_at, price.id;
 
--- name: RecoverCCBillEndReason :many
--- An end whose reason was unknown takes the one CCBill's record states, and
--- the cancel's decision when it dates it.
-UPDATE billing.subscriptions
-SET end_reason = sqlc.arg(end_reason)::text,
-    canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
-    row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'ended' AND end_reason = 'unknown'
-RETURNING *;
-
--- name: RecoverCCBillChargebackEndReason :many
--- A confirmed CCBill chargeback supersedes both unknown and user ends so
--- Cancellation and Chargeback converge regardless of arrival order.
-UPDATE billing.subscriptions
-SET end_reason = 'chargeback',
-    canceled_at = CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) ELSE canceled_at END,
-    row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'ended' AND end_reason IN ('unknown', 'user')
-RETURNING *;
-
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
 -- with a fact their source did not record, or, among signed, a start a

@@ -294,6 +294,8 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		case lcEvCancel:
 			reason := models.EndReasonUser
 			immediate := false
+			reasonOnly := false
+			overwriteImport := false
 			var providerPaidThrough *time.Time
 			var canceledAt *time.Time
 			var explicitEndedAt *time.Time
@@ -302,15 +304,19 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 					reason = ev.fact.Cancel.Reason
 				}
 				immediate = ev.fact.Cancel.Immediate
+				reasonOnly = ev.fact.Cancel.ReasonOnly
+				overwriteImport = ev.fact.Cancel.OverwriteImport
 				providerPaidThrough = cloneTimePtr(ev.fact.Cancel.ProviderPaidThrough)
 				canceledAt = cloneTimePtr(ev.fact.Cancel.CanceledAt)
 				explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
 			}
-			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough)
-			endedFromImportOnly = false
+			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough, reasonOnly, overwriteImport)
+			if !reasonOnly {
+				endedFromImportOnly = false
+			}
 
 		case lcEvDispute:
-			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil)
+			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil, false, false)
 			endedFromImportOnly = false
 
 		case lcEvResume:
@@ -724,8 +730,12 @@ func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCa
 	return nil, false
 }
 
-func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEndedAt *time.Time, reason models.EndReason, immediate bool, providerPaidThrough *time.Time) {
+func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEndedAt *time.Time, reason models.EndReason, immediate bool, providerPaidThrough *time.Time, reasonOnly, overwriteImport bool) {
 	at = at.UTC()
+	if reasonOnly {
+		applyCancelReasonOnly(out, canceledAt, reason, overwriteImport)
+		return
+	}
 	cAt := at
 	if canceledAt != nil && !canceledAt.IsZero() {
 		cAt = canceledAt.UTC()
@@ -782,6 +792,21 @@ func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEnd
 					out.CurrentPeriodStartsAt = nil
 				}
 			}
+		} else if explicitEndedAt != nil && !explicitEndedAt.IsZero() {
+			if out.EndReason == nil || !out.EndReason.Reasoned() {
+				r := reason
+				out.EndReason = &r
+			}
+			end := explicitEndedAt.UTC()
+			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+				end = *out.CurrentPeriodEndsAt
+			}
+			if out.CanceledAt != nil && end.Before(*out.CanceledAt) {
+				end = *out.CanceledAt
+			}
+			out.Status = models.StatusEnded
+			out.CancelAtPeriodEnd = false
+			out.EndedAt = &end
 		}
 		return
 	}
@@ -822,6 +847,61 @@ func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEnd
 	out.Status = models.StatusEnded
 	out.CancelAtPeriodEnd = false
 	out.EndedAt = &end
+}
+
+func applyCancelReasonOnly(out *DerivedSubscription, canceledAt *time.Time, reason models.EndReason, overwriteImport bool) {
+	if out.Status != models.StatusEnded && !out.CancelAtPeriodEnd {
+		return
+	}
+	var endBound *time.Time
+	if out.Status == models.StatusEnded {
+		endBound = out.EndedAt
+	} else {
+		endBound = out.CurrentPeriodEndsAt
+	}
+	if reason == models.EndReasonChargeback {
+		if out.Status != models.StatusEnded {
+			return
+		}
+		if out.EndReason == nil || *out.EndReason == models.EndReasonUnknown || *out.EndReason == models.EndReasonUser || *out.EndReason == models.EndReasonProviderEnded {
+			r := models.EndReasonChargeback
+			out.EndReason = &r
+			if canceledAt != nil && !canceledAt.IsZero() {
+				c := canceledAt.UTC()
+				if endBound != nil && c.After(*endBound) {
+					c = endBound.UTC()
+				}
+				out.CanceledAt = &c
+			}
+		}
+		return
+	}
+	if out.EndReason != nil && *out.EndReason == models.EndReasonChargeback {
+		return
+	}
+	unstated := out.EndReason == nil || !out.EndReason.Reasoned()
+	if overwriteImport {
+		if reason != "" {
+			r := reason
+			out.EndReason = &r
+		}
+		if canceledAt != nil && !canceledAt.IsZero() && (endBound == nil || !canceledAt.UTC().After(*endBound)) {
+			c := canceledAt.UTC()
+			out.CanceledAt = &c
+		}
+		return
+	}
+	if unstated && reason.Reasoned() {
+		r := reason
+		out.EndReason = &r
+	}
+	if (unstated || out.CanceledAt == nil) && canceledAt != nil && !canceledAt.IsZero() {
+		c := canceledAt.UTC()
+		if endBound != nil && c.After(*endBound) {
+			c = endBound.UTC()
+		}
+		out.CanceledAt = &c
+	}
 }
 
 func canResume(out DerivedSubscription, at time.Time) bool {
@@ -1186,9 +1266,17 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 		var anchor time.Time
 		switch {
 		case out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil:
-			anchor = out.CurrentPeriodEndsAt.UTC().Add(-nmiDeleteSafetyMargin)
-			if out.CanceledAt != nil && !anchor.After(out.CanceledAt.UTC()) {
-				anchor = out.CanceledAt.UTC()
+			if out.EndReason != nil && *out.EndReason == models.EndReasonMerchant {
+				if out.CanceledAt != nil {
+					anchor = out.CanceledAt.UTC()
+				} else {
+					anchor = ci.now
+				}
+			} else {
+				anchor = out.CurrentPeriodEndsAt.UTC().Add(-nmiDeleteSafetyMargin)
+				if out.CanceledAt != nil && !anchor.After(out.CanceledAt.UTC()) {
+					anchor = out.CanceledAt.UTC()
+				}
 			}
 		case out.CanceledAt != nil:
 			anchor = out.CanceledAt.UTC().Add(ci.in.Controls.DeferredDeleteCoolingOff)
@@ -1203,17 +1291,59 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 	}
 }
 
-func reconcileDeletionScheduledAt(ci canonicalInput, out *DerivedSubscription) {
-	if out.DeletionScheduledAt == nil {
+func reconcileDeletionScheduledAt(ci canonicalInput, st stage1State, out *DerivedSubscription) {
+	if (out.Status != models.StatusEnded && !out.CancelAtPeriodEnd) ||
+		out.CollectionPolicy == models.CollectionPolicyEngine ||
+		out.RailSubscriptionID == "" {
+		out.DeletionScheduledAt = nil
 		return
 	}
-	for _, act := range ci.actions {
-		if act.Kind == IntentProviderCancel && act.Status == "succeeded" {
+	var (
+		hasCancelAction bool
+		activeCancel    *ActionFact
+		settledCancel   bool
+	)
+	for i := range ci.actions {
+		act := &ci.actions[i]
+		if act.Kind != IntentProviderCancel {
+			continue
+		}
+		hasCancelAction = true
+		switch act.Status {
+		case "pending", "in_flight", "unknown_needs_verify", "failed_retryable":
+			activeCancel = act
+			settledCancel = false
+		case "succeeded", "discarded":
+			activeCancel = nil
+			settledCancel = true
+		}
+	}
+	if activeCancel != nil {
+		if providerAlreadyGone(st) && st.latestObs != nil && !st.latestObs.ObservedAt.UTC().Before(activeCancel.CreatedAt.UTC()) {
 			out.DeletionScheduledAt = nil
 			return
 		}
+		if out.DeletionScheduledAt == nil || activeCancel.Status == "pending" {
+			if activeCancel.NextAttemptAt != nil && !activeCancel.NextAttemptAt.IsZero() {
+				t := activeCancel.NextAttemptAt.UTC()
+				out.DeletionScheduledAt = &t
+			} else {
+				t := activeCancel.CreatedAt.UTC()
+				out.DeletionScheduledAt = &t
+			}
+		}
+		return
 	}
-	// If Stage 5 did not emit a provider_cancel intent, no deletion is pending.
+	if settledCancel || providerAlreadyGone(st) {
+		out.DeletionScheduledAt = nil
+		return
+	}
+	if hasCancelAction || out.DeletionScheduledAt == nil {
+		out.DeletionScheduledAt = nil
+		return
+	}
+	// If no provider_cancel action exists yet and Stage 5 did not emit one, no
+	// deletion is pending.
 	hasCancelIntent := false
 	for _, intent := range out.DesiredIntents {
 		if intent.Kind == IntentProviderCancel {

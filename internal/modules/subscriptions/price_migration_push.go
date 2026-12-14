@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -277,7 +278,8 @@ func (s *PriceMigrationService) pushProvider(ctx context.Context, migration uuid
 func (s *PriceMigrationService) applyNow(ctx context.Context, migration, subscriptionID, from uuid.UUID, target *models.Price, targetProduct *models.Product) error {
 	ctx = subscriptionlog.WithPriceMigration(ctx, migration)
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		repo := NewSubscriptionRepo(s.db.NewWithPgxTx(tx))
+		txdb := s.db.NewWithPgxTx(tx)
+		repo := NewSubscriptionRepo(txdb)
 		sub, err := repo.GetByIDForUpdate(ctx, subscriptionID)
 		if err != nil {
 			return err
@@ -285,8 +287,38 @@ func (s *PriceMigrationService) applyNow(ctx context.Context, migration, subscri
 		if sub.PriceID != from || sub.Pending != nil {
 			return fmt.Errorf("apply now: the subscription's price changed or a change of its own is pending")
 		}
-		sub.PriceID, sub.ProductID = target.ID, targetProduct.ID
-		if err := repo.UpdateAt(ctx, sub, s.now()); err != nil {
+		now := s.now()
+		q := txdb.Gen(ctx)
+		by := subscriptionlog.By(ctx, "")
+		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPlanChanged)
+		if err != nil {
+			return fmt.Errorf("apply now: %w", err)
+		}
+		priceID := target.ID
+		productID := targetProduct.ID
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactPlanChanged,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "price_migration_apply:" + migration.String() + ":" + sub.ID.String() + ":" + uuidutil.NewV7().String(),
+			Source:         "system",
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			PriceID:        &priceID,
+			ProductID:      &productID,
+			Payload: map[string]any{
+				"price_id":                         target.ID,
+				"product_id":                       targetProduct.ID,
+				"access_duration_hours_snapshot":   sub.AccessDurationHoursSnapshot,
+				"provider_access_default_snapshot": sub.ProviderAccessDefaultSnapshot,
+			},
+		}); err != nil {
+			return fmt.Errorf("apply now: %w", err)
+		}
+		if _, err := ReprojectEngine(ctx, txdb, sub, maxTime(now, factAt), by, subscriptionlog.WithSkipVerification()); err != nil {
 			return fmt.Errorf("apply now: %w", err)
 		}
 		return nil

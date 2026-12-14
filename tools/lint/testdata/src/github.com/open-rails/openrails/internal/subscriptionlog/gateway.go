@@ -3,7 +3,6 @@ package subscriptionlog
 import "github.com/open-rails/openrails/internal/db/gen"
 
 func Allowed(q *gen.Queries) {
-	_ = q.UpdateSubscriptionAt()
 	_ = q.UpdateMetadataOnly()
 	_ = q.InsertSubscription()
 	_ = q.DeleteSubscription()
@@ -12,6 +11,7 @@ func Allowed(q *gen.Queries) {
 }
 
 func DisallowedDerivedOutsideReproject(q *gen.Queries) {
+	_ = q.UpdateSubscriptionAt()          // want "updates derived billing.subscriptions columns \\(current_period_ends_at, status\\) via gen.UpdateSubscriptionAt outside internal/subscriptionlog/reproject.go: route derived writes through ReprojectInTx"
 	_ = q.UpdateSubscription()            // want "updates derived billing.subscriptions columns \\(status\\) via gen.UpdateSubscription outside internal/subscriptionlog/reproject.go: route derived writes through ReprojectInTx"
 	_ = q.TakeoverSubscriptionToEngine()  // want "updates derived billing.subscriptions columns \\(collection_policy\\) via gen.TakeoverSubscriptionToEngine outside internal/subscriptionlog/reproject.go: route derived writes through ReprojectInTx"
 	_ = q.EndCanceledSubscriptionAccess() // want "updates derived billing.subscriptions columns \\(cancel_at_period_end, end_reason, ended_at, status\\) via gen.EndCanceledSubscriptionAccess outside internal/subscriptionlog/reproject.go: route derived writes through ReprojectInTx"

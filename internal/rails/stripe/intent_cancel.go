@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/controls"
@@ -171,13 +172,11 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		}
 	}
 	if method == http.MethodDelete && sub != nil && sub.CancelAtPeriodEnd {
-		ended, err := subscriptionlog.MarkProviderEnded(ctx, h.DB.Gen(ctx), subscriptionlog.By(ctx, ""), gen.MarkSubscriptionProviderEndedParams{
-			At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
-		})
+		finalized, err := h.finalizePeriodEndCancelBeforeDelete(ctx, sub, timeutil.FirstClock(h.Clock).Now().UTC())
 		if err != nil {
 			return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
 		}
-		if len(ended) == 0 {
+		if !finalized {
 			return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
 		}
 	}
@@ -268,9 +267,6 @@ func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 // still bill it.
 func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
 	now := timeutil.FirstClock(h.Clock).Now()
-	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
-		return intents.Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
-	}
 	if h.DB != nil && intent.PspID != nil && *intent.PspID != uuid.Nil && psid != "" {
 		rawStatus := "canceled"
 		if s, _ := evidence["stripe_status"].(string); strings.TrimSpace(s) != "" {
@@ -285,7 +281,105 @@ func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingAct
 			return intents.Ambiguous("stripe billing stopped, but mirroring provider schedule failed: " + err.Error())
 		}
 	}
+	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
+		return intents.Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
+	}
 	return intents.Succeeded(evidence)
+}
+
+func (h *StripeCancelAdapter) finalizePeriodEndCancelBeforeDelete(ctx context.Context, sub *models.Subscription, now time.Time) (bool, error) {
+	finalized := false
+	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := h.DB.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		if sub.CustomerID != uuid.Nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				ID:         sub.CustomerID,
+				MerchantID: sub.MerchantID,
+			}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		cur, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
+			MerchantID: sub.MerchantID,
+			ID:         sub.ID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if cur.Status != string(models.StatusEnded) && !cur.CancelAtPeriodEnd {
+			return nil
+		}
+		finalized = true
+		if cur.Status == string(models.StatusEnded) {
+			return nil
+		}
+		endAt := now.UTC()
+		if cur.EndedAt != nil && !cur.EndedAt.IsZero() {
+			endAt = cur.EndedAt.UTC()
+		} else if cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.IsZero() {
+			endAt = cur.CurrentPeriodEndsAt.UTC()
+		}
+		endReason := string(models.EndReasonProviderEnded)
+		if cur.EndReason != nil && strings.TrimSpace(*cur.EndReason) != "" {
+			endReason = strings.TrimSpace(*cur.EndReason)
+		}
+		factAt := now.UTC()
+		if cur.CanceledAt != nil && cur.CanceledAt.UTC().After(factAt) {
+			factAt = cur.CanceledAt.UTC().Add(time.Microsecond)
+		}
+		if facts, err := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionIds: []uuid.UUID{sub.ID},
+		}); err == nil {
+			for i := range facts {
+				if !facts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		imm := false
+		payload := map[string]any{
+			"reason":    endReason,
+			"immediate": imm,
+			"ended_at":  endAt,
+		}
+		if cur.CanceledAt != nil && !cur.CanceledAt.IsZero() {
+			payload["canceled_at"] = cur.CanceledAt.UTC()
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      fmt.Sprintf("stripe_provider_ended:%s:%d", sub.ID, cur.RowVersion),
+			Source:         "provider",
+			EndReason:      &endReason,
+			Immediate:      &imm,
+			Payload:        payload,
+		}); err != nil {
+			return err
+		}
+		reprojNow := now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		_, err = subscriptionlog.ReprojectInTx(
+			ctx,
+			txdb,
+			sub.MerchantID,
+			[]uuid.UUID{sub.ID},
+			reprojNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
+		return err
+	})
+	return finalized, err
 }
 
 // stripeBillingStopped: Stripe will not charge this subscription again.

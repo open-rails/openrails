@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -272,20 +273,119 @@ func RecoverCCBillEndReason(ctx context.Context, d *db.DB, id uuid.UUID, reason 
 		return err
 	}
 	mid := m.UUID()
-	q := d.Gen(ctx)
 	by := subscriptionlog.By(ctx, "")
 	by.CancelReason = note
-	if reason == models.EndReasonChargeback {
-		_, err = subscriptionlog.RecoverCCBillChargebackEndReason(ctx, q, by, gen.RecoverCCBillChargebackEndReasonParams{
-			CanceledAt: canceledOn,
-			MerchantID: mid,
-			ID:         id,
-			Now:        now,
-		})
+	run := func(ctx context.Context, txdb *db.DB) error {
+		q := txdb.Gen(ctx)
+		cur, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: id})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if cur.CustomerID != uuid.Nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				ID:         cur.CustomerID,
+				MerchantID: mid,
+			}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		cur, err = q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid, ID: id})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if cur.Status != string(models.StatusEnded) {
+			return nil
+		}
+		curReason := models.DerefStr(cur.EndReason)
+		if reason == models.EndReasonChargeback {
+			if curReason != string(models.EndReasonUnknown) && curReason != string(models.EndReasonUser) && curReason != "" {
+				return nil
+			}
+		} else {
+			if curReason != string(models.EndReasonUnknown) && curReason != "" {
+				return nil
+			}
+		}
+		var canceledAt *time.Time
+		if canceledOn != nil && !canceledOn.IsZero() {
+			c := canceledOn.UTC()
+			if cur.EndedAt != nil && c.After(cur.EndedAt.UTC()) {
+				c = cur.EndedAt.UTC()
+			}
+			if reason == models.EndReasonChargeback || cur.CanceledAt == nil {
+				canceledAt = &c
+			}
+		}
+		factAt := now.UTC()
+		if cur.EndedAt != nil && cur.EndedAt.UTC().After(factAt) {
+			factAt = cur.EndedAt.UTC()
+		}
+		if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      mid,
+			SubscriptionIds: []uuid.UUID{id},
+		}); ferr == nil {
+			for i := range facts {
+				if !facts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		er := string(reason)
+		imm := false
+		payload := map[string]any{
+			"reason":      er,
+			"immediate":   imm,
+			"reason_only": true,
+		}
+		if note != "" {
+			payload["cancel_reason"] = note
+		}
+		if canceledAt != nil {
+			payload["canceled_at"] = *canceledAt
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     mid,
+			SubscriptionID: id,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      fmt.Sprintf("ccbill_recover_reason:%s:%s", id, er),
+			Source:         "provider",
+			EndReason:      &er,
+			Immediate:      &imm,
+			Reason:         note,
+			Payload:        payload,
+		}); err != nil {
+			return err
+		}
+		reprojNow := now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		_, err = subscriptionlog.ReprojectInTx(
+			ctx,
+			txdb,
+			mid,
+			[]uuid.UUID{id},
+			reprojNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+			subscriptionlog.WithAttribution(by),
+		)
 		return err
 	}
-	_, err = subscriptionlog.RecoverCCBillEndReason(ctx, q, by, gen.RecoverCCBillEndReasonParams{EndReason: string(reason), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
-	return err
+	if d.Pool() == nil {
+		return run(ctx, d)
+	}
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return run(ctx, d.NewWithPgxTx(tx))
+	})
 }
 
 // InLastPaidPeriod reports whether at falls within the subscription's last

@@ -1324,9 +1324,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
 				if read.Err == nil {
 					if liveStatus(sub.Status) {
-						read.Err = subscriptions.StampUnheldProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+						read.Err = subscriptions.StampUnheldProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, now)
 					} else {
-						read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+						read.Err = subscriptions.StampProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, now)
 					}
 				}
 			}
@@ -1498,7 +1498,8 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	}
 	if len(wrongAccount) > 0 {
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+			txdb := v.DB.NewWithPgxTx(tx)
+			q := txdb.Gen(ctx)
 			for _, w := range wrongAccountRows {
 				if liveStatus(w.sub.Status) {
 					if err := recordWrongAccountSubscription(ctx, q, w.sub, w.cause); err != nil {
@@ -1511,11 +1512,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 						return err
 					}
-					if err := subscriptions.StampUnheldProviderRead(ctx, q, w.sub.MerchantID, w.sub.ID, now); err != nil {
+					if err := subscriptions.StampUnheldProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, now); err != nil {
 						return err
 					}
 				} else {
-					if err := subscriptions.StampProviderRead(ctx, q, w.sub.MerchantID, w.sub.ID, now); err != nil {
+					if err := subscriptions.StampProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, now); err != nil {
 						return err
 					}
 				}
@@ -1784,7 +1785,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		// end) its provider no longer holds is history / already canceled: read.
 		if !liveStatus(sub.Status) || sub.CancelAtPeriodEnd {
 			return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return subscriptions.StampProviderRead(ctx, d.NewWithPgxTx(tx).Gen(ctx), sub.MerchantID, sub.ID, now)
+				return subscriptions.StampProviderRead(ctx, d.NewWithPgxTx(tx), sub.MerchantID, sub.ID, now)
 			})
 		}
 		return importUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "absent", "its provider holds no such subscription under the PSP's credentials")
@@ -1859,8 +1860,9 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
 	}
 	err = d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := d.NewWithPgxTx(tx).Gen(ctx)
-		if err := subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now); err != nil {
+		txdb := d.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		if err := subscriptions.StampProviderRead(ctx, txdb, sub.MerchantID, sub.ID, now); err != nil {
 			return err
 		}
 		if reason != "" {

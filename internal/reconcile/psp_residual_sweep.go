@@ -566,17 +566,35 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 				}
 			}
 		}
-		stamped, err := subscriptionlog.StampProviderRead(ctx, txq, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{
-			MerchantID: params.MerchantID,
-			ID:         params.SubscriptionID,
-			ReadAt:     now,
-		})
+		if err := subscriptionlog.AppendFact(ctx, txq, subscriptionlog.FactParams{
+			MerchantID:     params.MerchantID,
+			SubscriptionID: params.SubscriptionID,
+			FactType:       subscriptionlog.FactProviderReadSettled,
+			EffectiveAt:    now,
+			ObservedAt:     now,
+			DedupeKey:      fmt.Sprintf("residual_provider_read:%s:%s", params.SubscriptionID, now.Format(time.RFC3339Nano)),
+			Source:         "provider",
+			Payload: map[string]any{
+				"read_at": now,
+			},
+		}); err != nil {
+			return fmt.Errorf("append provider read fact on residual subscription %s: %w", params.SubscriptionID, err)
+		}
+		reprojResults, err := subscriptionlog.ReprojectInTx(
+			ctx,
+			txdb,
+			params.MerchantID,
+			[]uuid.UUID{params.SubscriptionID},
+			now,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
 		if err != nil {
 			return fmt.Errorf("stamp provider read on residual subscription %s: %w", params.SubscriptionID, err)
 		}
 		status := string(models.StatusEnded)
-		if len(stamped) > 0 {
-			status = stamped[0].Status
+		if len(reprojResults) > 0 {
+			status = reprojResults[0].Row.Status
 		}
 		if _, err := txq.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{
 			MerchantID: params.MerchantID,

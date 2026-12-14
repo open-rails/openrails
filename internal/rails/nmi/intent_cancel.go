@@ -288,12 +288,15 @@ func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingActio
 	// It must not clear a replacement account/reference on the same local row or
 	// replay billing fields read before a concurrent renewal/card/quote change.
 	now := h.now()
+	if err := reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction); err != nil {
+		return err
+	}
 	if intent.SubscriptionID != nil {
-		if err := intents.ClearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: now}); err != nil {
+		if err := intents.ReleaseProviderStop(ctx, h.DB, intent, target.RailSubscriptionID, now); err != nil {
 			return err
 		}
 	}
-	return reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction)
+	return nil
 }
 
 // subscriptionPresent reads GET /v5/subscriptions/{id}. NMI drops deleted/

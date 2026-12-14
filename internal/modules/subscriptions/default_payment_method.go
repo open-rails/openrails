@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -571,8 +572,35 @@ func (s *SubscriptionLifecycleService) PlanNMIScheduleMove(ctx context.Context, 
 		if equalID(sub.PaymentMethodID, methodID) {
 			return nil
 		}
-		sub.PaymentMethodID = methodID
-		return repo.UpdateAt(ctx, sub, s.now())
+		now := s.now()
+		q := d.Gen(ctx)
+		by := subscriptionlog.By(ctx, "")
+		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPaymentMethodUpdated)
+		if err != nil {
+			return err
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     factAt,
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "nmi_schedule_move_pm:" + sub.ID.String() + ":" + uuidutil.NewV7().String(),
+			Source:          subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:           by.Actor,
+			Executor:        by.Executor,
+			OperationID:     by.OperationID,
+			PaymentMethodID: methodID,
+			Payload: map[string]any{
+				"payment_method_id": methodID,
+				"replaced":          false,
+				"clear":             methodID == nil,
+			},
+		}); err != nil {
+			return err
+		}
+		_, err = ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by, subscriptionlog.WithSkipVerification())
+		return err
 	})
 	return plan, err
 }

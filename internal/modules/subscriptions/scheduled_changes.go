@@ -7,13 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -126,97 +124,82 @@ func setPending(ctx context.Context, d *db.DB, sub *models.Subscription, change 
 	if err := requireTx(d); err != nil {
 		return uuid.Nil, err
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		q := d.Gen(ctx)
-		curRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if (curRow.PendingPriceID == nil) != (change != nil) {
-			return uuid.Nil, errChangeNotScheduled
-		}
-		by := subscriptionlog.By(ctx, decision)
-		if staff != nil {
-			by.Actor = staff.Invoker
-			by.CancelReason = staff.Reason
-		}
-		var (
-			factType  string
-			dedupeKey string
-			priceID   *uuid.UUID
-			payload   map[string]any
-		)
-		if change != nil {
-			factType = subscriptionlog.FactScheduledChangeSet
-			dedupeKey = "pending_set:" + uuidutil.NewV7().String()
-			pid := change.PriceID
-			priceID = &pid
-			payload = map[string]any{
-				"from_price_id": change.FromPriceID,
-				"price_id":      change.PriceID,
-				"quantity":      change.Quantity,
-				"effective_at":  change.EffectiveAt.UTC(),
-				"created_at":    change.CreatedAt.UTC(),
-				"source":        string(change.Source),
-				"decision":      decision,
-			}
-		} else if decision == "applied" {
-			factType = subscriptionlog.FactScheduledChangeApplied
-			dedupeKey = "pending_apply:" + uuidutil.NewV7().String()
-			payload = map[string]any{
-				"decision": decision,
-			}
-		} else {
-			factType = subscriptionlog.FactScheduledChangeCanceled
-			dedupeKey = "pending_cancel:" + uuidutil.NewV7().String()
-			payload = map[string]any{
-				"decision": decision,
-			}
-		}
-		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, factType)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-			MerchantID:     sub.MerchantID,
-			SubscriptionID: sub.ID,
-			FactType:       factType,
-			EffectiveAt:    factAt,
-			ObservedAt:     now.UTC(),
-			DedupeKey:      dedupeKey,
-			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Reason:         by.CancelReason,
-			PriceID:        priceID,
-			Payload:        payload,
-		}); err != nil {
-			return uuid.Nil, err
-		}
-		_, changeID, err := reprojectEngineWithPending(ctx, d, sub, maxTime(now, factAt), by)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		return changeID, nil
+	q := d.Gen(ctx)
+	curRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
+	if err != nil {
+		return uuid.Nil, err
 	}
-	by := history.FromContext(ctx)
-	p := gen.SetPendingChangeParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Now: now.UTC(), Decision: decision,
-		Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor), OperationID: by.OperationID}
-	if staff != nil {
-		p.Actor, p.Reason = &staff.Invoker, &staff.Reason
-	}
-	if change != nil {
-		p.PriceID, p.Quantity, p.EffectiveAt = &change.PriceID, models.IntPtrTo32(change.Quantity), &change.EffectiveAt
-	}
-	id, err := subscriptionlog.SetPendingChange(ctx, d.Gen(ctx), p)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if (curRow.PendingPriceID == nil) != (change != nil) {
 		return uuid.Nil, errChangeNotScheduled
 	}
-	if err == nil {
-		sub.Pending = change
+	by := subscriptionlog.By(ctx, decision)
+	if staff != nil {
+		by.Actor = staff.Invoker
+		by.CancelReason = staff.Reason
 	}
-	return id, err
+	var (
+		factType  string
+		dedupeKey string
+		priceID   *uuid.UUID
+		payload   map[string]any
+	)
+	if change != nil {
+		factType = subscriptionlog.FactScheduledChangeSet
+		dedupeKey = "pending_set:" + uuidutil.NewV7().String()
+		pid := change.PriceID
+		priceID = &pid
+		payload = map[string]any{
+			"from_price_id": change.FromPriceID,
+			"price_id":      change.PriceID,
+			"quantity":      change.Quantity,
+			"effective_at":  change.EffectiveAt.UTC(),
+			"created_at":    change.CreatedAt.UTC(),
+			"source":        string(change.Source),
+			"decision":      decision,
+		}
+	} else if decision == "applied" {
+		factType = subscriptionlog.FactScheduledChangeApplied
+		dedupeKey = "pending_apply:" + uuidutil.NewV7().String()
+		payload = map[string]any{
+			"decision": decision,
+		}
+	} else {
+		factType = subscriptionlog.FactScheduledChangeCanceled
+		dedupeKey = "pending_cancel:" + uuidutil.NewV7().String()
+		payload = map[string]any{
+			"decision": decision,
+		}
+	}
+	factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, factType)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       factType,
+		EffectiveAt:    factAt,
+		ObservedAt:     now.UTC(),
+		DedupeKey:      dedupeKey,
+		Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		Reason:         by.CancelReason,
+		PriceID:        priceID,
+		Payload:        payload,
+	}); err != nil {
+		return uuid.Nil, err
+	}
+	var extraOpts []subscriptionlog.ReprojectOption
+	if sub.CollectionPolicy != models.CollectionPolicyEngine {
+		extraOpts = append(extraOpts, subscriptionlog.WithSkipVerification())
+	}
+	_, changeID, err := reprojectEngineWithPending(ctx, d, sub, maxTime(now, factAt), by, extraOpts...)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return changeID, nil
 }
 
 // PriceUnitMRR is what one seat of the price adds to MRR, which a price

@@ -463,56 +463,43 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: date customer %s: %w", after.ID, err)
 		}
 	}
-	if after.Status == models.StatusEnded || after.CancelAtPeriodEnd {
-		applied, err := subscriptionlog.ApplyPendingImportEnd(ctx, q, subscriptionlog.By(ctx, ""), gen.ApplyPendingImportEndParams{
-			MerchantID: after.MerchantID,
-			ID:         after.ID,
-		})
+	if after.Status == models.StatusEnded {
+		appended, factAt, err := claimAndAppendPendingImportEnd(
+			ctx,
+			q,
+			after.MerchantID,
+			after.ID,
+			after.Status,
+			after.EndReason,
+			after.CanceledAt,
+			after.EndedAt,
+			now,
+		)
 		if err != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: apply pending import end %s: %w", after.ID, err)
 		}
-		if len(applied) > 0 {
-			updated, decErr := models.SubscriptionFromGen(applied[0])
-			if decErr != nil {
-				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: decode pending import end %s: %w", after.ID, decErr)
+		if appended {
+			reprojResults, err := subscriptionlog.ReprojectInTx(
+				ctx,
+				txdb,
+				after.MerchantID,
+				[]uuid.UUID{after.ID},
+				maxTime(now, factAt),
+				subscriptionlog.WithSkipActions(),
+				subscriptionlog.WithSkipVerification(),
+				subscriptionlog.WithAttribution(by),
+			)
+			if err != nil {
+				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: reproject pending import end %s: %w", after.ID, err)
 			}
-			after = updated
-			rowChanged = true
-			if after.EndReason != nil && after.EndReason.Reasoned() {
-				er := string(*after.EndReason)
-				imm := false
-				factAt := now
-				if after.CanceledAt != nil && !after.CanceledAt.IsZero() {
-					factAt = after.CanceledAt.UTC()
-				} else if after.EndedAt != nil && !after.EndedAt.IsZero() {
-					factAt = after.EndedAt.UTC()
+			if len(reprojResults) > 0 {
+				updated, decErr := models.SubscriptionFromGen(reprojResults[0].Row)
+				if decErr != nil {
+					return ReprojectOutcome{}, fmt.Errorf("reproject and sync: decode pending import end %s: %w", after.ID, decErr)
 				}
-				if derived.CanceledAt != nil && !derived.CanceledAt.IsZero() && derived.CanceledAt.UTC().Before(factAt) {
-					factAt = derived.CanceledAt.UTC().Add(-time.Microsecond)
-				}
-				payload := map[string]any{
-					"reason":    er,
-					"immediate": imm,
-				}
-				if after.CanceledAt != nil && !after.CanceledAt.IsZero() {
-					payload["canceled_at"] = after.CanceledAt.UTC()
-				}
-				if after.EndedAt != nil && !after.EndedAt.IsZero() {
-					payload["ended_at"] = after.EndedAt.UTC()
-				}
-				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-					MerchantID:     after.MerchantID,
-					SubscriptionID: after.ID,
-					FactType:       subscriptionlog.FactCancelRequested,
-					EffectiveAt:    factAt,
-					ObservedAt:     now,
-					DedupeKey:      "pending_import_end:" + after.ID.String(),
-					Source:         "import",
-					EndReason:      &er,
-					Immediate:      &imm,
-					Payload:        payload,
-				}); err != nil {
-					return ReprojectOutcome{}, fmt.Errorf("reproject and sync: append pending import end fact %s: %w", after.ID, err)
+				after = updated
+				if reprojResults[0].Changed {
+					rowChanged = true
 				}
 			}
 		}

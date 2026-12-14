@@ -1623,7 +1623,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 		if settled {
 			if cur.ProviderReadAt == nil || cur.ProviderReadAt.Before(now) {
 				if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return subscriptions.StampProviderRead(ctx, database.NewWithPgxTx(tx).Gen(ctx), cur.MerchantID, cur.ID, now)
+					return subscriptions.StampProviderRead(ctx, database.NewWithPgxTx(tx), cur.MerchantID, cur.ID, now)
 				}); err != nil {
 					errs = errors.Join(errs, fmt.Errorf("stamp CCBill ACTIVEMEMBERS read for %s: %w", billing.SubscriptionID(subID), err))
 					continue

@@ -33,6 +33,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/exthttp"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // resolvedPlan is the per-subscription billing terms crankOne acts on: the
@@ -646,12 +648,55 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 		if err != nil {
 			return err
 		}
-		if err := subscriptions.ApplyChange(ctx, d, locked, h.now()); err != nil {
+		now := h.now()
+		if err := subscriptions.ApplyChange(ctx, d, locked, now); err != nil {
 			return err
 		}
-		locked.PriceID, locked.ProductID = price.ID, price.ProductID
+		q := d.Gen(ctx)
+		by := subscriptionlog.By(ctx, "")
+		factAt := now.UTC()
+		if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      locked.MerchantID,
+			SubscriptionIds: []uuid.UUID{locked.ID},
+		}); ferr == nil {
+			for i := range facts {
+				if !facts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		priceID := price.ID
+		productID := price.ProductID
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			FactType:       subscriptionlog.FactPlanChanged,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "solana_scheduled_change:" + locked.ID.String() + ":" + uuidutil.NewV7().String(),
+			Source:         "system",
+			PriceID:        &priceID,
+			ProductID:      &productID,
+			Payload: map[string]any{
+				"price_id":                         price.ID,
+				"product_id":                       price.ProductID,
+				"quantity":                         subscriptions.CloneQuantity(locked.Quantity),
+				"calendar_anchor_at":               locked.CalendarAnchorAt,
+				"access_duration_hours_snapshot":   locked.AccessDurationHoursSnapshot,
+				"provider_access_default_snapshot": locked.ProviderAccessDefaultSnapshot,
+			},
+		}); err != nil {
+			return err
+		}
+		reprojNow := now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		if _, err := subscriptions.ReprojectEngine(ctx, d, locked, reprojNow, by); err != nil {
+			return err
+		}
 		sub = locked
-		return repo.UpdateAt(ctx, locked, h.now())
+		return nil
 	}); err != nil {
 		return resolvedPlan{}, fmt.Errorf("solana crank: apply the scheduled change: %w", err)
 	}

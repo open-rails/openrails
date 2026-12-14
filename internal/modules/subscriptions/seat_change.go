@@ -309,23 +309,6 @@ func (r *SubscriptionRepo) ReplaceScheduledChange(ctx context.Context, id uuid.U
 	})
 }
 
-// keepPendingPrice settles the pending change when seats were added now: its
-// seats no longer apply, its price (another tier's) still does.
-func keepPendingPrice(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
-	pending := sub.Pending
-	if pending == nil || pending.Quantity == nil {
-		return nil
-	}
-	if err := dropPendingChange(ctx, d, sub, now); err != nil {
-		return err
-	}
-	if pending.PriceID == sub.PriceID {
-		return nil
-	}
-	_, err := insertChange(ctx, d, sub, NewScheduledChange{PriceID: pending.PriceID}, now)
-	return err
-}
-
 // StaffChangeNotice is the customer's receipt of a change staff made at their
 // request: the plan and seats from EffectiveAt, and what it charged now.
 type StaffChangeNotice struct {

@@ -3409,4 +3409,236 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.True(t, gotUser.CancelAtPeriodEnd)
 		require.True(t, hasIntentKind(gotUser.DesiredIntents, IntentProviderCancel))
 	})
+
+	t.Run("cape_finalized_non_revoking_keeps_period_end", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		cancelAt := start.Add(5 * 24 * time.Hour)
+		finalizeAt := cancelAt.Add(time.Minute)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailStripe, finalizeAt)
+		in.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_fin_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
+		}
+		in.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_fin_f1")), Type: FactCancelRequested, EffectiveAt: cancelAt, Source: "customer", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, CanceledAt: tPtr(cancelAt)}},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_fin_f2")), Type: FactCancelRequested, EffectiveAt: finalizeAt, Source: "provider", Cancel: &CancelRequestPayload{Reason: models.EndReasonProviderEnded, Immediate: false, EndedAt: tPtr(end)}},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonUser, *got.EndReason)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(end))
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(end))
+	})
+
+	t.Run("reason_only_recovery_and_chargeback_preserve_ended_at", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		endedAt := start.Add(20 * 24 * time.Hour)
+		cancelOn := start.Add(10 * 24 * time.Hour)
+		cbOn := start.Add(15 * 24 * time.Hour)
+		now := start.Add(25 * 24 * time.Hour)
+		unk := models.EndReasonUnknown
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_rec_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: start,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					Rail:               models.RailCCBill,
+					RailSubscriptionID: "ccbill-rec-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusEnded,
+					EndedAt:            tPtr(endedAt),
+					EndReason:          &unk,
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_rec_user")),
+				Type:        FactCancelRequested,
+				EffectiveAt: now,
+				Source:      "provider",
+				Cancel:      &CancelRequestPayload{Reason: models.EndReasonUser, CanceledAt: tPtr(cancelOn), ReasonOnly: true},
+			},
+		}
+		gotUser := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(gotUser))
+		require.Equal(t, models.StatusEnded, gotUser.Status)
+		require.Nil(t, gotUser.StartedAt, "reason-only cancel must not fabricate started_at")
+		require.NotNil(t, gotUser.EndReason)
+		require.Equal(t, models.EndReasonUser, *gotUser.EndReason)
+		require.NotNil(t, gotUser.CanceledAt)
+		require.True(t, gotUser.CanceledAt.Equal(cancelOn))
+		require.NotNil(t, gotUser.EndedAt)
+		require.True(t, gotUser.EndedAt.Equal(endedAt))
+
+		// Subsequent chargeback recovery supersedes user end without shortening ended_at.
+		in.Facts = append(in.Facts, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_rec_cb")),
+			Type:        FactCancelRequested,
+			EffectiveAt: now.Add(time.Minute),
+			Source:      "provider",
+			Cancel:      &CancelRequestPayload{Reason: models.EndReasonChargeback, CanceledAt: tPtr(cbOn), ReasonOnly: true},
+		})
+		gotCB := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(gotCB))
+		require.NotNil(t, gotCB.EndReason)
+		require.Equal(t, models.EndReasonChargeback, *gotCB.EndReason)
+		require.NotNil(t, gotCB.CanceledAt)
+		require.True(t, gotCB.CanceledAt.Equal(cbOn))
+		require.NotNil(t, gotCB.EndedAt)
+		require.True(t, gotCB.EndedAt.Equal(endedAt))
+	})
+
+	t.Run("deletion_scheduled_at_tracks_provider_cancel_action_lifecycle", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		cancelAt := start.Add(5 * 24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailStripe, cancelAt)
+		in.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_del_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
+		}
+		in.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_del_c1")), Type: FactCancelRequested, EffectiveAt: cancelAt, Source: "customer", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		in.Actions = []ActionFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_del_a1")),
+				Kind:           IntentProviderCancel,
+				IdempotencyKey: "stripe-cancel:1",
+				Status:         "pending",
+				Origin:         "user",
+				CreatedAt:      cancelAt,
+				NextAttemptAt:  tPtr(cancelAt),
+			},
+		}
+		gotPending := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(gotPending))
+		require.NotNil(t, gotPending.DeletionScheduledAt)
+		require.True(t, gotPending.DeletionScheduledAt.Equal(cancelAt))
+
+		// Canceled observation at/after action creation clears DeletionScheduledAt even before action status flips.
+		inObs := in
+		inObs.Observations = append(slices.Clone(in.Observations), ObservationFact{
+			ID:         uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_del_o2")),
+			ObservedAt: cancelAt.Add(time.Second),
+			Status:     ObsStatusCanceled,
+			Source:     "action",
+		})
+		gotClearedByObs := Derive(inObs)
+		require.NoError(t, ValidateDerivedInvariants(gotClearedByObs))
+		require.Nil(t, gotClearedByObs.DeletionScheduledAt)
+
+		// Discarded provider_cancel clears DeletionScheduledAt.
+		inDiscarded := in
+		inDiscarded.Actions = []ActionFact{{
+			ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_del_a1")),
+			Kind:           IntentProviderCancel,
+			IdempotencyKey: "stripe-cancel:1",
+			Status:         "discarded",
+			Origin:         "user",
+			CreatedAt:      cancelAt,
+			NextAttemptAt:  tPtr(cancelAt),
+		}}
+		gotDiscarded := Derive(inDiscarded)
+		require.NoError(t, ValidateDerivedInvariants(gotDiscarded))
+		require.Nil(t, gotDiscarded.DeletionScheduledAt)
+	})
+
+	t.Run("reopen_import_clears_prior_provisional_period_end", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		futureEnd := start.Add(20 * 24 * time.Hour)
+		now := start.Add(5 * 24 * time.Hour)
+		userReason := models.EndReasonUser
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_reopen_1")),
+				Type:        FactImportDeclared,
+				EffectiveAt: start,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "nmi-reopen-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+					CancelAtPeriodEnd:  true,
+					PeriodEnd:          tPtr(futureEnd),
+					CanceledAt:         tPtr(start),
+					EndReason:          &userReason,
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_reopen_2")),
+				Type:        FactImportDeclared,
+				EffectiveAt: now,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "nmi-reopen-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+					CancelAtPeriodEnd:  false,
+				},
+			},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
+		require.Nil(t, got.CurrentPeriodEndsAt)
+		require.Nil(t, got.EndReason)
+		require.Nil(t, got.CanceledAt)
+	})
+
+	t.Run("payment_method_clear_sets_nil_while_replaced_keeps_method", func(t *testing.T) {
+		now := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+		pmID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_pm_1"))
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_pm_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: now.Add(-24 * time.Hour),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyNMISchedule,
+					Rail:             models.RailNMI,
+					PriceID:          in.PriceCadence.PriceID,
+					ProductID:        in.PriceCadence.ProductID,
+					PaymentMethodID:  &pmID,
+				},
+			},
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_pm_rep")),
+				Type:          FactPaymentMethodUpdated,
+				EffectiveAt:   now.Add(-time.Hour),
+				PaymentMethod: &PaymentMethodPayload{Replaced: true},
+			},
+		}
+		gotReplaced := Derive(in)
+		require.NotNil(t, gotReplaced.PaymentMethodID)
+		require.Equal(t, pmID, *gotReplaced.PaymentMethodID)
+
+		in.Facts = append(in.Facts, Fact{
+			ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4c_pm_clr")),
+			Type:          FactPaymentMethodUpdated,
+			EffectiveAt:   now,
+			PaymentMethod: &PaymentMethodPayload{Clear: true},
+		})
+		gotCleared := Derive(in)
+		require.Nil(t, gotCleared.PaymentMethodID)
+	})
 }

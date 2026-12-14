@@ -101,8 +101,38 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		}
 	}
 	// Each row is decided as it stands once locked: a provider read lands
-	// wholly before the book or after it.
+	// wholly before the book or after it. Lock customers before subscriptions
+	// to preserve canonical customers -> subscriptions lock order.
 	if len(ids) > 0 {
+		custSet := make(map[uuid.UUID]struct{}, len(held))
+		for _, sub := range held {
+			if sub.CustomerID != uuid.Nil {
+				custSet[sub.CustomerID] = struct{}{}
+			}
+		}
+		custIDs := make([]uuid.UUID, 0, len(custSet))
+		for cid := range custSet {
+			custIDs = append(custIDs, cid)
+		}
+		slices.SortFunc(custIDs, func(a, b uuid.UUID) int {
+			for i := range a {
+				if a[i] < b[i] {
+					return -1
+				}
+				if a[i] > b[i] {
+					return 1
+				}
+			}
+			return 0
+		})
+		for _, cid := range custIDs {
+			if _, err := l.q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				ID:         cid,
+				MerchantID: l.merchant,
+			}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("lock the book's customer %s: %w", cid, err)
+			}
+		}
 		locked, err := l.q.LockImportSubscriptions(ctx, gen.LockImportSubscriptionsParams{MerchantID: l.merchant, Ids: ids})
 		if err != nil {
 			return fmt.Errorf("lock the book's subscriptions: %w", err)
@@ -736,34 +766,6 @@ func utcTimePtr(t *time.Time) *time.Time {
 	return &u
 }
 
-func updateParamsFromSub(s gen.BillingSubscription, now time.Time) gen.UpdateSubscriptionAtParams {
-	return gen.UpdateSubscriptionAtParams{
-		PriceID:                       s.PriceID,
-		ProductID:                     s.ProductID,
-		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
-		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
-		Status:                        s.Status,
-		CancelAtPeriodEnd:             s.CancelAtPeriodEnd,
-		StartedAt:                     s.StartedAt,
-		EndedAt:                       s.EndedAt,
-		CurrentPeriodStartsAt:         s.CurrentPeriodStartsAt,
-		CurrentPeriodEndsAt:           s.CurrentPeriodEndsAt,
-		Rail:                          s.Rail,
-		PspID:                         s.PspID,
-		RailSubscriptionID:            models.DerefStr(s.RailSubscriptionID),
-		PaymentMethodID:               s.PaymentMethodID,
-		EndReason:                     s.EndReason,
-		CanceledAt:                    s.CanceledAt,
-		DeletionScheduledAt:           s.DeletionScheduledAt,
-		Quantity:                      s.Quantity,
-		CalendarAnchorAt:              s.CalendarAnchorAt,
-		UpdatedAt:                     now,
-		MerchantID:                    s.MerchantID,
-		ID:                            s.ID,
-		ExpectedVersion:               s.RowVersion,
-	}
-}
-
 func effectiveEnd(sub gen.BillingSubscription) *time.Time {
 	if sub.EndedAt != nil {
 		return sub.EndedAt
@@ -956,24 +958,122 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	if len(rows) == 0 {
 		return nil
 	}
-	body, err := json.Marshal(rows)
-	if err != nil {
-		return err
-	}
 	targets := make([]uuid.UUID, 0, len(rows))
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	endedRows, err := subscriptionlog.EndUnread(ctx, l.q, targets, subscriptionlog.By(ctx, ""), gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+	currentRows, err := l.q.ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{
+		MerchantID: l.merchant,
+		Ids:        targets,
+	})
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
 	}
-	ended := make(map[uuid.UUID]gen.BillingSubscription, len(endedRows))
-	for _, s := range endedRows {
-		ended[s.ID] = s
-		held[s.ID] = s
-		if s.PriceID != nil && s.StartedAt != nil {
-			l.mrrIDs = append(l.mrrIDs, s.ID)
+	byID := make(map[uuid.UUID]gen.BillingSubscription, len(currentRows))
+	for _, s := range currentRows {
+		byID[s.ID] = s
+	}
+	existingFacts, err := l.q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+		MerchantID:      l.merchant,
+		SubscriptionIds: targets,
+	})
+	if err != nil {
+		return fmt.Errorf("land the book's ends: load facts: %w", err)
+	}
+	maxFactAt := make(map[uuid.UUID]time.Time, len(targets))
+	for i := range existingFacts {
+		fid := existingFacts[i].SubscriptionID
+		if ft := existingFacts[i].EffectiveAt.UTC(); ft.After(maxFactAt[fid]) {
+			maxFactAt[fid] = ft
+		}
+	}
+
+	var toReproject []uuid.UUID
+	reprojNow := l.now.UTC()
+	for _, r := range rows {
+		cur, ok := byID[r.ID]
+		if !ok || cur.DeletedAt != nil {
+			continue
+		}
+		if cur.Status == string(models.StatusEnded) || cur.CancelAtPeriodEnd || cur.ProviderReadAt != nil || cur.CurrentPeriodEndsAt != nil {
+			continue
+		}
+		futureCAPE := r.EndedAt != nil && r.EndedAt.UTC().After(l.now.UTC()) && r.EndReason != string(models.EndReasonChargeback)
+		status := string(models.StatusEnded)
+		cape := false
+		periodEnd := cur.CurrentPeriodEndsAt
+		endedAt := utcTimePtr(r.EndedAt)
+		canceledAt := utcTimePtr(r.CanceledAt)
+		if futureCAPE {
+			status = string(models.StatusActive)
+			cape = true
+			periodEnd = utcTimePtr(r.EndedAt)
+			endedAt = nil
+			if canceledAt == nil {
+				at := l.now.UTC()
+				canceledAt = &at
+			}
+		}
+		factAt := l.now.UTC()
+		if prev := maxFactAt[cur.ID]; !prev.IsZero() && !factAt.After(prev) {
+			factAt = prev.Add(time.Microsecond)
+		}
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		endReason := r.EndReason
+		if err := subscriptionlog.AppendFact(ctx, l.q, subscriptionlog.FactParams{
+			MerchantID:     l.merchant,
+			SubscriptionID: cur.ID,
+			FactType:       subscriptionlog.FactImportDeclared,
+			EffectiveAt:    factAt,
+			ObservedAt:     l.now.UTC(),
+			DedupeKey:      fmt.Sprintf("import_end_unread:%s:%s", l.run, cur.ID),
+			Source:         "import",
+			PriceID:        cur.PriceID,
+			ProductID:      &cur.ProductID,
+			EndReason:      &endReason,
+			Payload: map[string]any{
+				"collection_policy":        cur.CollectionPolicy,
+				"rail":                     cur.Rail,
+				"rail_subscription_id":     cur.RailSubscriptionID,
+				"price_id":                 cur.PriceID,
+				"product_id":               cur.ProductID,
+				"status":                   status,
+				"started_at":               utcTimePtr(cur.StartedAt),
+				"current_period_starts_at": utcTimePtr(cur.CurrentPeriodStartsAt),
+				"current_period_ends_at":   utcTimePtr(periodEnd),
+				"canceled_at":              utcTimePtr(canceledAt),
+				"ended_at":                 utcTimePtr(endedAt),
+				"end_reason":               endReason,
+				"cancel_at_period_end":     cape,
+			},
+		}); err != nil {
+			return fmt.Errorf("land the book's ends: %w", err)
+		}
+		toReproject = append(toReproject, cur.ID)
+	}
+	ended := make(map[uuid.UUID]gen.BillingSubscription, len(toReproject))
+	if len(toReproject) > 0 {
+		results, err := subscriptionlog.ReprojectInTx(
+			ctx,
+			l.db,
+			l.merchant,
+			toReproject,
+			reprojNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
+		if err != nil {
+			return fmt.Errorf("land the book's ends: %w", err)
+		}
+		for _, res := range results {
+			s := res.Row
+			ended[s.ID] = s
+			held[s.ID] = s
+			if s.PriceID != nil && s.StartedAt != nil {
+				l.mrrIDs = append(l.mrrIDs, s.ID)
+			}
 		}
 	}
 	for _, r := range rows {
@@ -1003,6 +1103,14 @@ type reopenRow struct {
 // pending_end so arrival order of the two books converges identically.
 func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[uuid.UUID]gen.BillingSubscription) error {
 	for _, r := range rows {
+		if r.sub.CustomerID != uuid.Nil {
+			if _, err := l.q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				ID:         r.sub.CustomerID,
+				MerchantID: l.merchant,
+			}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("lock customer for reopen %s: %w", r.sub.ID, err)
+			}
+		}
 		full, err := l.q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
 			MerchantID: l.merchant,
 			ID:         r.sub.ID,
@@ -1032,23 +1140,66 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 			}
 			pendingJSON = string(b)
 		}
-		params := updateParamsFromSub(full, l.now)
-		params.Status = string(models.StatusActive)
-		params.CancelAtPeriodEnd = false
-		params.CurrentPeriodEndsAt = nil
-		params.EndedAt = nil
-		params.CanceledAt = nil
-		params.EndReason = nil
-		params.DeletionScheduledAt = nil
-		updatedRows, err := subscriptionlog.UpdateAt(ctx, l.q, subscriptionlog.By(ctx, ""), params)
+		factAt := l.now.UTC()
+		if existingFacts, ferr := l.q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+			MerchantID:      l.merchant,
+			SubscriptionIds: []uuid.UUID{full.ID},
+		}); ferr == nil {
+			for i := range existingFacts {
+				if !existingFacts[i].EffectiveAt.UTC().Before(factAt) {
+					factAt = existingFacts[i].EffectiveAt.UTC().Add(time.Microsecond)
+				}
+			}
+		}
+		if err := subscriptionlog.AppendFact(ctx, l.q, subscriptionlog.FactParams{
+			MerchantID:     l.merchant,
+			SubscriptionID: full.ID,
+			FactType:       subscriptionlog.FactImportDeclared,
+			EffectiveAt:    factAt,
+			ObservedAt:     l.now.UTC(),
+			DedupeKey:      fmt.Sprintf("import_reopen_unread:%s:%s", l.run, full.ID),
+			Source:         "import",
+			PriceID:        full.PriceID,
+			ProductID:      &full.ProductID,
+			Payload: map[string]any{
+				"collection_policy":        full.CollectionPolicy,
+				"rail":                     full.Rail,
+				"rail_subscription_id":     full.RailSubscriptionID,
+				"price_id":                 full.PriceID,
+				"product_id":               full.ProductID,
+				"status":                   string(models.StatusActive),
+				"started_at":               utcTimePtr(full.StartedAt),
+				"current_period_starts_at": utcTimePtr(full.CurrentPeriodStartsAt),
+				"current_period_ends_at":   nil,
+				"canceled_at":              nil,
+				"ended_at":                 nil,
+				"end_reason":               nil,
+				"cancel_at_period_end":     false,
+			},
+		}); err != nil {
+			return fmt.Errorf("reopen subscription %s: %w", full.ID, err)
+		}
+		reprojNow := l.now.UTC()
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		results, err := subscriptionlog.ReprojectInTx(
+			ctx,
+			l.db,
+			l.merchant,
+			[]uuid.UUID{full.ID},
+			reprojNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
 		if err != nil {
 			return fmt.Errorf("reopen subscription %s: %w", full.ID, err)
 		}
-		if len(updatedRows) == 0 {
+		if len(results) == 0 || !results[0].Changed {
 			l.skipped(l.heldOutcome(r.f, full, ""))
 			continue
 		}
-		updated := updatedRows[0]
+		updated := results[0].Row
 		held[updated.ID] = updated
 		if updated.RailSubscriptionID != nil {
 			l.reads = append(l.reads, updated.ID)
@@ -1070,27 +1221,250 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	body, err := json.Marshal(rows)
-	if err != nil {
-		return nil, err
-	}
 	targets := make([]uuid.UUID, 0, len(rows))
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	changed, err := subscriptionlog.FillImportedCancels(ctx, l.q, targets, subscriptionlog.By(ctx, ""), gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+	currentRows, err := l.q.ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{
+		MerchantID: l.merchant,
+		Ids:        targets,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's cancels: %w", err)
 	}
-	filled := make(map[uuid.UUID]bool, len(changed))
-	for _, c := range changed {
-		filled[c.ID] = true
-		sub := held[c.ID]
-		if sub.ProviderReadAt == nil && c.PriceID != nil && c.StartedAt != nil {
-			l.mrrIDs = append(l.mrrIDs, c.ID)
+	byID := make(map[uuid.UUID]gen.BillingSubscription, len(currentRows))
+	for _, s := range currentRows {
+		byID[s.ID] = s
+	}
+	accessChangedList, err := l.q.ListImportAccessChangedSubscriptions(ctx, gen.ListImportAccessChangedSubscriptionsParams{
+		MerchantID: l.merchant,
+		Ids:        targets,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fill in the book's cancels: access changes: %w", err)
+	}
+	hasAccessChange := make(map[uuid.UUID]bool, len(accessChangedList))
+	for _, id := range accessChangedList {
+		hasAccessChange[id] = true
+	}
+	existingFacts, err := l.q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+		MerchantID:      l.merchant,
+		SubscriptionIds: targets,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fill in the book's cancels: load facts: %w", err)
+	}
+	maxFactAt := make(map[uuid.UUID]time.Time, len(targets))
+	hasCancelFact := make(map[uuid.UUID]bool, len(targets))
+	for i := range existingFacts {
+		fid := existingFacts[i].SubscriptionID
+		if ft := existingFacts[i].EffectiveAt.UTC(); ft.After(maxFactAt[fid]) {
+			maxFactAt[fid] = ft
+		}
+		if existingFacts[i].FactType == subscriptionlog.FactCancelRequested {
+			hasCancelFact[fid] = true
+		}
+	}
+
+	var toReproject []uuid.UUID
+	reprojNow := l.now.UTC()
+	for _, r := range rows {
+		s, ok := byID[r.ID]
+		if !ok || s.DeletedAt != nil || (s.Status != string(models.StatusEnded) && !s.CancelAtPeriodEnd) {
+			continue
+		}
+		curCanceledAt := utcTimePtr(s.CanceledAt)
+		curPeriodEnd := utcTimePtr(s.CurrentPeriodEndsAt)
+		curPeriodStart := utcTimePtr(s.CurrentPeriodStartsAt)
+		curEndedAt := utcTimePtr(s.EndedAt)
+		curEndReason := models.DerefStr(s.EndReason)
+
+		// Compute target end_at matching FillImportedCancels semantics.
+		var endAt *time.Time
+		if s.CancelAtPeriodEnd {
+			endAt = curPeriodEnd
+		} else {
+			endAt = curEndedAt
+		}
+		if !r.Older && s.ProviderReadAt == nil && r.EndedAt != nil && !hasAccessChange[s.ID] {
+			minDecision := r.EndedAt.UTC()
+			if r.CanceledAt != nil {
+				minDecision = r.CanceledAt.UTC()
+			} else if curCanceledAt != nil {
+				minDecision = *curCanceledAt
+			}
+			if !r.EndedAt.UTC().Before(minDecision) {
+				u := r.EndedAt.UTC()
+				endAt = &u
+			}
+		}
+
+		// Compute target end_reason (a chargeback's end is never another kind's).
+		nextEndReason := curEndReason
+		if r.EndReason != "" && curEndReason != string(models.EndReasonChargeback) {
+			if !r.Older {
+				nextEndReason = r.EndReason
+			} else if r.EndReason != string(models.EndReasonUnknown) &&
+				(curEndReason == "" || curEndReason == string(models.EndReasonProviderEnded) || curEndReason == string(models.EndReasonUnknown)) {
+				nextEndReason = r.EndReason
+			}
+		}
+		if nextEndReason == "" {
+			nextEndReason = string(models.EndReasonUnknown)
+		}
+
+		// Compute target canceled_at.
+		nextCanceledAt := curCanceledAt
+		if r.CanceledAt != nil && (endAt == nil || !r.CanceledAt.UTC().After(*endAt)) {
+			if !r.Older || (curCanceledAt == nil && curEndReason != string(models.EndReasonChargeback)) {
+				u := r.CanceledAt.UTC()
+				nextCanceledAt = &u
+			}
+		}
+
+		stayScheduled := nextEndReason != string(models.EndReasonChargeback) &&
+			endAt != nil &&
+			((s.CancelAtPeriodEnd && (endAt.After(l.now.UTC()) || sameTimePtrMicro(endAt, curPeriodEnd))) ||
+				(!s.CancelAtPeriodEnd && s.ProviderReadAt == nil && endAt.After(l.now.UTC())))
+
+		nextStatus := string(models.StatusEnded)
+		nextEndedAt := endAt
+		nextPeriodEnd := curPeriodEnd
+		nextPeriodStart := curPeriodStart
+		finalCanceledAt := nextCanceledAt
+		if stayScheduled {
+			nextStatus = string(models.StatusActive)
+			nextEndedAt = nil
+			nextPeriodEnd = endAt
+			if nextPeriodStart != nil && !nextPeriodStart.Before(*endAt) {
+				nextPeriodStart = nil
+			}
+			if finalCanceledAt == nil {
+				c := s.CreatedAt.UTC()
+				if endAt.Before(c) {
+					c = *endAt
+				}
+				finalCanceledAt = &c
+			}
+		}
+
+		if s.Status == nextStatus &&
+			s.CancelAtPeriodEnd == stayScheduled &&
+			curEndReason == nextEndReason &&
+			sameTimePtrMicro(curEndedAt, nextEndedAt) &&
+			sameTimePtrMicro(curPeriodEnd, nextPeriodEnd) &&
+			sameTimePtrMicro(curCanceledAt, finalCanceledAt) {
+			continue
+		}
+
+		factAt := l.now.UTC()
+		if prev := maxFactAt[s.ID]; !prev.IsZero() && !factAt.After(prev) {
+			factAt = prev.Add(time.Microsecond)
+		}
+		if s.ProviderReadAt == nil {
+			er := nextEndReason
+			if err := subscriptionlog.AppendFact(ctx, l.q, subscriptionlog.FactParams{
+				MerchantID:     l.merchant,
+				SubscriptionID: s.ID,
+				FactType:       subscriptionlog.FactImportDeclared,
+				EffectiveAt:    factAt,
+				ObservedAt:     l.now.UTC(),
+				DedupeKey:      fmt.Sprintf("import_fill_cancel:%s:%s", l.run, s.ID),
+				Source:         "import",
+				PriceID:        s.PriceID,
+				ProductID:      &s.ProductID,
+				EndReason:      &er,
+				Payload: map[string]any{
+					"collection_policy":        s.CollectionPolicy,
+					"rail":                     s.Rail,
+					"rail_subscription_id":     s.RailSubscriptionID,
+					"price_id":                 s.PriceID,
+					"product_id":               s.ProductID,
+					"status":                   nextStatus,
+					"started_at":               utcTimePtr(s.StartedAt),
+					"current_period_starts_at": utcTimePtr(nextPeriodStart),
+					"current_period_ends_at":   utcTimePtr(nextPeriodEnd),
+					"canceled_at":              utcTimePtr(finalCanceledAt),
+					"ended_at":                 utcTimePtr(nextEndedAt),
+					"end_reason":               nextEndReason,
+					"cancel_at_period_end":     stayScheduled,
+				},
+			}); err != nil {
+				return nil, fmt.Errorf("fill in the book's cancels: %w", err)
+			}
+			factAt = factAt.Add(time.Microsecond)
+		}
+		if s.ProviderReadAt != nil || hasCancelFact[s.ID] {
+			er := nextEndReason
+			imm := false
+			payload := map[string]any{
+				"reason":           er,
+				"immediate":        imm,
+				"reason_only":      true,
+				"overwrite_import": !r.Older,
+			}
+			if finalCanceledAt != nil {
+				payload["canceled_at"] = *finalCanceledAt
+			}
+			if err := subscriptionlog.AppendFact(ctx, l.q, subscriptionlog.FactParams{
+				MerchantID:     l.merchant,
+				SubscriptionID: s.ID,
+				FactType:       subscriptionlog.FactCancelRequested,
+				EffectiveAt:    factAt,
+				ObservedAt:     l.now.UTC(),
+				DedupeKey:      fmt.Sprintf("import_fill_cancel_reason:%s:%s", l.run, s.ID),
+				Source:         "import",
+				EndReason:      &er,
+				Immediate:      &imm,
+				Payload:        payload,
+			}); err != nil {
+				return nil, fmt.Errorf("fill in the book's cancels: %w", err)
+			}
+		}
+		if factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+		toReproject = append(toReproject, s.ID)
+	}
+
+	filled := make(map[uuid.UUID]bool, len(toReproject))
+	if len(toReproject) > 0 {
+		results, err := subscriptionlog.ReprojectInTx(
+			ctx,
+			l.db,
+			l.merchant,
+			toReproject,
+			reprojNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("fill in the book's cancels: %w", err)
+		}
+		for _, res := range results {
+			if !res.Changed {
+				continue
+			}
+			c := res.Row
+			filled[c.ID] = true
+			prev := held[c.ID]
+			held[c.ID] = c
+			if prev.ProviderReadAt == nil && c.PriceID != nil && c.StartedAt != nil {
+				l.mrrIDs = append(l.mrrIDs, c.ID)
+			}
 		}
 	}
 	return filled, nil
+}
+
+func sameTimePtrMicro(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.UTC().Truncate(time.Microsecond).Equal(b.UTC().Truncate(time.Microsecond))
 }
 
 func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription, filled, priced, started, history map[uuid.UUID]bool) {

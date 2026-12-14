@@ -3,12 +3,18 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -18,34 +24,122 @@ import (
 // read's end does not say, and its customer's creation never follows what
 // the read recorded. Call it in the read's transaction, after its decision
 // applied.
-func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
-	return db.Atomic(ctx, q, func(q *gen.Queries) error {
-		return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt, true)
-	})
+func StampProviderRead(ctx context.Context, d *db.DB, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
+	return runStampProviderRead(ctx, d, merchantID, subscriptionID, readAt, true)
 }
 
 // StampUnheldProviderRead records that a provider read checked a live
 // subscription whose schedule the provider never held: provider_read_at and
 // evidence-based started_at are stamped without marking its unresolved
 // import_record as read, keeping any import.review (unreadable:absent) open.
-func StampUnheldProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
-	return db.Atomic(ctx, q, func(q *gen.Queries) error {
-		return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt, false)
+func StampUnheldProviderRead(ctx context.Context, d *db.DB, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
+	return runStampProviderRead(ctx, d, merchantID, subscriptionID, readAt, false)
+}
+
+func runStampProviderRead(ctx context.Context, d *db.DB, merchantID, subscriptionID uuid.UUID, readAt time.Time, markImportRead bool) error {
+	if d == nil {
+		return errors.New("stamp provider read: database handle is required")
+	}
+	if d.Pool() == nil {
+		return stampProviderRead(ctx, d, merchantID, subscriptionID, readAt, markImportRead)
+	}
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	return d.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		return stampProviderRead(ctx, d.NewWithPgxTx(tx), merchantID, subscriptionID, readAt, markImportRead)
 	})
 }
 
-func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time, markImportRead bool) error {
-	stamped, err := subscriptionlog.StampProviderRead(ctx, q, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
-	if err != nil || len(stamped) == 0 {
+func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptionID uuid.UUID, readAt time.Time, markImportRead bool) error {
+	q := txdb.Gen(ctx)
+	cur, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: merchantID, ID: subscriptionID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		return err
 	}
-	if markImportRead {
-		if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status}); err != nil {
+	if cur.CustomerID != uuid.Nil {
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+			ID:         cur.CustomerID,
+			MerchantID: merchantID,
+		}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
-	if err := applyPendingImportEnd(ctx, q, merchantID, subscriptionID); err != nil {
+	cur, err = q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: merchantID, ID: subscriptionID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		return err
+	}
+	readAtUTC := readAt.UTC().Truncate(time.Microsecond)
+	if cur.ProviderReadAt != nil && cur.ProviderReadAt.UTC().Truncate(time.Microsecond).After(readAtUTC) {
+		return nil
+	}
+	reprojNow := readAtUTC
+	if cur.Status == string(models.StatusEnded) {
+		var curReason *models.EndReason
+		if cur.EndReason != nil && *cur.EndReason != "" {
+			r := models.EndReason(*cur.EndReason)
+			curReason = &r
+		}
+		appended, factAt, err := claimAndAppendPendingImportEnd(
+			ctx,
+			q,
+			merchantID,
+			subscriptionID,
+			models.SubscriptionStatus(cur.Status),
+			curReason,
+			cur.CanceledAt,
+			cur.EndedAt,
+			readAtUTC,
+		)
+		if err != nil {
+			return err
+		}
+		if appended && factAt.After(reprojNow) {
+			reprojNow = factAt
+		}
+	}
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     merchantID,
+		SubscriptionID: subscriptionID,
+		FactType:       subscriptionlog.FactProviderReadSettled,
+		EffectiveAt:    readAtUTC,
+		ObservedAt:     readAtUTC,
+		DedupeKey:      fmt.Sprintf("provider_read:%s:%s", subscriptionID, readAtUTC.Format(time.RFC3339Nano)),
+		Source:         "provider",
+		Payload: map[string]any{
+			"read_at": readAtUTC,
+		},
+	}); err != nil {
+		return fmt.Errorf("append provider_read_settled fact for %s: %w", subscriptionID, err)
+	}
+	results, err := subscriptionlog.ReprojectInTx(
+		ctx,
+		txdb,
+		merchantID,
+		[]uuid.UUID{subscriptionID},
+		reprojNow,
+		subscriptionlog.WithSkipActions(),
+		subscriptionlog.WithSkipVerification(),
+	)
+	if err != nil {
+		return err
+	}
+	status := cur.Status
+	if len(results) > 0 {
+		status = results[0].Row.Status
+	}
+	if markImportRead {
+		if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{
+			MerchantID: merchantID,
+			ID:         subscriptionID,
+			Status:     status,
+		}); err != nil {
+			return err
+		}
 	}
 	return dateCustomer(ctx, q, merchantID, subscriptionID)
 }
@@ -62,15 +156,4 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 		return err
 	}
 	return q.DateCustomers(ctx, gen.DateCustomersParams{MerchantID: merchantID, Rows: rows})
-}
-
-// applyPendingImportEnd applies what a book recorded of the subscription's
-// end while it was live, now that its provider ended it: the reason where the
-// end states none (models.EndReason.Reasoned), else only a decision date it
-// lacks. A chargeback keeps its own. The end's own write applies it first
-// (applyBookPendingEnd); this spends it, and settles an end written another
-// way.
-func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
-	_, err := subscriptionlog.ApplyPendingImportEnd(ctx, q, subscriptionlog.By(ctx, ""), gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
-	return err
 }

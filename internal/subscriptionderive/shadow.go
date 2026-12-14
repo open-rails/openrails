@@ -1104,6 +1104,8 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				ProviderPaidThrough: shadowJSONTimePtr(raw, "provider_paid_through"),
 				CanceledAt:          shadowJSONTimePtr(raw, "canceled_at"),
 				EndedAt:             shadowJSONTimePtr(raw, "ended_at"),
+				ReasonOnly:          shadowJSONBool(raw, "reason_only"),
+				OverwriteImport:     shadowJSONBool(raw, "overwrite_import"),
 			}
 
 		case FactReinstateRequested:
@@ -1115,9 +1117,13 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 			}
 
 		case FactPaymentMethodUpdated:
+			pmID := shadowJSONUUIDPtr(raw, "payment_method_id", r.PaymentMethodID)
+			replaced := shadowJSONBool(raw, "replaced")
+			clearPM := shadowJSONBool(raw, "clear") || (pmID == nil && !replaced)
 			f.PaymentMethod = &PaymentMethodPayload{
-				PaymentMethodID: shadowJSONUUIDPtr(raw, "payment_method_id", r.PaymentMethodID),
-				Replaced:        shadowJSONBool(raw, "replaced"),
+				PaymentMethodID: pmID,
+				Replaced:        replaced,
+				Clear:           clearPM,
 			}
 
 		case FactCardAdviceObserved:
@@ -1466,6 +1472,11 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 	out := make([]ActionFact, 0, len(rows))
 	for i := range rows {
 		r := rows[i]
+		var nextAt *time.Time
+		if !r.NextAttemptAt.IsZero() {
+			t := r.NextAttemptAt.UTC()
+			nextAt = &t
+		}
 		out = append(out, ActionFact{
 			ID:             r.ID,
 			Kind:           DesiredIntentKind(r.IntentType),
@@ -1473,6 +1484,7 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			Status:         r.Status,
 			Origin:         r.Origin,
 			CreatedAt:      r.CreatedAt.UTC(),
+			NextAttemptAt:  nextAt,
 			CompletedAt:    cloneTimePtr(r.ExecutedAt),
 		})
 	}

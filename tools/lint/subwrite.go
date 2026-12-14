@@ -17,13 +17,11 @@ import (
 
 // subwrite enforces that billing.subscriptions is mutated solely through
 // internal/subscriptionlog, and that inside internal/subscriptionlog only
-// reproject.go calls gen UPDATE methods that write derived subscription columns
-// (except the temporary phase3LegacyProviderDerivedQueries allowlist pending
-// Phase 4 provider/import cutover). It discovers sqlc write methods
-// automatically via an ObjectFact exported from internal/db/gen and also
-// forbids raw SQL writes to subscriptions outside internal/subscriptionlog,
-// internal/db/gen, critical, tools, and tests. This rule is strict: no
-// //openrails: exception is accepted.
+// reproject.go calls gen UPDATE methods that write derived subscription
+// columns. It discovers sqlc write methods automatically via an ObjectFact
+// exported from internal/db/gen and also forbids raw SQL writes to
+// subscriptions outside internal/subscriptionlog, internal/db/gen, critical,
+// tools, and tests. This rule is strict: no //openrails: exception is accepted.
 var subwrite = &analysis.Analyzer{
 	Name:      "subwrite",
 	Doc:       "billing.subscriptions is mutated only through internal/subscriptionlog, with derived columns written only by reproject.go",
@@ -46,25 +44,6 @@ func (f *writesSubscriptions) String() string {
 		return fmt.Sprintf("writes billing.subscriptions (%s)", f.Kind)
 	}
 	return "writes billing.subscriptions"
-}
-
-// phase3LegacyProviderDerivedQueries is the temporary Phase 3 allowlist of
-// remaining non-engine provider and import derived-column UPDATE queries in
-// internal/subscriptionlog to be retired in Phase 4. TakeoverSubscriptionToEngine
-// and EndCanceledSubscriptionAccess are intentionally excluded.
-var phase3LegacyProviderDerivedQueries = map[string]bool{
-	"UpdateSubscriptionAt":             true,
-	"MarkSubscriptionProviderEnded":    true,
-	"SetPendingChange":                 true,
-	"StampProviderRead":                true,
-	"MarkProviderStopPending":          true,
-	"ClearSubscriptionDeletionMarker":  true,
-	"RecoverCCBillEndReason":           true,
-	"RecoverCCBillChargebackEndReason": true,
-	"BackdateSubscriptionCanceledAt":   true,
-	"EndUnreadSubscriptions":           true,
-	"ApplyPendingImportEnd":            true,
-	"FillImportedCancels":              true,
 }
 
 var (
@@ -136,8 +115,7 @@ func checkSubscriptionLogDerivedWrites(pass *analysis.Pass) {
 					var fact writesSubscriptions
 					if pass.ImportObjectFact(fn, &fact) &&
 						fact.Kind == "update" &&
-						len(fact.DerivedColumns) > 0 &&
-						!phase3LegacyProviderDerivedQueries[fn.Name()] {
+						len(fact.DerivedColumns) > 0 {
 						pass.Reportf(n.Pos(), "updates derived billing.subscriptions columns (%s) via gen.%s outside internal/subscriptionlog/reproject.go: route derived writes through ReprojectInTx", strings.Join(fact.DerivedColumns, ", "), fn.Name())
 					}
 				}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -15,19 +14,16 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
-	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -195,148 +191,6 @@ func (r *SubscriptionRepo) create(ctx context.Context, s *models.Subscription) e
 	return jobargs.QueueCustomerConverge(ctx, r.db, tid, s.CustomerID)
 }
 
-// Update saves s dated by the repo clock.
-func (r *SubscriptionRepo) Update(ctx context.Context, s *models.Subscription) error {
-	return r.UpdateAt(ctx, s, r.now())
-}
-
-// UpdateAt saves s; a change that clears the state a notice follows records
-// the notice's resolution in the same transaction.
-func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
-	cleared, err := subscriptionNoticesCleared(ctx, r.db, s)
-	if err != nil {
-		return err
-	}
-	if len(cleared) == 0 {
-		return r.updateAt(ctx, s, now)
-	}
-	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := r.db.NewWithPgxTx(tx)
-		if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
-			return err
-		}
-		return notificationinbox.Resolve(ctx, txdb.Gen(ctx), s.CustomerID, s.UpdatedAt, cleared...)
-	})
-}
-
-func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
-	// Every column is written, so nil values clear fields (CanceledAt,
-	// EndedAt, ...). A full-row write from an in-memory image: webhook-apply
-	// read-modify-writes must read via GetByPSPSubscriptionIDForUpdate in one
-	// tx, or a concurrent writer's committed changes are reverted.
-	if now.IsZero() {
-		now = time.Now() //openrails:clock standalone default; services pass the time
-	}
-	s.UpdatedAt = now
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
-	}
-	// Its provider's end carries what a book left pending of it.
-	providerEnded := s.Status == models.StatusEnded && providerEnd(ctx, s)
-	pendingApplied := false
-	if providerEnded && s.LoadedStatus() != models.StatusEnded {
-		var err error
-		if pendingApplied, err = applyBookPendingEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
-			return err
-		}
-	}
-
-	var priceID *uuid.UUID
-	if s.PriceID != uuid.Nil {
-		priceID = &s.PriceID
-	}
-	var endReason *string
-	if s.EndReason != nil {
-		er := string(*s.EndReason)
-		endReason = &er
-	}
-	p := gen.UpdateSubscriptionAtParams{
-		MerchantID:                  scopeMerchantID.UUID(),
-		ID:                          s.ID,
-		PriceID:                     priceID,
-		ProductID:                   s.ProductID,
-		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
-		Status:                string(s.Status),
-		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
-		StartedAt:             s.StartedAt,
-		EndedAt:               s.EndedAt,
-		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
-		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
-		CalendarAnchorAt:      s.CalendarAnchorAt,
-		Rail:                  string(s.Rail),
-		PspID:                 s.PspID,
-		RailSubscriptionID:    s.RailSubscriptionID,
-		PaymentMethodID:       s.PaymentMethodID,
-		EndReason:             endReason,
-		CanceledAt:            s.CanceledAt,
-		DeletionScheduledAt:   s.DeletionScheduledAt,
-		Quantity:              models.IntPtrTo32(s.Quantity),
-		UpdatedAt:             s.UpdatedAt,
-		ExpectedVersion:       s.RowVersion,
-	}
-	by := subscriptionlog.By(ctx, s.HistoryDecision())
-	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
-	by.FromDunningState = string(s.LoadedDunningState())
-	if s.LifecycleChanged() {
-		// Status, paid period and cancellation change only in a named
-		// lifecycle decision, against the row version it was decided on.
-		if s.LifecycleDecision() == "" {
-			return fmt.Errorf("%w: subscription %s (caller %s)", ErrLifecycleUndecided, s.ID, callerName(2))
-		}
-		rows, err := subscriptionlog.UpdateAt(ctx, r.db.Gen(ctx), by, p)
-		if err != nil {
-			return fmt.Errorf("save %s decision on subscription %s (caller %s): %w", s.LifecycleDecision(), s.ID, callerName(2), err)
-		}
-		if len(rows) < 1 {
-			return fmt.Errorf("%w: subscription %s changed since it was read (%s, caller %s)", ErrSubscriptionMoved, s.ID, s.LifecycleDecision(), callerName(2))
-		}
-		// Spent once the end that carries it is written; a failed write keeps it.
-		if pendingApplied {
-			if err := r.db.Gen(ctx).DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: scopeMerchantID.UUID(), SubscriptionID: s.ID}); err != nil {
-				return fmt.Errorf("spend the pending import end of %s: %w", s.ID, err)
-			}
-		}
-		periodMoved := s.CurrentPeriodEndsAt != nil && !s.CurrentPeriodEndsAt.Equal(s.LoadedPeriodEnd())
-		if (s.LoadedStatus() == models.StatusPastDue || periodMoved || s.Status == models.StatusEnded) &&
-			(s.Status == models.StatusActive || s.Status == models.StatusEnded) {
-			if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.RenewalStalled, TerminalHeld, s.ID.String()); err != nil {
-				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
-			}
-			// Ended by any route, it no longer waits on a control.
-			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
-				if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.HoldControls, control, heldSubject(s.ID)); err != nil {
-					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
-				}
-			}
-		}
-		if err := closeLeftCase(ctx, r.db, s); err != nil {
-			return err
-		}
-		stopped := s.StoppedBilling()
-		s.RowVersion++
-		s.RememberLifecycle()
-		if err := jobargs.QueueCustomerConverge(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
-			return err
-		}
-		// A duplicate matched by email is the other customer's record: its
-		// run clears it.
-		return jobargs.QueueCustomerConvergeEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
-	}
-	rows, err := subscriptionlog.UpdateAt(ctx, r.db.Gen(ctx), by, p)
-	if err != nil {
-		return fmt.Errorf("update subscription %s (caller %s): %w", s.ID, callerName(2), err)
-	}
-	if len(rows) < 1 {
-		return fmt.Errorf("%w: subscription %s changed since it was read (caller %s)", ErrSubscriptionMoved, s.ID, callerName(2))
-	}
-	s.RowVersion++
-	s.RememberDunningState()
-	s.RecordHistoryDecision("")
-	s.SetCancelReason("")
-	return nil
-}
-
 func (r *SubscriptionRepo) LockTierChangeTx(ctx context.Context, txDB *db.DB, id uuid.UUID) (*models.Subscription, error) {
 	return NewSubscriptionRepo(txDB).GetByIDForUpdate(ctx, id)
 }
@@ -360,28 +214,10 @@ func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.
 }
 
 var (
-	// ErrLifecycleUndecided is a write that changes status, paid period or
-	// cancellation without a lifecycle decision.
-	ErrLifecycleUndecided = errors.New("subscription lifecycle changed outside a lifecycle decision")
 	// ErrSubscriptionMoved is a decision made on a row another writer has
 	// since changed; the caller re-reads and decides again.
 	ErrSubscriptionMoved = errors.New("subscription moved since it was read")
 )
-
-func callerName(skip int) string {
-	pc, _, line, ok := runtime.Caller(skip)
-	if !ok {
-		return "unknown"
-	}
-	name := "unknown"
-	if fn := runtime.FuncForPC(pc); fn != nil {
-		name = fn.Name()
-		if i := strings.LastIndex(name, "/"); i >= 0 {
-			name = name[i+1:]
-		}
-	}
-	return fmt.Sprintf("%s:%d", name, line)
-}
 
 // attachSubscriptionRelations stitches Price and PaymentMethod onto subs.
 func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs []*models.Subscription) error {

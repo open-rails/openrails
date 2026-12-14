@@ -12,117 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const applyPendingImportEnd = `-- name: ApplyPendingImportEnd :many
-WITH prior AS (
-    SELECT r.merchant_id, r.id, r.pending_end FROM billing.import_records r
-    WHERE r.merchant_id = $1::uuid AND r.object_id = $2::uuid AND r.kind = 'subscription'
-      AND r.pending_end IS NOT NULL
-      AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'ended')
-    FOR UPDATE
-), pending AS (
-    UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
-    FROM prior p
-    WHERE r.merchant_id = p.merchant_id AND r.id = p.id
-    RETURNING p.pending_end AS e
-), book AS (
-    SELECT NULLIF(NULLIF(p.e->>'end_reason', ''), 'unknown') AS end_reason,
-        (p.e->>'canceled_at')::timestamptz AS canceled_at,
-        s.end_reason IS NULL OR s.end_reason IN ('provider_ended', 'unknown') AS unstated
-    FROM pending p
-    JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = $2::uuid
-)
-UPDATE billing.subscriptions s
-SET end_reason = CASE WHEN b.unstated THEN COALESCE(b.end_reason, s.end_reason) ELSE s.end_reason END,
-    canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
-        THEN b.canceled_at ELSE s.canceled_at END,
-    row_version = s.row_version + 1, updated_at = now()
-FROM book b
-WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
-  AND s.end_reason IS DISTINCT FROM 'chargeback'
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason
-`
-
-type ApplyPendingImportEndParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A read ended a subscription a book had ended while its provider held it
-// live, and no other cancel has decided it since (subscriptionlog drops the
-// pending end then). Where the end states no reason (provider, unknown) the
-// book's reason and decision date apply; where it states one, it keeps it and
-// the book fills only a date it lacks. A chargeback keeps all its own. Either
-// way the ended row's pending end is spent. The end's own write
-// takes it first (SubscriptionRepo.UpdateAt); this settles any end written
-// another way.
-func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImportEndParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, applyPendingImportEnd, arg.MerchantID, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-			&i.CancelAtPeriodEnd,
-			&i.EndReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const dateCustomers = `-- name: DateCustomers :exec
 WITH d AS (
     SELECT id, created_at FROM jsonb_to_recordset($2::jsonb) AS d(id uuid, created_at timestamptz)
@@ -150,223 +39,6 @@ type DateCustomersParams struct {
 func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) error {
 	_, err := q.db.Exec(ctx, dateCustomers, arg.MerchantID, arg.Rows)
 	return err
-}
-
-const endUnreadSubscriptions = `-- name: EndUnreadSubscriptions :many
-UPDATE billing.subscriptions s
-SET status = CASE
-        WHEN e.ended_at IS NOT NULL AND e.ended_at > $1::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'
-        THEN 'active'
-        ELSE 'ended'
-    END,
-    cancel_at_period_end = (e.ended_at IS NOT NULL AND e.ended_at > $1::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'),
-    current_period_ends_at = CASE
-        WHEN e.ended_at IS NOT NULL AND e.ended_at > $1::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'
-        THEN e.ended_at
-        ELSE s.current_period_ends_at
-    END,
-    ended_at = CASE
-        WHEN e.ended_at IS NOT NULL AND e.ended_at > $1::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'
-        THEN NULL
-        ELSE e.ended_at
-    END,
-    canceled_at = CASE
-        WHEN e.ended_at IS NOT NULL AND e.ended_at > $1::timestamptz AND e.end_reason IS DISTINCT FROM 'chargeback'
-        THEN COALESCE(e.canceled_at, $1::timestamptz)
-        ELSE e.canceled_at
-    END,
-    end_reason = e.end_reason,
-    row_version = s.row_version + 1, updated_at = $1::timestamptz,
-    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
-FROM jsonb_to_recordset($3::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, end_reason text)
-WHERE s.merchant_id = $2::uuid AND s.id = e.id
-  AND s.status <> 'ended' AND NOT s.cancel_at_period_end AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL AND s.deleted_at IS NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason
-`
-
-type EndUnreadSubscriptionsParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	Rows       []byte
-}
-
-// An end a book records on subscriptions no read of their provider has
-// settled: past-ended rows become ended, while future-dated non-chargeback
-// cancels stay active with cancel_at_period_end = true until paid time ends.
-func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubscriptionsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, endUnreadSubscriptions, arg.Now, arg.MerchantID, arg.Rows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-			&i.CancelAtPeriodEnd,
-			&i.EndReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const fillImportedCancels = `-- name: FillImportedCancels :many
-WITH book AS (
-    SELECT r.id, r.ended_at, r.canceled_at, r.end_reason, COALESCE(r.older, false) AS older
-    FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, end_reason text, older boolean)
-), ended AS (
-    SELECT s.id, e.end_reason, e.canceled_at, e.older,
-        CASE WHEN NOT e.older AND s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
-                AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
-                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
-            THEN e.ended_at
-            ELSE CASE WHEN s.cancel_at_period_end THEN s.current_period_ends_at ELSE s.ended_at END
-        END AS end_at
-    FROM billing.subscriptions s JOIN book e ON e.id = s.id
-    WHERE s.merchant_id = $1::uuid
-      AND (s.status = 'ended' OR s.cancel_at_period_end)
-      AND s.deleted_at IS NULL
-), resolved AS (
-    SELECT s.id,
-        s.cancel_at_period_end AS was_scheduled,
-        s.provider_read_at,
-        s.current_period_ends_at AS prev_period_end,
-        s.current_period_starts_at AS prev_period_start,
-        s.created_at,
-        -- A chargeback's end is never another kind's.
-        CASE WHEN COALESCE(x.end_reason, '') = '' OR s.end_reason = 'chargeback' THEN s.end_reason
-            WHEN NOT x.older THEN x.end_reason
-            WHEN x.end_reason <> 'unknown' AND (s.end_reason IS NULL OR s.end_reason IN ('provider_ended', 'unknown')) THEN x.end_reason
-            ELSE s.end_reason END AS end_reason,
-        x.end_at,
-        CASE WHEN x.canceled_at IS NULL OR x.canceled_at > COALESCE(x.end_at, x.canceled_at) THEN s.canceled_at
-            WHEN NOT x.older OR s.canceled_at IS NULL AND s.end_reason IS DISTINCT FROM 'chargeback' THEN x.canceled_at
-            ELSE s.canceled_at END AS canceled_at
-    FROM billing.subscriptions s JOIN ended x ON x.id = s.id
-    WHERE s.merchant_id = $1::uuid
-), n AS (
-    SELECT r.id,
-        r.end_reason,
-        r.end_at,
-        r.canceled_at,
-        r.prev_period_start,
-        r.created_at,
-        (r.end_reason IS DISTINCT FROM 'chargeback'
-         AND r.end_at IS NOT NULL
-         AND (
-             (r.was_scheduled AND (r.end_at > $3::timestamptz OR r.end_at IS NOT DISTINCT FROM r.prev_period_end))
-             OR (NOT r.was_scheduled AND r.provider_read_at IS NULL AND r.end_at > $3::timestamptz)
-         )) AS stay_scheduled
-    FROM resolved r
-)
-UPDATE billing.subscriptions s
-SET status = CASE WHEN n.stay_scheduled THEN 'active' ELSE 'ended' END,
-    cancel_at_period_end = n.stay_scheduled,
-    end_reason = COALESCE(n.end_reason, 'unknown'),
-    current_period_ends_at = CASE WHEN n.stay_scheduled THEN n.end_at ELSE s.current_period_ends_at END,
-    current_period_starts_at = CASE
-        WHEN n.stay_scheduled AND n.prev_period_start IS NOT NULL AND n.prev_period_start >= n.end_at THEN NULL
-        ELSE s.current_period_starts_at
-    END,
-    ended_at = CASE WHEN n.stay_scheduled THEN NULL ELSE n.end_at END,
-    canceled_at = CASE WHEN n.stay_scheduled THEN COALESCE(n.canceled_at, LEAST(n.created_at, n.end_at)) ELSE n.canceled_at END,
-    row_version = s.row_version + 1, updated_at = now()
-FROM n
-WHERE s.merchant_id = $1::uuid AND s.id = n.id
-  AND ROW(s.status, s.cancel_at_period_end, s.end_reason, s.ended_at, s.current_period_ends_at, s.canceled_at)
-      IS DISTINCT FROM ROW(
-          CASE WHEN n.stay_scheduled THEN 'active' ELSE 'ended' END,
-          n.stay_scheduled,
-          COALESCE(n.end_reason, 'unknown'),
-          CASE WHEN n.stay_scheduled THEN NULL ELSE n.end_at END,
-          CASE WHEN n.stay_scheduled THEN n.end_at ELSE s.current_period_ends_at END,
-          CASE WHEN n.stay_scheduled THEN COALESCE(n.canceled_at, LEAST(n.created_at, n.end_at)) ELSE n.canceled_at END
-      )
-RETURNING s.id
-`
-
-type FillImportedCancelsParams struct {
-	MerchantID uuid.UUID
-	Rows       []byte
-	Now        time.Time
-}
-
-// What a book owns of ended or scheduled-cancel subscriptions: why they ended
-// and when the cancel was decided, as the book records them; and, on a row no
-// read of its provider has settled or dated paid through (an access change),
-// when it ends. A decision never lands after the end. A book older than the
-// row's latest declaration (older) moves no end and, as a pending end would,
-// fills only a reason the row lacks (provider_ended, unknown) and a missing decision
-// date; a chargeback keeps all its own.
-func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCancelsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, fillImportedCancels, arg.MerchantID, arg.Rows, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const fillImportedPrices = `-- name: FillImportedPrices :many
@@ -758,6 +430,41 @@ func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImporte
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImportAccessChangedSubscriptions = `-- name: ListImportAccessChangedSubscriptions :many
+SELECT DISTINCT subscription_id
+FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid
+  AND subscription_id = ANY($2::uuid[])
+  AND kind = 'access'
+`
+
+type ListImportAccessChangedSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Subscription IDs among ids that already have a recorded access change so an
+// unread import book never moves their end date.
+func (q *Queries) ListImportAccessChangedSubscriptions(ctx context.Context, arg ListImportAccessChangedSubscriptionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listImportAccessChangedSubscriptions, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var subscription_id uuid.UUID
+		if err := rows.Scan(&subscription_id); err != nil {
+			return nil, err
+		}
+		items = append(items, subscription_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

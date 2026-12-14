@@ -132,8 +132,7 @@ is that record.
 Checks:
 - `internal/intents/refund.go` calls `RevokeRefundedPaymentAccess` with the
   refund's transaction (`txDB`).
-- `lifecycle.EndAccess` revokes only renewal grace unless the effect sets
-  `Revoke` (`internal/modules/subscriptions/effects.go`).
+- Subscription cancellation keeps paid-through access unless immediate revocation is requested (`internal/modules/subscriptions/reproject.go`, `internal/subscriptionderive/derive.go`).
 - OR-J27-S05 and OR-J27-S08 cover closure, repair and uncertain state.
 
 ### 3. Exact money

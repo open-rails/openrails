@@ -62,17 +62,6 @@ SET rail_state = sqlc.narg(rail_state)::jsonb,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid;
 
--- name: BackdateSubscriptionCanceledAt :many
--- Records the provider-dated canceled_at on an ended or period-end-canceled
--- subscription, advancing row_version so subscriptionlog records the change.
-UPDATE billing.subscriptions
-SET canceled_at = sqlc.arg(canceled_at)::timestamptz,
-    row_version = row_version + 1
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id = sqlc.arg(id)::uuid
-  AND (canceled_at IS NULL OR canceled_at <> sqlc.arg(canceled_at)::timestamptz)
-RETURNING *;
-
 -- name: ListSubscriptionCCBillSubaccsForPSP :many
 -- Distinct CCBill subaccounts recorded on subscriptions for a PSP, ordered
 -- deterministically so restoring a PSP whose Vault document is missing recovers
@@ -754,18 +743,6 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.price_id = ANY(sqlc.
   AND sub.deleted_at IS NULL
 GROUP BY 1, 2, 3, 4, 5;
 
--- A verified provider stop owns only this marker. A full-row replay can undo
--- another command's price/card/period/quote while waiting for the lock.
--- name: ClearSubscriptionDeletionMarker :many
-UPDATE billing.subscriptions
-SET deletion_scheduled_at=NULL, row_version=row_version+1, updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
-  AND psp_id=sqlc.arg(psp_id)::uuid
-  AND rail_subscription_key=billing.rail_subscription_key(rail, sqlc.arg(rail_subscription_id)::text)
-  AND deleted_at IS NULL
-  AND deletion_scheduled_at IS NOT NULL
-RETURNING *;
-
 -- name: GetInitialMembershipForUpdate :one
 -- Accepted completion must see tombstones so it never resurrects a membership.
 SELECT * FROM billing.subscriptions
@@ -918,21 +895,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   )
 ORDER BY id;
 
--- A cancel about to end the subscription at its provider is made final first,
--- under the row lock, so no resume is answered for an ended subscription. No
--- row: it is no longer canceled.
--- name: MarkSubscriptionProviderEnded :many
-UPDATE billing.subscriptions
-SET status = 'ended',
-    end_reason = COALESCE(end_reason, 'provider_ended'),
-    cancel_at_period_end = false,
-    ended_at = COALESCE(ended_at, current_period_ends_at, sqlc.arg(at)::timestamptz),
-    row_version = row_version + 1,
-    updated_at = sqlc.arg(at)::timestamptz
-WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (status = 'ended' OR cancel_at_period_end) AND deleted_at IS NULL
-RETURNING *;
-
 -- name: EndCanceledSubscriptionAccess :many
 -- Staff revoking remaining access on an already-canceled subscription ends it
 -- immediately at `at` so derived access and merchant deletion checks close.
@@ -945,15 +907,6 @@ SET status = 'ended',
     updated_at = sqlc.arg(now)::timestamptz
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND (canceled_at IS NOT NULL OR status = 'ended') AND deleted_at IS NULL
-RETURNING *;
-
--- A queued provider stop holds the customer's slot until it is verified. A row
--- not yet ended in the database takes the marker from its own full-row write.
--- name: MarkProviderStopPending :many
-UPDATE billing.subscriptions
-SET deletion_scheduled_at = sqlc.arg(at)::timestamptz, row_version = row_version + 1, updated_at = sqlc.arg(at)::timestamptz
-WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND deletion_scheduled_at IS NULL
-  AND (status = 'ended' OR cancel_at_period_end) AND deleted_at IS NULL
 RETURNING *;
 
 -- name: SetPendingChange :one

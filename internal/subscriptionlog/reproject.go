@@ -865,7 +865,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 			if f.PaymentMethod != nil {
 				if f.PaymentMethod.PaymentMethodID != nil {
 					hasExplicitPMClear = false
-				} else {
+				} else if f.PaymentMethod.Clear {
 					hasExplicitPMClear = true
 				}
 			}
@@ -924,7 +924,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 	}
 
 	targetPaymentMethodID := cur.PaymentMethodID
-	if hasExplicitPMClear && d.CollectionPolicy == models.CollectionPolicyEngine {
+	if hasExplicitPMClear {
 		targetPaymentMethodID = nil
 	} else if d.PaymentMethodID != nil {
 		id := *d.PaymentMethodID

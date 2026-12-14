@@ -5,7 +5,7 @@
 // checks, MRR facts and cancel decisions (mrrhistory), revenue schedule ends
 // (servicelog), host events, and open renewal voiding/repointing stay
 // synchronized. Explicitly non-lifecycle metadata and hard-purge methods
-// (AcceptTerms, SetPendingChange, SetRailState, SetCCBillSubacc,
+// (AcceptTerms, SetRailState, SetCCBillSubacc,
 // SetSolanaState, MarkCCBillSignupRead, PurgeMerchant) live here too with
 // their side-effect contracts documented; a merchant archive restore copies
 // rows as archived and calls none of it.
@@ -134,19 +134,6 @@ func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids 
 		return nil
 	})
 	return rows, err
-}
-
-// writeIDsLocked is writeLocked for a statement that returns the ids of the
-// rows it wrote: their rows are read back under the lock the write holds.
-func writeIDsLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
-	write func(q *gen.Queries) ([]uuid.UUID, error)) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, merchantID, ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		wrote, err := write(q)
-		if err != nil || len(wrote) == 0 {
-			return nil, err
-		}
-		return q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: merchantID, Ids: sortedUnique(wrote)})
-	})
 }
 
 // Changed records what one write changed: old is the row before it, nil for

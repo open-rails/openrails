@@ -47,20 +47,6 @@ func WithProviderRead(ctx context.Context, psp uuid.UUID, at time.Time) context.
 	return context.WithValue(ctx, providerReadKey{}, providerRead{psp: psp, at: at.UTC()})
 }
 
-// providerEnd reports sub's lifecycle decision as the end its provider
-// decided, on a read or notice of it under ctx: the provider's cancel, not
-// OpenRails' dunning.
-func providerEnd(ctx context.Context, sub *models.Subscription) bool {
-	if r, ok := ctx.Value(providerReadKey{}).(providerRead); !ok || r.psp != sub.PspID {
-		return false
-	}
-	switch sub.LifecycleDecision() {
-	case "provider_canceled", "cancel":
-		return true
-	}
-	return false
-}
-
 // RecordHoldsEnds reports a subscription whose ends wait for its PSP's record:
 // a provider-billed one. An engine subscription decides on OpenRails' own
 // attempts.

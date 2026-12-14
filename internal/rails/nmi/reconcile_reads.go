@@ -600,7 +600,7 @@ func (n *nmiPSPReader) landRosterRecord(ctx context.Context, mid billing.Merchan
 	}
 	if stampRead {
 		if sErr := n.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return subscriptions.StampProviderRead(ctx, n.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
+			return subscriptions.StampProviderRead(ctx, n.db.NewWithPgxTx(tx), mid.UUID(), id, now)
 		}); sErr != nil && n.db.Log != nil {
 			n.db.Log.WarnContext(ctx, "psp reads: could not stamp inline-landed roster gap", "subscription_id", id, logx.Err(sErr))
 		}
