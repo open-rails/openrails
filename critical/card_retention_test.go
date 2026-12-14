@@ -667,4 +667,235 @@ func TestCardRetention(t *testing.T) {
 		require.Greater(t, purged.Rows, 0)
 		require.Len(t, journal.core.Vaults(), 1, "merchant-owned NMI vault must remain untouched after merchant purge")
 	})
+
+	t.Run("OR-J12-S246/every-blocker-that-refuses-a-removal-holds-the-card-from-retention", func(t *testing.T) {
+		c := newClaimWorld(t)
+		mid := c.a.alpha.MerchantID()
+		pspID := pspIDs(t, c.a.alpha)["nmi"]
+		var priceID, productID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id, product_id FROM "+pgx.Identifier{c.a.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND key = 'nmi-weekly'",
+			mid.UUID()).Scan(&priceID, &productID))
+
+		type parityCase struct {
+			name     string
+			blocker  string
+			customer billing.CustomerID
+			vault    string
+			cardID   uuid.UUID
+		}
+		cases := []parityCase{
+			{name: "control"},
+			{name: "live_subscription", blocker: "live_subscription"},
+			{name: "unlinked_nmi_schedule", blocker: "unlinked_nmi_schedule"},
+			{name: "unresolved_provider_stop", blocker: "unresolved_provider_stop"},
+			{name: "unresolved_action_naming_card", blocker: "pending_operation"},
+			{name: "in_flight_subscription_action", blocker: "pending_operation"},
+			{name: "open_payable", blocker: "open_payable"},
+			{name: "unresolved_refund", blocker: "unresolved_refund"},
+			{name: "customer_default", blocker: "customer_default"},
+			{name: "live_mandate", blocker: "live_mandate"},
+		}
+
+		var book billing.DeclaredBilling
+		for i := range cases {
+			cases[i].customer = billing.CustomerID(uuid.New())
+			cases[i].vault = c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: cases[i].customer})
+			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{
+				SourceID:        "ret-parity-" + cases[i].name,
+				Customer:        cases[i].customer,
+				Rail:            "nmi",
+				RailCustomerRef: cases[i].vault,
+				RailMethodRef:   c.p.core.Vault(cases[i].vault).BillingID,
+			})
+		}
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		methodsTable := pgx.Identifier{c.a.schema, "payment_methods"}.Sanitize()
+		byName := make(map[string]parityCase, len(cases))
+		for i := range cases {
+			require.NoError(t, c.a.pool.QueryRow(t.Context(),
+				"SELECT id FROM "+methodsTable+" WHERE merchant_id = $1 AND rail_customer_ref = $2",
+				mid.UUID(), cases[i].vault).Scan(&cases[i].cardID))
+			byName[cases[i].name] = cases[i]
+		}
+
+		rt := internalengine.Graph(c.a.engine).Runtime
+		now := c.a.clock.Now().UTC()
+		require.NoError(t, rt.DB.RunInMerchantScope(t.Context(), mid, "close-parity-cards", func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			for _, tc := range cases {
+				_, err := payments.ApplyCardLifecycle(ctx, q, payments.CardEvent{
+					MerchantID: mid.UUID(), PaymentMethodID: tc.cardID, Source: payments.SourceNMIACU, Advice: payments.AdviceClosed, At: now,
+				})
+				require.NoError(t, err)
+			}
+			return nil
+		}))
+
+		subsTable := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		actionsTable := pgx.Identifier{c.a.schema, "actions"}.Sanitize()
+		sessionsTable := pgx.Identifier{c.a.schema, "checkout_sessions"}.Sanitize()
+		paymentsTable := pgx.Identifier{c.a.schema, "payments"}.Sanitize()
+		customersTable := pgx.Identifier{c.a.schema, "customers"}.Sanitize()
+		mandatesTable := pgx.Identifier{c.a.schema, "mandates"}.Sanitize()
+
+		// (1) Live subscription paid by the card.
+		tc := byName["live_subscription"]
+		_, err := c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+subsTable+
+				" (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, payment_method_id, started_at, current_period_starts_at, current_period_ends_at) "+
+				"VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'engine', true, $7, $8, $8, $9)",
+			uuid.New(), mid.UUID(), tc.customer.UUID(), productID, priceID, pspID, tc.cardID, now, now.Add(7*claimDay))
+		require.NoError(t, err)
+
+		// (2) Unlinked live NMI schedule that may bill the card.
+		tc = byName["unlinked_nmi_schedule"]
+		schedStart := c.now.Add(-20 * claimDay)
+		unlinkedSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: tc.vault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: schedStart, NextBilling: c.now.Add(2 * claimDay), Order: "legacy-" + tc.vault,
+		})
+		c.p.core.AddScheduleSale(unlinkedSched, schedStart)
+		res = c.post(t, billing.DeclaredBilling{
+			Customers:     []billing.DeclaredCustomer{{Customer: tc.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(claimed{customer: tc.customer, schedule: unlinkedSched}, "legacy-"+unlinkedSched, nil)},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		// (3) Unresolved provider_cancel action for a subscription the card pays (cancel_at_period_end avoids category 1).
+		tc = byName["unresolved_provider_stop"]
+		stopSubID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+subsTable+
+				" (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, rail_subscription_id, payment_method_id, started_at, current_period_starts_at, current_period_ends_at, cancel_at_period_end, canceled_at, end_reason, provider_read_at) "+
+				"VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'nmi_schedule', true, $7, $8, $9, $9, $10, true, $9, 'user', $9)",
+			stopSubID, mid.UUID(), tc.customer.UUID(), productID, priceID, pspID, "sub-stop-"+stopSubID.String(), tc.cardID, now, now.Add(7*claimDay))
+		require.NoError(t, err)
+		stopActionID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+actionsTable+
+				" (id, merchant_id, rail, psp_id, intent_type, subscription_id, idempotency_key, status, next_attempt_at, origin, payload) "+
+				"VALUES ($1, $2, 'nmi', $3, 'provider_cancel', $4, $5, 'pending', $6, 'system', '{}'::jsonb)",
+			stopActionID, mid.UUID(), pspID, stopSubID, "ret-parity-stop:"+stopActionID.String(), now.Add(time.Hour))
+		require.NoError(t, err)
+
+		// (4) Unresolved action naming the card.
+		tc = byName["unresolved_action_naming_card"]
+		opID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+actionsTable+
+				" (id, merchant_id, rail, psp_id, intent_type, payment_method_id, idempotency_key, status, next_attempt_at, origin, payload) "+
+				"VALUES ($1, $2, 'nmi', $3, 'account_updater', $4, $5, 'pending', $6, 'system', '{}'::jsonb)",
+			opID, mid.UUID(), pspID, tc.cardID, "ret-parity-op:"+opID.String(), now.Add(time.Hour))
+		require.NoError(t, err)
+
+		// (5) In-flight action of a subscription the card pays (cancel_at_period_end avoids category 1).
+		tc = byName["in_flight_subscription_action"]
+		inFlightSubID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+subsTable+
+				" (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, payment_method_id, started_at, current_period_starts_at, current_period_ends_at, cancel_at_period_end, canceled_at, end_reason) "+
+				"VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'engine', true, $7, $8, $8, $9, true, $8, 'user')",
+			inFlightSubID, mid.UUID(), tc.customer.UUID(), productID, priceID, pspID, tc.cardID, now, now.Add(7*claimDay))
+		require.NoError(t, err)
+		inFlightActionID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+actionsTable+
+				" (id, merchant_id, rail, psp_id, intent_type, subscription_id, idempotency_key, status, next_attempt_at, lease_expires_at, origin, payload) "+
+				"VALUES ($1, $2, 'nmi', $3, 'subscription_collection', $4, $5, 'in_flight', $6, $6, 'system', '{}'::jsonb)",
+			inFlightActionID, mid.UUID(), pspID, inFlightSubID, "ret-parity-inflight:"+inFlightActionID.String(), now.Add(time.Hour))
+		require.NoError(t, err)
+
+		// (6) Open payable naming the card.
+		tc = byName["open_payable"]
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+sessionsTable+
+				" (id, merchant_id, customer_id, origin, status, currency, subtotal, discount_amount, shipping_amount, tax_amount, tax_inclusive_amount, total, tax_provider, tax_exempt, payment_method_id, payment_status, expires_at) "+
+				"VALUES ($1, $2, $3, 'customer', 'open', 'USD', 10000000, 0, 0, 0, 0, 10000000, 'none', 'none', $4, 'processing', $5)",
+			uuid.New(), mid.UUID(), tc.customer.UUID(), tc.cardID, now.Add(time.Hour))
+		require.NoError(t, err)
+
+		// (7) Unresolved refund of a payment charged to the card.
+		tc = byName["unresolved_refund"]
+		refundSessionID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+sessionsTable+
+				" (id, merchant_id, customer_id, origin, status, currency, subtotal, discount_amount, shipping_amount, tax_amount, tax_inclusive_amount, total, tax_provider, tax_exempt, payment_status, expires_at, expired_at) "+
+				"VALUES ($1, $2, $3, 'customer', 'expired', 'USD', 10000000, 0, 0, 0, 0, 10000000, 'none', 'none', 'requires_payment_method', $4, $4)",
+			refundSessionID, mid.UUID(), tc.customer.UUID(), now)
+		require.NoError(t, err)
+		origPayID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+paymentsTable+
+				" (id, merchant_id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at, checkout_session_id, payment_method_id) "+
+				"VALUES ($1, $2, $3, 'rail', 'nmi', $4, $5, 10000000, 'USD', $6, $7, $8)",
+			origPayID, mid.UUID(), tc.customer.UUID(), pspID, "txn-parity-orig-"+origPayID.String(), now.Add(-claimDay), refundSessionID, tc.cardID)
+		require.NoError(t, err)
+		refundPayID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+paymentsTable+
+				" (id, merchant_id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, status, reversal_kind, refunded_payment_id, refund_reason, occurred_at, checkout_session_id) "+
+				"VALUES ($1, $2, $3, 'rail', 'nmi', $4, $5, -10000000, 'USD', 'pending', 'refund', $6, 'requested_by_customer', $7, $8)",
+			refundPayID, mid.UUID(), tc.customer.UUID(), pspID, "txn-parity-refund-"+refundPayID.String(), origPayID, now, refundSessionID)
+		require.NoError(t, err)
+		refundActionID := uuid.New()
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+actionsTable+
+				" (id, merchant_id, rail, psp_id, intent_type, payment_id, idempotency_key, status, next_attempt_at, origin, payload) "+
+				"VALUES ($1, $2, 'nmi', $3, 'refund', $4, $5, 'pending', $6, 'system', '{}'::jsonb)",
+			refundActionID, mid.UUID(), pspID, origPayID, "ret-parity-refund:"+refundActionID.String(), now.Add(time.Hour))
+		require.NoError(t, err)
+
+		// (8) Card is the customer's default.
+		tc = byName["customer_default"]
+		_, err = c.a.pool.Exec(t.Context(),
+			"UPDATE "+customersTable+" SET default_payment_method_id = $3 WHERE merchant_id = $1 AND id = $2",
+			mid.UUID(), tc.customer.UUID(), tc.cardID)
+		require.NoError(t, err)
+
+		// (9) Live recurring or unscheduled mandate on the card.
+		tc = byName["live_mandate"]
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+mandatesTable+
+				" (id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, status, card_brand, accepted_at) "+
+				"VALUES ($1, $2, $3, $4, $5, 'nmi', 'unscheduled', 'active', 'visa', $6)",
+			uuid.New(), mid.UUID(), tc.customer.UUID(), tc.cardID, pspID, now)
+		require.NoError(t, err)
+
+		evalAt := now.Add(retention.ClosedCardRetention + time.Hour)
+		require.NoError(t, rt.DB.RunInMerchantScope(t.Context(), mid, "check-retention-parity", func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			ids := make([]uuid.UUID, len(cases))
+			for i, tc := range cases {
+				ids[i] = tc.cardID
+			}
+			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
+				MerchantID: mid.UUID(),
+				Ids:        ids,
+			})
+			require.NoError(t, err)
+			byID := make(map[uuid.UUID]gen.LoadCardRetentionFactsRow, len(facts))
+			for _, f := range facts {
+				byID[f.ID] = f
+			}
+			for _, tc := range cases {
+				f, ok := byID[tc.cardID]
+				require.True(t, ok, "category %s: card missing from LoadCardRetentionFacts", tc.name)
+				delErr := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), tc.cardID, 0, true)
+				dec := payments.EvaluateCardRetention(f, evalAt)
+				if tc.blocker != "" {
+					require.ErrorIs(t, delErr, payments.ErrPaymentMethodInUse, "category %s: CheckDeletionMethodUnused must block", tc.name)
+					require.Equal(t, payments.CardRetentionBlocked, dec.Action, "category %s: EvaluateCardRetention must block (got action=%s blocker=%q)", tc.name, dec.Action, dec.Blocker)
+				} else {
+					require.NoError(t, delErr, "category %s: CheckDeletionMethodUnused must allow", tc.name)
+					require.Equal(t, payments.CardRetentionErase, dec.Action, "category %s: EvaluateCardRetention must erase (got action=%s blocker=%q)", tc.name, dec.Action, dec.Blocker)
+				}
+				require.Equal(t, tc.blocker, dec.Blocker, "category %s", tc.name)
+			}
+			return nil
+		}))
+	})
 }
