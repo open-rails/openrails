@@ -25,6 +25,7 @@ import (
 // Exercise the public purchase API and registered renewal/expiry workers.
 func TestRecurringCredits(t *testing.T) {
 	t.Run("OR-J22-S05/recurring-payment-grants-independent-service-credit", recurringCredits)
+	t.Run("OR-J22-S310/a-credit-plan-renewal-is-charged-never-paid-from-other-credit", recurringCreditRenewalNeverDrawsOtherCredit)
 }
 
 func recurringCredits(t *testing.T) {
@@ -182,6 +183,90 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 0, 0, 0)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Len(t, provider.effects(t), 3, "cancellation stops future payments without taking away paid credits")
+	booksAudited(t, a.world)
+}
+
+// Renewing a recurring credit plan charges the card and funds the cycle's new
+// recurring credit lot instead of drawing from other credit the customer holds.
+func recurringCreditRenewalNeverDrawsOtherCredit(t *testing.T) {
+	a, provider := newPaymentWorld(t)
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "monthly-credit-s310", DisplayName: "Monthly service credits S310", Ownership: catalog.OwnershipUnique,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)},
+	})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: product.ID, Key: "monthly-s310", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: money("20 USD"), BillingIntervalHours: ptr(720)},
+	})
+	require.NoError(t, err)
+	token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	input := billing.CreateMyCheckoutSessionParams{
+		Lines:         []billing.LineParams{{PriceID: price.ID}},
+		ExpectedTotal: ptr(money("20 USD")),
+		Reusable:      ptr(true),
+		Payment:       &billing.PaymentParams{Token: token},
+	}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "s310-credit-purchase"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	require.NotNil(t, invoice.Lines[0].SubscriptionID)
+	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
+	grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	require.NoError(t, err)
+	require.Len(t, grantsPage.Items, 1)
+	require.Equal(t, billing.CreditFundingRecurring, grantsPage.Items[0].FundingSource)
+
+	staffCreated, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		CustomerID: customer, Currency: "USD", Amount: money("50 USD"), Source: "critical", SourceID: "s310",
+	}})
+	require.NoError(t, err)
+	require.Len(t, staffCreated, 1)
+	staffGrant := staffCreated[0]
+
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	require.NotNil(t, sub.CurrentPeriodEndsAt)
+	due := *sub.CurrentPeriodEndsAt
+
+	a.clock.advanceTo(due)
+	fleet := startFleet(t, a.world)
+	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	eventually(t, func() bool {
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
+	}, 20*time.Second, 20*time.Millisecond)
+
+	effects := provider.effects(t)
+	require.Len(t, effects, 2)
+	for _, effect := range effects {
+		require.Equal(t, "charge", effect.Kind)
+		require.EqualValues(t, 2000, effect.Amount)
+	}
+
+	grantsPage, err = invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	require.NoError(t, err)
+	var gotStaff *billing.CreditGrant
+	var recurringLots []billing.CreditGrant
+	for i := range grantsPage.Items {
+		g := &grantsPage.Items[i]
+		if g.ID == staffGrant.ID {
+			gotStaff = g
+		}
+		if g.FundingSource == billing.CreditFundingRecurring {
+			recurringLots = append(recurringLots, *g)
+		}
+	}
+	require.NotNil(t, gotStaff)
+	require.Equal(t, money("50 USD"), gotStaff.RemainingAmount)
+	require.Len(t, recurringLots, 2)
+	for _, lot := range recurringLots {
+		require.Equal(t, money("25 USD"), lot.Amount)
+		require.Equal(t, money("20 USD"), lot.PaidAmount)
+	}
+	balance(t, a.alpha, customer, amount("100 USD"), 0, amount("100 USD"))
 	booksAudited(t, a.world)
 }
 

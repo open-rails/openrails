@@ -210,7 +210,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 				return invErr
 			}
 			readOnlySystem := customer == uuid.Nil && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly()
-			if terms.Amount > creditedAmount {
+			if terms.Amount > creditedAmount && !terms.BuysCredit() {
 				hasBalance, berr := customerHasFiatCreditBalance(ctx, d, sub.CustomerID, terms.Currency, clockwork.NewFakeClockAt(admittedAt))
 				if berr != nil {
 					return berr

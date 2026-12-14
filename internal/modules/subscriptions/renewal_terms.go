@@ -117,6 +117,19 @@ type RenewalTerms struct {
 	RemovedItemIDs []uuid.UUID `json:"removed_item_ids,omitempty"`
 }
 
+// BuysCredit reports whether the renewal or any of its items buys credit.
+func (t RenewalTerms) BuysCredit() bool {
+	if t.CreditGrant != nil {
+		return true
+	}
+	for i := range t.Items {
+		if t.Items[i].CreditGrant != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // GrossAmount is the pre-discount renewal subtotal.
 func (t RenewalTerms) GrossAmount() int64 {
 	if t.Subtotal > 0 {
