@@ -197,7 +197,8 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 					return "", err
 				}
 				if row.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, s.deps.clock, custID, models.DerefStr(row.Currency), row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
+					if err := restoreFiatCredit(ctx, d, s.deps.clock, custID, models.DerefStr(row.Currency),
+						checkoutCreditDraw(row.ID), row.CreditedAmount, row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
 						return "", err
 					}
 				}

@@ -94,11 +94,12 @@ func recordVoidedRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		}
 		key := "void_renewal:" + v.ID.String()
 		book := ledger.NewBook(q, merchantID, func() time.Time { return at })
-		if _, err := book.GiveBack(ctx, v.CustomerID, v.Currency, v.CreditedAmount, ledger.Coord{
+		draw := ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "renewal_credit"}, Invoice: v.ID}
+		if err := book.GiveBackDrawn(ctx, v.CustomerID, v.Currency, draw, v.CreditedAmount, v.CreditedAmount, ledger.Coord{
 			Operation: ledger.OpCreditAdjustment,
 			Source:    "void_renewal",
 			SourceID:  key,
-		}, key, nil, &v.ID); err != nil {
+		}, &v.ID); err != nil {
 			return fmt.Errorf("renewals: restore voided renewal %s credited balance: %w", v.ID, err)
 		}
 	}

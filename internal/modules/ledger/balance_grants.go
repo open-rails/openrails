@@ -344,6 +344,84 @@ func (b *Book) GiveBackLapsed(ctx context.Context, customer uuid.UUID, currency 
 	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, effective, &expired, true, invoice)
 }
 
+// Draw names the spends that drew credit into something that may give it
+// back: those at Coord or, with Invoice set, those at Coord's operation and
+// source naming Invoice.
+type Draw struct {
+	Coord   Coord
+	Invoice uuid.UUID
+}
+
+// GiveBackDrawn returns amount from the end of the credit still held from
+// draw. Earlier returns took from its end, leaving the first held in spending
+// order. Each part lapses with the grant it came from. Compose inside a
+// transaction.
+func (b *Book) GiveBackDrawn(ctx context.Context, customer uuid.UUID, currency string, draw Draw, held, amount int64, coord Coord, invoice *uuid.UUID) error {
+	if amount <= 0 {
+		return nil
+	}
+	if amount > held {
+		return fmt.Errorf("balance: cannot give back %d of %d held", amount, held)
+	}
+	var spends []gen.BillingCreditTransaction
+	var err error
+	if draw.Invoice == uuid.Nil {
+		spends, err = b.atKey(ctx, customer, currency, Spend, draw.Coord)
+	} else {
+		spends, err = b.q.ListInvoiceWalletDraws(ctx, gen.ListInvoiceWalletDrawsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency,
+			InvoiceID: draw.Invoice, Operation: string(draw.Coord.Operation), Source: draw.Coord.Source})
+	}
+	if err != nil {
+		return fmt.Errorf("balance: read spends to give back: %w", err)
+	}
+
+	start := held - amount
+	parts := make(map[uuid.UUID]int64)
+	var grants []uuid.UUID
+	var drawn int64
+	for _, spend := range spends {
+		end := drawn + min(-spend.Amount, held-drawn)
+		if part := end - max(start, drawn); part > 0 {
+			if parts[spend.GrantID] == 0 {
+				grants = append(grants, spend.GrantID)
+			}
+			parts[spend.GrantID] += part
+		}
+		drawn = end
+		if drawn == held {
+			break
+		}
+	}
+	if drawn < held {
+		return fmt.Errorf("balance: %d held exceeds the %d drawn", held, drawn)
+	}
+
+	for _, id := range grants {
+		grant, err := b.Grant(ctx, id)
+		if err != nil {
+			return fmt.Errorf("balance: read drawn grant %s: %w", id, err)
+		}
+		grantID := grant.ID.String()
+		origin := grantID
+		if grant.Source == UsageReversal && grant.SourceID != nil {
+			if i := strings.LastIndexByte(*grant.SourceID, ':'); i >= 0 && i+1 < len(*grant.SourceID) {
+				origin = (*grant.SourceID)[i+1:]
+			}
+		}
+		// Revenue reads the origin after the second colon.
+		key := coord.SourceID + "/" + grantID + ":" + origin
+		if grant.ExpiresAt != nil && !grant.ExpiresAt.After(b.now()) {
+			_, err = b.GiveBackLapsed(ctx, customer, currency, parts[id], coord, key, grant.EffectiveAt, *grant.ExpiresAt, invoice)
+		} else {
+			_, err = b.GiveBack(ctx, customer, currency, parts[id], coord, key, grant.ExpiresAt, invoice)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective time.Time, expiresAt *time.Time,
 	lapsed bool, invoice *uuid.UUID) (gen.BillingCreditGrant, error) {
 	coord.SourceID = sourceID + "/given_back"

@@ -488,7 +488,8 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				// The provider already reversed the charge: no seats were bought.
 				evidence["message"] = "Payment reversed by the provider; seats unchanged"
 				if p.Terms.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
+						upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
 						return err
 					}
 				}
@@ -514,7 +515,8 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				// The provider already reversed the charge: the subscription stays unchanged.
 				evidence["message"] = "Payment reversed by the provider; plan unchanged"
 				if p.Terms.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
+						upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
 						return err
 					}
 				}
@@ -526,7 +528,8 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				attemptPaymentID = &p.Terms.PaymentID
 				if upgraded.Status == models.StatusEnded {
 					if p.Terms.CreditedAmount > 0 {
-						if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+						if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
+							upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
 							return err
 						}
 					}
@@ -604,7 +607,8 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 		} else {
 			if p.Terms.CreditedAmount > 0 {
-				if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+				if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
+					upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
 					return err
 				}
 			}

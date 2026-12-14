@@ -109,6 +109,16 @@ func customerHasFiatCreditBalance(ctx context.Context, d *db.DB, customerID uuid
 	return found && row.Balance > 0, nil
 }
 
+// checkoutCreditDraw is where a checkout session draws credit.
+func checkoutCreditDraw(id uuid.UUID) ledger.Draw {
+	return ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "checkout_credit", SourceID: "checkout:" + id.String()}}
+}
+
+// upgradeCreditDraw is where an upgrade paid partly by card draws credit.
+func upgradeCreditDraw(key string) ledger.Draw {
+	return ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "upgrade_credit", SourceID: "upgrade:" + key}}
+}
+
 // drawFiatCredit atomically draws up to need from the customer's same-currency
 // fiat prepaid credit balance under the caller's LockCustomerForSpend tx.
 // Returns the amount actually drawn in this call (0 on replay or when no
@@ -159,28 +169,27 @@ func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, custom
 	return apply, nil
 }
 
-// restoreFiatCredit idempotently returns previously drawn same-currency fiat
-// credit when an unpaid renewal, expired checkout, or failed upgrade is voided.
-// key must have the form "<prefix>:<uuid>" so downstream grant-origin SQL
-// parsing always sees a valid UUID segment.
-func restoreFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, customerID uuid.UUID, currency string, amount int64, source, key string, invoiceID *uuid.UUID) error {
+// restoreFiatCredit idempotently returns amount from the end of the fiat
+// credit still held from draw, lapsing with the grants it came from.
+// key has the form "<prefix>:<uuid>" so the grant key can name its origin.
+func restoreFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, customerID uuid.UUID, currency string, draw ledger.Draw, held, amount int64, source, key string, invoiceID *uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return restoreFiatCreditQ(ctx, d.Gen(ctx), mid.UUID(), clock, customerID, currency, amount, source, key, invoiceID)
+	return restoreFiatCreditQ(ctx, d.Gen(ctx), mid.UUID(), clock, customerID, currency, draw, held, amount, source, key, invoiceID)
 }
 
-func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, clock clockwork.Clock, customerID uuid.UUID, currency string, amount int64, source, key string, invoiceID *uuid.UUID) error {
+func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, clock clockwork.Clock, customerID uuid.UUID, currency string, draw ledger.Draw, held, amount int64, source, key string, invoiceID *uuid.UUID) error {
 	if customerID == uuid.Nil || amount <= 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
 		return nil
 	}
 	book := ledger.NewBook(q, merchantID, clock.Now)
-	if _, err := book.GiveBack(ctx, customerID, currency, amount, ledger.Coord{
+	if err := book.GiveBackDrawn(ctx, customerID, currency, draw, held, amount, ledger.Coord{
 		Operation: ledger.OpCreditAdjustment,
 		Source:    source,
 		SourceID:  key,
-	}, key, nil, invoiceID); err != nil {
+	}, invoiceID); err != nil {
 		return fmt.Errorf("restore fiat credit (%s): %w", key, err)
 	}
 	return nil

@@ -506,4 +506,128 @@ func TestPrepaidFiatCreditDrawdownRenewalsCheckoutsUpgradesAndFirewall(t *testin
 		require.Equal(t, catalog.Decimal("3"), prev.CreditedAmount)
 		require.Equal(t, catalog.Decimal("12"), prev.AmountDue)
 	})
+
+	// Voiding an unpaid partial-credit renewal returns credit lapsing with the
+	// grant it was drawn from, not as a never-expiring grant.
+	t.Run("engine_renewal_void_gives_credit_back_lapsing_with_its_grant", func(t *testing.T) {
+		custID := uuid.New()
+		pmID := uuid.New()
+		subID := uuid.New()
+		_, err := rawPool.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid, custID)
+		require.NoError(t, err)
+		_, err = database.Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+			ID: pmID, MerchantID: mid, CustomerID: custID, Rail: "nmi",
+			RailCustomerRef: "vault-void-exp", RailMethodRef: "bill-void-exp", PspID: &pspID,
+			CreatedAt: now.Add(-30 * 24 * time.Hour), UpdatedAt: now.Add(-30 * 24 * time.Hour),
+		})
+		require.NoError(t, err)
+		prevStart := now.Add(-30 * 24 * time.Hour)
+		prevEnd := now.Add(-time.Hour)
+		_, err = rawPool.Exec(ctx, `
+			INSERT INTO `+schema+`.subscriptions (
+				id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
+				rail, collection_policy, card_subscription, tier_group, status,
+				started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'engine', true, 'plans', 'active', $8, $8, $9, $8, $8)
+		`, subID, mid, custID, prodBasic, priceBasicUSD, pmID, pspID, prevStart, prevEnd)
+		require.NoError(t, err)
+		seedInitialPaidInvoice(t, subID, custID, prodBasic, priceBasicUSD, "USD", prevStart, prevEnd)
+		_, err = rawPool.Exec(ctx, `
+			INSERT INTO `+schema+`.mandates (
+				id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id,
+				status, card_brand, initial_transaction_id, accepted_at
+			) VALUES ($1, $2, $3, $4, $5, 'nmi', 'recurring', $6, 'active', 'visa', 'init-void-exp', $7)
+		`, uuid.New(), mid, custID, pmID, pspID, subID, prevStart)
+		require.NoError(t, err)
+
+		expiresAt := now.Add(10 * 24 * time.Hour)
+		var origGrantID uuid.UUID
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			book := ledger.NewBook(gen.New(tx), mid, func() time.Time { return now })
+			desc := "expiring prepaid fiat credit"
+			g, err := book.Issue(ctx, ledger.Issue{
+				Customer:    custID,
+				Currency:    "USD",
+				Amount:      4_000_000,
+				Source:      "admin",
+				SourceID:    "void-exp-1",
+				Invoker:     "test",
+				Funding:     ledger.Grant,
+				Description: &desc,
+				ExpiresAt:   &expiresAt,
+			})
+			if err != nil {
+				return err
+			}
+			origGrantID = g.ID
+			return nil
+		}))
+
+		action, err := collector.AdmitDueSubscriptionCollection(mctx, subID, now)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusPending, action.Status)
+		require.NotNil(t, action.Amount)
+		require.Equal(t, int64(6_000_000), *action.Amount)
+
+		payload, err := subscriptions.DecodeSubscriptionCollectionPayload(action)
+		require.NoError(t, err)
+		require.Equal(t, int64(4_000_000), payload.CreditedAmount)
+		require.Equal(t, int64(0), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
+
+		var invID uuid.UUID
+		err = rawPool.QueryRow(ctx, `
+			SELECT id FROM `+schema+`.invoices
+			WHERE merchant_id = $1 AND subscription_id = $2
+			ORDER BY created_at DESC LIMIT 1
+		`, mid, subID).Scan(&invID)
+		require.NoError(t, err)
+
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := database.NewWithPgxTx(tx)
+			invRow, err := d.Gen(ctx).LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid, ID: invID})
+			if err != nil {
+				return err
+			}
+			if err := invoices.StartRenewalCollection(ctx, d.Gen(ctx), invRow, action.ID, pspID, &pmID, now); err != nil {
+				return err
+			}
+			if _, err := lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
+				SubscriptionID: &subID,
+				EndReason:      models.EndReasonUser,
+				RevokeAccess:   true,
+				Requested:      true,
+			}); err != nil {
+				return err
+			}
+			return invoices.RenewalUnpaid(ctx, d, mid, invID, action.ID, billing.PaymentFailure{Reason: billing.DeclineReason("card_declined"), Message: "declined"}, now)
+		}))
+
+		require.Equal(t, int64(4_000_000), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
+
+		rows, err := rawPool.Query(ctx, `
+			SELECT id, remaining, expires_at FROM `+schema+`.credit_grants
+			WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'
+		`, mid, custID)
+		require.NoError(t, err)
+		defer rows.Close()
+
+		type grantRow struct {
+			id        uuid.UUID
+			remaining int64
+			expiresAt *time.Time
+		}
+		var restored []grantRow
+		for rows.Next() {
+			var g grantRow
+			require.NoError(t, rows.Scan(&g.id, &g.remaining, &g.expiresAt))
+			if g.id != origGrantID {
+				restored = append(restored, g)
+			}
+		}
+		require.NoError(t, rows.Err())
+		require.Len(t, restored, 1)
+		require.Equal(t, int64(4_000_000), restored[0].remaining)
+		require.NotNil(t, restored[0].expiresAt)
+		require.True(t, restored[0].expiresAt.Equal(expiresAt), "got expires_at %v, want %v", restored[0].expiresAt, expiresAt)
+	})
 }

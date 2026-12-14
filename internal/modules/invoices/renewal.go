@@ -468,11 +468,12 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if payment == nil && invoice.CreditedAmount > 0 && moneyutil.RequireFiatCurrency(invoice.Currency) == nil {
 		key := "void_renewal:" + invoice.ID.String()
 		book := ledger.NewBook(q, invoice.MerchantID, func() time.Time { return now })
-		if _, err := book.GiveBack(ctx, invoice.CustomerID, invoice.Currency, invoice.CreditedAmount, ledger.Coord{
+		draw := ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "renewal_credit"}, Invoice: invoice.ID}
+		if err := book.GiveBackDrawn(ctx, invoice.CustomerID, invoice.Currency, draw, invoice.CreditedAmount, invoice.CreditedAmount, ledger.Coord{
 			Operation: ledger.OpCreditAdjustment,
 			Source:    "void_renewal",
 			SourceID:  key,
-		}, key, nil, &invoice.ID); err != nil {
+		}, &invoice.ID); err != nil {
 			return fmt.Errorf("restore renewal invoice %s credited balance: %w", invoice.ID, err)
 		}
 	}
