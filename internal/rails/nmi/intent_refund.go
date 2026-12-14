@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/providerposture"
 )
 
 // resolveIntentClient arms the intent merchant's NMI client from the armed
@@ -77,10 +76,10 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingActio
 	// refund stays unsent, so a chargeback releases it.
 	if err := client.RequireWrite(ctx); err != nil {
 		var out intents.Outcome
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
+		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed) {
+		case nmiWriteReadOnly:
 			out = intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, providerposture.ErrDisarmed):
+		case nmiWriteDisarmed:
 			out = intents.UnprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error())
 		default:
 			out = intents.ParkedBeforeEffect("nmi refund not ready: " + err.Error())
@@ -98,10 +97,10 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingAction, p in
 	client := prepared.(*nmiint.NMIClient)
 	result, err := client.Refund(ctx, nmiint.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
 	if err != nil {
-		if errors.Is(err, nmiint.ErrProviderReadOnly) {
+		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed) {
+		case nmiWriteReadOnly:
 			return a.Unsent(ctx, intent, intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)"))
-		}
-		if errors.Is(err, providerposture.ErrDisarmed) {
+		case nmiWriteDisarmed:
 			// The posture gate refused before any bytes were sent.
 			return a.Unsent(ctx, intent, intents.UnprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error()))
 		}

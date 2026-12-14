@@ -135,6 +135,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingAct
 		progress.SubmittedAt = &submitted
 		created, err := client.CreateCustomerVaultFromCard(ctx, vault, billingEntry, billing, card)
 		var refused *nmiint.CustomerVaultError
+		class := classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteTransportAmbiguous)
 		switch {
 		case err == nil && created.CustomerVaultID == vault:
 			return intents.Succeeded(map[string]any{"vault_id": vault, "billing_id": billingEntry, "intent_id": intent.ID})
@@ -145,9 +146,9 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingAct
 				return intents.Ambiguous("queue the removal of the vault the gateway named itself: " + err.Error())
 			}
 			return intents.Terminal("the gateway did not keep the requested customer vault id; server card entry cannot be used with it")
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
+		case class == nmiWriteReadOnly:
 			return intents.Parked("nmi provider writes blocked (readonly write posture)")
-		case nmiint.IsTransportAmbiguous(err):
+		case class == nmiWriteTransportAmbiguous:
 			uncertain = true
 		case errors.As(err, &refused):
 			return intents.TerminalWithEvidence("the gateway refused the card: "+refused.Error(), map[string]any{"response_code": refused.ResponseCode})

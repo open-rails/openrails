@@ -175,80 +175,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 	}
 
 	if err := client.UpdateSubscriptionPaymentSource(ctx, psid, newRailCustomerRef); err != nil {
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
-			return intents.Parked("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, nmiint.ErrNotDispatched):
-			return intents.Retryable("payment-source update not dispatched: " + err.Error())
-		case nmiint.IsTransportAmbiguous(err):
-			// The update MAY have landed; the verifier resolves via reads.
-			return intents.Ambiguous("payment-source update outcome unknown: " + err.Error())
-		default:
-			// A clean rejection leaves the schedule on the old card NMI was
-			// just read billing. While the subscription still follows this
-			// swap's default, that card becomes its own before the terminal
-			// error is reported.
-			old := strings.TrimSpace(p.OldRailCustomerRef)
-			if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(remote.CustomerVaultID) == old {
-				if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					d := h.DB.NewWithPgxTx(tx)
-					repo := subscriptions.NewSubscriptionRepo(d)
-					sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
-					if err != nil {
-						return err
-					}
-					if sub.PaymentMethodID != nil {
-						return nil
-					}
-					def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-					if err != nil || def == nil || *def != p.NewPaymentMethodID {
-						return err
-					}
-					now := h.now()
-					q := d.Gen(ctx)
-					by := subscriptionlog.By(ctx, "")
-					factAt := now.UTC()
-					if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
-						MerchantID:      sub.MerchantID,
-						SubscriptionIds: []uuid.UUID{sub.ID},
-					}); ferr == nil {
-						for i := range facts {
-							if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
-								continue
-							}
-							if !facts[i].EffectiveAt.UTC().Before(factAt) {
-								factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
-							}
-						}
-					}
-					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-						MerchantID:      sub.MerchantID,
-						SubscriptionID:  sub.ID,
-						FactType:        subscriptionlog.FactPaymentMethodUpdated,
-						EffectiveAt:     factAt,
-						ObservedAt:      now.UTC(),
-						DedupeKey:       "nmi_pm_swap_keep_old:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
-						Source:          "system",
-						PaymentMethodID: p.OldPaymentMethodID,
-						Payload: map[string]any{
-							"payment_method_id": p.OldPaymentMethodID,
-							"replaced":          false,
-						},
-					}); err != nil {
-						return err
-					}
-					reprojNow := now.UTC()
-					if factAt.After(reprojNow) {
-						reprojNow = factAt
-					}
-					_, err = subscriptions.ReprojectEngine(ctx, d, sub, reprojNow, by, subscriptionlog.WithSkipVerification())
-					return err
-				}); err != nil {
-					return intents.Retryable("keep subscription on its old payment method: " + err.Error())
-				}
-			}
-			return intents.TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": intents.EvidenceCodeProviderRefused})
-		}
+		return h.writeErrorOutcome(ctx, intent, p, remote.CustomerVaultID, err)
 	}
 
 	if err := h.finalize(ctx, intent, p); err != nil {
@@ -262,6 +189,83 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		"new_vault_id":         newRailCustomerRef,
 		"old_vault_id":         p.OldRailCustomerRef,
 	})
+}
+
+func (h *NMIPaymentSourceUpdateHandler) writeErrorOutcome(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, currentVault string, err error) intents.Outcome {
+	switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteNotDispatched|nmiWriteTransportAmbiguous) {
+	case nmiWriteReadOnly:
+		return intents.Parked("nmi provider writes blocked (readonly write posture)")
+	case nmiWriteNotDispatched:
+		return intents.Retryable("payment-source update not dispatched: " + err.Error())
+	case nmiWriteTransportAmbiguous:
+		// The update MAY have landed; the verifier resolves via reads.
+		return intents.Ambiguous("payment-source update outcome unknown: " + err.Error())
+	default:
+		// A clean rejection leaves the schedule on the old card NMI was
+		// just read billing. While the subscription still follows this
+		// swap's default, that card becomes its own before the terminal
+		// error is reported.
+		old := strings.TrimSpace(p.OldRailCustomerRef)
+		if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(currentVault) == old {
+			if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				d := h.DB.NewWithPgxTx(tx)
+				repo := subscriptions.NewSubscriptionRepo(d)
+				sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
+				if err != nil {
+					return err
+				}
+				if sub.PaymentMethodID != nil {
+					return nil
+				}
+				def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+				if err != nil || def == nil || *def != p.NewPaymentMethodID {
+					return err
+				}
+				now := h.now()
+				q := d.Gen(ctx)
+				by := subscriptionlog.By(ctx, "")
+				factAt := now.UTC()
+				if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+					MerchantID:      sub.MerchantID,
+					SubscriptionIds: []uuid.UUID{sub.ID},
+				}); ferr == nil {
+					for i := range facts {
+						if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+							continue
+						}
+						if !facts[i].EffectiveAt.UTC().Before(factAt) {
+							factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+						}
+					}
+				}
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:      sub.MerchantID,
+					SubscriptionID:  sub.ID,
+					FactType:        subscriptionlog.FactPaymentMethodUpdated,
+					EffectiveAt:     factAt,
+					ObservedAt:      now.UTC(),
+					DedupeKey:       "nmi_pm_swap_keep_old:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
+					Source:          "system",
+					PaymentMethodID: p.OldPaymentMethodID,
+					Payload: map[string]any{
+						"payment_method_id": p.OldPaymentMethodID,
+						"replaced":          false,
+					},
+				}); err != nil {
+					return err
+				}
+				reprojNow := now.UTC()
+				if factAt.After(reprojNow) {
+					reprojNow = factAt
+				}
+				_, err = subscriptions.ReprojectEngine(ctx, d, sub, reprojNow, by, subscriptionlog.WithSkipVerification())
+				return err
+			}); err != nil {
+				return intents.Retryable("keep subscription on its old payment method: " + err.Error())
+			}
+		}
+		return intents.TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": intents.EvidenceCodeProviderRefused})
+	}
 }
 
 // Verify resolves an ambiguous swap via the recurring record's CURRENT vault:

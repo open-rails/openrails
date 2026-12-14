@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -19,37 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
-
-// nmiDenialMaxAttempts bounds retries of explicit NMI auth refusals before an
-// intent fails terminally instead of retrying unboundedly.
-const nmiDenialMaxAttempts = 3
-
-func nmiAuthDenialOutcome(attempts int32, action string, err error) intents.Outcome {
-	if attempts >= nmiDenialMaxAttempts {
-		return intents.Terminal(fmt.Sprintf("%s refused credentials after bounded retries: %v", action, err))
-	}
-	return intents.Retryable(fmt.Sprintf("%s refused credentials: %v", action, err))
-}
-
-func isPermanentNMIV5Refusal(err error) bool {
-	var v5Err *nmiint.V5Error
-	if !errors.As(err, &v5Err) {
-		return false
-	}
-	if v5Err.Status < 400 || v5Err.Status >= 500 {
-		return false
-	}
-	switch v5Err.Status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return false
-	}
-	return !errors.Is(err, nmiint.ErrCredentialsRejected)
-}
 
 // intents.TypeNMISchedulePause pauses or resumes an NMI schedule. NMI never stops a
 // NMISchedulePauseHandler sets a schedule's paused flag, read first:
@@ -228,16 +200,16 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 }
 
 func (h *NMISchedulePauseHandler) classifyPauseWriteError(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, p intents.NMISchedulePausePayload, err error) intents.Outcome {
-	switch {
-	case errors.Is(err, nmiint.ErrProviderReadOnly):
+	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteDirectPostRefused) {
+	case nmiWriteReadOnly:
 		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-	case errors.Is(err, providerposture.ErrDisarmed):
+	case nmiWriteDisarmed:
 		return intents.UnprovenBeforeEffect(intent, "nmi schedule pause held by posture gate: "+err.Error())
-	case errors.Is(err, nmiint.ErrCredentialsRejected):
+	case nmiWriteCredentialsRejected:
 		return nmiAuthDenialOutcome(intent.Attempts, "update_subscription paused_subscription", err)
-	case errors.Is(err, nmiint.ErrNotDispatched):
+	case nmiWriteNotDispatched:
 		return intents.Retryable("update_subscription paused_subscription not dispatched: " + err.Error())
-	case errors.Is(err, nmiint.ErrDirectPostRefused):
+	case nmiWriteDirectPostRefused:
 		// Deterministic permanent Direct Post refusal: re-read once to settle a
 		// race. If the re-read itself fails, stay Ambiguous so the verifier
 		// resolves it; only fail terminally once confirmed unsettled.

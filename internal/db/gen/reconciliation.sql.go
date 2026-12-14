@@ -2082,14 +2082,40 @@ func (q *Queries) StampListedRebills(ctx context.Context, arg StampListedRebills
 
 const summarizeHeldEngineRenewals = `-- name: SummarizeHeldEngineRenewals :one
 SELECT count(*)::int AS held,
-       COALESCE(min(s.current_period_ends_at), $1::timestamptz)::timestamptz AS oldest_due_at
-FROM billing.subscriptions s
-WHERE s.merchant_id = $2::uuid
-  AND s.deleted_at IS NULL AND s.canceled_at IS NULL
-  AND s.status = 'active' AND s.collection_policy = 'engine'
-  AND s.current_period_ends_at > s.current_period_starts_at
-  AND s.current_period_ends_at + LEAST(interval '24 hours', GREATEST(interval '2 hours',
-      (s.current_period_ends_at - s.current_period_starts_at) / 10)) <= $1::timestamptz
+       COALESCE(min(due.paid_through), $1::timestamptz)::timestamptz AS oldest_due_at
+FROM (
+    SELECT s.current_period_ends_at AS paid_through
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $2::uuid
+      AND s.deleted_at IS NULL AND s.canceled_at IS NULL
+      AND s.status = 'active' AND s.collection_policy = 'engine'
+      AND s.current_period_ends_at > s.current_period_starts_at
+      AND s.current_period_ends_at + LEAST(interval '24 hours', GREATEST(interval '2 hours',
+          (s.current_period_ends_at - s.current_period_starts_at) / 10)) <= $1::timestamptz
+    UNION ALL
+    SELECT s.current_period_ends_at AS paid_through
+    FROM billing.invoices i
+    JOIN billing.subscriptions s ON s.merchant_id = i.merchant_id AND s.id = i.subscription_id
+    WHERE i.merchant_id = $2::uuid
+      AND s.deleted_at IS NULL AND s.canceled_at IS NULL AND NOT s.cancel_at_period_end
+      AND s.status = 'past_due' AND s.collection_policy = 'engine'
+      AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'engine'
+      AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open' AND i.payment_status <> 'processing'
+      AND i.next_collection_attempt_at < $1::timestamptz - interval '24 hours'
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.actions a
+          WHERE a.merchant_id = i.merchant_id
+            AND a.category = 'charge'
+            AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+            AND (a.invoice_id = i.id
+                 OR (a.subscription_id = s.id AND a.intent_type IN ('subscription_collection', 'manual_rebill', 'solana_pull')))
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.payment_collections c
+          WHERE c.merchant_id = i.merchant_id AND c.invoice_id = i.id
+            AND c.status = 'requires_action'
+      )
+) due
 `
 
 type SummarizeHeldEngineRenewalsParams struct {
@@ -2102,8 +2128,8 @@ type SummarizeHeldEngineRenewalsRow struct {
 	OldestDueAt time.Time
 }
 
-// LIFE life.renewal.held: engine renewals with no outcome past their allowance,
-// min(24h, max(2h, period/10)) after the paid period. Collection is stopped.
+// LIFE life.renewal.held: engine renewals with no outcome past their allowance
+// or a past_due retry more than a day overdue with no live collection.
 func (q *Queries) SummarizeHeldEngineRenewals(ctx context.Context, arg SummarizeHeldEngineRenewalsParams) (SummarizeHeldEngineRenewalsRow, error) {
 	row := q.db.QueryRow(ctx, summarizeHeldEngineRenewals, arg.Now, arg.MerchantID)
 	var i SummarizeHeldEngineRenewalsRow
