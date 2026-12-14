@@ -3128,6 +3128,25 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.True(t, gotScheduled.CancelAtPeriodEnd)
 		require.NotNil(t, gotScheduled.CurrentPeriodEndsAt)
 		require.True(t, gotScheduled.CurrentPeriodEndsAt.Equal(end))
+
+		// Past-due customer cancel with sub-second timestamp vs Stripe Unix-second truncated CanceledAt keeps EndedAt = end.
+		subSecCancel := cancelAt.Add(450 * time.Millisecond)
+		inSubSec := baseInput(models.CollectionPolicyProvider, models.RailStripe, subSecCancel)
+		inSubSec.Payments = in.Payments
+		inSubSec.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_pastdue_cancel")), Type: FactCancelRequested, EffectiveAt: subSecCancel, Source: "customer", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, CanceledAt: tPtr(subSecCancel), EndedAt: tPtr(end)}},
+		}
+		inSubSec.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_pd_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_pd_o2")), ObservedAt: subSecCancel, Status: ObsStatusCanceled, CanceledAt: tPtr(cancelAt), KeepsPaidTime: false, Source: "probe"},
+		}
+		gotSubSec := Derive(inSubSec)
+		require.NoError(t, ValidateDerivedInvariants(gotSubSec))
+		require.Equal(t, models.StatusEnded, gotSubSec.Status)
+		require.NotNil(t, gotSubSec.EndReason)
+		require.Equal(t, models.EndReasonUser, *gotSubSec.EndReason)
+		require.NotNil(t, gotSubSec.EndedAt)
+		require.True(t, gotSubSec.EndedAt.Equal(end), "got %s want %s", gotSubSec.EndedAt, end)
 	})
 
 	t.Run("ccbill_dispute_resolving_dead_probe_beats_same_timestamp_resume", func(t *testing.T) {

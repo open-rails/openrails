@@ -131,6 +131,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	}
 
 	var latestReinstateAt time.Time
+	var latestLocalCancelAt time.Time
 	var latestNoticeDisputedAt time.Time
 	var latestNoticeDisputed *Fact
 	var latestTerminalHoldFact *Fact
@@ -140,6 +141,9 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		at := f.EffectiveAt.UTC()
 		switch f.Type {
 		case FactCancelRequested:
+			if f.Source != "provider" && at.After(latestLocalCancelAt) {
+				latestLocalCancelAt = at
+			}
 			events = append(events, lcEvent{at: at, kind: lcEvCancel, id: f.ID, fact: f})
 		case FactResumeRequested:
 			events = append(events, lcEvent{at: at, kind: lcEvResume, id: f.ID, fact: f})
@@ -178,7 +182,17 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			if resolvesDispute {
 				kind = lcEvProviderDeadResolved
 			} else if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
-				at = o.CanceledAt.UTC()
+				// Provider APIs (e.g. Stripe Unix seconds) truncate CanceledAt to
+				// whole seconds; do not let sub-second truncation sort a provider
+				// deletion response before the local cancel request that caused it.
+				cAt := o.CanceledAt.UTC()
+				sameSecondAfterLocalCancel := !latestLocalCancelAt.IsZero() &&
+					!o.ObservedAt.UTC().Before(latestLocalCancelAt) &&
+					cAt.Before(latestLocalCancelAt) &&
+					latestLocalCancelAt.Sub(cAt) < time.Second
+				if !sameSecondAfterLocalCancel {
+					at = cAt
+				}
 			}
 			events = append(events, lcEvent{at: at, kind: kind, id: o.ID, obs: o})
 			continue
