@@ -587,3 +587,48 @@ func TestActiveSubscriptionIDsAndAccumulateReprojectSummary(t *testing.T) {
 	require.Equal(t, 2, summary.ActionsEnqueued)
 	require.Equal(t, 4, summary.ActionsSuperseded)
 }
+
+func TestShouldQueueVerification(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	railSubID := "ccbill-sub-1"
+
+	baseRow := gen.BillingSubscription{
+		CollectionPolicy:   string(models.CollectionPolicyProvider),
+		RailSubscriptionID: &railSubID,
+	}
+
+	// Unread import with no paid period still queues verification.
+	require.True(t, shouldQueueVerification(baseRow, subscriptionderive.DerivedSubscription{
+		Status: models.StatusActive,
+		DesiredIntents: []subscriptionderive.DesiredIntent{
+			{Kind: subscriptionderive.IntentPSPReadProbe, Reason: "unread_import"},
+		},
+	}))
+
+	// Unread import that already has a paid period and no UnverifiedRisk must NOT re-queue 'unverified'.
+	paidRow := baseRow
+	paidRow.CurrentPeriodEndsAt = &periodEnd
+	require.False(t, shouldQueueVerification(paidRow, subscriptionderive.DerivedSubscription{
+		Status:              models.StatusActive,
+		CurrentPeriodEndsAt: &periodEnd,
+		DesiredIntents: []subscriptionderive.DesiredIntent{
+			{Kind: subscriptionderive.IntentPSPReadProbe, Reason: "unread_import"},
+		},
+	}))
+
+	// Explicit UnverifiedRisk always queues verification even when paid through.
+	require.True(t, shouldQueueVerification(paidRow, subscriptionderive.DerivedSubscription{
+		Status:              models.StatusPastDue,
+		CurrentPeriodEndsAt: &periodEnd,
+		UnverifiedRisk:      true,
+	}))
+
+	// Engine subscriptions never queue provider verification.
+	engineRow := baseRow
+	engineRow.CollectionPolicy = string(models.CollectionPolicyEngine)
+	require.False(t, shouldQueueVerification(engineRow, subscriptionderive.DerivedSubscription{
+		Status:         models.StatusActive,
+		UnverifiedRisk: true,
+	}))
+}

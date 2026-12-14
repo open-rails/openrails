@@ -1188,12 +1188,8 @@ func shouldQueueVerification(cur gen.BillingSubscription, d subscriptionderive.D
 	if d.UnverifiedRisk {
 		return true
 	}
-	for _, intent := range d.DesiredIntents {
-		if intent.Kind == subscriptionderive.IntentPSPReadProbe {
-			return true
-		}
-	}
-	return false
+	return cur.ProviderReadAt == nil && cur.CurrentPeriodEndsAt == nil &&
+		d.ProviderReadAt == nil && d.CurrentPeriodEndsAt == nil && d.Status.Live()
 }
 
 func pendingFieldsDiffer(cur gen.BillingSubscription, p *models.ScheduledChange) bool {

@@ -808,6 +808,7 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 		}
 	}
 
+	unreadProviderImport := st.hasImport && st.providerReadAt == nil && st.collectionPolicy != models.CollectionPolicyEngine
 	for _, f := range ci.facts {
 		switch f.Type {
 		case FactOpeningAgreement:
@@ -828,8 +829,11 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 				consider(f.ProviderRead.StartedAt)
 			}
 		case FactCancelRequested:
-			if f.Source != "import" && (f.Cancel == nil || !f.Cancel.ReasonOnly) {
+			if !unreadProviderImport && f.Source != "import" && (f.Cancel == nil || !f.Cancel.ReasonOnly) {
 				t := f.EffectiveAt
+				if f.Cancel != nil && f.Cancel.CanceledAt != nil && !f.Cancel.CanceledAt.IsZero() && f.Cancel.CanceledAt.UTC().Before(t) {
+					t = f.Cancel.CanceledAt.UTC()
+				}
 				consider(&t)
 			}
 		}
@@ -842,7 +846,6 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 		consider(obs.StartedAt)
 		consider(obs.PeriodStartsAt)
 	}
-	unreadProviderImport := st.hasImport && st.providerReadAt == nil && st.collectionPolicy != models.CollectionPolicyEngine
 	if !unreadProviderImport {
 		for _, p := range ci.payments {
 			if p.Succeeded {

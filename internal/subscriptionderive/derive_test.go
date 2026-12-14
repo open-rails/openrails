@@ -3992,4 +3992,121 @@ func TestDerivationFixesBatch(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("unread_imported_ccbill_cancel_does_not_fabricate_started_at_after_ended_at", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 8, 22, 4, 0, time.UTC)
+		due := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = now.Add(-time.Hour)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_imp_1")),
+				Type:        FactImportDeclared,
+				EffectiveAt: now.Add(-time.Hour),
+				Source:      "import",
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy: models.CollectionPolicyProvider,
+					Rail:             models.RailCCBill,
+					PriceID:          fixedUUID(10),
+					ProductID:        fixedUUID(11),
+					Status:           models.StatusEnded,
+					EndedAt:          tPtr(due),
+					EndReason:        erPtr(models.EndReasonUnknown),
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_can_1")),
+				Type:        FactCancelRequested,
+				EffectiveAt: now,
+				Source:      "provider",
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonUser,
+					Immediate:  false,
+					CanceledAt: tPtr(due),
+					EndedAt:    tPtr(due),
+				},
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.Nil(t, got.StartedAt, "cancel webhook on unread provider import must not fabricate started_at > ended_at")
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(due))
+	})
+
+	t.Run("reinstate_on_already_active_subscription_does_not_rewind_newer_span", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 8, 21, 43, 0, time.UTC)
+		first := now.Add(-8 * 24 * time.Hour)
+		firstEnd := time.Date(2026, 12, 14, 23, 59, 59, 0, time.UTC)
+		secondEnd := time.Date(2026, 12, 22, 23, 59, 59, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = first
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_rein_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: first.Add(-time.Hour),
+				Source:      "import",
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy: models.CollectionPolicyProvider,
+					Rail:             models.RailCCBill,
+					PriceID:          fixedUUID(10),
+					ProductID:        fixedUUID(11),
+					Status:           models.StatusEnded,
+					EndedAt:          tPtr(first.Add(-time.Hour)),
+					EndReason:        erPtr(models.EndReasonUnknown),
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_rein_fact")),
+				Type:        FactReinstateRequested,
+				EffectiveAt: now,
+				Source:      "system",
+				Reinstate: &ReinstatePayload{
+					PeriodStart: first,
+					PeriodEnd:   firstEnd,
+				},
+			},
+		}
+		in.Payments = []PaymentFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_rein_p1")),
+				TransactionID:  "ccbill_tx_1",
+				OccurredAt:     first,
+				AmountCents:    1999,
+				Currency:       "USD",
+				Succeeded:      true,
+				PeriodStartsAt: tPtr(first),
+				PeriodEndsAt:   tPtr(firstEnd),
+			},
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_rein_p2")),
+				TransactionID:  "ccbill_tx_2",
+				OccurredAt:     now,
+				AmountCents:    1999,
+				Currency:       "USD",
+				Succeeded:      true,
+				PeriodStartsAt: tPtr(now),
+				PeriodEndsAt:   tPtr(now.Add(7 * 24 * time.Hour)),
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4b_rein_obs2")),
+				ObservedAt:    now,
+				Status:        ObsStatusActive,
+				NextBillingAt: tPtr(secondEnd),
+				Source:        "webhook",
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(secondEnd), "equal-timestamp reinstate must not rewind newer active span")
+	})
 }

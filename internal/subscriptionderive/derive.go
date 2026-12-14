@@ -339,6 +339,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 
 		case lcEvReinstate:
 			p := ev.fact.Reinstate
+			wasActive := out.Status == models.StatusActive && !out.CancelAtPeriodEnd
 			out.Status = models.StatusActive
 			out.CancelAtPeriodEnd = false
 			out.EndReason = nil
@@ -350,8 +351,12 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			endedFromImportOnly = false
 			s := p.PeriodStart.UTC()
 			e := p.PeriodEnd.UTC()
-			out.CurrentPeriodStartsAt = &s
-			out.CurrentPeriodEndsAt = &e
+			if wasActive {
+				adoptSpan(&out, PaidSpan{Start: &s, End: e})
+			} else {
+				out.CurrentPeriodStartsAt = &s
+				out.CurrentPeriodEndsAt = &e
+			}
 
 		case lcEvProviderDead, lcEvProviderDeadResolved:
 			obs := ev.obs
@@ -1252,6 +1257,10 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 			best = &t
 		}
 		out.StartedAt = best
+	}
+	if out.StartedAt != nil && out.EndedAt != nil && out.EndedAt.UTC().Before(out.StartedAt.UTC()) {
+		s := out.EndedAt.UTC()
+		out.StartedAt = &s
 	}
 
 	// Ensure non-past_due has nil DunningState.
