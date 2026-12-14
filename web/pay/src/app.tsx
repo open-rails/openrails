@@ -262,7 +262,7 @@ function Shell({
       {children}
       <footer>
         <a href="https://openrails.app" target="_blank" rel="noreferrer">
-          Powered by OpenRails
+          {m.t("payPage.poweredBy")}
         </a>
       </footer>
     </main>

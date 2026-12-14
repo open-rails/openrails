@@ -493,6 +493,7 @@ export const ja: BillingUiMessageBundle = {
     unavailable:
       "現在お支払いいただけません。しばらくしてからもう一度お試しください。",
     back: "戻る",
+    poweredBy: "OpenRails 提供",
     verification: "認証",
     verificationPrompt:
       "続行するには、ロボットではないことを確認してください。",
@@ -582,6 +583,7 @@ export const ja: BillingUiMessageBundle = {
     cardNumber: "カード番号",
     expiry: "有効期限",
     cvc: "セキュリティコード",
+    expiryPlaceholder: "MM / YY",
     processing: "処理中…",
     securedBy: "保護:",
     saveOptIn: "今後の購入のために{merchant}に支払い情報を保存する",

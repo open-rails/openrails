@@ -190,6 +190,8 @@ export function useCollectJS(config: {
   const numberTitle = m.t("cardForm.cardNumber")
   const expiryTitle = m.t("cardForm.expiryDate")
   const cvvTitle = m.t("cardForm.securityCode")
+  const expiryPlaceholder = m.t("cardForm.expiryPlaceholder")
+  const cvvPlaceholder = m.t("cardForm.cvc")
 
   React.useEffect(() => {
     if (
@@ -219,6 +221,8 @@ export function useCollectJS(config: {
       numberTitle,
       expiryTitle,
       cvvTitle,
+      expiryPlaceholder,
+      cvvPlaceholder,
     ].join("\u0000")
     const configurationChanged = configuredFor.current !== configuration
     if (!configurationChanged && !config.active) return
@@ -307,12 +311,12 @@ export function useCollectJS(config: {
             ccexp: {
               selector: expiry,
               title: expiryTitle,
-              placeholder: "MM / YY",
+              placeholder: expiryPlaceholder,
             },
             cvv: {
               selector: cvv,
               title: cvvTitle,
-              placeholder: "CVC",
+              placeholder: cvvPlaceholder,
             },
           },
           fieldsAvailableCallback: () => {
@@ -443,6 +447,8 @@ export function useCollectJS(config: {
     numberTitle,
     expiryTitle,
     cvvTitle,
+    expiryPlaceholder,
+    cvvPlaceholder,
   ])
 
   const tokenize = React.useCallback(
