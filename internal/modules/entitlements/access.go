@@ -193,6 +193,20 @@ func (a *Access) MoveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 	if err != nil {
 		return err
 	}
+	return a.moveGrantsAfter(ctx, customer, product, from, to, grants)
+}
+
+// MoveCompsAfter is MoveGrantsAfter for duration-based staff comps alone: a
+// fixed-date or imported grant keeps its time.
+func (a *Access) MoveCompsAfter(ctx context.Context, customer, product uuid.UUID, from, to time.Time) error {
+	grants, err := a.q.ListDurationCompWindowsEndingAfter(ctx, gen.ListDurationCompWindowsEndingAfterParams{MerchantID: a.merchant, CustomerID: customer, ProductID: product, At: from})
+	if err != nil {
+		return err
+	}
+	return a.moveGrantsAfter(ctx, customer, product, from, to, grants)
+}
+
+func (a *Access) moveGrantsAfter(ctx context.Context, customer, product uuid.UUID, from, to time.Time, grants []gen.BillingProductAccess) error {
 	now := a.now()
 	cursor := to
 	var changed []uuid.UUID

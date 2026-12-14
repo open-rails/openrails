@@ -1248,6 +1248,71 @@ func (q *Queries) ListDerivedSubscriptionPaidWindows(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listDurationCompWindowsEndingAfter = `-- name: ListDurationCompWindowsEndingAfter :many
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+  AND pa.product_id = $3::uuid AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at > $4::timestamptz
+  AND pa.requested_ends_at IS NULL AND pa.grant_reason IN ('comp','staff')
+ORDER BY pa.starts_at, pa.id
+`
+
+type ListDurationCompWindowsEndingAfterParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	At         time.Time
+}
+
+// A customer's live duration-based staff comps of a product ending after at,
+// in start order.
+func (q *Queries) ListDurationCompWindowsEndingAfter(ctx context.Context, arg ListDurationCompWindowsEndingAfterParams) ([]BillingProductAccess, error) {
+	rows, err := q.db.Query(ctx, listDurationCompWindowsEndingAfter,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.At,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProductAccess
+	for rows.Next() {
+		var i BillingProductAccess
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.SourceType,
+			&i.SourceID,
+			&i.PaymentID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.GrantedEndsAt,
+			&i.RequestedEndsAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+			&i.DeletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Quantity,
+			&i.Actor,
+			&i.GrantReason,
+			&i.Note,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGrantWindowsEndingAfter = `-- name: ListGrantWindowsEndingAfter :many
 SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
 WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid

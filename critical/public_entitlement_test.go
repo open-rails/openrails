@@ -214,17 +214,17 @@ func TestPublicEntitlements(t *testing.T) {
 		same(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
 		require.Zero(t, accessEndedNotices(t, a.world, customer))
 	})
-	t.Run("OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it", func(t *testing.T) {
-		windowsOf := func(t *testing.T, a *authorityWorld, product billing.ProductID) map[string]billing.EntitlementGrant {
-			t.Helper()
-			page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alphaRemote, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{billing.CustomerID(uuid.MustParse(a.alice.ID))}, ProductIDs: []billing.ProductID{product}})
-			require.NoError(t, err)
-			out := map[string]billing.EntitlementGrant{}
-			for _, w := range page.Items {
-				out[w.SourceID] = w
-			}
-			return out
+	windowsOf := func(t *testing.T, a *authorityWorld, product billing.ProductID) map[string]billing.EntitlementGrant {
+		t.Helper()
+		page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alphaRemote, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
+		require.NoError(t, err)
+		out := map[string]billing.EntitlementGrant{}
+		for _, w := range page.Items {
+			out[w.SourceID] = w
 		}
+		return out
+	}
+	t.Run("OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it", func(t *testing.T) {
 		t.Run("a-started-comp-resumes-after-the-pass", func(t *testing.T) {
 			const day = 24 * time.Hour
 			a, p := newPaymentWorld(t, atMicrosecond)
@@ -285,6 +285,110 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NoError(t, err, "the moved comp still replays under its key")
 			require.Equal(t, comp[0].ID, replay[0].ID)
 		})
+	})
+	t.Run("OR-J27-S30/a-comp-given-to-a-subscriber-moves-past-each-paid-renewal", func(t *testing.T) {
+		const month = 30 * 24 * time.Hour
+		a, p, sub := purchasedMembershipWith(t, 30*24, atMicrosecond)
+		enableLifecycleMaintenance(t, a)
+		fleet := quietFleet(t, a.world)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(48 * time.Hour)
+		comp, err := a.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("renewing-comp"))
+		require.NoError(t, err)
+		require.Len(t, comp, 1)
+		sameInstant(t, due, comp[0].StartsAt)
+		// These grants overlap the first renewal and keep their original dates.
+		fixedEnd := due.Add(24 * time.Hour)
+		fixed, err := a.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, EndsAt: &fixedEnd, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("fixed-renewing-comp"))
+		require.NoError(t, err)
+		require.Len(t, fixed, 1)
+		decl := billing.DeclaredAdminGrant{Customer: sub.CustomerID, Product: sub.ProductID, SourceID: "legacy-renewing-comp", StartsAt: *sub.CurrentPeriodStartsAt, EndsAt: &fixedEnd}
+		res, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{decl}})
+		require.NoError(t, err)
+		require.Equal(t, []string{decl.SourceID}, res.Imported)
+		var imported billing.EntitlementGrant
+		for _, w := range windowsOf(t, a, sub.ProductID) {
+			if w.GrantReason != nil && *w.GrantReason == billing.GrantReasonImport {
+				imported = w
+			}
+		}
+		require.NotEmpty(t, imported.SourceID)
+
+		for range 2 {
+			a.clock.advanceTo(due)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			paidEnd := due.Add(month)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(paidEnd)
+			}, 20*time.Second, 20*time.Millisecond, "the paid renewal advances the period")
+			windows := windowsOf(t, a, sub.ProductID)
+			moved := windows[comp[0].SourceID]
+			require.Equal(t, comp[0].ID, moved.ID)
+			require.NotNil(t, moved.EndsAt)
+			sameInstant(t, paidEnd, moved.StartsAt)
+			sameInstant(t, paidEnd.Add(48*time.Hour), *moved.EndsAt)
+			for _, grant := range []billing.EntitlementGrant{fixed[0], imported} {
+				unchanged := windows[grant.SourceID]
+				require.Equal(t, grant.ID, unchanged.ID)
+				require.NotNil(t, unchanged.EndsAt)
+				sameInstant(t, grant.StartsAt, unchanged.StartsAt)
+				sameInstant(t, fixedEnd, *unchanged.EndsAt)
+			}
+			due = paidEnd
+		}
+		require.Len(t, p.effects(t), 3, "the purchase and two renewals")
+		canceled, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Cancel at period end"})
+		require.NoError(t, err)
+		require.True(t, canceled.CancelAtPeriodEnd)
+		require.NotNil(t, canceled.CurrentPeriodEndsAt)
+		sameInstant(t, due, *canceled.CurrentPeriodEndsAt)
+		compEnd := due.Add(48 * time.Hour)
+		for _, at := range []time.Time{due.Add(-time.Microsecond), due, compEnd.Add(-time.Microsecond), compEnd} {
+			check, err := a.alphaRemote.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: at})
+			require.NoError(t, err)
+			require.Equal(t, at.Before(compEnd), check.Entitlements["membership:paid"], at.String())
+		}
+	})
+	t.Run("OR-J27-S31/a-late-renewal-payment-moves-only-the-unused-comp-time", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 30*24, atMicrosecond, dunningPolicy(billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessKeep}))
+		enableLifecycleMaintenance(t, a)
+		fleet := quietFleet(t, a.world)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(48 * time.Hour)
+		comp, err := a.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("late-renewing-comp"))
+		require.NoError(t, err)
+		require.Len(t, comp, 1)
+		sameInstant(t, due, comp[0].StartsAt)
+
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		dunnedOnce(t, a, sub.ID)
+		a.clock.advanceTo(due.Add(12 * time.Hour))
+		settledAt := a.clock.Now()
+		p.core.SetDecline("4242", "")
+		invoice := myRenewalInvoice(t, a, sub.ID)
+		status, raw := payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "late-renewal-comp-payment")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paid := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, paid.Dunning)
+		require.NotNil(t, paid.CurrentPeriodEndsAt)
+		paidEnd := due.Add(30 * 24 * time.Hour)
+		sameInstant(t, paidEnd, *paid.CurrentPeriodEndsAt)
+
+		windows := windowsOf(t, a, sub.ProductID)
+		used := windows[comp[0].SourceID]
+		require.Equal(t, comp[0].ID, used.ID)
+		require.NotNil(t, used.EndsAt)
+		sameInstant(t, due, used.StartsAt)
+		sameInstant(t, settledAt, *used.EndsAt)
+		rest, ok := windows["moved:"+comp[0].ID.String()]
+		require.True(t, ok, "the unused comp time moves after the renewed period")
+		require.Equal(t, ptr(billing.GrantReasonComp), rest.GrantReason)
+		require.NotNil(t, rest.EndsAt)
+		sameInstant(t, paidEnd, rest.StartsAt)
+		sameInstant(t, paidEnd.Add(36*time.Hour), *rest.EndsAt)
 	})
 	// A replay of a free grant compares the request as first made, not the
 	// window a paid pass has moved since: the end it named, or its length.

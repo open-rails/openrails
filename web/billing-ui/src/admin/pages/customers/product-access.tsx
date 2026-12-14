@@ -444,7 +444,7 @@ export function GrantProductAccessDialog({
                 <FormField
                   label="How long it lasts"
                   id="pa-duration"
-                  hint="Days are added after any access they already have."
+                  hint="Days start after any access they already have and move past later paid renewals. A last day stays fixed."
                 >
                   <Select
                     items={GRANT_DURATIONS.map((d) => ({

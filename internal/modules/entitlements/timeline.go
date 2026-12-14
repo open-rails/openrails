@@ -67,3 +67,24 @@ func GetAccessTimelineTailEnd(ctx context.Context, qx gen.DBTX, customer, produc
 	}
 	return end, nil
 }
+
+// RollCompsPastPaidCoverage moves unused staff comp time behind paid coverage.
+// The caller holds the customer row lock in tx.
+func RollCompsPastPaidCoverage(ctx context.Context, tx pgx.Tx, customer, product uuid.UUID, now time.Time) error {
+	if err := LockAccessTimeline(ctx, tx, customer.String(), product); err != nil {
+		return err
+	}
+	tail, err := GetAccessTimelineTailEnd(ctx, tx, customer, product, true)
+	if err != nil {
+		return err
+	}
+	if tail == nil || !tail.After(now) {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	access := NewAccess(gen.New(tx), mid.UUID(), func() time.Time { return now })
+	return access.MoveCompsAfter(ctx, customer, product, now, *tail)
+}

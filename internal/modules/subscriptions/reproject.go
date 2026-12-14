@@ -373,6 +373,12 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	if err != nil {
 		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: reload subscription %s: %w", before.ID, err)
 	}
+	prevDue := before.CurrentPeriodEndsAt
+	if after.ProductID != uuid.Nil && prevDue != nil && after.CurrentPeriodEndsAt != nil && after.CurrentPeriodEndsAt.After(*prevDue) {
+		if err := entitlements.RollCompsPastPaidCoverage(ctx, tx, after.CustomerID, after.ProductID, now); err != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: roll comps for subscription %s: %w", after.ID, err)
+		}
+	}
 	toDunning := dunningStateOf(after)
 
 	// Pure dunning-phase change while status stayed past_due without a
@@ -385,7 +391,6 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	}
 
 	// 3. Close/void/supersede stale dunning cases when leaving dunning or moving period end.
-	prevDue := before.CurrentPeriodEndsAt
 	periodMoved := prevDue != nil && (after.CurrentPeriodEndsAt == nil || !after.CurrentPeriodEndsAt.Equal(*prevDue))
 	leftDunning := after.Status == models.StatusEnded || after.CancelAtPeriodEnd ||
 		(before.Status == models.StatusPastDue && after.Status != models.StatusPastDue)
@@ -1170,7 +1175,13 @@ func reprojectEngineWithPending(
 	}
 
 	if sub.LifecycleChanged() || res.Changed {
-		periodMoved := sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(sub.LoadedPeriodEnd())
+		prevDue := sub.LoadedPeriodEnd()
+		periodMoved := sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(prevDue)
+		if periodMoved && sub.ProductID != uuid.Nil && !prevDue.IsZero() && sub.CurrentPeriodEndsAt.After(prevDue) {
+			if err := entitlements.RollCompsPastPaidCoverage(ctx, txdb.Tx(), sub.CustomerID, sub.ProductID, now); err != nil {
+				return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: roll comps for subscription %s: %w", sub.ID, err)
+			}
+		}
 		if (sub.LoadedStatus() == models.StatusPastDue || periodMoved || sub.Status == models.StatusEnded) &&
 			(sub.Status == models.StatusActive || sub.Status == models.StatusEnded) {
 			if _, err := incidents.ClearSubject(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.RenewalStalled, TerminalHeld, sub.ID.String()); err != nil {

@@ -247,6 +247,17 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
   AND pa.ends_at > sqlc.arg(at)::timestamptz
 ORDER BY pa.starts_at, pa.id;
 
+-- name: ListDurationCompWindowsEndingAfter :many
+-- A customer's live duration-based staff comps of a product ending after at,
+-- in start order.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at > sqlc.arg(at)::timestamptz
+  AND pa.requested_ends_at IS NULL AND pa.grant_reason IN ('comp','staff')
+ORDER BY pa.starts_at, pa.id;
+
 -- name: MoveGrantWindow :many
 -- Moves a live free grant to start at starts_at, its length kept; the end its
 -- request named (requested_ends_at) stays.
