@@ -99,6 +99,9 @@ func canonicalizeInput(in Input) canonicalInput {
 		if c := compareTime(a.ObservedAt, b.ObservedAt); c != 0 {
 			return c
 		}
+		if c := compareUUID(a.ID, b.ID); c != 0 {
+			return c
+		}
 		if pa, pb := obsStatusPriority(a.Status), obsStatusPriority(b.Status); pa != pb {
 			return pa - pb
 		}
@@ -108,7 +111,7 @@ func canonicalizeInput(in Input) canonicalInput {
 			}
 			return 1
 		}
-		return compareUUID(a.ID, b.ID)
+		return 0
 	})
 
 	slices.SortFunc(ci.invoices, func(a, b InvoiceFact) int {
@@ -309,16 +312,21 @@ type stage1State struct {
 	takeoverCompletedAt *time.Time
 	oldRailSubIDs       map[string]bool
 
-	activeObs      []ObservationFact
-	latestObs      *ObservationFact
-	latestLiveObs  *ObservationFact
-	activeAdvice   billing.DeclineReason
-	hasImport      bool
-	importStatus   models.SubscriptionStatus
-	importCancelAt *time.Time
-	importEndedAt  *time.Time
-	importReason   *models.EndReason
-	importCAPE     bool
+	activeObs                  []ObservationFact
+	latestObs                  *ObservationFact
+	latestLiveObs              *ObservationFact
+	activeAdvice               billing.DeclineReason
+	activeAdviceAt             time.Time
+	hasOpeningPeriodEnd        bool
+	providerReadHasTxnCoverage bool
+	providerReadTxnWindowSince *time.Time
+	hasImport                  bool
+	importStatus               models.SubscriptionStatus
+	importPeriodEnd            *time.Time
+	importCancelAt             *time.Time
+	importEndedAt              *time.Time
+	importReason               *models.EndReason
+	importCAPE                 bool
 }
 
 type pendingMeta struct {
@@ -370,6 +378,9 @@ func resolveStage1(ci canonicalInput) stage1State {
 				st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
 				st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
 				st.awaitingMethodOpening = p.AwaitingMethod
+				if p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
+					st.hasOpeningPeriodEnd = true
+				}
 				if p.PaymentMethodID != nil {
 					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
 				}
@@ -395,6 +406,7 @@ func resolveStage1(ci canonicalInput) stage1State {
 				if p.Status != "" {
 					st.importStatus = p.Status
 				}
+				st.importPeriodEnd = cloneTimePtr(p.PeriodEnd)
 				st.importCancelAt = cloneTimePtr(p.CanceledAt)
 				st.importEndedAt = cloneTimePtr(p.EndedAt)
 				st.importReason = cloneEndReasonPtr(p.EndReason)
@@ -455,6 +467,16 @@ func resolveStage1(ci canonicalInput) stage1State {
 			if !at.IsZero() && (st.providerReadAt == nil || at.After(*st.providerReadAt)) {
 				t := at
 				st.providerReadAt = &t
+			}
+			if f.ProviderRead != nil && f.ProviderRead.HasTransactionCoverage {
+				if !st.providerReadHasTxnCoverage {
+					st.providerReadHasTxnCoverage = true
+					st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
+				} else if f.ProviderRead.TransactionWindowSince == nil {
+					st.providerReadTxnWindowSince = nil
+				} else if st.providerReadTxnWindowSince != nil && f.ProviderRead.TransactionWindowSince.UTC().Before(*st.providerReadTxnWindowSince) {
+					st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
+				}
 			}
 		case FactProviderTermsObserved:
 			if p := f.Terms; p != nil {
@@ -582,6 +604,7 @@ func resolveStage1(ci canonicalInput) stage1State {
 				}
 				if p.Replaced {
 					st.activeAdvice = ""
+					st.activeAdviceAt = time.Time{}
 					st.awaitingMethodOpening = false
 				}
 			}
@@ -590,6 +613,11 @@ func resolveStage1(ci canonicalInput) stage1State {
 		case FactCardAdviceObserved:
 			if p := f.CardAdvice; p != nil {
 				st.activeAdvice = p.Reason
+				if p.Reason == "" {
+					st.activeAdviceAt = time.Time{}
+				} else {
+					st.activeAdviceAt = f.EffectiveAt.UTC()
+				}
 			}
 		case FactRenewalReanchored:
 			if p := f.RenewalReanchored; p != nil && (p.CalendarAnchor || st.calendarAnchorAt != nil) && st.collectionPolicy == models.CollectionPolicyEngine {
@@ -642,6 +670,9 @@ func resolveStage1(ci canonicalInput) stage1State {
 		st.hasImport = true
 		if st.importStatus == "" {
 			st.importStatus = ib.Status
+		}
+		if st.importPeriodEnd == nil {
+			st.importPeriodEnd = cloneTimePtr(ib.PeriodEndsAt)
 		}
 		if st.importCancelAt == nil {
 			st.importCancelAt = cloneTimePtr(ib.CanceledAt)
@@ -896,10 +927,20 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		res.spans = append(res.spans, sp)
 	}
 
+	isUndatedImport := st.hasImport && st.importPeriodEnd == nil && !st.hasOpeningPeriodEnd
+
 	// 1. Paid unreversed invoices (all policies; covers $0 and full prepaid credit).
+	paidInvoiceCount := 0
+	latestPaidInvoiceIdx := -1
+	for i := range ci.invoices {
+		if ci.invoices[i].Status == "paid" && !ci.invoices[i].Reversed {
+			paidInvoiceCount++
+			latestPaidInvoiceIdx = i
+		}
+	}
 	paidInvoiceIDs := make(map[uuid.UUID]bool)
 	paidInvoiceByID := make(map[uuid.UUID]InvoiceFact)
-	for _, inv := range ci.invoices {
+	for i, inv := range ci.invoices {
 		if inv.Status != "paid" || inv.Reversed {
 			continue
 		}
@@ -910,13 +951,36 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 				res.latestSettledPaymentAt = evAt
 			}
 		}
+		isLatestInv := i == latestPaidInvoiceIdx
+		if isLatestInv && len(settledPayments) > 0 {
+			lastPay := settledPayments[len(settledPayments)-1]
+			if (lastPay.InvoiceID == nil || *lastPay.InvoiceID != inv.ID) && lastPay.OccurredAt.UTC().After(evAt) {
+				isLatestInv = false
+			}
+		}
+		isInitialInv := len(settledPayments) <= 1 && paidInvoiceCount <= 1
+		if !isLatestInv {
+			isInitialInv = inv.BillKind == "initial"
+		}
 		if inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
+			end := inv.PeriodEndsAt.UTC()
+			if st.collectionPolicy == models.CollectionPolicyNMISchedule && inv.SourceKind == "provider_pre_schedule" {
+				start := evAt
+				if inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {
+					start = inv.PeriodStartsAt.UTC()
+				}
+				aligned := alignNMIPaidSpanEnd(st, start, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
+				if !aligned.Equal(end) {
+					end = aligned
+					inv.PeriodEndsAt = &aligned
+				}
+			}
 			id := inv.ID
 			paidInvoiceIDs[id] = true
 			paidInvoiceByID[id] = inv
 			addSpan(PaidSpan{
 				Start:        cloneTimePtr(inv.PeriodStartsAt),
-				End:          inv.PeriodEndsAt.UTC(),
+				End:          end,
 				Source:       "paid_invoice",
 				EvidenceAt:   evAt,
 				InvoiceID:    &id,
@@ -924,13 +988,19 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 				FromPayment:  true,
 			})
 		} else if !evAt.IsZero() && st.cycle.known() {
+			s := evAt
+			end := st.cycle.addAnchored(cycleAnchorOf(st), s, 1)
+			if st.collectionPolicy == models.CollectionPolicyNMISchedule && inv.SourceKind == "provider_pre_schedule" {
+				end = alignNMIPaidSpanEnd(st, s, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
+				inv.PeriodStartsAt = &s
+				inv.PeriodEndsAt = &end
+			}
 			id := inv.ID
 			paidInvoiceIDs[id] = true
 			paidInvoiceByID[id] = inv
-			s := evAt
 			addSpan(PaidSpan{
 				Start:        &s,
-				End:          st.cycle.addAnchored(cycleAnchorOf(st), s, 1),
+				End:          end,
 				Source:       "paid_invoice_cycle",
 				EvidenceAt:   evAt,
 				InvoiceID:    &id,
@@ -976,22 +1046,10 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		}
 		s := p.OccurredAt.UTC()
 		e := st.cycle.addAnchored(cycleAnchorOf(st), s, 1)
-
-		// Safe NMI intro-alignment on the latest settled payment ONLY when:
-		//   - zero non-verify declines occurred after p.OccurredAt, AND
-		//   - live NMI observation (or accepted provider terms) next_billing_at
-		//     lies within [0.5*cycle, 1.5*cycle] of p.OccurredAt.
-		if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
-			idx == len(settledPayments)-1 {
-			if nextPtr := liveScheduleNextBilling(st); nextPtr != nil && !hasDeclineAfter(failedAttempts, s) {
-				next := nextPtr.UTC()
-				span := e.Sub(s)
-				minEnd := s.Add(span / 2)
-				maxEnd := e.Add(span / 2)
-				if !next.Before(minEnd) && !next.After(maxEnd) {
-					e = next
-				}
-			}
+		if st.collectionPolicy == models.CollectionPolicyNMISchedule {
+			isLatest := idx == len(settledPayments)-1
+			isInitial := len(settledPayments) <= 1
+			e = alignNMIPaidSpanEnd(st, s, e, isLatest, isInitial, isUndatedImport, failedAttempts)
 		}
 
 		addSpan(PaidSpan{
@@ -1074,8 +1132,9 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			}
 		}
 
-		// Unread import provisional baseline: dropped automatically once ProviderReadAt != nil.
-		if st.providerReadAt == nil {
+		// Unread import provisional baseline: dropped automatically once ProviderReadAt != nil,
+		// except imported cancel_at_period_end rows that have no other proven spans yet.
+		if st.providerReadAt == nil || (st.hasImport && st.importCAPE && len(res.spans) == 0) {
 			addUnreadImportSpans(ci, addSpan)
 		}
 		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
@@ -1191,7 +1250,7 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			}
 		}
 
-		if st.providerReadAt == nil {
+		if st.providerReadAt == nil || (st.hasImport && st.importCAPE && len(res.spans) == 0) {
 			addUnreadImportSpans(ci, addSpan)
 		}
 		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
@@ -1354,6 +1413,75 @@ func addOpeningAgreementBaselineSpans(ci canonicalInput, st stage1State, hasSett
 			EvidenceAt: f.EffectiveAt.UTC(),
 		})
 	}
+}
+
+func alignNMIPaidSpanEnd(
+	st stage1State,
+	start, end time.Time,
+	isLatest, isInitial, isUndatedImport bool,
+	failedAttempts []AttemptFact,
+) time.Time {
+	if st.collectionPolicy != models.CollectionPolicyNMISchedule {
+		return end
+	}
+	start = start.UTC()
+	end = end.UTC()
+	if !isLatest {
+		if isInitial && st.termsDueAt != nil && !st.termsDueAt.IsZero() {
+			due := st.termsDueAt.UTC()
+			if due.After(start) && due.Before(end) {
+				return due
+			}
+		}
+		return end
+	}
+	if hasDeclineAfter(failedAttempts, start) {
+		return end
+	}
+
+	var nextPtr *time.Time
+	for i := range st.activeObs {
+		obs := &st.activeObs[i]
+		if (obs.Status == ObsStatusActive || obs.Status == ObsStatusTrialing) && !obs.Paused &&
+			obs.NextBillingAt != nil && obs.NextBillingAt.UTC().After(obs.ObservedAt.UTC()) &&
+			obs.NextBillingAt.UTC().After(start) {
+			if !isInitial && !isUndatedImport && obs.ObservedAt.UTC().Before(start) {
+				continue
+			}
+			t := obs.NextBillingAt.UTC()
+			nextPtr = &t
+			break
+		}
+	}
+	if nextPtr == nil {
+		nextPtr = liveScheduleNextBilling(st)
+	}
+	if nextPtr == nil && st.termsDueAt != nil && !st.termsDueAt.IsZero() && st.termsDueAt.UTC().After(start) {
+		t := st.termsDueAt.UTC()
+		nextPtr = &t
+	}
+	if nextPtr == nil {
+		return end
+	}
+	next := nextPtr.UTC()
+	if !next.After(start) {
+		return end
+	}
+
+	if isInitial {
+		return next
+	}
+	if isUndatedImport && next.After(end) {
+		return next
+	}
+
+	span := end.Sub(start)
+	minEnd := start.Add(span / 2)
+	maxEnd := end.Add(span / 2)
+	if (!next.Before(minEnd) && !next.After(maxEnd)) || next.Equal(end.Truncate(24*time.Hour)) {
+		return next
+	}
+	return end
 }
 
 func liveScheduleNextBilling(st stage1State) *time.Time {

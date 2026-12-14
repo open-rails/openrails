@@ -646,9 +646,32 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			declinesBefore := c.Declines
 			fromDunning := collection.DeriveDunningState(subscription.Status, subscription.CollectionPolicy, c, c.InvoiceID != uuid.Nil)
 
-			attemptID, err := ensureEngineDeclineAttempt(ctx, q, subscription, c.InvoiceID, periodStart, declinesBefore, declined, classified, params)
-			if err != nil {
-				return fmt.Errorf("fail membership %s: record decline attempt: %w", subscription.ID, err)
+			var attemptID uuid.UUID
+			if !params.AttemptRecorded && params.Decline == decline.FixPaymentMethod {
+				reason := normalize.FromPtr(params.FailureCode)
+				if reason == "" {
+					reason = "payment_method_unusable"
+				}
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:     subscription.MerchantID,
+					SubscriptionID: subscription.ID,
+					FactType:       subscriptionlog.FactCardAdviceObserved,
+					EffectiveAt:    declined.UTC(),
+					ObservedAt:     now.UTC(),
+					DedupeKey:      "await_method:" + params.FailureID.String(),
+					Source:         "system",
+					Payload: map[string]any{
+						"reason": reason,
+					},
+				}); err != nil {
+					return fmt.Errorf("fail membership %s: append card advice: %w", subscription.ID, err)
+				}
+			} else {
+				var err error
+				attemptID, err = ensureEngineDeclineAttempt(ctx, q, subscription, c.InvoiceID, periodStart, declinesBefore, declined, classified, params)
+				if err != nil {
+					return fmt.Errorf("fail membership %s: record decline attempt: %w", subscription.ID, err)
+				}
 			}
 
 			lastFactAt := now.UTC()
@@ -710,35 +733,38 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				}
 			}
 
-			extraOpt := subscriptionlog.WithInputMutator(func(in *subscriptionderive.Input) {
-				for i := range in.Attempts {
-					if in.Attempts[i].ID != attemptID {
-						continue
+			var extraOpts []subscriptionlog.ReprojectOption
+			if attemptID != uuid.Nil {
+				extraOpts = append(extraOpts, subscriptionlog.WithInputMutator(func(in *subscriptionderive.Input) {
+					for i := range in.Attempts {
+						if in.Attempts[i].ID != attemptID {
+							continue
+						}
+						if params.Classified != nil {
+							cl := *params.Classified
+							in.Attempts[i].Classified = &cl
+						}
+						if params.Decline != "" {
+							in.Attempts[i].ActionOverride = params.Decline
+						}
+						if params.RetryAfter > 0 {
+							in.Attempts[i].RetryAfter = params.RetryAfter
+						}
+						if params.Terminal {
+							in.Attempts[i].Terminal = true
+						}
+						if params.CustomerAttempt && !params.Terminal {
+							in.Attempts[i].CustomerAttempt = true
+						}
+						if !params.AttemptRecorded && params.TerminalCertainty == "" {
+							in.Attempts[i].Unrecorded = true
+						}
+						break
 					}
-					if params.Classified != nil {
-						cl := *params.Classified
-						in.Attempts[i].Classified = &cl
-					}
-					if params.Decline != "" {
-						in.Attempts[i].ActionOverride = params.Decline
-					}
-					if params.RetryAfter > 0 {
-						in.Attempts[i].RetryAfter = params.RetryAfter
-					}
-					if params.Terminal {
-						in.Attempts[i].Terminal = true
-					}
-					if params.CustomerAttempt && !params.Terminal {
-						in.Attempts[i].CustomerAttempt = true
-					}
-					if !params.AttemptRecorded && params.TerminalCertainty == "" {
-						in.Attempts[i].Unrecorded = true
-					}
-					break
-				}
-			})
+				}))
+			}
 
-			derived, err := ReprojectEngine(ctx, db, subscription, maxTime(now, lastFactAt), by, extraOpt)
+			derived, err := ReprojectEngine(ctx, db, subscription, maxTime(now, lastFactAt), by, extraOpts...)
 			if err != nil {
 				s.Log.ErrorContext(ctx, "Failed to reproject subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 				return fmt.Errorf("failed to update subscription: %w", err)

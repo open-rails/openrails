@@ -23,7 +23,8 @@ func resolveStage5(ci canonicalInput, st stage1State, s2 stage2Result, out Deriv
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerAlreadyGone(st) &&
-		!isEndedFromImportOnly(ci, st, out) {
+		!isEndedFromImportOnly(ci, st, out) &&
+		!isCanceledFromProviderOnly(ci, st, out) {
 		anchor := cancelAnchorTime(ci, out)
 		key := fmt.Sprintf("provider_cancel:%s:%s:%s", out.SubscriptionID, out.RailSubscriptionID, anchor.UTC().Format(time.RFC3339))
 		if !actionSucceededByKindOrKey(ci.actions, IntentProviderCancel, key) {
@@ -288,6 +289,36 @@ func isEndedFromImportOnly(ci canonicalInput, st stage1State, out DerivedSubscri
 		}
 	}
 	return true
+}
+
+func isCanceledFromProviderOnly(ci canonicalInput, _ stage1State, out DerivedSubscription) bool {
+	if out.CollectionPolicy != models.CollectionPolicyProvider {
+		return false
+	}
+	if !out.CancelAtPeriodEnd && out.Status != models.StatusEnded {
+		return false
+	}
+	if out.Dunning != nil && out.Dunning.TerminalOutcome != 0 {
+		return false
+	}
+	if out.EndReason != nil && *out.EndReason == models.EndReasonChargeback {
+		return false
+	}
+	for i := len(ci.facts) - 1; i >= 0; i-- {
+		f := ci.facts[i]
+		switch f.Type {
+		case FactResumeRequested, FactReinstateRequested:
+			return false
+		case FactCancelRequested:
+			switch f.Source {
+			case "provider", "webhook", "roster", "probe", "history":
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func actionSucceeded(actions []ActionFact, kind DesiredIntentKind, key string) bool {

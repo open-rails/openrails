@@ -7,11 +7,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ApplyCardLifecycle applies a card event and carries it to the subscriptions
@@ -33,11 +35,76 @@ func (s *SubscriptionLifecycleService) ApplyCardLifecycle(ctx context.Context, d
 func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *db.DB, life payments.CardLifecycle, now time.Time) ([]*models.NotificationEvent, error) {
 	switch {
 	case life.Change.NeedsCustomer():
+		if reason := cardAdviceReasonForChange(life.Change); reason != "" {
+			if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, reason, true, now); err != nil {
+				return nil, err
+			}
+		}
 		return s.AskForCard(ctx, d, life.Method.MerchantID, life.Method.ID, now)
 	case life.Reissued:
+		if err := appendNMICardAdviceFacts(ctx, d, life.Method.MerchantID, life.Method.ID, "", false, now); err != nil {
+			return nil, err
+		}
 		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now, s.providerCancel)
 	}
 	return nil, nil
+}
+
+func cardAdviceReasonForChange(change payments.CardChange) billing.DeclineReason {
+	switch change {
+	case payments.CardClosed:
+		return billing.DeclineInvalidAccount
+	case payments.CardContactCardholder:
+		return billing.DeclineCallIssuer
+	default:
+		return ""
+	}
+}
+
+func appendNMICardAdviceFacts(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, reason billing.DeclineReason, skipCAPE bool, now time.Time) error {
+	q := d.Gen(ctx)
+	ids, err := q.ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{
+		MerchantID:      merchantID,
+		PaymentMethodID: methodID,
+	})
+	if err != nil {
+		return err
+	}
+	repo := NewSubscriptionRepo(d)
+	nowUTC := now.UTC()
+	for _, id := range ids {
+		sub, err := repo.GetByID(ctx, id)
+		if err != nil {
+			return fmt.Errorf("record card advice on %s: %w", id, err)
+		}
+		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			continue
+		}
+		if skipCAPE && sub.CancelAtPeriodEnd {
+			continue
+		}
+		dedupeKey := fmt.Sprintf("card_advice_clear:%s:%s", methodID, nowUTC.Format(time.RFC3339Nano))
+		if reason != "" {
+			dedupeKey = fmt.Sprintf("card_advice:%s:%s:%s", methodID, reason, nowUTC.Format(time.RFC3339Nano))
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      merchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactCardAdviceObserved,
+			EffectiveAt:     nowUTC,
+			ObservedAt:      nowUTC,
+			DedupeKey:       dedupeKey,
+			Source:          "provider",
+			PaymentMethodID: &methodID,
+			Payload: map[string]any{
+				"reason":            string(reason),
+				"payment_method_id": methodID,
+			},
+		}); err != nil {
+			return fmt.Errorf("append card advice fact on %s: %w", sub.ID, err)
+		}
+	}
+	return nil
 }
 
 // AskForCard queues the update-your-card notice for each live subscription

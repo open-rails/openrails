@@ -400,9 +400,8 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		}
 		nowUTC := now.UTC()
 		opts := subscriptions.ReprojectOptions{
-			CheckAccess:           true,
-			IgnorePSPStale:        true,
-			ReconcileManualRebill: true,
+			CheckAccess:    true,
+			IgnorePSPStale: true,
 		}
 		if resumeDue != nil {
 			if snap != nil && !snap.FetchedAt.IsZero() {

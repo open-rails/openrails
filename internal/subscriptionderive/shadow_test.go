@@ -9,8 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
 )
 
 func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
@@ -167,4 +169,145 @@ func TestAppendSynthesizedPendingChange(t *testing.T) {
 	gotApplied := appendSynthesizedPendingChange(sub, applied)
 	require.Len(t, gotApplied, 1)
 	require.Equal(t, FactScheduledChangeApplied, gotApplied[0].Type)
+}
+
+func TestShadowDecodeFacts_ProviderReadCoverageAndNoticeDisputed(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-30 * 24 * time.Hour)
+
+	prPayload, err := json.Marshal(map[string]any{
+		"read_at":                  now,
+		"started_at":               since,
+		"has_transaction_coverage": true,
+		"transaction_window_since": since,
+	})
+	require.NoError(t, err)
+
+	ndPayload, err := json.Marshal(map[string]any{
+		"end_reason": "user",
+		"reason":     "member requested cancel via portal",
+	})
+	require.NoError(t, err)
+
+	facts := shadowDecodeFacts([]gen.ListSubscriptionFactsBySubscriptionIDsRow{
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactProviderReadSettled),
+			EffectiveAt: now,
+			ObservedAt:  now,
+			Source:      "probe",
+			Payload:     prPayload,
+		},
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactNoticeDisputed),
+			EffectiveAt: now.Add(time.Minute),
+			ObservedAt:  now.Add(time.Minute),
+			Source:      "webhook",
+			Payload:     ndPayload,
+		},
+	})
+	require.Len(t, facts, 2)
+	require.NotNil(t, facts[0].ProviderRead)
+	require.True(t, facts[0].ProviderRead.HasTransactionCoverage)
+	require.NotNil(t, facts[0].ProviderRead.TransactionWindowSince)
+	require.True(t, facts[0].ProviderRead.TransactionWindowSince.Equal(since))
+
+	require.NotNil(t, facts[1].NoticeDisputed)
+	require.Equal(t, models.EndReasonUser, facts[1].NoticeDisputed.EndReason)
+	require.Equal(t, "member requested cancel via portal", facts[1].NoticeDisputed.Reason)
+}
+
+func TestShadowDecodeObservations_StripeUnpaidIsExpired(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	unpaid := "unpaid"
+	pastDue := "past_due"
+
+	got := shadowDecodeObservations([]gen.ListProviderScheduleObservationsByKeysRow{
+		{
+			ID:                 uuid.New(),
+			Rail:               string(models.RailStripe),
+			RailSubscriptionID: "sub_unpaid",
+			Status:             "past_due",
+			RawStatus:          &unpaid,
+			ObservedAt:         now,
+			ObservationSource:  "probe",
+		},
+		{
+			ID:                 uuid.New(),
+			Rail:               string(models.RailStripe),
+			RailSubscriptionID: "sub_past_due",
+			Status:             "past_due",
+			RawStatus:          &pastDue,
+			ObservedAt:         now,
+			ObservationSource:  "probe",
+		},
+		{
+			ID:                 uuid.New(),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "nmi_unpaid",
+			Status:             "past_due",
+			RawStatus:          &unpaid,
+			ObservedAt:         now,
+			ObservationSource:  "probe",
+		},
+	}, shadowPSPFreshness{})
+
+	require.Len(t, got, 3)
+	require.Equal(t, ObsStatusExpired, got[0].Status)
+	require.Equal(t, ObsStatusPastDue, got[1].Status)
+	require.Equal(t, ObsStatusPastDue, got[2].Status)
+}
+
+func TestShadowDecodeInvoices_SourceKind(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	srcKind := "provider_pre_schedule"
+	got := shadowDecodeInvoices([]gen.ListSubscriptionInvoicesForDerivationRow{
+		{
+			ID:         uuid.New(),
+			Origin:     "subscription",
+			SourceKind: &srcKind,
+			Status:     "paid",
+			Currency:   "USD",
+			Total:      1999,
+			CreatedAt:  now,
+		},
+	}, nil)
+	require.Len(t, got, 1)
+	require.Equal(t, "provider_pre_schedule", got[0].SourceKind)
+}
+
+func TestShadowDecodeAttempts_PreservesClassifiedMetadataAndCustomerRetry(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	act := string(decline.Retry)
+	cause := string(billing.DeclineCauseCustomer)
+	reason := string(billing.DeclineInsufficientFunds)
+	respCode := "202"
+	netAdvice := "24"
+
+	got := shadowDecodeAttempts([]gen.ListSubscriptionAttemptsForDerivationRow{
+		{
+			ID:                uuid.New(),
+			Rail:              string(models.RailNMI),
+			Kind:              "customer_retry",
+			Owner:             "openrails",
+			Source:            "checkout",
+			Outcome:           "declined",
+			Action:            &act,
+			DeclineCause:      &cause,
+			Reason:            &reason,
+			ResponseCode:      &respCode,
+			NetworkAdviceCode: &netAdvice,
+			AttemptedAt:       now,
+		},
+	})
+	require.Len(t, got, 1)
+	require.True(t, got[0].CustomerAttempt)
+	require.NotNil(t, got[0].Classified)
+	require.Equal(t, decline.Retry, got[0].Classified.Action)
+	require.Equal(t, billing.DeclineInsufficientFunds, got[0].Classified.Reason)
+	require.Equal(t, decline.Mapped, got[0].Classified.Coverage)
+	require.Equal(t, "202", got[0].Classified.Code)
+	require.Greater(t, got[0].Classified.RetryAfter, time.Duration(0))
+	require.Equal(t, got[0].Classified.RetryAfter, got[0].RetryAfter)
 }

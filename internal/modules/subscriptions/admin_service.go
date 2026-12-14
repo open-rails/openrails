@@ -217,8 +217,12 @@ func rebillInFlight(ctx context.Context, d *db.DB, sub *models.Subscription) (bo
 	}
 	for _, row := range rows {
 		switch row.Status {
-		case "pending", "in_flight", "unknown_needs_verify", "failed_retryable":
+		case "in_flight", "unknown_needs_verify":
 			return true, nil
+		case "pending", "failed_retryable":
+			if row.SentAttempt != nil || row.CollectionBoundAt != nil || row.Origin != "system" {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -410,6 +414,9 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			// A delinquent member whose OpenRails rebill is in flight is settled
 			// first: the cancel waits for the money to resolve, never races it.
 			if subscription.Status != models.StatusActive {
+				if err := subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, txdb.Gen(ctx), subscription.MerchantID, subscription.ID, nil, uuid.Nil, "superseded by merchant cancellation", now); err != nil {
+					return err
+				}
 				if moving, err := rebillInFlight(ctx, txdb, subscription); err != nil {
 					return err
 				} else if moving {

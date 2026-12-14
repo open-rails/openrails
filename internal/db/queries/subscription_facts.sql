@@ -194,6 +194,7 @@ SELECT
     id,
     subscription_id,
     origin,
+    source_kind,
     status,
     payment_status,
     collection_method,

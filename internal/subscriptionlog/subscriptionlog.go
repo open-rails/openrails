@@ -417,6 +417,9 @@ func clearUnverifiedRiskIfOpen(ctx context.Context, q *gen.Queries, old, s *gen.
 	if old == nil || s.DeletedAt != nil || s.Status != string(models.StatusActive) || s.CancelAtPeriodEnd {
 		return nil
 	}
+	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) {
+		return nil
+	}
 	switch by.Decision {
 	case "renewal_overdue", "dunning_stale", "notice_disputed", "terminal_held":
 		return nil

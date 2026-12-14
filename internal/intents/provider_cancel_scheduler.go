@@ -401,6 +401,9 @@ func (s *ProviderCancelScheduler) dedupeProviderCancel(
 				continue
 			}
 			if row.IdempotencyKey == idempotencyKey {
+				if s.origin == OriginSystem && row.Origin != string(OriginSystem) {
+					return row, true, nil
+				}
 				// Same key: let EnqueueAction perform standard conflict handling.
 				return gen.BillingAction{}, false, nil
 			}

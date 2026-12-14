@@ -87,7 +87,7 @@ func MirrorProviderSchedule(
 	if q == nil || merchantID == uuid.Nil || pspID == uuid.Nil {
 		return nil
 	}
-	params, ok := buildProviderScheduleParams(merchantID, pspID, provider, rs, observedAt, source, rosterSeenAt)
+	params, obsStartedAt, ok := buildProviderScheduleMirror(merchantID, pspID, provider, rs, observedAt, source, rosterSeenAt)
 	if !ok {
 		return nil
 	}
@@ -95,7 +95,7 @@ func MirrorProviderSchedule(
 		return err
 	}
 	exhaustive := source == ObservationSourceRoster && rosterSeenAt != nil
-	return subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(params, exhaustive))
+	return subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(params, obsStartedAt, exhaustive))
 }
 
 // MirrorProviderSnapshot mirrors every external schedule in snap into
@@ -126,19 +126,23 @@ func MirrorProviderSnapshot(
 	observedAt = observedAt.UTC()
 
 	exhaustive := source == ObservationSourceRoster && snap.Coverage.SubscriptionsExhaustive
-	paramsList := make([]gen.UpsertProviderScheduleParams, 0, len(snap.Subscriptions))
+	type mirrorScheduleEntry struct {
+		params       gen.UpsertProviderScheduleParams
+		obsStartedAt *time.Time
+	}
+	entries := make([]mirrorScheduleEntry, 0, len(snap.Subscriptions))
 	remoteLive := 0
 	for _, rs := range snap.Subscriptions {
-		p, ok := buildProviderScheduleParams(merchantID, pspID, snap.Provider, rs, observedAt, source, nil)
+		p, obsStartedAt, ok := buildProviderScheduleMirror(merchantID, pspID, snap.Provider, rs, observedAt, source, nil)
 		if !ok {
 			continue
 		}
 		if isLiveMirrorStatus(ProviderScheduleStatus(p.Status)) {
 			remoteLive++
 		}
-		paramsList = append(paramsList, p)
+		entries = append(entries, mirrorScheduleEntry{params: p, obsStartedAt: obsStartedAt})
 	}
-	if len(paramsList) == 0 && !exhaustive {
+	if len(entries) == 0 && !exhaustive {
 		return 0, false, nil
 	}
 
@@ -156,15 +160,15 @@ func MirrorProviderSnapshot(
 				sweepAbsent = true
 			}
 		}
-		for i := range paramsList {
+		for i := range entries {
 			if sweepAbsent {
 				ts := observedAt
-				paramsList[i].LastRosterSeenAt = &ts
+				entries[i].params.LastRosterSeenAt = &ts
 			}
-			if uErr := q.UpsertProviderSchedule(ctx, paramsList[i]); uErr != nil {
+			if uErr := q.UpsertProviderSchedule(ctx, entries[i].params); uErr != nil {
 				return uErr
 			}
-			if oErr := subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(paramsList[i], sweepAbsent)); oErr != nil {
+			if oErr := subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(entries[i].params, entries[i].obsStartedAt, sweepAbsent)); oErr != nil {
 				return oErr
 			}
 		}
@@ -434,13 +438,25 @@ func buildProviderScheduleParams(
 	source ProviderObservationSource,
 	rosterSeenAt *time.Time,
 ) (gen.UpsertProviderScheduleParams, bool) {
+	params, _, ok := buildProviderScheduleMirror(merchantID, pspID, provider, rs, observedAt, source, rosterSeenAt)
+	return params, ok
+}
+
+func buildProviderScheduleMirror(
+	merchantID, pspID uuid.UUID,
+	provider Provider,
+	rs RemoteSubscription,
+	observedAt time.Time,
+	source ProviderObservationSource,
+	rosterSeenAt *time.Time,
+) (gen.UpsertProviderScheduleParams, *time.Time, bool) {
 	rail := models.Rail(strings.ToLower(strings.TrimSpace(string(provider))))
 	if !IsMirrorableRail(rail) {
-		return gen.UpsertProviderScheduleParams{}, false
+		return gen.UpsertProviderScheduleParams{}, nil, false
 	}
 	id := strings.TrimSpace(rs.RailSubscriptionID)
 	if id == "" {
-		return gen.UpsertProviderScheduleParams{}, false
+		return gen.UpsertProviderScheduleParams{}, nil, false
 	}
 
 	// Extract any extra verbatim fields carried in rs.Raw (such as Stripe
@@ -450,7 +466,7 @@ func buildProviderScheduleParams(
 
 	status, ok := mirrorScheduleStatus(rail, enriched)
 	if !ok {
-		return gen.UpsertProviderScheduleParams{}, false
+		return gen.UpsertProviderScheduleParams{}, nil, false
 	}
 
 	params := gen.UpsertProviderScheduleParams{
@@ -506,16 +522,20 @@ func buildProviderScheduleParams(
 		params.EndReason = validEndReason(enriched.EndReason)
 	}
 
-	return params, true
+	return params, enriched.observationStartedAt, true
 }
 
 type enrichedRemoteSubscription struct {
 	RemoteSubscription
 	hasExplicitZeroAmount bool
+	observationStartedAt  *time.Time
 }
 
 func enrichFromRaw(rail models.Rail, rs RemoteSubscription, observedAt time.Time) enrichedRemoteSubscription {
-	out := enrichedRemoteSubscription{RemoteSubscription: rs}
+	out := enrichedRemoteSubscription{
+		RemoteSubscription:   rs,
+		observationStartedAt: utcTimePtr(rs.StartedAt),
+	}
 	// NMI Recurring v5 start_date is the first scheduled recurring billing date,
 	// not subscription signup: never store a future start_date as started_at.
 	if rail == models.RailNMI && out.StartedAt != nil && !observedAt.IsZero() && out.StartedAt.After(observedAt) {
@@ -626,11 +646,15 @@ func enrichFromRaw(rail models.Rail, rs RemoteSubscription, observedAt time.Time
 			out.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.DayFrequency))
 			out.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.MonthFrequency))
 		}
-		if out.StartedAt == nil && strings.TrimSpace(wrap.Subscription.StartDate) != "" {
-			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+		if (out.StartedAt == nil || out.observationStartedAt == nil) && strings.TrimSpace(wrap.Subscription.StartDate) != "" {
+			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02", "20060102"} {
 				if ts, err := time.ParseInLocation(layout, strings.TrimSpace(wrap.Subscription.StartDate), time.UTC); err == nil {
 					t := ts.UTC()
-					if observedAt.IsZero() || !t.After(observedAt) {
+					if out.observationStartedAt == nil {
+						obsStart := t
+						out.observationStartedAt = &obsStart
+					}
+					if out.StartedAt == nil && (observedAt.IsZero() || !t.After(observedAt)) {
 						out.StartedAt = &t
 					}
 					break
@@ -744,7 +768,11 @@ func validEndReason(s string) *string {
 	}
 }
 
-func scheduleObservationFromUpsert(p gen.UpsertProviderScheduleParams, exhaustiveRoster bool) subscriptionlog.ScheduleObservationParams {
+func scheduleObservationFromUpsert(p gen.UpsertProviderScheduleParams, obsStartedAt *time.Time, exhaustiveRoster bool) subscriptionlog.ScheduleObservationParams {
+	startedAt := p.StartedAt
+	if obsStartedAt != nil && !obsStartedAt.IsZero() {
+		startedAt = utcTimePtr(obsStartedAt)
+	}
 	return subscriptionlog.ScheduleObservationParams{
 		MerchantID:         p.MerchantID,
 		PspID:              p.PspID,
@@ -763,7 +791,7 @@ func scheduleObservationFromUpsert(p gen.UpsertProviderScheduleParams, exhaustiv
 		PeriodStartsAt:     p.PeriodStartsAt,
 		NextBillingAt:      p.NextBillingAt,
 		LastBilledAt:       p.LastBilledAt,
-		StartedAt:          p.StartedAt,
+		StartedAt:          startedAt,
 		CanceledAt:         p.CanceledAt,
 		EndReason:          p.EndReason,
 		ObservedAt:         p.ObservedAt,

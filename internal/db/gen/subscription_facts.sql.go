@@ -962,6 +962,7 @@ SELECT
     id,
     subscription_id,
     origin,
+    source_kind,
     status,
     payment_status,
     collection_method,
@@ -1002,6 +1003,7 @@ type ListSubscriptionInvoicesForDerivationRow struct {
 	ID                       uuid.UUID
 	SubscriptionID           *uuid.UUID
 	Origin                   string
+	SourceKind               *string
 	Status                   string
 	PaymentStatus            string
 	CollectionMethod         string
@@ -1042,6 +1044,7 @@ func (q *Queries) ListSubscriptionInvoicesForDerivation(ctx context.Context, arg
 			&i.ID,
 			&i.SubscriptionID,
 			&i.Origin,
+			&i.SourceKind,
 			&i.Status,
 			&i.PaymentStatus,
 			&i.CollectionMethod,

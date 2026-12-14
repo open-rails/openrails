@@ -238,7 +238,7 @@ func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subs
 			}
 		}
 	}
-	if sub.CurrentPeriodStartsAt == nil && sub.CurrentPeriodEndsAt != nil && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) {
+	if !sub.CancelAtPeriodEnd && sub.CurrentPeriodStartsAt == nil && sub.CurrentPeriodEndsAt != nil && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) {
 		res, err := subscriptionlog.Reproject(ctx, w.DB, sub.MerchantID, []uuid.UUID{sub.ID}, now, subscriptionlog.WithSkipActions())
 		if err != nil {
 			return err

@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
@@ -699,6 +700,7 @@ func (s *StripeConvergeService) reconcileOrphanStatus(ctx context.Context, sub *
 // mirrorPortalCancel applies a Stripe portal cancel as the user's period-end
 // cancel. Stripe already holds the schedule, so no provider cancel is queued.
 func (s *StripeConvergeService) mirrorPortalCancel(ctx context.Context, txdb *db.DB, sub *models.Subscription, now time.Time) error {
+	ctx = history.WithAttribution(ctx, history.Attribution{Origin: "provider"})
 	end := now
 	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 		end = *sub.CurrentPeriodEndsAt

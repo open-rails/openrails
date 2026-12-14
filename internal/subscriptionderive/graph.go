@@ -714,8 +714,9 @@ func collapseUnchangedObservations(obs []ObservationFact, facts []Fact) []Observ
 				}
 				liveSteady := (prev.Status == ObsStatusActive || prev.Status == ObsStatusTrialing) && !prev.Paused
 				crossesDispute := !latestDisputedAt.IsZero() &&
-					!prev.ObservedAt.UTC().After(latestDisputedAt) &&
-					cur.ObservedAt.UTC().After(latestDisputedAt)
+					isLiveProviderRead(cur.Source) &&
+					prev.ObservedAt.UTC().Before(latestDisputedAt) &&
+					!cur.ObservedAt.UTC().Before(latestDisputedAt)
 				if liveSteady && !crossesDispute {
 					continue
 				}
@@ -805,8 +806,13 @@ func stage1Eq(a, b stage1State) bool {
 		obsPtrExactEq(a.latestObs, b.latestObs) &&
 		obsPtrExactEq(a.latestLiveObs, b.latestLiveObs) &&
 		a.activeAdvice == b.activeAdvice &&
+		a.activeAdviceAt.Equal(b.activeAdviceAt) &&
+		a.hasOpeningPeriodEnd == b.hasOpeningPeriodEnd &&
+		a.providerReadHasTxnCoverage == b.providerReadHasTxnCoverage &&
+		equalTimePtr(a.providerReadTxnWindowSince, b.providerReadTxnWindowSince) &&
 		a.hasImport == b.hasImport &&
 		a.importStatus == b.importStatus &&
+		equalTimePtr(a.importPeriodEnd, b.importPeriodEnd) &&
 		equalTimePtr(a.importCancelAt, b.importCancelAt) &&
 		equalTimePtr(a.importEndedAt, b.importEndedAt) &&
 		reflect.DeepEqual(a.importReason, b.importReason) &&
@@ -865,6 +871,7 @@ func dunningCaseEq(a, b *DerivedDunningCase) bool {
 		a.IssuerDeferred == b.IssuerDeferred &&
 		reflect.DeepEqual(a.TriggerAttemptID, b.TriggerAttemptID) &&
 		attemptPtrEq(a.TriggerAttempt, b.TriggerAttempt) &&
+		a.AdviceReason == b.AdviceReason &&
 		reflect.DeepEqual(a.WakeFactID, b.WakeFactID) &&
 		a.UnknownCycle == b.UnknownCycle
 }
@@ -926,6 +933,7 @@ func derivedSubEq(a, b DerivedSubscription) bool {
 		equalTimePtr(a.CanceledAt, b.CanceledAt) &&
 		equalTimePtr(a.EndedAt, b.EndedAt) &&
 		reflect.DeepEqual(a.EndReason, b.EndReason) &&
+		a.CancelReason == b.CancelReason &&
 		equalTimePtr(a.DeletionScheduledAt, b.DeletionScheduledAt) &&
 		equalTimePtr(a.ProviderReadAt, b.ProviderReadAt) &&
 		equalTimePtr(a.DeletedAt, b.DeletedAt) &&

@@ -1759,6 +1759,7 @@ func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, lc *subscri
 		if _, err := lc.ReprojectAndSync(ctx, d, sub.ID, now, subscriptions.ReprojectOptions{
 			SuppressEndedNotice:    true,
 			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
 		}); err != nil {
 			failed = append(failed, sub.ID)
 			errs = errors.Join(errs, fmt.Errorf("settle ended book period %s: %w", billing.SubscriptionID(sub.ID), err))

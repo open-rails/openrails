@@ -107,6 +107,7 @@ type Fact struct {
 	PassOver          *NMIPassOverPayload
 	Takeover          *TakeoverPayload
 	Hold              *TerminalHoldPayload
+	NoticeDisputed    *NoticeDisputedPayload
 	ScheduleBound     *ScheduleBoundPayload
 	Pruned            *PrunedPayload
 }
@@ -144,8 +145,15 @@ type ImportDeclaredPayload struct {
 }
 
 type ProviderReadPayload struct {
-	ReadAt    time.Time
-	StartedAt *time.Time
+	ReadAt                 time.Time
+	StartedAt              *time.Time
+	HasTransactionCoverage bool
+	TransactionWindowSince *time.Time
+}
+
+type NoticeDisputedPayload struct {
+	EndReason models.EndReason
+	Reason    string
 }
 
 type ProviderTermsPayload struct {
@@ -298,6 +306,7 @@ type InvoiceFact struct {
 	EffectiveAt        time.Time
 	Status             string
 	Origin             string
+	SourceKind         string
 	BillKind           string
 	PeriodStartsAt     *time.Time
 	PeriodEndsAt       *time.Time
@@ -486,6 +495,7 @@ type DerivedDunningCase struct {
 	IssuerDeferred    bool
 	TriggerAttemptID  *uuid.UUID
 	TriggerAttempt    *AttemptFact
+	AdviceReason      billing.DeclineReason
 	WakeFactID        *uuid.UUID
 	UnknownCycle      bool
 }
@@ -560,6 +570,7 @@ type DerivedSubscription struct {
 	CanceledAt            *time.Time
 	EndedAt               *time.Time
 	EndReason             *models.EndReason
+	CancelReason          string
 	DeletionScheduledAt   *time.Time
 	ProviderReadAt        *time.Time
 	DeletedAt             *time.Time

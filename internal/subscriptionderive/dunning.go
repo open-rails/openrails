@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -64,6 +65,9 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 
 	var events []dunningEvent
 	var hasFailedAttempt bool
+	var hasOwnAttempt bool
+	var hasSkipOrResume bool
+	var hasNonRecoverable bool
 	var earliestDeclineAt time.Time
 
 	for i := range ci.attempts {
@@ -80,6 +84,16 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			continue
 		}
 		hasFailedAttempt = true
+		if !a.ProviderSchedule {
+			hasOwnAttempt = true
+		}
+		act := a.ActionOverride
+		if act == "" {
+			act = classifyAttempt(a, st.rail).Action
+		}
+		if act == decline.NonRecoverable {
+			hasNonRecoverable = true
+		}
 		if earliestDeclineAt.IsZero() || at.Before(earliestDeclineAt) {
 			earliestDeclineAt = at
 		}
@@ -100,6 +114,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		switch f.Type {
 		case FactRenewalSkipped:
 			if f.RenewalSkipped != nil && (f.RenewalSkipped.PeriodStart.IsZero() || f.RenewalSkipped.PeriodStart.UTC().Equal(due)) {
+				hasSkipOrResume = true
 				events = append(events, dunningEvent{at: at, kind: dunningEvSkipped, id: f.ID, fact: f})
 			}
 		case FactCollectionResumed:
@@ -108,6 +123,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				if f.CollectionResumed.ResumedAt != nil && !f.CollectionResumed.ResumedAt.IsZero() {
 					evAt = f.CollectionResumed.ResumedAt.UTC()
 				}
+				hasSkipOrResume = true
 				events = append(events, dunningEvent{at: evAt, kind: dunningEvResumed, id: f.ID, fact: f})
 			}
 		case FactCardAdviceObserved:
@@ -129,35 +145,55 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		}
 	}
 
-	// NMI account-updater card advice without a decline: past NMIRebillDeadline,
-	// pause collection and await a replacement payment method.
+	// Account-updater / card advice without a decline: pause collection and
+	// await a replacement payment method.
 	if len(events) == 0 {
 		if st.collectionPolicy == models.CollectionPolicyNMISchedule {
 			if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
 				return cutoffOut
 			}
 		}
-		if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
-			st.activeAdvice != "" &&
-			!ci.now.Before(due.Add(NMIRebillDeadline)) {
+		adviceActive := st.activeAdvice != "" &&
+			(st.activeAdvice != billing.DeclineCallIssuer || !st.activeAdviceAt.Before(s2.latestSettledPaymentAt))
+		if adviceActive &&
+			((st.collectionPolicy == models.CollectionPolicyNMISchedule && !ci.now.Before(due.Add(NMIRebillDeadline))) ||
+				st.collectionPolicy == models.CollectionPolicyEngine) {
 			c.Wait = collection.WaitPaymentMethod
+			c.NextAttemptAt = nil
+			c.AdvisedAt = nil
 			if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 				end := c.Start().Add(w)
 				c.EndsAt = &end
 			}
 			ds := collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
 			return &DerivedDunningCase{
-				Open:        true,
-				Due:         c.Due,
-				PeriodStart: c.PeriodStart,
-				PeriodEnd:   c.PeriodEnd,
-				Method:      c.Method,
-				Wait:        c.Wait,
-				EndsAt:      cloneTimePtr(c.EndsAt),
-				State:       ds,
+				Open:         true,
+				Due:          c.Due,
+				PeriodStart:  c.PeriodStart,
+				PeriodEnd:    c.PeriodEnd,
+				Method:       c.Method,
+				Wait:         c.Wait,
+				EndsAt:       cloneTimePtr(c.EndsAt),
+				State:        ds,
+				AdviceReason: st.activeAdvice,
 			}
 		}
 		return nil
+	}
+
+	// On NMI schedules whose unpaid due is already past its dunning window with
+	// only provider-schedule soft declines (no OpenRails attempts, skip/resume,
+	// or live future observation for detectNMIResumedCase), wait for psp_reads
+	// to observe the live schedule rather than replaying stale provider declines
+	// on an expired window; still enforce the 6-month ResumeCutoff.
+	if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
+		hasFailedAttempt && !hasOwnAttempt && !hasSkipOrResume && !hasNonRecoverable {
+		if w, err := ci.policy.Window(c.CycleHours()); err == nil && ci.now.Sub(due) > w {
+			if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
+				return cutoffOut
+			}
+			return nil
+		}
 	}
 
 	slices.SortFunc(events, func(a, b dunningEvent) int {
@@ -179,6 +215,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 
 	allRecorded := true
 	anyAttempt := false
+	anyOwnAttempt := false
 
 	for _, ev := range events {
 		switch ev.kind {
@@ -223,6 +260,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				out.TerminalCertainty = ""
 				out.IssuerDeferred = false
 				allRecorded = true
+				anyOwnAttempt = false
 			}
 
 		case dunningEvSkipped:
@@ -233,14 +271,37 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			}
 
 		case dunningEvCardAdvice:
-			if st.collectionPolicy == models.CollectionPolicyNMISchedule && !out.Open && !ci.now.Before(due.Add(NMIRebillDeadline)) {
+			var reason billing.DeclineReason
+			if ev.fact != nil && ev.fact.CardAdvice != nil {
+				reason = ev.fact.CardAdvice.Reason
+			}
+			if reason == "" {
+				reason = st.activeAdvice
+			}
+			if reason == billing.DeclineCallIssuer && ev.at.Before(s2.latestSettledPaymentAt) {
+				continue
+			}
+			switch {
+			case st.collectionPolicy == models.CollectionPolicyNMISchedule && !out.Open && !ci.now.Before(due.Add(NMIRebillDeadline)):
 				c.Wait = collection.WaitPaymentMethod
 				c.NextAttemptAt = nil
+				c.AdvisedAt = nil
 				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 					end := c.Start().Add(w)
 					c.EndsAt = &end
 				}
 				out.Open = true
+				out.AdviceReason = reason
+			case st.collectionPolicy == models.CollectionPolicyEngine && out.TerminalOutcome == 0:
+				c.Wait = collection.WaitPaymentMethod
+				c.NextAttemptAt = nil
+				c.AdvisedAt = nil
+				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
+					end := c.Start().Add(w)
+					c.EndsAt = &end
+				}
+				out.Open = true
+				out.AdviceReason = reason
 			}
 
 		case dunningEvMethodWakeup:
@@ -264,6 +325,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			out.TerminalAt = nil
 			out.TerminalCertainty = ""
 			out.IssuerDeferred = false
+			out.AdviceReason = ""
 			id := ev.id
 			out.WakeFactID = &id
 
@@ -276,8 +338,24 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			}
 
 		case dunningEvAttempt:
-			applyDunningAttempt(ci, st, due, ev.at, ev.attempt, &c, out, &allRecorded, &anyAttempt)
+			applyDunningAttempt(ci, st, due, ev.at, ev.attempt, &c, out, &allRecorded, &anyAttempt, &anyOwnAttempt)
 		}
+	}
+
+	if st.collectionPolicy == models.CollectionPolicyEngine &&
+		out.TerminalOutcome == 0 &&
+		st.activeAdvice != "" &&
+		(st.activeAdvice != billing.DeclineCallIssuer || !st.activeAdviceAt.Before(s2.latestSettledPaymentAt)) &&
+		c.Wait != collection.WaitPaymentMethod {
+		c.Wait = collection.WaitPaymentMethod
+		c.NextAttemptAt = nil
+		c.AdvisedAt = nil
+		if w, err := ci.policy.Window(c.CycleHours()); err == nil {
+			end := c.Start().Add(w)
+			c.EndsAt = &end
+		}
+		out.Open = true
+		out.AdviceReason = st.activeAdvice
 	}
 
 	if !out.Open {
@@ -350,6 +428,31 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 
 func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedDunningCase {
 	if st.latestObs != nil && st.latestObs.Status == ObsStatusPastDue {
+		if st.latestObs.NextBillingAt != nil {
+			next := st.latestObs.NextBillingAt.UTC()
+			paidCoversNext := false
+			for _, sp := range s2.spans {
+				if sp.FromPayment && !sp.End.Before(next) {
+					paidCoversNext = true
+					break
+				}
+			}
+			if paidCoversNext {
+				hasFailedAfterPay := false
+				for _, a := range ci.attempts {
+					if a.Kind == "verify" || a.Outcome == "approved" {
+						continue
+					}
+					if s2.latestSettledPaymentAt.IsZero() || a.AttemptedAt.UTC().After(s2.latestSettledPaymentAt) {
+						hasFailedAfterPay = true
+						break
+					}
+				}
+				if !hasFailedAfterPay {
+					return nil
+				}
+			}
+		}
 		due := ci.now
 		if s2.unpaidCycleDue != nil {
 			due = *s2.unpaidCycleDue
@@ -359,7 +462,11 @@ func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Re
 			due = *s2.paidThrough
 		}
 		periodEnd := resolveDunningPeriodEnd(ci, st, due)
-		graceEnd := laterOf(due, ci.now).Add(PeriodGrace)
+		obsAt := st.latestObs.ObservedAt.UTC()
+		if obsAt.IsZero() {
+			obsAt = ci.now
+		}
+		graceEnd := laterOf(due, obsAt).Add(PeriodGrace)
 		c := collection.Case{
 			Due:         due,
 			PeriodStart: due,
@@ -561,18 +668,26 @@ func applyDunningAttempt(
 	out *DerivedDunningCase,
 	allRecorded *bool,
 	anyAttempt *bool,
+	anyOwnAttempt *bool,
 ) {
 	out.Open = true
 	*anyAttempt = true
+	if !a.ProviderSchedule {
+		*anyOwnAttempt = true
+	}
 	if a.Unrecorded {
 		*allRecorded = false
 	}
 	classified := classifyAttempt(a, st.rail)
+	retryAfter := a.RetryAfter
+	if retryAfter == 0 {
+		retryAfter = classified.RetryAfter
+	}
 	ans := collection.Answer{
 		Decline:           classified,
 		Action:            a.ActionOverride,
 		At:                evAt,
-		RetryAfter:        a.RetryAfter,
+		RetryAfter:        retryAfter,
 		Customer:          a.CustomerAttempt && !a.Terminal,
 		Terminal:          a.Terminal,
 		ProviderRetries:   st.collectionPolicy == models.CollectionPolicyNMISchedule,
@@ -604,7 +719,7 @@ func applyDunningAttempt(
 		at := evAt
 		out.TerminalAt = &at
 		out.IssuerDeferred = dec.IssuerDeferred
-		if *allRecorded && *anyAttempt {
+		if *allRecorded && *anyAttempt && (st.collectionPolicy != models.CollectionPolicyNMISchedule || *anyOwnAttempt) {
 			out.TerminalCertainty = collection.CertaintyDunningExhausted
 		} else {
 			out.TerminalCertainty = ""
@@ -858,6 +973,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 
 	allRecorded := true
 	anyAttempt := false
+	anyOwnAttempt := false
 
 	// Pre-resume soft declines spend none of the resumed case's retry budget.
 	// A blocking latest pre-resume decline (fix_payment_method or non_recoverable)
@@ -870,7 +986,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			act = latestPreResume.ActionOverride
 		}
 		if act == decline.FixPaymentMethod || act == decline.NonRecoverable {
-			applyDunningAttempt(ci, st, due, latestPreResume.AttemptedAt.UTC(), latestPreResume, &c, out, &allRecorded, &anyAttempt)
+			applyDunningAttempt(ci, st, due, latestPreResume.AttemptedAt.UTC(), latestPreResume, &c, out, &allRecorded, &anyAttempt, &anyOwnAttempt)
 		}
 	}
 
@@ -887,13 +1003,25 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 	for _, ev := range postEvents {
 		switch ev.kind {
 		case dunningEvCardAdvice:
+			var reason billing.DeclineReason
+			if ev.fact != nil && ev.fact.CardAdvice != nil {
+				reason = ev.fact.CardAdvice.Reason
+			}
+			if reason == "" {
+				reason = st.activeAdvice
+			}
+			if reason == billing.DeclineCallIssuer && ev.at.Before(s2.latestSettledPaymentAt) {
+				continue
+			}
 			if c.Wait == collection.WaitNone && !c.Attempted() && !ci.now.Before(due.Add(NMIRebillDeadline)) {
 				c.Wait = collection.WaitPaymentMethod
 				c.NextAttemptAt = nil
+				c.AdvisedAt = nil
 				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 					end := c.Start().Add(w)
 					c.EndsAt = &end
 				}
+				out.AdviceReason = reason
 			}
 		case dunningEvMethodWakeup:
 			at := ev.at
@@ -910,6 +1038,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			out.TerminalAt = nil
 			out.TerminalCertainty = ""
 			out.IssuerDeferred = false
+			out.AdviceReason = ""
 			id := ev.id
 			out.WakeFactID = &id
 		case dunningEvPassOverRejected:
@@ -920,7 +1049,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 				c.EndsAt = &waitEnd
 			}
 		case dunningEvAttempt:
-			applyDunningAttempt(ci, st, due, ev.at, ev.attempt, &c, out, &allRecorded, &anyAttempt)
+			applyDunningAttempt(ci, st, due, ev.at, ev.attempt, &c, out, &allRecorded, &anyAttempt, &anyOwnAttempt)
 		}
 	}
 

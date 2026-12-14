@@ -56,8 +56,6 @@ type ReprojectOptions struct {
 	IgnorePSPStale bool
 	// MerchantContext optionally reuses preloaded merchant derivation inputs.
 	MerchantContext *subscriptionderive.MerchantContext
-	// ReconcileManualRebill enables ReconcileActions for manual_rebill intents.
-	ReconcileManualRebill bool
 }
 
 // ReprojectOutcome summarizes one ReprojectAndSync run.
@@ -199,6 +197,14 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			t := opts.ProviderRead.StartedAt.UTC()
 			startedPtr = &t
 		}
+		payload := map[string]any{
+			"read_at":                  readAt,
+			"started_at":               startedPtr,
+			"has_transaction_coverage": opts.ProviderRead.HasTransactionCoverage,
+		}
+		if opts.ProviderRead.TransactionWindowSince != nil && !opts.ProviderRead.TransactionWindowSince.IsZero() {
+			payload["transaction_window_since"] = opts.ProviderRead.TransactionWindowSince.UTC().Format(time.RFC3339Nano)
+		}
 		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
 			MerchantID:     before.MerchantID,
 			SubscriptionID: before.ID,
@@ -207,10 +213,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			ObservedAt:     now,
 			DedupeKey:      "provider_read:" + readAt.Format(time.RFC3339Nano),
 			Source:         "provider",
-			Payload: map[string]any{
-				"read_at":    readAt,
-				"started_at": startedPtr,
-			},
+			Payload:        payload,
 		}); err != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: append provider_read_settled: %w", err)
 		}
@@ -345,6 +348,9 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	if preDerived.Status == models.StatusEnded && preDerived.EndReason != nil && *preDerived.EndReason == models.EndReasonUnpaidCutoff && by.CancelReason == "" {
 		by.CancelReason = CancelResumeCutoff
 	}
+	if by.CancelReason == "" && preDerived.CancelReason != "" {
+		by.CancelReason = preDerived.CancelReason
+	}
 
 	repOpts := []subscriptionlog.ReprojectOption{
 		subscriptionlog.WithMerchantContext(mc),
@@ -420,7 +426,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	}
 
 	// 4. Reconcile outbound intents.
-	if err := s.syncDerivedIntents(ctx, tx, q, after, derived, opts, now); err != nil {
+	if err := s.syncDerivedIntents(ctx, tx, after, derived, now); err != nil {
 		return ReprojectOutcome{}, err
 	}
 
@@ -441,7 +447,11 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 
 	// 8. DateCustomers + import record read marking on provider read settlement.
 	if opts.ProviderRead != nil || (before.ProviderReadAt == nil && after.ProviderReadAt != nil) {
-		if opts.ProviderRead != nil {
+		markImportRead := opts.ProviderRead != nil &&
+			(before.ProviderReadAt == nil ||
+				opts.ProviderRead.ReadAt.UTC().After(before.ProviderReadAt.UTC()) ||
+				(before.Status != models.StatusEnded && after.Status == models.StatusEnded))
+		if markImportRead {
 			if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{
 				MerchantID: after.MerchantID,
 				ID:         after.ID,
@@ -452,6 +462,60 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}
 		if err := dateCustomer(ctx, q, after.MerchantID, after.ID); err != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: date customer %s: %w", after.ID, err)
+		}
+	}
+	if after.Status == models.StatusEnded || after.CancelAtPeriodEnd {
+		applied, err := subscriptionlog.ApplyPendingImportEnd(ctx, q, subscriptionlog.By(ctx, ""), gen.ApplyPendingImportEndParams{
+			MerchantID: after.MerchantID,
+			ID:         after.ID,
+		})
+		if err != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: apply pending import end %s: %w", after.ID, err)
+		}
+		if len(applied) > 0 {
+			updated, decErr := models.SubscriptionFromGen(applied[0])
+			if decErr != nil {
+				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: decode pending import end %s: %w", after.ID, decErr)
+			}
+			after = updated
+			rowChanged = true
+			if after.EndReason != nil && after.EndReason.Reasoned() {
+				er := string(*after.EndReason)
+				imm := false
+				factAt := now
+				if after.CanceledAt != nil && !after.CanceledAt.IsZero() {
+					factAt = after.CanceledAt.UTC()
+				} else if after.EndedAt != nil && !after.EndedAt.IsZero() {
+					factAt = after.EndedAt.UTC()
+				}
+				if derived.CanceledAt != nil && !derived.CanceledAt.IsZero() && derived.CanceledAt.UTC().Before(factAt) {
+					factAt = derived.CanceledAt.UTC().Add(-time.Microsecond)
+				}
+				payload := map[string]any{
+					"reason":    er,
+					"immediate": imm,
+				}
+				if after.CanceledAt != nil && !after.CanceledAt.IsZero() {
+					payload["canceled_at"] = after.CanceledAt.UTC()
+				}
+				if after.EndedAt != nil && !after.EndedAt.IsZero() {
+					payload["ended_at"] = after.EndedAt.UTC()
+				}
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:     after.MerchantID,
+					SubscriptionID: after.ID,
+					FactType:       subscriptionlog.FactCancelRequested,
+					EffectiveAt:    factAt,
+					ObservedAt:     now,
+					DedupeKey:      "pending_import_end:" + after.ID.String(),
+					Source:         "import",
+					EndReason:      &er,
+					Immediate:      &imm,
+					Payload:        payload,
+				}); err != nil {
+					return ReprojectOutcome{}, fmt.Errorf("reproject and sync: append pending import end fact %s: %w", after.ID, err)
+				}
+			}
 		}
 	}
 
@@ -474,10 +538,11 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	}
 
 	conclusive := !derived.UnverifiedRisk &&
-		(derived.Status == models.StatusEnded ||
+		(derived.CollectionPolicy == models.CollectionPolicyEngine ||
+			derived.Status == models.StatusEnded ||
 			derived.CancelAtPeriodEnd ||
-			derived.CurrentPeriodEndsAt != nil ||
-			derived.Status == models.StatusPastDue)
+			derived.Status == models.StatusPastDue ||
+			(derived.CurrentPeriodEndsAt != nil && derived.CurrentPeriodEndsAt.After(now)))
 
 	return ReprojectOutcome{
 		Before:     before,
@@ -491,10 +556,8 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 func (s *SubscriptionLifecycleService) syncDerivedIntents(
 	ctx context.Context,
 	tx pgx.Tx,
-	q *gen.Queries,
 	after *models.Subscription,
 	derived subscriptionderive.DerivedSubscription,
-	opts ReprojectOptions,
 	now time.Time,
 ) error {
 	var sched ProviderCancelScheduler
@@ -506,7 +569,6 @@ func (s *SubscriptionLifecycleService) syncDerivedIntents(
 		log = s.Log
 	}
 
-	wantManualRebill := false
 	for _, intent := range derived.DesiredIntents {
 		switch intent.Kind {
 		case subscriptionderive.IntentProviderCancel:
@@ -533,21 +595,6 @@ func (s *SubscriptionLifecycleService) syncDerivedIntents(
 			if err := sched.WithTx(tx).HoldNMISchedule(ctx, after, intent.Pause, anchor, now); err != nil {
 				return fmt.Errorf("reproject and sync: hold NMI schedule %s: %w", after.ID, err)
 			}
-		case subscriptionderive.IntentManualRebill:
-			wantManualRebill = true
-		}
-	}
-
-	if opts.ReconcileManualRebill && wantManualRebill {
-		afterRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
-			MerchantID: after.MerchantID,
-			ID:         after.ID,
-		})
-		if err != nil {
-			return fmt.Errorf("reproject and sync: read row for manual_rebill reconciliation %s: %w", after.ID, err)
-		}
-		if _, err := subscriptionlog.ReconcileActions(ctx, q, afterRow, derived, now); err != nil {
-			return fmt.Errorf("reproject and sync: reconcile manual_rebill %s: %w", after.ID, err)
 		}
 	}
 	return nil
@@ -636,24 +683,33 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	// 3. Payment failure / awaiting payment method notice + declined card refresh.
 	if after.Status == models.StatusPastDue &&
 		derived.Dunning != nil && derived.Dunning.Open &&
-		derived.Dunning.TriggerAttempt != nil &&
+		(derived.Dunning.TriggerAttempt != nil || (derived.Dunning.Wait == collection.WaitPaymentMethod && derived.Dunning.AdviceReason != "")) &&
 		(before.Status != models.StatusPastDue || caseChanged) {
 		att := derived.Dunning.TriggerAttempt
-		code := att.FailureCode
-		reason := att.FailureText
-		if att.Classified != nil && att.Classified.Reason != "" {
-			reason = string(att.Classified.Reason)
-		}
-		act := att.ActionOverride
-		if act == "" && att.Classified != nil {
-			act = att.Classified.Action
-		}
-		params := &FailMembershipParams{
-			Rail:          after.Rail,
-			FailureCode:   strPtrIfNonEmpty(code),
-			FailureReason: strPtrIfNonEmpty(reason),
-			Decline:       act,
-			Classified:    att.Classified,
+		var params *FailMembershipParams
+		if att != nil {
+			code := att.FailureCode
+			reason := att.FailureText
+			if att.Classified != nil && att.Classified.Reason != "" {
+				reason = string(att.Classified.Reason)
+			}
+			act := att.ActionOverride
+			if act == "" && att.Classified != nil {
+				act = att.Classified.Action
+			}
+			params = &FailMembershipParams{
+				Rail:          after.Rail,
+				FailureCode:   strPtrIfNonEmpty(code),
+				FailureReason: strPtrIfNonEmpty(reason),
+				Decline:       act,
+				Classified:    att.Classified,
+			}
+		} else {
+			params = &FailMembershipParams{
+				Rail:          after.Rail,
+				FailureReason: strPtrIfNonEmpty(string(derived.Dunning.AdviceReason)),
+				Decline:       decline.FixPaymentMethod,
+			}
 		}
 		c := savedCase
 		if !hasCase {
@@ -688,7 +744,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			return fmt.Errorf("reproject and sync: lookup payment method %s: %w", after.ID, cerr)
 		}
 		var refreshArgs payments.StoredCardRefreshArgs
-		doRefresh := needsUpdate && charged != nil && s != nil && s.DB != nil &&
+		doRefresh := att != nil && needsUpdate && charged != nil && s != nil && s.DB != nil &&
 			(decline.HolderMayHoldNewCard(billing.DeclineReason(data.FailureReason)) ||
 				decline.HolderMayHoldNewCard(billing.DeclineReason(decline.ReasonFor(string(after.Rail), data.FailureCode))))
 		if doRefresh {

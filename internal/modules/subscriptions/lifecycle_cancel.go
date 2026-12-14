@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -294,9 +295,9 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		endedAt = *sub.EndedAt
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		immediate := !endedAt.After(now) || endReason == models.EndReasonChargeback
+		revokeAccess := slices.Contains(c.RevokeSources, models.AccessSourceSubscription) || endReason == models.EndReasonChargeback
 		if wasCanceled {
-			if !immediate {
+			if !revokeAccess {
 				return nil // the first decided cancellation stands
 			}
 			if sub.Status == models.StatusEnded && (sub.EndedAt == nil || !sub.EndedAt.After(endedAt)) && (sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback || endReason != models.EndReasonChargeback) {
@@ -340,10 +341,10 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 			return fmt.Errorf("apply local cancellation: order cancel fact %s: %w", sub.ID, err)
 		}
 		er := string(endReason)
-		periodEndCancel := sub.Status == models.StatusActive && !immediate && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now)
+		periodEndCancel := sub.Status == models.StatusActive && !revokeAccess && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now)
 		payload := map[string]any{
 			"reason":        er,
-			"immediate":     immediate,
+			"immediate":     revokeAccess,
 			"cancel_reason": cancelReason,
 			"canceled_at":   canceledAt.UTC(),
 		}
@@ -364,7 +365,7 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 			Executor:       by.Executor,
 			OperationID:    by.OperationID,
 			EndReason:      &er,
-			Immediate:      &immediate,
+			Immediate:      &revokeAccess,
 			Reason:         cancelReason,
 			Payload:        payload,
 		}); err != nil {

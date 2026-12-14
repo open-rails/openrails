@@ -1037,8 +1037,10 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				readAt = *t
 			}
 			f.ProviderRead = &ProviderReadPayload{
-				ReadAt:    readAt,
-				StartedAt: shadowJSONTimePtr(raw, "started_at"),
+				ReadAt:                 readAt,
+				StartedAt:              shadowJSONTimePtr(raw, "started_at"),
+				HasTransactionCoverage: shadowJSONBool(raw, "has_transaction_coverage"),
+				TransactionWindowSince: shadowJSONTimePtr(raw, "transaction_window_since"),
 			}
 
 		case FactProviderTermsObserved:
@@ -1181,6 +1183,20 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				Stale:     shadowJSONBool(raw, "stale"),
 			}
 
+		case FactNoticeDisputed:
+			var er models.EndReason
+			if p := shadowEndReasonPtr(r.EndReason, shadowJSONString(raw, "end_reason")); p != nil {
+				er = *p
+			}
+			reason := shadowJSONString(raw, "reason")
+			if reason == "" && r.Reason != nil {
+				reason = *r.Reason
+			}
+			f.NoticeDisputed = &NoticeDisputedPayload{
+				EndReason: er,
+				Reason:    reason,
+			}
+
 		case FactScheduleBound:
 			f.ScheduleBound = &ScheduleBoundPayload{
 				RailSubscriptionID: shadowJSONString(raw, "rail_subscription_id"),
@@ -1213,7 +1229,11 @@ func shadowDecodeObservations(rows []gen.ListProviderScheduleObservationsByKeysR
 		case "active":
 			status = ObsStatusActive
 		case "past_due":
-			status = ObsStatusPastDue
+			if r.Rail == string(models.RailStripe) && strings.EqualFold(shadowStrVal(r.RawStatus), "unpaid") {
+				status = ObsStatusExpired
+			} else {
+				status = ObsStatusPastDue
+			}
 		case "paused":
 			status = ObsStatusActive
 			paused = true
@@ -1322,6 +1342,7 @@ func shadowDecodeInvoices(rows []gen.ListSubscriptionInvoicesForDerivationRow, r
 			EffectiveAt:        eff,
 			Status:             r.Status,
 			Origin:             r.Origin,
+			SourceKind:         shadowStrVal(r.SourceKind),
 			BillKind:           shadowStrVal(r.SubscriptionBillKind),
 			PeriodStartsAt:     cloneTimePtr(r.PeriodStartsAt),
 			PeriodEndsAt:       cloneTimePtr(r.PeriodEndsAt),
@@ -1347,6 +1368,17 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 	out := make([]AttemptFact, 0, len(rows))
 	for i := range rows {
 		r := rows[i]
+		ev := decline.ClassifyEvidence(decline.Evidence{
+			Rail:          r.Rail,
+			Code:          shadowStrVal(r.ResponseCode),
+			Text:          shadowStrVal(r.ResponseText),
+			IssuerCode:    shadowStrVal(r.IssuerCode),
+			IssuerText:    shadowStrVal(r.IssuerText),
+			AVS:           shadowStrVal(r.AvsResult),
+			CVV:           shadowStrVal(r.CvvResult),
+			Advice:        shadowStrVal(r.AdviceCode),
+			NetworkAdvice: shadowStrVal(r.NetworkAdviceCode),
+		})
 		var classified *decline.Result
 		var actionOverride decline.Action
 		terminal := false
@@ -1354,12 +1386,14 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 			act := decline.Action(*r.Action)
 			actionOverride = act
 			terminal = act == decline.NonRecoverable
-			classified = &decline.Result{
-				Rail:   r.Rail,
-				Cause:  billing.DeclineCause(shadowStrVal(r.DeclineCause)),
-				Reason: billing.DeclineReason(shadowStrVal(r.Reason)),
-				Action: act,
+			ev.Action = act
+			if cause := shadowStrVal(r.DeclineCause); cause != "" {
+				ev.Cause = billing.DeclineCause(cause)
 			}
+			if reason := shadowStrVal(r.Reason); reason != "" {
+				ev.Reason = billing.DeclineReason(reason)
+			}
+			classified = &ev
 		}
 		failureText := shadowStrVal(r.ResponseText)
 		if failureText == "" {
@@ -1383,7 +1417,8 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 			NetworkAdvice:    shadowStrVal(r.NetworkAdviceCode),
 			Classified:       classified,
 			ActionOverride:   actionOverride,
-			CustomerAttempt:  r.Source == "customer" || r.Owner == "customer",
+			RetryAfter:       ev.RetryAfter,
+			CustomerAttempt:  r.Kind == "customer_retry" || r.Source == "customer" || r.Owner == "customer",
 			ProviderSchedule: r.Source == "provider_schedule",
 			Terminal:         terminal,
 			PeriodStartsAt:   cloneTimePtr(r.RenewalDueAt),

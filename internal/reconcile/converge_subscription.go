@@ -98,7 +98,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, _ *slog.Logge
 		IgnorePSPStale: !snap.FetchedAt.IsZero(),
 	}
 	if !snap.FetchedAt.IsZero() {
-		pr := &subscriptionderive.ProviderReadPayload{ReadAt: snap.FetchedAt.UTC()}
+		pr := &subscriptionderive.ProviderReadPayload{
+			ReadAt:                 snap.FetchedAt.UTC(),
+			HasTransactionCoverage: snap.Capabilities.Transactions,
+			TransactionWindowSince: utcTimePtr(snap.Coverage.TransactionWindowSince),
+		}
 		if remoteSub != nil && remoteSub.StartedAt != nil && !remoteSub.StartedAt.IsZero() && !remoteSub.StartedAt.After(now) {
 			s := remoteSub.StartedAt.UTC()
 			pr.StartedAt = &s

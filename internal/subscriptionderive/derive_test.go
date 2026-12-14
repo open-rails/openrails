@@ -2656,3 +2656,641 @@ func TestCycleMathRegressions(t *testing.T) {
 		require.True(t, got.CurrentPeriodEndsAt.Equal(mar31), "got %s want %s", got.CurrentPeriodEndsAt, mar31)
 	})
 }
+
+func TestDerivationFixesBatch(t *testing.T) {
+	t.Run("observation_same_timestamp_tiebreak_by_id", func(t *testing.T) {
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		start := now.Add(-10 * 24 * time.Hour)
+		next := now.Add(20 * 24 * time.Hour)
+		lowID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+		highID := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		in.Observations = []ObservationFact{
+			{ID: highID, ObservedAt: now, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(next), Source: "probe"},
+			{ID: lowID, ObservedAt: now, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(next), Source: "probe"},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+	})
+
+	t.Run("nmi_pre_schedule_invoice_and_uninvoiced_alignment", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 14, 30, 0, 0, time.UTC)
+		introEnd := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
+		catalogEnd := start.Add(30 * 24 * time.Hour)
+		now := start.Add(12 * time.Hour)
+
+		// 1. 2-day intro on 30-day catalog cycle with provider_pre_schedule invoice aligns both invoice and payment spans.
+		invInit := uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_inv_init"))
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Invoices = []InvoiceFact{
+			{
+				ID:             invInit,
+				EffectiveAt:    start,
+				Status:         "paid",
+				Origin:         "subscription",
+				SourceKind:     "provider_pre_schedule",
+				BillKind:       "initial",
+				PeriodStartsAt: tPtr(start),
+				PeriodEndsAt:   tPtr(catalogEnd),
+				PaidAt:         tPtr(start),
+			},
+		}
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pay_init")), InvoiceID: &invInit, TransactionID: "tx_intro", OccurredAt: start, AmountCents: 200, Currency: "USD", Succeeded: true},
+		}
+		in.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_obs_init")), ObservedAt: start.Add(time.Minute), Status: ObsStatusActive, NextBillingAt: tPtr(introEnd), IntervalDays: 30, Source: "probe"},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(introEnd), "got %s want %s", got.CurrentPeriodEndsAt, introEnd)
+
+		// 2. Second payment lands at introEnd (00:00) with UTC-midnight truncated next_billing_at; initial invoice clamps to termsDueAt.
+		renewPayAt := introEnd.Add(6 * time.Hour)
+		renewTruncEnd := renewPayAt.Add(30 * 24 * time.Hour).Truncate(24 * time.Hour)
+		in.Now = renewPayAt.Add(time.Hour)
+		in.Facts = append(in.Facts, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_terms_init")),
+			Type:        FactProviderTermsObserved,
+			EffectiveAt: start,
+			Terms: &ProviderTermsPayload{
+				Source:   "nmi_schedule",
+				PriceID:  in.PriceCadence.PriceID,
+				Amount:   1999,
+				Currency: "USD",
+				Hours:    720,
+				DueAt:    introEnd,
+			},
+		})
+		in.Payments = append(in.Payments, PaymentFact{
+			ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pay_renew")),
+			TransactionID: "tx_renew",
+			OccurredAt:    renewPayAt,
+			AmountCents:   1999,
+			Currency:      "USD",
+			Succeeded:     true,
+		})
+		in.Observations = append(in.Observations, ObservationFact{
+			ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_obs_renew")),
+			ObservedAt:    renewPayAt.Add(time.Minute),
+			Status:        ObsStatusActive,
+			NextBillingAt: tPtr(renewTruncEnd),
+			IntervalDays:  30,
+			Source:        "probe",
+		})
+		got2 := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got2))
+		require.NotNil(t, got2.CurrentPeriodEndsAt)
+		require.True(t, got2.CurrentPeriodEndsAt.Equal(renewTruncEnd), "got %s want %s", got2.CurrentPeriodEndsAt, renewTruncEnd)
+		for _, sp := range got2.PaidSpans {
+			if sp.InvoiceID != nil && *sp.InvoiceID == invInit {
+				require.True(t, sp.End.Equal(introEnd), "initial pre_schedule span should clamp to introEnd, got %s", sp.End)
+			}
+		}
+
+		// 3. Undated import with 2 payments adopts NextBillingAt > end.
+		impStart := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+		impPay2 := impStart.Add(30 * 24 * time.Hour)
+		impNext := impPay2.Add(60 * 24 * time.Hour)
+		inImp := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, impPay2.Add(5*24*time.Hour))
+		inImp.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_imp_decl")),
+				Type:        FactImportDeclared,
+				EffectiveAt: impStart,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-undated",
+					PriceID:            inImp.PriceCadence.PriceID,
+					ProductID:          inImp.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+				},
+			},
+		}
+		inImp.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_imp_p1")), TransactionID: "tx_imp1", OccurredAt: impStart, AmountCents: 1000, Currency: "USD", Succeeded: true},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_imp_p2")), TransactionID: "tx_imp2", OccurredAt: impPay2, AmountCents: 1000, Currency: "USD", Succeeded: true},
+		}
+		inImp.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_imp_obs")), ObservedAt: impPay2.Add(time.Hour), Status: ObsStatusActive, NextBillingAt: tPtr(impNext), IntervalDays: 30, Source: "probe"},
+		}
+		gotImp := Derive(inImp)
+		require.NoError(t, ValidateDerivedInvariants(gotImp))
+		require.NotNil(t, gotImp.CurrentPeriodEndsAt)
+		require.True(t, gotImp.CurrentPeriodEndsAt.Equal(impNext), "got %s want %s", gotImp.CurrentPeriodEndsAt, impNext)
+	})
+
+	t.Run("imported_cape_retains_provisional_span_after_provider_read_when_no_other_spans", func(t *testing.T) {
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		start := now.Add(-10 * 24 * time.Hour)
+		end := now.Add(20 * 24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cape_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: start,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-cape",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+					StartedAt:          tPtr(start),
+					PeriodStart:        tPtr(start),
+					PeriodEnd:          tPtr(end),
+					CanceledAt:         tPtr(now.Add(-24 * time.Hour)),
+					CancelAtPeriodEnd:  true,
+				},
+			},
+			{
+				ID:           uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cape_read")),
+				Type:         FactProviderReadSettled,
+				EffectiveAt:  now,
+				ProviderRead: &ProviderReadPayload{ReadAt: now, StartedAt: tPtr(start)},
+			},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(end))
+	})
+
+	t.Run("engine_and_nmi_card_advice_populates_advice_reason_and_guards_stale_call_issuer", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		due := start.Add(30 * 24 * time.Hour)
+		now := due.Add(2 * time.Hour)
+
+		// Engine with card advice during dunning enters WaitPaymentMethod with AdviceReason.
+		inEng := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		inEng.RailSubscriptionID = ""
+		inEng.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_p1")), TransactionID: "tx_1", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		inEng.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_f1")), Type: FactCardAdviceObserved, EffectiveAt: due.Add(time.Minute), CardAdvice: &CardAdvicePayload{Reason: billing.DeclineInvalidAccount}},
+		}
+		gotEng := Derive(inEng)
+		require.NoError(t, ValidateDerivedInvariants(gotEng))
+		require.Equal(t, models.StatusPastDue, gotEng.Status)
+		require.NotNil(t, gotEng.Dunning)
+		require.Equal(t, collection.WaitPaymentMethod, gotEng.Dunning.Wait)
+		require.Equal(t, billing.DeclineInvalidAccount, gotEng.Dunning.AdviceReason)
+		require.Nil(t, gotEng.Dunning.NextAttemptAt)
+
+		// Stale DeclineCallIssuer predating latest settled payment is ignored.
+		inStale := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		inStale.RailSubscriptionID = ""
+		inStale.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_p2")), TransactionID: "tx_2", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		inStale.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_f2")), Type: FactCardAdviceObserved, EffectiveAt: start.Add(-time.Hour), CardAdvice: &CardAdvicePayload{Reason: billing.DeclineCallIssuer}},
+		}
+		gotStale := Derive(inStale)
+		require.NoError(t, ValidateDerivedInvariants(gotStale))
+		require.Equal(t, models.StatusActive, gotStale.Status)
+		require.Nil(t, gotStale.Dunning)
+	})
+
+	t.Run("provider_dunning_mirror_suppressed_when_payment_covers_next_billing", func(t *testing.T) {
+		jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		obsAt := feb1.Add(time.Hour)
+		now := feb1.Add(10 * time.Hour)
+
+		// Settled payment covers NextBillingAt (mar1) with no later decline -> stays Active.
+		inCovered := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		inCovered.PriceCadence.CycleHours = 0
+		inCovered.PriceCadence.CycleMonths = 1
+		inCovered.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_p1")), TransactionID: "in_paid", OccurredAt: feb1, AmountCents: 900, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(feb1), PeriodEndsAt: tPtr(mar1)},
+		}
+		inCovered.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o1")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(feb1), NextBillingAt: tPtr(mar1), Source: "probe"},
+		}
+		gotCovered := Derive(inCovered)
+		require.NoError(t, ValidateDerivedInvariants(gotCovered))
+		require.Equal(t, models.StatusActive, gotCovered.Status)
+		require.Nil(t, gotCovered.Dunning)
+
+		// Genuine Stripe past_due anchors graceEnd to laterOf(due, obs.ObservedAt)+PeriodGrace (not Now).
+		inGenuine := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		inGenuine.PriceCadence.CycleHours = 0
+		inGenuine.PriceCadence.CycleMonths = 1
+		inGenuine.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o2")), ObservedAt: jan1, Status: ObsStatusActive, PeriodStartsAt: tPtr(jan1), NextBillingAt: tPtr(feb1), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o3")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(feb1), NextBillingAt: tPtr(mar1), Source: "probe"},
+		}
+		gotGen := Derive(inGenuine)
+		require.NoError(t, ValidateDerivedInvariants(gotGen))
+		require.Equal(t, models.StatusPastDue, gotGen.Status)
+		require.NotNil(t, gotGen.Dunning)
+		require.NotNil(t, gotGen.Dunning.EndsAt)
+		require.True(t, gotGen.Dunning.EndsAt.Equal(obsAt.Add(PeriodGrace)))
+	})
+
+	t.Run("nmi_expired_window_provider_only_declines_and_no_provider_soft_exhaustion", func(t *testing.T) {
+		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+		due := start.Add(7 * 24 * time.Hour)
+		now := due.Add(14 * 24 * time.Hour) // Well past weekly dunning window (3d), < 6 months.
+
+		// 1. Expired window with only ProviderSchedule soft declines and no live future obs stays Active + UnverifiedRisk.
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.PriceCadence.CycleHours = 168
+		in.PriceCadence.CycleMonths = 0
+		in.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_r1")), Type: FactProviderReadSettled, EffectiveAt: now, ProviderRead: &ProviderReadPayload{ReadAt: now, StartedAt: tPtr(start)}},
+		}
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_p1")), TransactionID: "tx_init", OccurredAt: start, AmountCents: 1000, Currency: "USD", Succeeded: true},
+		}
+		in.Attempts = []AttemptFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_a1")), AttemptedAt: due.Add(time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailNMI), FailureCode: "202", ProviderSchedule: true, PeriodStartsAt: tPtr(due)},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.UnverifiedRisk)
+		require.Nil(t, got.Dunning)
+
+		// 2. Within window, 3 ProviderSchedule soft declines exhaust the counter but never grant CertaintyDunningExhausted.
+		inInWin := in
+		inInWin.Now = due.Add(50 * time.Hour)
+		inInWin.Attempts = []AttemptFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_s1")), AttemptedAt: due.Add(time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailNMI), FailureCode: "202", ProviderSchedule: true, PeriodStartsAt: tPtr(due)},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_s2")), AttemptedAt: due.Add(25 * time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailNMI), FailureCode: "202", ProviderSchedule: true, PeriodStartsAt: tPtr(due)},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nmi_s3")), AttemptedAt: due.Add(49 * time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailNMI), FailureCode: "202", ProviderSchedule: true, PeriodStartsAt: tPtr(due)},
+		}
+		gotInWin := Derive(inInWin)
+		require.NoError(t, ValidateDerivedInvariants(gotInWin))
+		require.Equal(t, models.StatusPastDue, gotInWin.Status)
+		require.NotNil(t, gotInWin.TerminalHold)
+		require.True(t, gotInWin.TerminalHold.Held)
+		require.NotNil(t, gotInWin.Dunning)
+		require.Empty(t, gotInWin.Dunning.TerminalCertainty)
+	})
+
+	t.Run("keep_canceled_checked_before_cancel_boundary_and_apply_cancel_uses_period_end", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end1 := start.Add(30 * 24 * time.Hour)
+		end2 := end1.Add(30 * 24 * time.Hour)
+		cancelAt := end1.Add(time.Hour)
+		now := cancelAt.Add(time.Hour)
+
+		// KeepCanceled payment with EvidenceAt <= cancelBoundary (after cancel's EffectiveAt) extends EndedAt to end2.
+		inKC := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		inKC.RailSubscriptionID = ""
+		inKC.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_kc_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: start,
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyEngine,
+					Rail:             models.RailNMI,
+					PriceID:          inKC.PriceCadence.PriceID,
+					ProductID:        inKC.PriceCadence.ProductID,
+					PeriodStart:      tPtr(start),
+					PeriodEnd:        tPtr(end1),
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_kc_cancel")),
+				Type:        FactCancelRequested,
+				EffectiveAt: cancelAt.Add(-time.Minute),
+				Cancel:      &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, CanceledAt: tPtr(cancelAt), EndedAt: tPtr(cancelAt)},
+			},
+		}
+		inKC.Payments = []PaymentFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_kc_pay")),
+				TransactionID:  "tx_inflight",
+				OccurredAt:     cancelAt,
+				AmountCents:    1999,
+				Currency:       "USD",
+				Succeeded:      true,
+				PeriodStartsAt: tPtr(end1),
+				PeriodEndsAt:   tPtr(end2),
+				KeepCanceled:   true,
+			},
+		}
+		gotKC := Derive(inKC)
+		require.NoError(t, ValidateDerivedInvariants(gotKC))
+		require.Equal(t, models.StatusEnded, gotKC.Status)
+		require.NotNil(t, gotKC.EndedAt)
+		require.True(t, gotKC.EndedAt.Equal(end2), "got %s want %s", gotKC.EndedAt, end2)
+
+		// applyCancel with non-immediate ExplicitEndedAt earlier than CurrentPeriodEndsAt still incorporates CurrentPeriodEndsAt.
+		explicitEnd := start.Add(10 * 24 * time.Hour)
+		inExp := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		inExp.RailSubscriptionID = ""
+		inExp.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_exp_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: start,
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyEngine,
+					Rail:             models.RailNMI,
+					PriceID:          inExp.PriceCadence.PriceID,
+					ProductID:        inExp.PriceCadence.ProductID,
+					PeriodStart:      tPtr(start),
+					PeriodEnd:        tPtr(end1),
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_exp_cancel")),
+				Type:        FactCancelRequested,
+				EffectiveAt: explicitEnd,
+				Cancel:      &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, EndedAt: tPtr(explicitEnd)},
+			},
+		}
+		gotExp := Derive(inExp)
+		require.NoError(t, ValidateDerivedInvariants(gotExp))
+		require.Equal(t, models.StatusEnded, gotExp.Status)
+		require.NotNil(t, gotExp.EndedAt)
+		require.True(t, gotExp.EndedAt.Equal(end1), "got %s want %s", gotExp.EndedAt, end1)
+	})
+
+	t.Run("nmi_cape_deletion_scheduled_at_subtracts_safety_margin_clamped_to_canceled_at", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+
+		// Far period end -> DeletionScheduledAt = end - 48h.
+		cancelFar := start.Add(5 * 24 * time.Hour)
+		inFar := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, cancelFar.Add(time.Hour))
+		inFar.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_del_p1")), TransactionID: "tx_1", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		inFar.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_del_c1")), Type: FactCancelRequested, EffectiveAt: cancelFar, Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		gotFar := Derive(inFar)
+		require.NoError(t, ValidateDerivedInvariants(gotFar))
+		require.True(t, gotFar.CancelAtPeriodEnd)
+		require.NotNil(t, gotFar.DeletionScheduledAt)
+		require.True(t, gotFar.DeletionScheduledAt.Equal(end.Add(-48*time.Hour)))
+
+		// Period end within 48h of CanceledAt -> clamped to CanceledAt.
+		cancelNear := end.Add(-12 * time.Hour)
+		inNear := inFar
+		inNear.Now = cancelNear.Add(time.Hour)
+		inNear.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_del_c2")), Type: FactCancelRequested, EffectiveAt: cancelNear, Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		gotNear := Derive(inNear)
+		require.NoError(t, ValidateDerivedInvariants(gotNear))
+		require.True(t, gotNear.CancelAtPeriodEnd)
+		require.NotNil(t, gotNear.DeletionScheduledAt)
+		require.True(t, gotNear.DeletionScheduledAt.Equal(cancelNear))
+	})
+
+	t.Run("provider_immediate_cancel_non_ccbill_ends_at_canceled_at", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		cancelAt := start.Add(10 * 24 * time.Hour)
+		now := cancelAt.Add(time.Hour)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_p1")), TransactionID: "in_str_1", OccurredAt: start, AmountCents: 900, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(start), PeriodEndsAt: tPtr(end)},
+		}
+		in.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_cape")), Type: FactCancelRequested, EffectiveAt: start.Add(5 * 24 * time.Hour), Source: "provider", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		in.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_o2")), ObservedAt: now, Status: ObsStatusCanceled, CanceledAt: tPtr(cancelAt), KeepsPaidTime: false, Source: "probe"},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(cancelAt))
+	})
+
+	t.Run("paused_nmi_inherits_provider_read_transaction_coverage", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		now := end.Add(5 * 24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cov_p1")), TransactionID: "tx_1", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cov_r1")),
+				Type:        FactProviderReadSettled,
+				EffectiveAt: now,
+				ProviderRead: &ProviderReadPayload{
+					ReadAt:                 now,
+					StartedAt:              tPtr(start),
+					HasTransactionCoverage: true,
+					TransactionWindowSince: tPtr(start),
+				},
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:                     uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cov_o1")),
+				ObservedAt:             now,
+				Status:                 ObsStatusActive,
+				Paused:                 true,
+				HasTransactionCoverage: false,
+				Source:                 "probe",
+			},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonProviderEnded, *got.EndReason)
+	})
+
+	t.Run("notice_disputed_resolved_by_probe_and_adopts_disputed_or_import_reason", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		oldCancelAt := start.Add(5 * 24 * time.Hour)
+		reactAt := start.Add(6 * 24 * time.Hour)
+		disputedAt := start.Add(7 * 24 * time.Hour)
+
+		// 1. Live probe at ObservedAt == disputedAt resolves FactNoticeDisputed (clears UnverifiedRisk).
+		inLive := baseInput(models.CollectionPolicyProvider, models.RailCCBill, disputedAt.Add(time.Hour))
+		inLive.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_nd1")), Type: FactNoticeDisputed, EffectiveAt: disputedAt, NoticeDisputed: &NoticeDisputedPayload{EndReason: models.EndReasonUser, Reason: "disputed cancel"}},
+		}
+		inLive.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_o0")), ObservedAt: start, Status: ObsStatusActive, NextBillingAt: tPtr(end), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_o1")), ObservedAt: disputedAt, Status: ObsStatusActive, NextBillingAt: tPtr(end), Source: "probe"},
+		}
+		gotLive := Derive(inLive)
+		require.NoError(t, ValidateDerivedInvariants(gotLive))
+		require.Equal(t, models.StatusActive, gotLive.Status)
+		require.False(t, gotLive.UnverifiedRisk)
+
+		// 2. Dead probe at ObservedAt == disputedAt with earlier CanceledAt orders after reactivation and adopts disputed EndReason & CancelReason.
+		inDead := baseInput(models.CollectionPolicyProvider, models.RailCCBill, disputedAt.Add(time.Hour))
+		inDead.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_c1")), Type: FactCancelRequested, EffectiveAt: oldCancelAt, Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_res1")), Type: FactResumeRequested, EffectiveAt: reactAt},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_nd2")), Type: FactNoticeDisputed, EffectiveAt: disputedAt, NoticeDisputed: &NoticeDisputedPayload{EndReason: models.EndReasonMerchant, Reason: "ccbill support cancel"}},
+		}
+		inDead.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_o2")), ObservedAt: start, Status: ObsStatusActive, NextBillingAt: tPtr(end), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_o3")), ObservedAt: disputedAt, Status: ObsStatusCanceled, CanceledAt: tPtr(oldCancelAt), KeepsPaidTime: true, NextBillingAt: tPtr(end), Source: "probe"},
+		}
+		gotDead := Derive(inDead)
+		require.NoError(t, ValidateDerivedInvariants(gotDead))
+		require.Equal(t, models.StatusEnded, gotDead.Status)
+		require.NotNil(t, gotDead.EndReason)
+		require.Equal(t, models.EndReasonMerchant, *gotDead.EndReason)
+		require.Equal(t, "ccbill support cancel", gotDead.CancelReason)
+		require.NotNil(t, gotDead.CanceledAt)
+		require.True(t, gotDead.CanceledAt.Equal(oldCancelAt))
+
+		// 3. Dead obs without reasoned EndReason falls back to importReason and importCancelAt.
+		impReason := models.EndReasonUser
+		impCancelAt := start.Add(4 * 24 * time.Hour)
+		inImp := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, disputedAt)
+		inImp.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: start,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-imp-reason",
+					PriceID:            inImp.PriceCadence.PriceID,
+					ProductID:          inImp.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+					StartedAt:          tPtr(start),
+					CanceledAt:         tPtr(impCancelAt),
+					EndReason:          &impReason,
+				},
+			},
+		}
+		inImp.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_nd_o4")), ObservedAt: disputedAt, Status: ObsStatusAbsent, ExhaustiveRoster: true, Source: "roster"},
+		}
+		gotImp := Derive(inImp)
+		require.NoError(t, ValidateDerivedInvariants(gotImp))
+		require.Equal(t, models.StatusEnded, gotImp.Status)
+		require.NotNil(t, gotImp.EndReason)
+		require.Equal(t, models.EndReasonUser, *gotImp.EndReason)
+		require.NotNil(t, gotImp.CanceledAt)
+		require.True(t, gotImp.CanceledAt.Equal(impCancelAt))
+	})
+
+	t.Run("shorten_ended_book_period_clamps_current_period_ends_at", func(t *testing.T) {
+		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+		paidEnd := start.Add(30 * 24 * time.Hour)
+		bookEnd := start.Add(180 * 24 * time.Hour)
+		cancelAt := start.Add(10 * 24 * time.Hour)
+		now := start.Add(40 * 24 * time.Hour)
+		userReason := models.EndReasonUser
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_sh_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: start,
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-shorten",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					PeriodStart:        tPtr(start),
+					PeriodEnd:          tPtr(bookEnd),
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_sh_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: start,
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-shorten",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusEnded,
+					StartedAt:          tPtr(start),
+					PeriodStart:        tPtr(start),
+					PeriodEnd:          tPtr(bookEnd),
+					CanceledAt:         tPtr(cancelAt),
+					EndedAt:            tPtr(bookEnd),
+					EndReason:          &userReason,
+				},
+			},
+			{
+				ID:           uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_sh_read")),
+				Type:         FactProviderReadSettled,
+				EffectiveAt:  now,
+				ProviderRead: &ProviderReadPayload{ReadAt: now, StartedAt: tPtr(start)},
+			},
+		}
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_sh_p1")), TransactionID: "tx_1", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		// Add a far book span via reinstate or un-shortened period end.
+		in.Facts = append(in.Facts, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_sh_c")),
+			Type:        FactCancelRequested,
+			EffectiveAt: cancelAt,
+			Cancel:      &CancelRequestPayload{Reason: models.EndReasonUser, CanceledAt: tPtr(cancelAt), EndedAt: tPtr(bookEnd), ProviderPaidThrough: tPtr(bookEnd)},
+		})
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(paidEnd), "got %s want %s", got.EndedAt, paidEnd)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(paidEnd), "CurrentPeriodEndsAt must clamp to %s, got %s", paidEnd, got.CurrentPeriodEndsAt)
+	})
+
+	t.Run("provider_mirrored_cape_suppresses_provider_cancel_intent", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(30 * 24 * time.Hour)
+		now := start.Add(5 * 24 * time.Hour)
+
+		inProvider := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		inProvider.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pc_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
+		}
+		inProvider.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pc_f1")), Type: FactCancelRequested, EffectiveAt: now, Source: "provider", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		gotProvider := Derive(inProvider)
+		require.NoError(t, ValidateDerivedInvariants(gotProvider))
+		require.Equal(t, models.StatusActive, gotProvider.Status)
+		require.True(t, gotProvider.CancelAtPeriodEnd)
+		require.False(t, hasIntentKind(gotProvider.DesiredIntents, IntentProviderCancel))
+
+		// User-initiated cancel on Stripe still emits IntentProviderCancel.
+		inUser := inProvider
+		inUser.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pc_f2")), Type: FactCancelRequested, EffectiveAt: now, Source: "user", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		gotUser := Derive(inUser)
+		require.NoError(t, ValidateDerivedInvariants(gotUser))
+		require.True(t, gotUser.CancelAtPeriodEnd)
+		require.True(t, hasIntentKind(gotUser.DesiredIntents, IntentProviderCancel))
+	})
+}
