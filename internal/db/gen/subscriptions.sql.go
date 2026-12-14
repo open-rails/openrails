@@ -172,10 +172,6 @@ CROSS JOIN LATERAL (
     JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
       AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
     WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
-      AND NOT EXISTS (SELECT 1 FROM billing.actions a
-                      WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id
-                        AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
-                        AND a.executed_at >= ps.observed_at)
 ) candidate
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
@@ -194,8 +190,7 @@ type CountUnlinkedNMISchedulesBillingPaymentMethodParams struct {
 
 // Live NMI schedules with no card linked that may bill this card: its
 // customer's unread ones while no provider record names the vault they bill,
-// and anyone's the provider record names as billing this card's vault. A
-// record no newer than the schedule's latest completed card switch is stale.
+// and anyone's the provider record names as billing this card's vault.
 func (q *Queries) CountUnlinkedNMISchedulesBillingPaymentMethod(ctx context.Context, arg CountUnlinkedNMISchedulesBillingPaymentMethodParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnlinkedNMISchedulesBillingPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
 	var count int64

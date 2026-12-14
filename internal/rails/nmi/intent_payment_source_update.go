@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -160,6 +161,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 
 	// Read-first: already billing the new vault IS success (a prior attempt's
 	// write landed, or an interrupted finalize) — zero provider writes.
+	readAt := h.now()
 	remote, found, err := client.GetSubscription(ctx, psid)
 	if err != nil {
 		return intents.Retryable("provider read before update failed: " + err.Error())
@@ -168,7 +170,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		return intents.Terminal(fmt.Sprintf("recurring record %s gone at provider (canceled/tombstoned); payment-source update cannot apply — repair: subscription lifecycle owns this, no local change made", psid))
 	}
 	if strings.TrimSpace(remote.CustomerVaultID) == newRailCustomerRef {
-		if err := h.finalize(ctx, intent, p); err != nil {
+		if err := h.finalize(ctx, intent, p, remote, readAt); err != nil {
 			return intents.Ambiguous("provider already bills the new vault, but local finalize failed: " + err.Error())
 		}
 		return intents.Succeeded(map[string]any{"verified_already_pointing": true, "rail_subscription_id": psid, "new_vault_id": newRailCustomerRef})
@@ -178,7 +180,18 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		return h.writeErrorOutcome(ctx, intent, p, remote.CustomerVaultID, err)
 	}
 
-	if err := h.finalize(ctx, intent, p); err != nil {
+	readAt = h.now()
+	back, found, err := client.GetSubscription(ctx, psid)
+	if err != nil {
+		return intents.Ambiguous("updated at provider; read-back failed: " + err.Error())
+	}
+	if !found {
+		return intents.Ambiguous(fmt.Sprintf("updated at provider; read-back found recurring record %s gone", psid))
+	}
+	if got := strings.TrimSpace(back.CustomerVaultID); got != newRailCustomerRef {
+		return intents.Ambiguous(fmt.Sprintf("updated at provider; read-back reports vault %s, expected %s", got, newRailCustomerRef))
+	}
+	if err := h.finalize(ctx, intent, p, back, readAt); err != nil {
 		// The provider update DID happen; the verifier retries finalize (its
 		// read will see the new vault).
 		return intents.Ambiguous("updated at provider, but local finalize failed: " + err.Error())
@@ -293,6 +306,7 @@ func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.B
 	if !ok {
 		return intents.Ambiguous(fmt.Sprintf("nmi client not configured for provider %q; cannot verify", intent.Rail))
 	}
+	readAt := h.now()
 	remote, found, err := client.GetSubscription(ctx, psid)
 	if err != nil {
 		return intents.Ambiguous("provider read failed: " + err.Error())
@@ -303,7 +317,7 @@ func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.B
 	cur := strings.TrimSpace(remote.CustomerVaultID)
 	switch {
 	case cur == newRailCustomerRef:
-		if err := h.finalize(ctx, intent, p); err != nil {
+		if err := h.finalize(ctx, intent, p, remote, readAt); err != nil {
 			return intents.Ambiguous("verified new vault at provider, but local finalize failed: " + err.Error())
 		}
 		return intents.Succeeded(map[string]any{"verified_new_vault": true, "rail_subscription_id": psid, "new_vault_id": newRailCustomerRef})
@@ -428,12 +442,14 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 }
 
 // finalize points the local subscription at the new payment method (its own
-// card, or none to follow the default) — only ever called AFTER the provider
-// side is confirmed. Idempotent; a subscription row gone out-of-band leaves
-// nothing to finalize. Customer-origin swaps may resume dunning; staff swaps
-// preserve it. The recurring mandate moves with it, citing the new card's recurring
-// lineage, else the verification the swap carries.
-func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload) error {
+// card, or none to follow the default) and records the vault NMI was read
+// billing as an action observation of the schedule mirror — only ever called
+// AFTER the provider side is confirmed. Idempotent; a subscription row gone
+// out-of-band leaves nothing to finalize. Customer-origin swaps may resume
+// dunning; staff swaps preserve it. The recurring mandate moves with it,
+// citing the new card's recurring lineage, else the verification the swap
+// carries.
+func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, read nmiint.V5Subscription, readAt time.Time) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		repo := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx))
@@ -443,6 +459,11 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 				return nil
 			}
 			return err
+		}
+		if reconcile.IsMirrorableSubscription(sub) && sub.PspID != uuid.Nil {
+			if err := reconcile.MirrorProviderSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, *nmiTerms(read, true, readAt), readAt, reconcile.ObservationSourceAction, nil); err != nil {
+				return err
+			}
 		}
 		if !p.Follow && sub.PaymentMethodID != nil && *sub.PaymentMethodID == p.NewPaymentMethodID {
 			return nil

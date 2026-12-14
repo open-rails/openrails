@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,8 +17,10 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -369,27 +372,67 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, previous.ID, agreed)
 	})
 
-	t.Run("OR-J12-S239/the-card-an-nmi-schedule-switched-off-is-removed-before-its-next-read", func(t *testing.T) {
+	t.Run("OR-J12-S239/a-confirmed-card-switch-records-the-vault-nmi-bills-and-frees-the-old-card", func(t *testing.T) {
 		a, j := newNMIWorld(t)
 		sub, current := followingSchedule(t, a, j)
 		require.Equal(t, []string{"succeeded"}, scheduleSwaps(t, a, sub.ID))
+		schedule := *sub.RailSubscriptionID
+		mid := a.alpha.MerchantID()
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		i := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID != current.ID })
 		require.GreaterOrEqual(t, i, 0)
 		old := methods.Items[i]
-		var vault string
+		var oldVault string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rail_customer_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), old.ID.UUID()).Scan(&vault))
-		var recorded string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref FROM "+pgx.Identifier{a.schema, "provider_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
-			a.alpha.MerchantID().UUID(), *sub.RailSubscriptionID).Scan(&recorded))
-		require.Equal(t, vault, recorded, "NMI was last read billing the old card")
+			mid.UUID(), old.ID.UUID()).Scan(&oldVault))
+		newVault := vaultHolding(t, j, "1881")
+		readMirror := func() (vault, source string, observedAt time.Time) {
+			t.Helper()
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref, observation_source, observed_at FROM "+pgx.Identifier{a.schema, "provider_schedules"}.Sanitize()+
+				" WHERE merchant_id = $1 AND rail_subscription_id = $2", mid.UUID(), schedule).Scan(&vault, &source, &observedAt))
+			return vault, source, observedAt
+		}
+		recorded, source, observedAt := readMirror()
+		require.Equal(t, newVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
+
+		rt := internalengine.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			return reconcile.MirrorProviderSchedule(ctx, rt.DB.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), reconcile.ProviderNMI, reconcile.RemoteSubscription{
+				RailSubscriptionID: schedule,
+				CustomerID:         oldVault,
+				Status:             reconcile.SubscriptionStatusActive,
+			}, observedAt.Add(-time.Minute), reconcile.ObservationSourceProbe, nil)
+		}))
+		recorded, source, _ = readMirror()
+		require.Equal(t, newVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
 
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+old.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Nil(t, j.core.Vault(vault))
-		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
+		require.Nil(t, j.core.Vault(oldVault))
+		require.Equal(t, newVault, j.core.Schedule(schedule).Vault)
+
+		third := saveStoredCard(t, a, a.aliceToken, sub.PSPID, j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "3773", Exp: "1235"}))
+		thirdVault := vaultHolding(t, j, "3773")
+		updatesBefore := len(j.core.ScheduleUpdates(schedule))
+		j.core.FailRequests(func(r *http.Request) bool {
+			return recordOf(schedule)(r) && len(j.core.ScheduleUpdates(schedule)) > updatesBefore
+		}, http.StatusServiceUnavailable, 1)
+		setDefaultCard(t, a, a.aliceToken, third.ID)
+
+		swapID := subscriptionOperation(t, a.world, intents.TypeNMIPaymentSourceUpdate, sub.ID)
+		var swapStatus string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", mid.UUID(), swapID).Scan(&swapStatus))
+		require.Equal(t, intents.StatusUnknownNeedsVerify, swapStatus)
+
+		runToEnd(t, a.world, swapID, intents.StatusSucceeded)
+		recorded, source, _ = readMirror()
+		require.Equal(t, thirdVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
+		require.Equal(t, updatesBefore+1, len(j.core.ScheduleUpdates(schedule)))
 	})
 
 	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {
