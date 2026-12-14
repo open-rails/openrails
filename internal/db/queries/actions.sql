@@ -375,15 +375,34 @@ WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(id
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
 
+-- name: LockConversionRefundCustomers :many
+-- Lock both the credit owner and the payment owner before releasing conversion refunds.
+SELECT c.id
+FROM billing.customers c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND c.id IN (
+    SELECT unnest(ARRAY[d.customer_id, r.customer_id])
+    FROM billing.actions i
+    JOIN billing.payments r ON r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+      AND r.id::text = i.payload->>'reservation_id'
+    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
+      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[])
+      AND i.intent_type = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  )
+ORDER BY c.id
+FOR NO KEY UPDATE;
+
 -- The pending reservations of the refunds a cancel superseded: never sent,
--- what they held is refundable again.
--- name: ReleaseCanceledRefundReservations :execrows
+-- what they held is refundable again. It returns those it released.
+-- name: ReleaseCanceledRefundReservations :many
 UPDATE billing.payments r SET status = 'failed'
 FROM billing.actions i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[]) AND i.status IN ('superseded', 'discarded')
   AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
   AND r.id::text = i.payload->>'reservation_id'
-  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL;
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+RETURNING r.*;
 
 -- Supersedes every live intent of one type for one subscription (e.g. a
 -- resume superseding the pending deferred delete). in_flight rows are left to

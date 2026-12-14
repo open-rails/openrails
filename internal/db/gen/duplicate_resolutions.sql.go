@@ -140,6 +140,98 @@ func (q *Queries) GetDuplicateResolutionByDuplicateSub(ctx context.Context, arg 
 	return i, err
 }
 
+const getLastDuplicateConversionRefund = `-- name: GetLastDuplicateConversionRefund :one
+SELECT id FROM billing.payments
+WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
+  AND metadata->>'duplicate_resolution_id' = $3::uuid::text
+  AND deleted_at IS NULL
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLastDuplicateConversionRefundParams struct {
+	MerchantID   uuid.UUID
+	PaymentID    uuid.UUID
+	ResolutionID uuid.UUID
+}
+
+func (q *Queries) GetLastDuplicateConversionRefund(ctx context.Context, arg GetLastDuplicateConversionRefundParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getLastDuplicateConversionRefund, arg.MerchantID, arg.PaymentID, arg.ResolutionID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const listDuplicateResolutionGrants = `-- name: ListDuplicateResolutionGrants :many
+SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at FROM billing.credit_grants g
+WHERE g.merchant_id = $1::uuid AND g.customer_id = $2::uuid
+  AND g.remaining > 0 AND g.effective_at <= $3::timestamptz
+  AND (g.expires_at IS NULL OR g.expires_at > $3::timestamptz)
+  AND (g.id = $4::uuid
+       OR g.source = 'duplicate_refund_return' AND g.source_id LIKE 'dupr-return:' || $5::uuid::text || ':%')
+ORDER BY g.id = $4::uuid DESC, g.created_at, g.id
+`
+
+type ListDuplicateResolutionGrantsParams struct {
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	AsOf         time.Time
+	GrantID      uuid.UUID
+	ResolutionID uuid.UUID
+}
+
+// A resolution's credit: its grant, then the conversion refunds given back
+// as grants of their own, oldest first.
+func (q *Queries) ListDuplicateResolutionGrants(ctx context.Context, arg ListDuplicateResolutionGrantsParams) ([]BillingCreditGrant, error) {
+	rows, err := q.db.Query(ctx, listDuplicateResolutionGrants,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.AsOf,
+		arg.GrantID,
+		arg.ResolutionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCreditGrant
+	for rows.Next() {
+		var i BillingCreditGrant
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.UnitScale,
+			&i.Amount,
+			&i.Remaining,
+			&i.Priority,
+			&i.FundingSource,
+			&i.PaidAmount,
+			&i.PaidCurrency,
+			&i.Source,
+			&i.SourceID,
+			&i.Invoker,
+			&i.ProductID,
+			&i.InvoiceLineID,
+			&i.PaymentID,
+			&i.Description,
+			&i.EffectiveAt,
+			&i.ExpiresAt,
+			&i.VoidedAt,
+			&i.EmptiedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDuplicateResolutions = `-- name: ListDuplicateResolutions :many
 SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at FROM billing.duplicate_resolutions
 WHERE merchant_id = $1::uuid
@@ -263,6 +355,57 @@ func (q *Queries) RecordDuplicateResolutionRefund(ctx context.Context, arg Recor
 	row := q.db.QueryRow(ctx, recordDuplicateResolutionRefund,
 		arg.Delta,
 		arg.Status,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingDuplicateResolution
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.IncidentID,
+		&i.CustomerID,
+		&i.KeptSubscriptionID,
+		&i.DuplicateSubscriptionID,
+		&i.CreditGrantID,
+		&i.Currency,
+		&i.CreditAmount,
+		&i.RefundedAmount,
+		&i.Status,
+		&i.CreatedAt,
+		&i.RefundedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const returnDuplicateResolutionRefund = `-- name: ReturnDuplicateResolutionRefund :one
+UPDATE billing.duplicate_resolutions
+SET refunded_amount = refunded_amount - $1::bigint,
+    status = $2::text,
+    refunded_at = $3::timestamptz,
+    updated_at = $4::timestamptz
+WHERE merchant_id = $5::uuid
+  AND id = $6::uuid
+  AND refunded_amount >= $1::bigint
+RETURNING merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at
+`
+
+type ReturnDuplicateResolutionRefundParams struct {
+	Delta      int64
+	Status     string
+	RefundedAt *time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A conversion refund the customer never got gave its credit back.
+func (q *Queries) ReturnDuplicateResolutionRefund(ctx context.Context, arg ReturnDuplicateResolutionRefundParams) (BillingDuplicateResolution, error) {
+	row := q.db.QueryRow(ctx, returnDuplicateResolutionRefund,
+		arg.Delta,
+		arg.Status,
+		arg.RefundedAt,
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,

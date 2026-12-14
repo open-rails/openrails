@@ -371,7 +371,7 @@ Inspect duplicate-billing credit resolutions and convert remaining unspent credi
 |---|---|
 | `List` | list duplicate-billing credit resolutions newest first (`GET /v1/duplicate-resolutions`) |
 | `Get` | read one resolution with live remaining credit and 180-day refundable preview (`GET /v1/duplicate-resolutions/{id}`) |
-| `ConvertToRefund` | atomically debit remaining unspent credit and queue cash refunds newest-first within 180 days (`POST /v1/duplicate-resolutions/{id}/convert-to-refund`); accepts `openrails.WithIdempotencyKey` |
+| `ConvertToRefund` | atomically debit remaining unspent credit and queue cash refunds newest-first within 180 days (`POST /v1/duplicate-resolutions/{id}/convert-to-refund`). Accepts `openrails.WithIdempotencyKey`. Each refused, canceled, discarded or confirmed unexecuted refund returns its credit as a new grant with the original terms. |
 
 ### Content-Security-Policy
 

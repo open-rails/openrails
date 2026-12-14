@@ -192,7 +192,10 @@ func Cancelable(in gen.BillingAction) bool {
 func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingAction, error) {
 	var canceled []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: mid, Ids: ids}); err != nil {
+			return fmt.Errorf("intents: lock conversion refund customers: %w", err)
+		}
 		rows, err := q.CancelActions(ctx, gen.CancelActionsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids, Fences: cancelFences})
 		if err != nil {
 			return fmt.Errorf("intents: cancel: %w", err)
@@ -205,8 +208,14 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 				actions[*row.DestructiveActionID] = true
 			}
 		}
-		if _, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: superseded}); err != nil {
+		refunds, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: superseded})
+		if err != nil {
 			return fmt.Errorf("intents: release canceled refunds: %w", err)
+		}
+		for _, refund := range refunds {
+			if err := returnConversionCredit(ctx, q, mid, rows[0].UpdatedAt, refund); err != nil {
+				return fmt.Errorf("intents: return canceled refund credit: %w", err)
+			}
 		}
 		if len(rows) > 0 {
 			if _, err := q.ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{

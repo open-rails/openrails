@@ -302,6 +302,27 @@ func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingCreditGrant,
 	return b.q.GetWalletGrantByID(ctx, gen.GetWalletGrantByIDParams{MerchantID: b.merchant, ID: id})
 }
 
+// RestoreDuplicateRefund issues a failed refund slice on the terms of the original free grant.
+func (b *Book) RestoreDuplicateRefund(ctx context.Context, from gen.BillingCreditGrant, amount int64, sourceID string) error {
+	now := b.now()
+	effective := now
+	lapsed := from.ExpiresAt != nil && !from.ExpiresAt.After(now)
+	if lapsed {
+		effective = from.EffectiveAt
+	}
+	priority := int(from.Priority)
+	grant, err := b.Issue(ctx, Issue{
+		Customer: from.CustomerID, Currency: from.Currency, Amount: amount,
+		Funding: FundingSource(from.FundingSource), Priority: &priority,
+		Source: "duplicate_refund_return", SourceID: sourceID, Invoker: "openrails",
+		Description: from.Description, EffectiveAt: effective, ExpiresAt: from.ExpiresAt,
+	})
+	if err != nil || !lapsed {
+		return err
+	}
+	return b.expireGrant(ctx, grant)
+}
+
 // GiveBack returns to the customer, as a new grant lapsing at expiresAt
 // (nil: never), credit a price fall gives back: a positive spend at the
 // posting's source under the grant's own source_id, apart from the posting's
@@ -577,20 +598,24 @@ func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 		if current.Remaining <= 0 {
 			continue
 		}
-		id := grant.ID
-		_, applied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: id, Amount: -current.Remaining,
-			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}})
-		if err != nil {
-			return expired, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
-		}
-		if applied {
-			if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, current, current.Remaining, b.now(), "credit_grant.expired:"+grant.ID.String()); err != nil {
-				return expired, err
-			}
+		if err := b.expireGrant(ctx, current); err != nil {
+			return expired, err
 		}
 		expired += current.Remaining
 	}
 	return expired, nil
+}
+
+func (b *Book) expireGrant(ctx context.Context, grant gen.BillingCreditGrant) error {
+	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Expire, Grant: grant.ID, Amount: -grant.Remaining,
+		Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}})
+	if err != nil {
+		return fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
+	}
+	if applied {
+		return b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, grant, grant.Remaining, b.now(), "credit_grant.expired:"+grant.ID.String())
+	}
+	return nil
 }
 
 // RefundGrant withdraws up to amount from a grant when a refund or chargeback
@@ -621,12 +646,17 @@ func (b *Book) RefundGrant(ctx context.Context, id uuid.UUID, amount int64, coor
 	if take <= 0 {
 		return nil
 	}
-	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
+	return b.DebitRefundGrant(ctx, grant, take, coord, payment)
+}
+
+// DebitRefundGrant posts an exact refund debit after the caller settled usage and locked the customer.
+func (b *Book) DebitRefundGrant(ctx context.Context, grant gen.BillingCreditGrant, amount int64, coord Coord, payment *uuid.UUID) error {
+	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Refund, Grant: grant.ID, Amount: -amount, Coord: coord, Payment: payment})
 	if err != nil {
 		return err
 	}
 	if applied {
-		return b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantRevoked, grant, take, b.now(), "credit_grant.revoked:"+id.String()+":"+coord.String())
+		return b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantRevoked, grant, amount, b.now(), "credit_grant.revoked:"+grant.ID.String()+":"+coord.String())
 	}
 	return nil
 }

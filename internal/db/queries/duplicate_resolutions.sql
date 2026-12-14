@@ -40,6 +40,25 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListDuplicateResolutionGrants :many
+-- A resolution's credit: its grant, then the conversion refunds given back
+-- as grants of their own, oldest first.
+SELECT g.* FROM billing.credit_grants g
+WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = sqlc.arg(customer_id)::uuid
+  AND g.remaining > 0 AND g.effective_at <= sqlc.arg(as_of)::timestamptz
+  AND (g.expires_at IS NULL OR g.expires_at > sqlc.arg(as_of)::timestamptz)
+  AND (g.id = sqlc.arg(grant_id)::uuid
+       OR g.source = 'duplicate_refund_return' AND g.source_id LIKE 'dupr-return:' || sqlc.arg(resolution_id)::uuid::text || ':%')
+ORDER BY g.id = sqlc.arg(grant_id)::uuid DESC, g.created_at, g.id;
+
+-- name: GetLastDuplicateConversionRefund :one
+SELECT id FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = sqlc.arg(payment_id)::uuid
+  AND metadata->>'duplicate_resolution_id' = sqlc.arg(resolution_id)::uuid::text
+  AND deleted_at IS NULL
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: RecordDuplicateResolutionRefund :one
 UPDATE billing.duplicate_resolutions
 SET refunded_amount = refunded_amount + sqlc.arg(delta)::bigint,
@@ -49,4 +68,16 @@ SET refunded_amount = refunded_amount + sqlc.arg(delta)::bigint,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND refunded_amount + sqlc.arg(delta)::bigint <= credit_amount
+RETURNING *;
+
+-- name: ReturnDuplicateResolutionRefund :one
+-- A conversion refund the customer never got gave its credit back.
+UPDATE billing.duplicate_resolutions
+SET refunded_amount = refunded_amount - sqlc.arg(delta)::bigint,
+    status = sqlc.arg(status)::text,
+    refunded_at = sqlc.narg(refunded_at)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND refunded_amount >= sqlc.arg(delta)::bigint
 RETURNING *;

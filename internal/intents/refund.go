@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -83,6 +84,9 @@ type RefundPayload struct {
 func RefundIdempotencyKey(paymentID uuid.UUID, clientKey string) string {
 	return fmt.Sprintf("refund:%s:%x", paymentID, sha256.Sum256([]byte(strings.TrimSpace(clientKey))))
 }
+
+// DuplicateResolutionRefundMetadata links a conversion reservation to the credit it withdrew.
+const DuplicateResolutionRefundMetadata = "duplicate_resolution_id"
 
 // RefundReservations is the shared local-reservation surface of refund
 // handlers and rail refund adapters.
@@ -196,7 +200,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
 				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
 			}
-			if err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
+			if _, err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
 				return err
 			}
 			existingRecorded = true
@@ -337,16 +341,64 @@ func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.Billing
 	return EvidenceString(intent, "provider_refund_id"), nil
 }
 
+// returnConversionCredit restores a released conversion slice under the credit owner's lock.
+func returnConversionCredit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, now time.Time, reservation gen.BillingPayment) error {
+	raw, ok := payments.MetadataOf(&reservation)[DuplicateResolutionRefundMetadata].(string)
+	if !ok {
+		return nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parse duplicate resolution ID: %w", err)
+	}
+	res, err := q.LockDuplicateResolution(ctx, gen.LockDuplicateResolutionParams{MerchantID: merchantID, ID: id})
+	if err != nil {
+		return fmt.Errorf("lock duplicate resolution: %w", err)
+	}
+	book := ledger.NewBook(q, merchantID, func() time.Time { return now })
+	original, err := book.Grant(ctx, res.CreditGrantID)
+	if err != nil {
+		return fmt.Errorf("load duplicate resolution grant: %w", err)
+	}
+	amount := -reservation.Amount
+	key := "dupr-return:" + res.ID.String() + ":" + reservation.ID.String()
+	if err := book.RestoreDuplicateRefund(ctx, original, amount, key); err != nil {
+		return fmt.Errorf("return duplicate refund credit: %w", err)
+	}
+	status, refundedAt := billing.DuplicateResolutionPartiallyRefunded, res.RefundedAt
+	if res.RefundedAmount == amount {
+		status, refundedAt = billing.DuplicateResolutionCredited, nil
+	}
+	if _, err := q.ReturnDuplicateResolutionRefund(ctx, gen.ReturnDuplicateResolutionRefundParams{
+		MerchantID: merchantID, ID: res.ID, Delta: amount,
+		Status: string(status), RefundedAt: refundedAt, Now: now,
+	}); err != nil {
+		return fmt.Errorf("update duplicate resolution refund: %w", err)
+	}
+	return nil
+}
+
 // Terminally releases the reservation and reports the terminal outcome; a
 // failed release keeps the outcome ambiguous so the lease/verifier retries
 // the release rather than stranding an open reservation on a dead intent.
 func (r RefundReservations) Terminally(ctx context.Context, intent gen.BillingAction, p RefundPayload, reason string, evidence map[string]any) Outcome {
 	if err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
+		q := txDB.Gen(ctx)
+		if _, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: intent.MerchantID, Ids: []uuid.UUID{intent.ID}}); err != nil {
+			return fmt.Errorf("lock conversion refund customers: %w", err)
+		}
+		svc := payments.NewPaymentService(txDB, r.Clock)
+		released, err := svc.MarkRefundFailed(ctx, p.ReservationID)
+		if err != nil {
 			return err
 		}
-		_, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
+		if released != nil {
+			if err := returnConversionCredit(ctx, q, intent.MerchantID, r.Clock.Now(), *released); err != nil {
+				return err
+			}
+		}
+		_, err = incidents.ClearSubject(ctx, q, intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")

@@ -1065,7 +1065,7 @@ func (q *Queries) LockPaymentForRefund(ctx context.Context, arg LockPaymentForRe
 const markRefundFailed = `-- name: MarkRefundFailed :execrows
 UPDATE billing.payments SET status = 'failed'
 WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
+  AND reversal_kind = 'refund' AND status = 'pending'
   AND deleted_at IS NULL
 `
 

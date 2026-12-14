@@ -548,32 +548,49 @@ func (s *PaymentService) LinkRefundedPayment(ctx context.Context, paymentID, ori
 	})
 }
 
-// MarkRefundFailed releases a pending refund the PSP refused or OpenRails
-// never sent.
-func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) error {
+// MarkRefundFailed releases a pending refund and returns the reservation it released.
+func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) (*gen.BillingPayment, error) {
 	payment, err := s.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var released *gen.BillingPayment
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		scoped := NewPaymentService(d, s.clock)
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: payment.CustomerID}); err != nil {
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: payment.CustomerID}); err != nil {
 			return err
 		}
-		current, err := scoped.GetByID(ctx, id)
+		current, err := q.GetPaymentForChange(ctx, gen.GetPaymentForChangeParams{MerchantID: mid.UUID(), ID: id})
 		if err != nil {
 			return err
 		}
-		if status := StatusOf(current); status != PaymentStatusPendingValue && status != PaymentStatusFailedValue {
-			return errors.New("a succeeded refund cannot be released")
+		switch StatusOf(&current) {
+		case PaymentStatusFailedValue:
+			return nil
+		case PaymentStatusPendingValue:
+		default:
+			return errors.New("only a pending refund can be released")
 		}
-		return scoped.markRefundFailed(ctx, id)
+		n, err := q.MarkRefundFailed(ctx, gen.MarkRefundFailedParams{MerchantID: mid.UUID(), ID: id})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("only a pending refund can be released")
+		}
+		released = &current
+		return scoped.changed(ctx, mid.UUID(), id, &current)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return released, nil
 }
 
 // ApplyRefundAccessPolicy applies the same payment-scoped rule to imported,

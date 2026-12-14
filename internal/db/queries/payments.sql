@@ -206,7 +206,7 @@ SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
 -- A refund the PSP refused, or one OpenRails released unsent.
 UPDATE billing.payments SET status = 'failed'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
+  AND reversal_kind = 'refund' AND status = 'pending'
   AND deleted_at IS NULL;
 
 -- A chargeback decides its charge: OpenRails' refunds of it that never left

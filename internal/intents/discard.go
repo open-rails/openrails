@@ -165,7 +165,10 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult,
 func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingAction, error) {
 	var discarded []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: mid, Ids: ids}); err != nil {
+			return fmt.Errorf("intents: lock conversion refund customers: %w", err)
+		}
 		rows, err := q.DiscardActions(ctx, gen.DiscardActionsParams{
 			Reason: note, CanceledBy: string(by), CancelReason: reason,
 			MerchantID: mid, Ids: ids, Fences: cancelFences,
@@ -182,8 +185,14 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID,
 			}
 		}
 		if len(discardedIDs) > 0 {
-			if _, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: discardedIDs}); err != nil {
+			refunds, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: discardedIDs})
+			if err != nil {
 				return fmt.Errorf("intents: release discarded refunds: %w", err)
+			}
+			for _, refund := range refunds {
+				if err := returnConversionCredit(ctx, q, mid, rows[0].UpdatedAt, refund); err != nil {
+					return fmt.Errorf("intents: return discarded refund credit: %w", err)
+				}
 			}
 			if _, err := q.ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
 				MerchantID: mid, OperationIds: discardedIDs, Now: rows[0].UpdatedAt,

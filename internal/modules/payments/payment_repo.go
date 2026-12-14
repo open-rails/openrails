@@ -556,26 +556,6 @@ func (s *PaymentService) GetSolanaPeriodPaidAmount(ctx context.Context, subscrip
 	})
 }
 
-func (s *PaymentService) markRefundFailed(ctx context.Context, id uuid.UUID) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	old, err := s.before(ctx, queryMerchant.UUID(), id)
-	if err != nil || old == nil {
-		return err
-	}
-	n, err := s.db.Gen(ctx).MarkRefundFailed(ctx, gen.MarkRefundFailedParams{MerchantID: queryMerchant.UUID(), ID: id})
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("only a pending refund can be released")
-	}
-	return s.changed(ctx, queryMerchant.UUID(), id, old)
-}
-
 // before is a payment as it stands before a write changes it, locked; nil
 // when there is none.
 func (s *PaymentService) before(ctx context.Context, merchantID, id uuid.UUID) (*gen.BillingPayment, error) {
