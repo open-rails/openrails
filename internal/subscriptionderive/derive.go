@@ -35,6 +35,7 @@ const (
 	lcEvProviderPaused
 	lcEvResume
 	lcEvReinstate
+	lcEvProviderDeadResolved
 )
 
 type lcEvent struct {
@@ -172,12 +173,14 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		isDead := o.Status == ObsStatusCanceled || o.Status == ObsStatusExpired || (o.Status == ObsStatusAbsent && o.ExhaustiveRoster)
 		if isDead {
 			at := o.ObservedAt.UTC()
-			if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
-				if !(isLiveProviderRead(o.Source) && !latestNoticeDisputedAt.IsZero() && !o.ObservedAt.UTC().Before(latestNoticeDisputedAt)) {
-					at = o.CanceledAt.UTC()
-				}
+			kind := lcEvProviderDead
+			resolvesDispute := isLiveProviderRead(o.Source) && !latestNoticeDisputedAt.IsZero() && !o.ObservedAt.UTC().Before(latestNoticeDisputedAt)
+			if resolvesDispute {
+				kind = lcEvProviderDeadResolved
+			} else if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
+				at = o.CanceledAt.UTC()
 			}
-			events = append(events, lcEvent{at: at, kind: lcEvProviderDead, id: o.ID, obs: o})
+			events = append(events, lcEvent{at: at, kind: kind, id: o.ID, obs: o})
 			continue
 		}
 		isLatest := st.latestObs != nil && o.ID == st.latestObs.ID && o.ObservedAt.Equal(st.latestObs.ObservedAt)
@@ -325,14 +328,13 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			out.CurrentPeriodStartsAt = &s
 			out.CurrentPeriodEndsAt = &e
 
-		case lcEvProviderDead:
+		case lcEvProviderDead, lcEvProviderDeadResolved:
 			obs := ev.obs
 			providerImmediateEnd := !obs.KeepsPaidTime && st.collectionPolicy == models.CollectionPolicyProvider && st.rail != models.RailCCBill
 			// While a scheduled period-end cancel is in effect, a provider
 			// reporting canceled/absent confirms it without moving CanceledAt
-			// or extending EndedAt past CurrentPeriodEndsAt (except chargeback
-			// or an immediate non-CCBill provider end).
-			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && obs.EndReason != models.EndReasonChargeback && !providerImmediateEnd {
+			// or cutting EndedAt short of CurrentPeriodEndsAt (except chargeback).
+			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && obs.EndReason != models.EndReasonChargeback {
 				providerConfirmedGone = true
 				if !out.CurrentPeriodEndsAt.After(ci.now) {
 					end := *out.CurrentPeriodEndsAt

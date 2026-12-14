@@ -67,7 +67,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	var hasFailedAttempt bool
 	var hasOwnAttempt bool
 	var hasSkipOrResume bool
-	var hasNonRecoverable bool
+	var hasBlockingDecline bool
 	var earliestDeclineAt time.Time
 
 	for i := range ci.attempts {
@@ -91,8 +91,8 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		if act == "" {
 			act = classifyAttempt(a, st.rail).Action
 		}
-		if act == decline.NonRecoverable {
-			hasNonRecoverable = true
+		if act == decline.NonRecoverable || act == decline.FixPaymentMethod {
+			hasBlockingDecline = true
 		}
 		if earliestDeclineAt.IsZero() || at.Before(earliestDeclineAt) {
 			earliestDeclineAt = at
@@ -187,7 +187,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	// to observe the live schedule rather than replaying stale provider declines
 	// on an expired window; still enforce the 6-month ResumeCutoff.
 	if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
-		hasFailedAttempt && !hasOwnAttempt && !hasSkipOrResume && !hasNonRecoverable {
+		hasFailedAttempt && !hasOwnAttempt && !hasSkipOrResume && !hasBlockingDecline {
 		if w, err := ci.policy.Window(c.CycleHours()); err == nil && ci.now.Sub(due) > w {
 			if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
 				return cutoffOut
@@ -428,31 +428,6 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 
 func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedDunningCase {
 	if st.latestObs != nil && st.latestObs.Status == ObsStatusPastDue {
-		if st.latestObs.NextBillingAt != nil {
-			next := st.latestObs.NextBillingAt.UTC()
-			paidCoversNext := false
-			for _, sp := range s2.spans {
-				if sp.FromPayment && !sp.End.Before(next) {
-					paidCoversNext = true
-					break
-				}
-			}
-			if paidCoversNext {
-				hasFailedAfterPay := false
-				for _, a := range ci.attempts {
-					if a.Kind == "verify" || a.Outcome == "approved" {
-						continue
-					}
-					if s2.latestSettledPaymentAt.IsZero() || a.AttemptedAt.UTC().After(s2.latestSettledPaymentAt) {
-						hasFailedAfterPay = true
-						break
-					}
-				}
-				if !hasFailedAfterPay {
-					return nil
-				}
-			}
-		}
 		due := ci.now
 		if s2.unpaidCycleDue != nil {
 			due = *s2.unpaidCycleDue
@@ -462,11 +437,30 @@ func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Re
 			due = *s2.paidThrough
 		}
 		periodEnd := resolveDunningPeriodEnd(ci, st, due)
+		// Anchor provider grace to the earliest uninterrupted past_due
+		// observation for this same cycle so an inconclusive post-grace probe
+		// returning the unchanged past_due period does not slide grace forward.
 		obsAt := st.latestObs.ObservedAt.UTC()
+		for i := len(st.activeObs) - 2; i >= 0; i-- {
+			prev := &st.activeObs[i]
+			if prev.Status != ObsStatusPastDue {
+				break
+			}
+			if !equalTimePtr(prev.PeriodStartsAt, st.latestObs.PeriodStartsAt) ||
+				!equalTimePtr(prev.NextBillingAt, st.latestObs.NextBillingAt) {
+				break
+			}
+			if !prev.ObservedAt.IsZero() && prev.ObservedAt.UTC().Before(obsAt) {
+				obsAt = prev.ObservedAt.UTC()
+			}
+		}
 		if obsAt.IsZero() {
 			obsAt = ci.now
 		}
 		graceEnd := laterOf(due, obsAt).Add(PeriodGrace)
+		if ci.now.After(graceEnd) {
+			return nil
+		}
 		c := collection.Case{
 			Due:         due,
 			PeriodStart: due,
@@ -486,7 +480,7 @@ func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Re
 		}
 	}
 	// If provider observation is not active for a future period and a failed attempt
-	// exists for the current unpaid due, mirror past_due.
+	// exists for the current unpaid due, mirror past_due until its provider grace ends.
 	if s2.unpaidCycleDue != nil && (st.latestObs == nil || st.latestObs.Status != ObsStatusActive || st.latestObs.NextBillingAt == nil || !st.latestObs.NextBillingAt.UTC().After(ci.now)) {
 		due := *s2.unpaidCycleDue
 		slack := AlignmentSlack(s2.periodStart, &due)
@@ -501,7 +495,10 @@ func resolveProviderDunningMirror(ci canonicalInput, st stage1State, s2 stage2Re
 			}
 			if !at.Before(cutoff) {
 				periodEnd := resolveDunningPeriodEnd(ci, st, due)
-				graceEnd := laterOf(due, at).Add(PeriodGrace)
+				graceEnd := due.Add(PeriodGrace)
+				if ci.now.After(graceEnd) {
+					return nil
+				}
 				c := collection.Case{
 					Due:         due,
 					PeriodStart: due,

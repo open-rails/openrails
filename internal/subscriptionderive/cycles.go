@@ -1013,19 +1013,6 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 	// 2. Settled unreversed payments (all policies).
 	for idx, p := range settledPayments {
 		pid := p.ID
-		if p.PeriodEndsAt != nil && !p.PeriodEndsAt.IsZero() {
-			addSpan(PaidSpan{
-				Start:        cloneTimePtr(p.PeriodStartsAt),
-				End:          p.PeriodEndsAt.UTC(),
-				Source:       "settled_payment",
-				EvidenceAt:   p.OccurredAt.UTC(),
-				PaymentID:    &pid,
-				InvoiceID:    cloneUUIDPtr(p.InvoiceID),
-				KeepCanceled: p.KeepCanceled,
-				FromPayment:  true,
-			})
-			continue
-		}
 		if p.InvoiceID != nil {
 			if inv, ok := paidInvoiceByID[*p.InvoiceID]; ok && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
 				addSpan(PaidSpan{
@@ -1040,6 +1027,19 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 				})
 				continue
 			}
+		}
+		if p.PeriodEndsAt != nil && !p.PeriodEndsAt.IsZero() {
+			addSpan(PaidSpan{
+				Start:        cloneTimePtr(p.PeriodStartsAt),
+				End:          p.PeriodEndsAt.UTC(),
+				Source:       "settled_payment",
+				EvidenceAt:   p.OccurredAt.UTC(),
+				PaymentID:    &pid,
+				InvoiceID:    cloneUUIDPtr(p.InvoiceID),
+				KeepCanceled: p.KeepCanceled,
+				FromPayment:  true,
+			})
+			continue
 		}
 		if !st.cycle.known() {
 			continue

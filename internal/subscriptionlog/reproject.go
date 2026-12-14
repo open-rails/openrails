@@ -605,7 +605,7 @@ func normalizeReprojectInput(in *subscriptionderive.Input, cfg reprojectConfig) 
 	for i := range in.Payments {
 		p := &in.Payments[i]
 		if p.InvoiceID != nil && p.PeriodEndsAt == nil {
-			if inv, ok := invByID[*p.InvoiceID]; ok && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
+			if inv, ok := invByID[*p.InvoiceID]; ok && inv.SourceKind != "provider_pre_schedule" && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
 				e := inv.PeriodEndsAt.UTC()
 				p.PeriodEndsAt = &e
 				if inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {

@@ -2681,7 +2681,8 @@ func TestDerivationFixesBatch(t *testing.T) {
 		catalogEnd := start.Add(30 * 24 * time.Hour)
 		now := start.Add(12 * time.Hour)
 
-		// 1. 2-day intro on 30-day catalog cycle with provider_pre_schedule invoice aligns both invoice and payment spans.
+		// 1. 2-day intro on 30-day catalog cycle with provider_pre_schedule invoice aligns both invoice and payment spans
+		// even when the caller pre-populated raw invoice PeriodEndsAt onto PaymentFact.
 		invInit := uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_inv_init"))
 		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
 		in.Invoices = []InvoiceFact{
@@ -2698,7 +2699,7 @@ func TestDerivationFixesBatch(t *testing.T) {
 			},
 		}
 		in.Payments = []PaymentFact{
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pay_init")), InvoiceID: &invInit, TransactionID: "tx_intro", OccurredAt: start, AmountCents: 200, Currency: "USD", Succeeded: true},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_pay_init")), InvoiceID: &invInit, TransactionID: "tx_intro", OccurredAt: start, AmountCents: 200, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(start), PeriodEndsAt: tPtr(catalogEnd)},
 		}
 		in.Observations = []ObservationFact{
 			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_obs_init")), ObservedAt: start.Add(time.Minute), Status: ObsStatusActive, NextBillingAt: tPtr(introEnd), IntervalDays: 30, Source: "probe"},
@@ -2863,35 +2864,49 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.Nil(t, gotStale.Dunning)
 	})
 
-	t.Run("provider_dunning_mirror_suppressed_when_payment_covers_next_billing", func(t *testing.T) {
+	t.Run("provider_dunning_mirror_grace_window_and_post_grace_exit", func(t *testing.T) {
 		jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 		mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 		obsAt := feb1.Add(time.Hour)
 		now := feb1.Add(10 * time.Hour)
 
-		// Settled payment covers NextBillingAt (mar1) with no later decline -> stays Active.
-		inCovered := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
-		inCovered.PriceCadence.CycleHours = 0
-		inCovered.PriceCadence.CycleMonths = 1
-		inCovered.Payments = []PaymentFact{
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_p1")), TransactionID: "in_paid", OccurredAt: feb1, AmountCents: 900, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(feb1), PeriodEndsAt: tPtr(mar1)},
+		// Stripe past_due enters past_due even with prior paid invoice covering feb1, and anchors graceEnd to obsAt+48h.
+		inStripe := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		inStripe.PriceCadence.CycleHours = 0
+		inStripe.PriceCadence.CycleMonths = 1
+		inStripe.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_p1")), TransactionID: "in_paid", OccurredAt: jan1, AmountCents: 900, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(jan1), PeriodEndsAt: tPtr(feb1)},
 		}
-		inCovered.Observations = []ObservationFact{
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o1")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(feb1), NextBillingAt: tPtr(mar1), Source: "probe"},
+		inStripe.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o1")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(jan1), NextBillingAt: tPtr(feb1), Source: "probe"},
 		}
-		gotCovered := Derive(inCovered)
-		require.NoError(t, ValidateDerivedInvariants(gotCovered))
-		require.Equal(t, models.StatusActive, gotCovered.Status)
-		require.Nil(t, gotCovered.Dunning)
+		gotInGrace := Derive(inStripe)
+		require.NoError(t, ValidateDerivedInvariants(gotInGrace))
+		require.Equal(t, models.StatusPastDue, gotInGrace.Status)
+		require.NotNil(t, gotInGrace.Dunning)
+		require.NotNil(t, gotInGrace.Dunning.EndsAt)
+		require.True(t, gotInGrace.Dunning.EndsAt.Equal(obsAt.Add(PeriodGrace)))
 
-		// Genuine Stripe past_due anchors graceEnd to laterOf(due, obs.ObservedAt)+PeriodGrace (not Now).
+		// Once grace passes and a repeat probe returns the unchanged past_due period, exit past_due into Active + UnverifiedRisk.
+		afterGrace := obsAt.Add(PeriodGrace + time.Minute)
+		inStripe.Now = afterGrace
+		inStripe.Observations = append(inStripe.Observations, ObservationFact{
+			ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o2")), ObservedAt: afterGrace, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(jan1), NextBillingAt: tPtr(feb1), Source: "probe",
+		})
+		gotAfterGrace := Derive(inStripe)
+		require.NoError(t, ValidateDerivedInvariants(gotAfterGrace))
+		require.Equal(t, models.StatusActive, gotAfterGrace.Status)
+		require.Nil(t, gotAfterGrace.Dunning)
+		require.True(t, gotAfterGrace.UnverifiedRisk)
+
+		// Genuine Stripe past_due for next period anchors graceEnd to laterOf(due, obs.ObservedAt)+PeriodGrace.
 		inGenuine := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
 		inGenuine.PriceCadence.CycleHours = 0
 		inGenuine.PriceCadence.CycleMonths = 1
 		inGenuine.Observations = []ObservationFact{
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o2")), ObservedAt: jan1, Status: ObsStatusActive, PeriodStartsAt: tPtr(jan1), NextBillingAt: tPtr(feb1), Source: "probe"},
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o3")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(feb1), NextBillingAt: tPtr(mar1), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o3")), ObservedAt: jan1, Status: ObsStatusActive, PeriodStartsAt: tPtr(jan1), NextBillingAt: tPtr(feb1), Source: "probe"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_mir_o4")), ObservedAt: obsAt, Status: ObsStatusPastDue, PeriodStartsAt: tPtr(feb1), NextBillingAt: tPtr(mar1), Source: "probe"},
 		}
 		gotGen := Derive(inGenuine)
 		require.NoError(t, ValidateDerivedInvariants(gotGen))
@@ -2899,6 +2914,29 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.NotNil(t, gotGen.Dunning)
 		require.NotNil(t, gotGen.Dunning.EndsAt)
 		require.True(t, gotGen.Dunning.EndsAt.Equal(obsAt.Add(PeriodGrace)))
+
+		// CCBill RenewalFailure mirrors past_due within due+48h and exits into Active + UnverifiedRisk once due+48h passes.
+		inCC := baseInput(models.CollectionPolicyProvider, models.RailCCBill, feb1.Add(time.Hour))
+		inCC.PriceCadence.CycleHours = 0
+		inCC.PriceCadence.CycleMonths = 1
+		inCC.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cc_p1")), TransactionID: "cc_paid", OccurredAt: jan1, AmountCents: 1000, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(jan1), PeriodEndsAt: tPtr(feb1)},
+		}
+		inCC.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cc_r1")), Type: FactProviderReadSettled, EffectiveAt: jan1.Add(time.Hour), ProviderRead: &ProviderReadPayload{ReadAt: jan1.Add(time.Hour)}},
+		}
+		inCC.Attempts = []AttemptFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_cc_a1")), AttemptedAt: feb1.Add(time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailCCBill), FailureCode: "BE-140", ProviderSchedule: true},
+		}
+		gotCCIn := Derive(inCC)
+		require.NoError(t, ValidateDerivedInvariants(gotCCIn))
+		require.Equal(t, models.StatusPastDue, gotCCIn.Status)
+		inCC.Now = feb1.Add(PeriodGrace + time.Minute)
+		gotCCOut := Derive(inCC)
+		require.NoError(t, ValidateDerivedInvariants(gotCCOut))
+		require.Equal(t, models.StatusActive, gotCCOut.Status)
+		require.Nil(t, gotCCOut.Dunning)
+		require.True(t, gotCCOut.UnverifiedRisk)
 	})
 
 	t.Run("nmi_expired_window_provider_only_declines_and_no_provider_soft_exhaustion", func(t *testing.T) {
@@ -3063,12 +3101,10 @@ func TestDerivationFixesBatch(t *testing.T) {
 		cancelAt := start.Add(10 * 24 * time.Hour)
 		now := cancelAt.Add(time.Hour)
 
+		// Unscheduled Stripe deletion (no prior CancelAtPeriodEnd) ends immediately at cancelAt.
 		in := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
 		in.Payments = []PaymentFact{
 			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_p1")), TransactionID: "in_str_1", OccurredAt: start, AmountCents: 900, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(start), PeriodEndsAt: tPtr(end)},
-		}
-		in.Facts = []Fact{
-			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_cape")), Type: FactCancelRequested, EffectiveAt: start.Add(5 * 24 * time.Hour), Source: "provider", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
 		}
 		in.Observations = []ObservationFact{
 			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_o1")), ObservedAt: start, Status: ObsStatusActive, PeriodStartsAt: tPtr(start), NextBillingAt: tPtr(end), Source: "probe"},
@@ -3080,6 +3116,67 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.False(t, got.CancelAtPeriodEnd)
 		require.NotNil(t, got.EndedAt)
 		require.True(t, got.EndedAt.Equal(cancelAt))
+
+		// Already-scheduled CancelAtPeriodEnd preserves paid period end when Stripe confirms deletion.
+		inScheduled := in
+		inScheduled.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_str_cape")), Type: FactCancelRequested, EffectiveAt: start.Add(5 * 24 * time.Hour), Source: "customer", Cancel: &CancelRequestPayload{Reason: models.EndReasonUser}},
+		}
+		gotScheduled := Derive(inScheduled)
+		require.NoError(t, ValidateDerivedInvariants(gotScheduled))
+		require.Equal(t, models.StatusActive, gotScheduled.Status)
+		require.True(t, gotScheduled.CancelAtPeriodEnd)
+		require.NotNil(t, gotScheduled.CurrentPeriodEndsAt)
+		require.True(t, gotScheduled.CurrentPeriodEndsAt.Equal(end))
+	})
+
+	t.Run("ccbill_dispute_resolving_dead_probe_beats_same_timestamp_resume", func(t *testing.T) {
+		start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+		paid := start.Add(30 * 24 * time.Hour)
+		t0 := start.Add(25 * 24 * time.Hour)
+		cancelDay := t0.Truncate(24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, t0)
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_ccb_p1")), TransactionID: "cc_1", OccurredAt: start, AmountCents: 1000, Currency: "USD", Succeeded: true, PeriodStartsAt: tPtr(start), PeriodEndsAt: tPtr(paid)},
+		}
+		in.Facts = []Fact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_ccb_res")), Type: FactResumeRequested, EffectiveAt: t0, Source: "provider"},
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_ccb_disp")), Type: FactNoticeDisputed, EffectiveAt: t0, Source: "provider", NoticeDisputed: &NoticeDisputedPayload{EndReason: models.EndReasonUser, Reason: "user"}},
+		}
+		in.Observations = []ObservationFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_ccb_o1")), ObservedAt: t0, Status: ObsStatusCanceled, CanceledAt: tPtr(cancelDay), NextBillingAt: tPtr(paid), KeepsPaidTime: true, Source: "probe"},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonUser, *got.EndReason)
+		require.Equal(t, "user", got.CancelReason)
+		require.NotNil(t, got.CanceledAt)
+		require.True(t, got.CanceledAt.Equal(cancelDay))
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(paid))
+	})
+
+	t.Run("nmi_fix_payment_method_survives_expired_dunning_window", func(t *testing.T) {
+		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+		due := start.Add(7 * 24 * time.Hour)
+		now := due.Add(24 * 24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.PriceCadence.CycleHours = 168
+		in.PriceCadence.CycleMonths = 0
+		in.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_222_p1")), TransactionID: "tx_init", OccurredAt: start, AmountCents: 1000, Currency: "USD", Succeeded: true},
+		}
+		in.Attempts = []AttemptFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_222_a1")), AttemptedAt: due.Add(time.Hour), Kind: "rebill", Outcome: "declined", Rail: string(models.RailNMI), FailureCode: "222", ProviderSchedule: true, PeriodStartsAt: tPtr(due)},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.NotNil(t, got.Dunning)
+		require.Equal(t, collection.WaitPaymentMethod, got.Dunning.Wait)
 	})
 
 	t.Run("paused_nmi_inherits_provider_read_transaction_coverage", func(t *testing.T) {
