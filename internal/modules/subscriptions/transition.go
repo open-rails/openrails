@@ -78,6 +78,9 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ev
 				sub.CurrentPeriodStartsAt = periodStart(g)
 			}
 		}
+		if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.Before(end) {
+			sub.CurrentPeriodStartsAt = nil
+		}
 	}
 	switch {
 	case next.CancelAtPeriodEnd && !before.CancelAtPeriodEnd:

@@ -967,7 +967,7 @@ func (v *Verifier) settleDeclinedActiveNMISubscriptions(ctx context.Context, mid
 			verdict := decline.ClassifyEvidence(dec.Evidence(string(sub.Rail)))
 
 			var unpaidDue *time.Time
-			if due.Before(sub.CurrentPeriodEndsAt.UTC()) && (sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.Before(due)) {
+			if due.Before(sub.CurrentPeriodEndsAt.UTC()) {
 				d := due
 				unpaidDue = &d
 			}

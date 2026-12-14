@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -687,6 +688,13 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			if err != nil {
 				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
 			}
+			if unpaidDue && subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodStartsAt == nil {
+				start, rerr := resolveRewoundPeriodStart(ctx, db, subscription)
+				if rerr != nil {
+					return fmt.Errorf("resolve rewound period start for %s: %w", subscription.ID, rerr)
+				}
+				subscription.CurrentPeriodStartsAt = start
+			}
 		}
 		c = decision.Case
 		if _, held := event.(lifecycle.TerminalHeld); held && subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusPastDue {
@@ -899,4 +907,124 @@ func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args payment
 	}
 	// Four running at once: this decline's ask is left to them.
 	return nil
+}
+
+// resolveRewoundPeriodStart determines the start of the prior paid period when
+// an unpaid NMI renewal decline rewinds current_period_ends_at backward to the
+// unpaid due date. It uses only real evidence (paid invoice, settled charge, or
+// known billing cadence clamped to started_at) and returns nil when unknown.
+func resolveRewoundPeriodStart(ctx context.Context, d *db.DB, sub *models.Subscription) (*time.Time, error) {
+	if sub == nil || sub.CurrentPeriodEndsAt == nil {
+		return nil, nil
+	}
+	end := sub.CurrentPeriodEndsAt.UTC()
+	q := d.Gen(ctx)
+
+	var hours, months int
+	if sub.ProviderTerms != nil {
+		if sub.ProviderTerms.Months > 0 {
+			months = sub.ProviderTerms.Months
+		} else if sub.ProviderTerms.Hours > 0 {
+			hours = sub.ProviderTerms.Hours
+		}
+	}
+	if hours == 0 && months == 0 && sub.PriceID != uuid.Nil {
+		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			if price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0 {
+				months = int(*price.BillingIntervalMonths)
+			} else if price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0 {
+				hours = int(*price.BillingIntervalHours)
+			}
+		}
+	}
+	hasCycle := hours > 0 || months > 0
+	var cycleStart time.Time
+	if hasCycle {
+		if months > 0 {
+			cycleStart = calendarutil.AddMonths(end, -months).UTC()
+		} else {
+			cycleStart = end.Add(-time.Duration(hours) * time.Hour).UTC()
+		}
+	}
+
+	const slack = 24 * time.Hour
+	paidStatus := "paid"
+	invs, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Status:         &paidStatus,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var slackInvStart *time.Time
+	for i := range invs {
+		inv := &invs[i]
+		if inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+			continue
+		}
+		invStart := inv.PeriodStartsAt.UTC()
+		invEnd := inv.PeriodEndsAt.UTC()
+		if !invStart.Before(end) {
+			continue
+		}
+		if invEnd.Equal(end) {
+			return &invStart, nil
+		}
+		if slackInvStart == nil && invEnd.Sub(end).Abs() <= slack {
+			cand := invStart
+			slackInvStart = &cand
+		}
+	}
+	if slackInvStart != nil {
+		return slackInvStart, nil
+	}
+
+	chargeKind := "charge"
+	pays, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Kind:           &chargeKind,
+		RowLimit:       10,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range pays {
+		p := &pays[i]
+		if p.ReversalKind != nil || p.Amount <= 0 {
+			continue
+		}
+		at := p.OccurredAt.UTC()
+		if !at.Before(end) {
+			continue
+		}
+		if hasCycle {
+			if !at.Before(cycleStart.Add(-slack)) {
+				return &at, nil
+			}
+			break
+		}
+		if end.Sub(at) <= 366*24*time.Hour {
+			return &at, nil
+		}
+		break
+	}
+
+	if !hasCycle {
+		return nil, nil
+	}
+	cand := cycleStart
+	if sub.StartedAt != nil && !sub.StartedAt.IsZero() && sub.StartedAt.UTC().After(cand) && sub.StartedAt.UTC().Before(end) {
+		cand = sub.StartedAt.UTC()
+	}
+	if !cand.Before(end) {
+		return nil, nil
+	}
+	return &cand, nil
 }
