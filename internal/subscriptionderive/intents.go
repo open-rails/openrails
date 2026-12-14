@@ -24,6 +24,7 @@ func resolveStage5(ci canonicalInput, st stage1State, s2 stage2Result, out Deriv
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerAlreadyGone(st) &&
 		!isEndedFromImportOnly(ci, st, out) &&
+		!isHistoricalBackfillEnd(ci, st, out) &&
 		!isCanceledFromProviderOnly(ci, st, out) {
 		anchor := cancelAnchorTime(ci, out)
 		key := fmt.Sprintf("provider_cancel:%s:%s:%s", out.SubscriptionID, out.RailSubscriptionID, anchor.UTC().Format(time.RFC3339))
@@ -289,6 +290,44 @@ func isEndedFromImportOnly(ci canonicalInput, st stage1State, out DerivedSubscri
 		}
 	}
 	return true
+}
+
+// isHistoricalBackfillEnd reports whether a pre-0009 ended subscription has no
+// live provider schedule observation, no post-migration lifecycle facts, and no
+// existing provider_cancel action — so reprojection must not fabricate a new
+// remote cancel or deletion schedule for historical already-ended rows.
+func isHistoricalBackfillEnd(ci canonicalInput, st stage1State, out DerivedSubscription) bool {
+	if out.Status != models.StatusEnded || out.CancelAtPeriodEnd {
+		return false
+	}
+	if out.Dunning != nil && out.Dunning.TerminalOutcome != 0 {
+		return false
+	}
+	if st.latestObs != nil {
+		switch st.latestObs.Status {
+		case ObsStatusActive, ObsStatusTrialing, ObsStatusPastDue:
+			return false
+		}
+	}
+	for _, a := range ci.actions {
+		if a.Kind == IntentProviderCancel {
+			return false
+		}
+	}
+	hasBackfill := false
+	for _, f := range ci.facts {
+		switch f.Type {
+		case FactCancelRequested:
+			if f.Cancel != nil && f.Cancel.HistoricalBackfill {
+				hasBackfill = true
+			} else if f.Cancel == nil || !f.Cancel.ReasonOnly {
+				return false
+			}
+		case FactReinstateRequested, FactResumeRequested:
+			return false
+		}
+	}
+	return hasBackfill
 }
 
 func isCanceledFromProviderOnly(ci canonicalInput, _ stage1State, out DerivedSubscription) bool {

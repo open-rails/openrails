@@ -4109,4 +4109,64 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.NotNil(t, got.CurrentPeriodEndsAt)
 		require.True(t, got.CurrentPeriodEndsAt.Equal(secondEnd), "equal-timestamp reinstate must not rewind newer active span")
 	})
+
+	t.Run("historical_backfill_ended_row_suppresses_spurious_provider_cancel_unless_observed_live", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+		ended := time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC)
+
+		makeInput := func() Input {
+			in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+			in.CreatedAt = ended.Add(-30 * 24 * time.Hour)
+			in.Facts = []Fact{
+				{
+					ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("hist_open")),
+					Type:        FactOpeningAgreement,
+					EffectiveAt: in.CreatedAt,
+					Source:      "system",
+					Opening: &OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "nmi-old-1",
+						PriceID:            fixedUUID(10),
+						ProductID:          fixedUUID(11),
+					},
+				},
+				{
+					ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("hist_cancel")),
+					Type:        FactCancelRequested,
+					EffectiveAt: ended,
+					Source:      "system",
+					Cancel: &CancelRequestPayload{
+						Reason:             models.EndReasonUser,
+						EndedAt:            tPtr(ended),
+						HistoricalBackfill: true,
+					},
+				},
+			}
+			return in
+		}
+
+		// Case A: no live observation and no existing action -> no spurious provider_cancel or DeletionScheduledAt.
+		gotIdle := Derive(makeInput())
+		require.NoError(t, ValidateDerivedInvariants(gotIdle))
+		require.Equal(t, models.StatusEnded, gotIdle.Status)
+		require.Nil(t, gotIdle.DeletionScheduledAt)
+		require.False(t, hasIntentKind(gotIdle.DesiredIntents, IntentProviderCancel))
+
+		// Case B: live provider observation proves schedule is still billing -> emits provider_cancel + DeletionScheduledAt.
+		inLive := makeInput()
+		inLive.Observations = []ObservationFact{
+			{
+				ID:         uuid.NewSHA1(uuid.NameSpaceOID, []byte("hist_live_obs")),
+				ObservedAt: now.Add(-time.Hour),
+				Status:     ObsStatusActive,
+				Source:     "roster",
+			},
+		}
+		gotLive := Derive(inLive)
+		require.NoError(t, ValidateDerivedInvariants(gotLive))
+		require.Equal(t, models.StatusEnded, gotLive.Status)
+		require.NotNil(t, gotLive.DeletionScheduledAt)
+		require.True(t, hasIntentKind(gotLive.DesiredIntents, IntentProviderCancel))
+	})
 }

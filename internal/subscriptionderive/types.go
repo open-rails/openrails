@@ -204,6 +204,7 @@ type CancelRequestPayload struct {
 	EndedAt             *time.Time
 	ReasonOnly          bool
 	OverwriteImport     bool
+	HistoricalBackfill  bool
 }
 
 type ReinstatePayload struct {
