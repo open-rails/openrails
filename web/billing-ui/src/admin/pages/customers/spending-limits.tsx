@@ -186,9 +186,11 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                   <TableRow key={code} data-currency={code}>
                     <TableCell className="font-medium">{code}</TableCell>
                     <TableCell className="tabular-nums">
-                      {limit && isPositiveDecimal(limit.amount)
-                        ? formatSummaryAmount(limit.amount, code)
-                        : "None"}
+                      {!limit
+                        ? "None"
+                        : isPositiveDecimal(limit.amount)
+                          ? formatSummaryAmount(limit.amount, code)
+                          : `${formatSummaryAmount(limit.amount, code)} (credit off)`}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {formatSummaryAmount(
