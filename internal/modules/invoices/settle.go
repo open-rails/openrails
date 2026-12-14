@@ -400,7 +400,7 @@ func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, 
 	if !sale {
 		return nil
 	}
-	return entitled(ctx, q, merchantID, customerID, lines, at)
+	return entitled(ctx, s.DB, q, merchantID, customerID, lines, at)
 }
 
 // recordPayment writes the charge as the invoice's payment.
@@ -760,7 +760,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		}
 		// Money received outside OpenRails buys what a purchase would then: a
 		// product its customer did not qualify for when it paid is refused.
-		if err := entitled(ctx, q, mid.UUID(), invoice.CustomerID, invoice.Lines, paidAt); err != nil {
+		if err := entitled(ctx, s.DB, q, mid.UUID(), invoice.CustomerID, invoice.Lines, paidAt); err != nil {
 			return err
 		}
 		charge := Charge{Manual: true, PaymentID: uuidutil.NewV7(), TransactionID: in.TransactionID, Amount: in.Amount, Currency: invoice.Currency, PurchasedAt: paidAt.Truncate(time.Microsecond)}

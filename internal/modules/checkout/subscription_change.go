@@ -384,7 +384,7 @@ func (s *Collector) resolveChange(ctx context.Context, req *SubscriptionChangeRe
 		}
 		// A product that sells only to holders of some keys takes a change
 		// into it on the same terms as a purchase of it.
-		missing, err := invoices.MissingEntitlements(ctx, s.deps.db.Gen(ctx), sub.MerchantID, sub.CustomerID, c.product, s.now())
+		missing, err := invoices.MissingEntitlements(ctx, s.deps.db, s.deps.db.Gen(ctx), sub.MerchantID, sub.CustomerID, c.product, s.now())
 		if err != nil {
 			return nil, err
 		}

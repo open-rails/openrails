@@ -790,6 +790,47 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, billing.InvoicePaid, read.Status)
 		})
 	})
+	t.Run("OR-J27-S29/a-key-suspended-for-non-payment-does-not-buy-a-product-that-requires-it", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		addon, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key:                  "member-addon",
+			DisplayName:          "Member addon",
+			Ownership:            catalog.OwnershipConsumable,
+			Entitlements:         []string{"addon:owned"},
+			RequiredEntitlements: []string{"membership:paid"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID:       addon.ID,
+			Key:             "member-addon",
+			Currency:        "USD",
+			Kind:            "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
+		})
+		require.NoError(t, err)
+		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: sub.CustomerID,
+			Lines:      []billing.LineParams{{PriceID: price.ID}},
+		}, openrails.WithIdempotencyKey("addon-while-paid"))
+		require.NoError(t, err)
+
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "past_due")
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "suspend ends the dunned member's access")
+
+		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: sub.CustomerID,
+			Lines:      []billing.LineParams{{PriceID: price.ID}},
+		}, openrails.WithIdempotencyKey("addon-while-suspended"))
+		requireCode(t, err, billing.CodeEntitlementRequired)
+	})
 }
 
 func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.EntitlementGrant) {
