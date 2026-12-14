@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -136,11 +135,13 @@ func (s *SubscriptionLifecycleService) askForCard(ctx context.Context, d *db.DB,
 		if sub.CancelAtPeriodEnd || (dunningOnly && !inDunningStatus(sub.Status)) {
 			continue
 		}
-		queued, err := s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{})
+		n, err := s.queueNotice(ctx, d, sub, models.NotificationPaymentMethodUpdateRequired, nil, NoticeOptions{}, now)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, queued...)
+		if n != nil {
+			out = append(out, n)
+		}
 	}
 	return out, nil
 }
@@ -164,5 +165,12 @@ func (s *SubscriptionLifecycleService) AskForExpiringCard(ctx context.Context, d
 	}
 	renewal := sub.CurrentPeriodEndsAt.UTC()
 	notice := models.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
-	return s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{Notice: notice})
+	n, err := s.queueNotice(ctx, d, sub, models.NotificationPaymentMethodUpdateRequired, nil, NoticeOptions{Notice: notice}, now)
+	if err != nil {
+		return nil, err
+	}
+	if n == nil {
+		return nil, nil
+	}
+	return []*models.NotificationEvent{n}, nil
 }

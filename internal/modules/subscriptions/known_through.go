@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -56,7 +55,7 @@ func providerEnd(ctx context.Context, sub *models.Subscription) bool {
 		return false
 	}
 	switch sub.LifecycleDecision() {
-	case lifecycle.Name(lifecycle.ProviderCanceled{}), lifecycle.Name(lifecycle.Cancel{}):
+	case "provider_canceled", "cancel":
 		return true
 	}
 	return false
@@ -122,4 +121,11 @@ func checkRecordKnown(ctx context.Context, d *db.DB, sub *models.Subscription, a
 		return fmt.Errorf("%w: subscription %s: %s", ErrRecordStale, sub.ID, hold.Reason)
 	}
 	return nil
+}
+
+// CheckEnding refuses ending sub at at on a record of its PSP that stops short
+// of at (ErrRecordStale). Local endings do not wait on writes=readonly; any
+// external provider stop is queued separately in billing.actions and gated there.
+func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
+	return checkRecordKnown(ctx, d, sub, at)
 }

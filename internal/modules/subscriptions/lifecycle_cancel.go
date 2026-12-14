@@ -306,7 +306,7 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		}
 		q := dbb.Gen(ctx)
 		cancelReason := normalize.FromPtr(c.Reason)
-		by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Cancel{}))
+		by := subscriptionlog.By(ctx, "cancel")
 		by.CancelReason = cancelReason
 		if sub.Pending != nil {
 			dropAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactScheduledChangeCanceled)
@@ -451,7 +451,7 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 				sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.After(now) {
 				return nil
 			}
-			if _, err := ReprojectEngine(ctx, txdb, sub, now, subscriptionlog.By(ctx, lifecycle.Name(lifecycle.PeriodEnded{}))); err != nil {
+			if _, err := ReprojectEngine(ctx, txdb, sub, now, subscriptionlog.By(ctx, "period_ended")); err != nil {
 				return fmt.Errorf("finalize period-end cancel: reproject subscription %s: %w", sub.ID, err)
 			}
 			if sub.Status != models.StatusEnded {
@@ -517,7 +517,7 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 				}
 			}
 			if !already {
-				if _, err := s.queueNotice(ctx, txdb, sub, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason}, now); err != nil {
+				if _, err := s.queueNotice(ctx, txdb, sub, models.NotificationSubscriptionEnded, nil, NoticeOptions{EndedReason: reason}, now); err != nil {
 					return fmt.Errorf("finalize period-end cancel: queue notice %s: %w", sub.ID, err)
 				}
 			}

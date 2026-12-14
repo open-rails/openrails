@@ -5,18 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -75,7 +70,11 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			// Dunning and grace access are derived on read from subscription state.
 
 		case lifecycle.Notify:
-			n, err := s.queueNotice(ctx, d, sub, e.Kind, granted, opts, now)
+			var window *PeriodWindow
+			if granted != nil {
+				window = &PeriodWindow{Start: granted.Start, End: granted.End}
+			}
+			n, err := s.queueNotice(ctx, d, sub, models.NotificationEventType(e.Kind), window, NoticeOptions{EndedReason: opts.EndedReason, Notice: opts.Notice}, now)
 			if err != nil {
 				return nil, err
 			}
@@ -98,11 +97,11 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		s.Log.WarnContext(ctx, "no provider-cancel scheduler wired: the provider cancel is NOT queued (wiring gap)", "subscription_id", sub.ID, "rail", sub.Rail)
 		return nil
 	}
-	at, queues := ProviderStopDue(sub, now)
-	if !queues {
-		return nil
-	}
 	if rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
+		if sub.DeletionScheduledAt != nil {
+			return nil
+		}
+		at := SystemDeferredDeleteAt(sub, now)
 		sub.DeletionScheduledAt = &at
 	}
 	if err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -111,153 +110,6 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		return fmt.Errorf("queue provider cancel %s: %w", sub.ID, err)
 	}
 	return nil
-}
-
-// ProviderStopDue is when the provider stop a terminal transition queues for
-// sub at now is due: an NMI delete waits out the system cooling-off window;
-// queues is false when an NMI delete is scheduled already.
-func ProviderStopDue(sub *models.Subscription, now time.Time) (due time.Time, queues bool) {
-	if !rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
-		return now, true
-	}
-	if sub.DeletionScheduledAt != nil {
-		return time.Time{}, false
-	}
-	return SystemDeferredDeleteAt(sub, now), true
-}
-
-func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRevokeReason {
-	switch {
-	case opts.RevokeReason != "":
-		return opts.RevokeReason
-	case sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback:
-		return models.AccessRevokeChargeback
-	default:
-		return models.AccessRevokeDunning
-	}
-}
-
-// queueNotice queues one customer notice, idempotent per subscription, kind
-// and period so a replayed transition never notifies twice.
-func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB, sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) (*models.NotificationEvent, error) {
-	n := NoticeOf(sub, kind, granted, opts, now)
-	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
-		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
-	}
-	return n, nil
-}
-
-// PaymentIssueNoticeID is the one payment-issue notice of sub's dunning case
-// for the renewal it is due: the case's first failed attempt tells the
-// member whether and when it is retried, and its retries, and any later ask
-// for a card in the same case, tell them nothing more. The end is its own
-// notice.
-func PaymentIssueNoticeID(sub *models.Subscription) uuid.UUID {
-	key, at := "payment_issue", uuidutil.TimeOf(sub.ID)
-	if sub.CurrentPeriodEndsAt != nil {
-		key, at = key+":"+sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano), *sub.CurrentPeriodEndsAt
-	}
-	return uuidutil.DerivedV7(at, sub.ID, key)
-}
-
-// inDunning reports a notice of kind about sub's dunning case: a payment
-// issue while it is past_due or awaiting a card.
-func inDunning(sub *models.Subscription, kind lifecycle.NoticeKind) bool {
-	return (kind == lifecycle.NoticePaymentFailed || kind == lifecycle.NoticeUpdateMethod) &&
-		sub.Status == models.StatusPastDue
-}
-
-// NoticeOf is the customer notice of kind a transition of sub queues.
-func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) *models.NotificationEvent {
-	data := opts.Notice
-	data.SubscriptionID = billing.SubscriptionID(sub.ID)
-	data.ProductID = billing.ProductID(sub.ProductID)
-	if data.Rail == "" {
-		data.Rail, data.RailSubscriptionID = billing.Rail(sub.Rail), sub.RailSubscriptionID
-	}
-	if (kind == lifecycle.NoticeEnded || kind == lifecycle.NoticeCanceled) && opts.EndedReason != "" {
-		data.Reason = string(opts.EndedReason)
-	}
-	if kind == lifecycle.NoticeCanceled {
-		data.AccessEnded = false
-		if sub.CurrentPeriodEndsAt != nil {
-			at := sub.CurrentPeriodEndsAt.UTC()
-			data.EndedAt = &at
-		}
-	}
-	if kind == lifecycle.NoticePaymentFailed && data.RetryStatus == "" {
-		recovery := subscriptionFailureNotice(sub, collection.Case{}, &FailMembershipParams{}, false)
-		data.RetryStatus, data.RecoveryAction, data.NextAttemptAt = recovery.RetryStatus, recovery.RecoveryAction, recovery.NextAttemptAt
-	}
-	if kind == lifecycle.NoticeUpdateMethod {
-		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryPaymentMethodRequired, billing.NotificationRecoveryUpdatePaymentMethod
-	}
-	// The id's instant is the last the key names (the subscription's own
-	// when it names none); a renewal's is its period start (renewalNoticeKey).
-	key, at := string(kind), uuidutil.TimeOf(sub.ID)
-	if sub.CurrentPeriodEndsAt != nil {
-		key, at = key+":"+sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano), *sub.CurrentPeriodEndsAt
-	}
-	if sub.EndedAt != nil {
-		key, at = key+":"+sub.EndedAt.UTC().Format(time.RFC3339Nano), *sub.EndedAt
-	}
-	if granted != nil {
-		start, end := granted.Start, granted.End
-		data.PeriodStartsAt, data.PeriodEndsAt = periodStart(*granted), &end
-		if kind == lifecycle.NoticeRenewed {
-			key, at = renewalNoticeKey(start, end), start
-			if start.IsZero() {
-				at = end
-			}
-		}
-	}
-	id := uuidutil.DerivedV7(at, sub.ID, key)
-	if inDunning(sub, kind) {
-		id = PaymentIssueNoticeID(sub)
-	}
-	return &models.NotificationEvent{ID: id, CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now, Ongoing: inDunning(sub, kind)}
-}
-
-// ApplyScheduledTier opens a scheduled period-end tier change on a provider
-// renewal of an NMI schedule: the provider already bills the scheduled price,
-// so the renewed period is the new tier's. Call after a RenewalPaid
-// transition, before persisting the row. It returns the products it moved between.
-func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d *db.DB, sub *models.Subscription) (from, to *models.Product, err error) {
-	if sub.CollectionPolicy == models.CollectionPolicyEngine || !rails.IsNMI(sub.Rail) ||
-		sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil {
-		return nil, nil, nil
-	}
-	change := sub.Pending
-	if !change.IsDue(*sub.CurrentPeriodStartsAt) || change.FromPriceID != sub.PriceID {
-		return nil, nil, nil
-	}
-	price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("scheduled tier %s: price: %w", sub.ID, err)
-	}
-	product, err := catalog.NewProductService(d).GetByID(ctx, price.ProductID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("scheduled tier %s: product: %w", sub.ID, err)
-	}
-	previous, err := catalog.NewProductService(d).GetByID(ctx, sub.ProductID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("scheduled tier %s: previous product: %w", sub.ID, err)
-	}
-	if err := ApplyChange(ctx, d, sub, *sub.CurrentPeriodStartsAt); err != nil {
-		return nil, nil, fmt.Errorf("scheduled tier %s: %w", sub.ID, err)
-	}
-	sub.PriceID, sub.ProductID = price.ID, product.ID
-	sub.AccessDurationHoursSnapshot = price.AccessDurationHours
-	sub.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
-	sub.Price = price
-	return previous, product, nil // The caller grants the newly paid period of the new product.
-}
-
-// CheckEnding refuses ending sub at at on a record of its PSP that stops short
-// of at (ErrRecordStale). Local endings do not wait on writes=readonly; any
-// external provider stop is queued separately in billing.actions and gated there.
-func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
-	return checkRecordKnown(ctx, d, sub, at)
 }
 
 // periodStart is a granted period's start, nil when no evidence dates it.

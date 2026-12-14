@@ -432,7 +432,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 				if err := incidents.Applied(ctx, q, subscription.MerchantID); err != nil {
 					return fmt.Errorf("record cancel approval: %w", err)
 				}
-				by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Cancel{}))
+				by := subscriptionlog.By(ctx, "cancel")
 				by.CancelReason = reason
 				if subscription.Pending != nil {
 					dropAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactScheduledChangeCanceled)

@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -82,35 +81,6 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 		}
 	}
 	return ev, opts, func(context.Context, *db.DB, *models.Subscription) (bool, error) { return false, nil }
-}
-
-// heldAction is the finding's recommended action when blocked refuses the end.
-func (e DueEnd) heldAction(sub *models.Subscription, blocked string) string {
-	switch e {
-	case EndAwaitingMethod:
-		return fmt.Sprintf("subscription %s waited for a new payment method past its dunning window but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
-	case EndAdviceDeferred:
-		return fmt.Sprintf("the issuer deferred every retry of subscription %s past its next renewal, but ending it there was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
-	}
-	return fmt.Sprintf("subscription %s reached a held terminal outcome but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
-}
-
-// EndDue applies the end e to sub. One blocked keeps waiting, access intact:
-// as an item of the hold of its control (heldBy, the merchant's writes or
-// destructive arming, incidents.Control*), whose lifting runs the due pass
-// again, else under a standing incident of its own.
-func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy, blocked string) (bool, error) {
-	now := s.now()
-	if heldBy != "" {
-		return false, holds.RaiseItem(ctx, d.Gen(ctx), holds.Control(sub.MerchantID, heldBy, blocked), heldSubject(sub.ID),
-			map[string]any{"subscription_id": sub.ID, "status": sub.Status, "refusal": blocked})
-	}
-	if blocked != "" {
-		held := TerminalHold{Reason: blocked, Remedy: SwitchRemedy}
-		return false, s.raiseTerminalHeld(ctx, d, sub, held, e.heldAction(sub, blocked), nil, now)
-	}
-	ev, opts, premise := e.decision(now)
-	return s.Decide(ctx, d, sub.ID, ev, opts, premise)
 }
 
 // ApplyDueEnd applies e to subID in one atomic transaction (subscription row

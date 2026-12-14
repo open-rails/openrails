@@ -5,7 +5,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -33,14 +32,6 @@ func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *mo
 		return nil, ""
 	}
 	return &amount, catalogwire.Currency(price.Currency)
-}
-
-// UnpaidEndOptions are the notice options of sub's end for failure to pay
-// that no decline of its own ended (a renewal unpaid past the resume
-// cutoff): the reason, and the renewal it did not pay.
-func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) EffectOptions {
-	amount, currency := renewalAmountDue(ctx, catalog.NewPriceService(d), sub, &FailMembershipParams{})
-	return EffectOptions{EndedReason: SubscriptionEndReasonExpired, Notice: models.NotificationData{AmountDue: amount, Currency: currency}}
 }
 
 // retriesLeft is how many more times a case's renewal is retried under the

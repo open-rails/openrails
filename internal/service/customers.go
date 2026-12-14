@@ -447,7 +447,7 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		}
 		for _, row := range subs.Items {
 			sub := row.Subscription
-			paid := (sub.Status == models.StatusEnded && subscriptions.SnapshotOf(sub).EndedAt.After(now)) ||
+			paid := (sub.Status == models.StatusEnded && subscriptionEndedAt(sub).After(now)) ||
 				(sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now))
 			if !sub.Status.Live() && !paid {
 				continue
@@ -492,4 +492,14 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the customer directory did not answer; retry the erasure before deleting the user")
 	}
 	return err
+}
+
+func subscriptionEndedAt(sub *models.Subscription) time.Time {
+	if sub.EndedAt != nil {
+		return sub.EndedAt.UTC()
+	}
+	if sub.CurrentPeriodEndsAt != nil {
+		return sub.CurrentPeriodEndsAt.UTC()
+	}
+	return time.Time{}
 }

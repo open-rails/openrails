@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 )
 
 // recordHostEvents emits standard dot-notation subscription.* host events for
@@ -115,7 +114,7 @@ func renewed(old, s *gen.BillingSubscription, decision string) bool {
 }
 
 func periodAdvanced(old, s *gen.BillingSubscription, decision string) bool {
-	if old == nil || s.DeletedAt != nil || decision == lifecycle.Name(lifecycle.RenewalReanchored{}) {
+	if old == nil || s.DeletedAt != nil || decision == "renewal_reanchored" {
 		return false
 	}
 	return old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)

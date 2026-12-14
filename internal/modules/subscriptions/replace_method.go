@@ -44,7 +44,7 @@ func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now 
 		if most, err := policy.MaxFailures(c.CycleHours()); err == nil && c.Declines >= most {
 			c.Declines = most - 1
 		}
-		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
+		sub.RecordHistoryDecision("method_replaced")
 	}
 	if err := SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
 		return err
@@ -140,7 +140,7 @@ func wakeReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethod
 				return err
 			}
 			q := d.Gen(ctx)
-			by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.MethodReplaced{}))
+			by := subscriptionlog.By(ctx, "method_replaced")
 			by.FromDunningState = string(fromDunning)
 			factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPaymentMethodUpdated)
 			if err != nil {

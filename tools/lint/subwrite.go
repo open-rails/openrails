@@ -54,11 +54,9 @@ func (f *writesSubscriptions) String() string {
 // and EndCanceledSubscriptionAccess are intentionally excluded.
 var phase3LegacyProviderDerivedQueries = map[string]bool{
 	"UpdateSubscriptionAt":             true,
-	"SettleBookEnd":                    true,
 	"MarkSubscriptionProviderEnded":    true,
 	"SetPendingChange":                 true,
 	"StampProviderRead":                true,
-	"HydrateSubscriptionPeriodStart":   true,
 	"MarkProviderStopPending":          true,
 	"ClearSubscriptionDeletionMarker":  true,
 	"RecoverCCBillEndReason":           true,

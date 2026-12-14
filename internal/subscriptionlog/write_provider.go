@@ -27,14 +27,6 @@ func RecoverStart(ctx context.Context, q *gen.Queries, by Attribution, p gen.Rec
 	})
 }
 
-// HydratePeriodStart fills a missing current_period_starts_at on a live
-// subscription from observed invoice, payment, or cadence evidence.
-func HydratePeriodStart(ctx context.Context, q *gen.Queries, by Attribution, p gen.HydrateSubscriptionPeriodStartParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.HydrateSubscriptionPeriodStart(ctx, p)
-	})
-}
-
 // Materialize inserts a local subscription row for a discovered remote
 // provider subscription, idempotently returning no rows if it already exists.
 func Materialize(ctx context.Context, q *gen.Queries, by Attribution, p gen.ReconcileMaterializeSubscriptionParams) ([]gen.BillingSubscription, error) {

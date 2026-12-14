@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -750,7 +749,7 @@ func TestConvergeStaleRetryAndLateTerminalCancel(t *testing.T) {
 			Subscriptions: []RemoteSubscription{{
 				RailSubscriptionID: "nmi_late_cancel",
 				Status:             SubscriptionStatusCanceled,
-				EndReason:          string(lifecycle.EndUser),
+				EndReason:          string(models.EndReasonUser),
 				CanceledAt:         &canceledAt,
 			}},
 		}

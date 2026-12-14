@@ -40,14 +40,6 @@ func UpdateAt(ctx context.Context, q *gen.Queries, by Attribution, p gen.UpdateS
 	})
 }
 
-// SettleBookEnd shortens an ended or period-end-canceled subscription's access
-// boundary to its provider-confirmed paid-through instant.
-func SettleBookEnd(ctx context.Context, q *gen.Queries, by Attribution, p gen.SettleBookEndParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SettleBookEnd(ctx, p)
-	})
-}
-
 // MarkProviderEnded transitions a period-end-canceled subscription to ended
 // immediately before its provider deletes it.
 func MarkProviderEnded(ctx context.Context, q *gen.Queries, by Attribution, p gen.MarkSubscriptionProviderEndedParams) ([]gen.BillingSubscription, error) {

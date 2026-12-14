@@ -2195,7 +2195,7 @@ func (s *CCBillWebhookService) ccbillNewerThan(ctx context.Context, d *db.DB, su
 	case err != nil && !db.IsNotFound(err):
 		return nil, false, fmt.Errorf("read latest CCBill charge of %s: %w", sub.ID, err)
 	}
-	disputed, err = q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{ccbillReactivated, lifecycle.Name(lifecycle.Resume{})}, After: at})
+	disputed, err = q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{ccbillReactivated, "resume"}, After: at})
 	if err != nil {
 		return nil, false, fmt.Errorf("read reactivation of %s: %w", sub.ID, err)
 	}

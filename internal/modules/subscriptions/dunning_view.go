@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -71,7 +70,7 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	if posture.Limited() {
 		for _, sub := range dunned {
 			view := out[sub.ID]
-			if view == nil || OwnerOf(sub) == lifecycle.Provider {
+			if view == nil || sub.CollectionPolicy == models.CollectionPolicyProvider {
 				continue
 			}
 			view.Paused = true
@@ -143,7 +142,7 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 			out.Amount, out.Currency = &dec, &currency
 		}
 	}
-	if !ok || OwnerOf(sub) == lifecycle.Provider {
+	if !ok || sub.CollectionPolicy == models.CollectionPolicyProvider {
 		return out, nil
 	}
 	invoice := billing.InvoiceID(c.InvoiceID)

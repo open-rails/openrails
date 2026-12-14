@@ -56,6 +56,8 @@ type ReprojectMerchantSummary struct {
 type reprojectConfig struct {
 	dryRun                   bool
 	reconcileActions         bool
+	skipVerification         bool
+	preserveRestoredState    bool
 	attribution              *Attribution
 	merchantCtx              *subscriptionderive.MerchantContext
 	continueOnInvariantError bool
@@ -64,7 +66,7 @@ type reprojectConfig struct {
 	inputMutator             func(*subscriptionderive.Input)
 }
 
-// ReprojectOption configures Reproject and ReprojectInTx.
+// ReprojectOption configures Reproject, ReprojectInTx, and ReprojectMerchantInTx.
 type ReprojectOption func(*reprojectConfig)
 
 // WithDryRun evaluates causal derivation and computes shadow/action diffs
@@ -83,6 +85,23 @@ func WithReconcileActions() ReprojectOption {
 // reprojection call.
 func WithSkipActions() ReprojectOption {
 	return func(c *reprojectConfig) { c.reconcileActions = false }
+}
+
+// WithSkipVerification disables queueing verification reads in
+// billing.psp_reads (and UnverifiedChannel notifications) for the reprojection
+// call.
+func WithSkipVerification() ReprojectOption {
+	return func(c *reprojectConfig) { c.skipVerification = true }
+}
+
+// WithPreserveRestoredState adapts reprojection for merchant archive restores
+// where transient/analytics tables (payment_attempts, provider_schedules,
+// psp_sync_state) are excluded and restored PSPs are freshly marked stale. It
+// clears the synthetic PSPStale gate for pre-restore observations and prevents
+// missing excluded-table evidence from reopening ended subscriptions or
+// clearing active dunning / scheduled period-end cancellations.
+func WithPreserveRestoredState() ReprojectOption {
+	return func(c *reprojectConfig) { c.preserveRestoredState = true }
 }
 
 // WithAttribution overrides the change-log attribution used when a shadow row
@@ -319,6 +338,9 @@ func ReprojectInTx(
 		cur := subs[i]
 		normalizeReprojectInput(&inputs[i], cfg)
 		derived, exp := subscriptionderive.DeriveWithExplanation(inputs[i])
+		if cfg.preserveRestoredState {
+			preserveRestoredLifecycle(cur, inputs[i], &derived)
+		}
 
 		if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
 			if !cfg.continueOnInvariantError {
@@ -353,7 +375,7 @@ func ReprojectInTx(
 			res.PendingChangeID = pendingChangeID
 		}
 
-		if !cfg.dryRun && shouldQueueVerification(cur, derived) {
+		if !cfg.dryRun && !cfg.skipVerification && shouldQueueVerification(cur, derived) {
 			if _, err := QueueVerification(projCtx, q, cur.MerchantID, cur.ID, cur.PspID, now); err != nil {
 				return nil, fmt.Errorf("reproject: queue verification for %s: %w", cur.ID, err)
 			}
@@ -441,13 +463,7 @@ func ReprojectMerchant(
 		lastID := page[len(page)-1].ID
 		afterID = &lastID
 
-		ids := make([]uuid.UUID, 0, len(page))
-		for i := range page {
-			if page[i].DeletedAt != nil {
-				continue
-			}
-			ids = append(ids, page[i].ID)
-		}
+		ids := activeSubscriptionIDs(page)
 		if len(ids) > 0 {
 			chunkRes, err := Reproject(
 				mctx,
@@ -462,22 +478,119 @@ func ReprojectMerchant(
 			if err != nil {
 				return summary, err
 			}
-			for _, r := range chunkRes {
-				summary.Checked++
-				if r.InvariantErr != nil {
-					summary.InvariantErrors++
-					continue
-				}
-				if r.Changed {
-					summary.Changed++
-				}
-				summary.ActionsEnqueued += r.Actions.Enqueued
-				summary.ActionsSuperseded += r.Actions.Superseded
-			}
+			accumulateReprojectSummary(summary, chunkRes)
 		}
 		if len(page) < reprojectPageSize {
 			return summary, nil
 		}
+	}
+}
+
+// ReprojectMerchantInTx keyset-paginates every non-deleted subscription of
+// merchantID in chunks of 500 and runs causal reprojection inside the caller's
+// existing transaction held by txdb (for example, during a merchant archive
+// restore).
+func ReprojectMerchantInTx(
+	ctx context.Context,
+	txdb *db.DB,
+	merchantID uuid.UUID,
+	now time.Time,
+	opts ...ReprojectOption,
+) (*ReprojectMerchantSummary, error) {
+	if txdb == nil {
+		return nil, errors.New("subscriptionlog: reproject merchant requires a transaction db handle")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscriptionlog: reproject merchant requires merchant_id")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	cfg := resolveReprojectConfig(opts)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	q := txdb.Gen(mctx)
+	if !cfg.dryRun {
+		if _, ok := q.DBTX().(pgx.Tx); !ok {
+			return nil, ErrReprojectNoTransaction
+		}
+	}
+
+	summary := &ReprojectMerchantSummary{
+		MerchantID: merchantID,
+		CheckedAt:  now,
+		DryRun:     cfg.dryRun,
+	}
+
+	mc := cfg.merchantCtx
+	if mc == nil {
+		var err error
+		mc, err = subscriptionderive.LoadMerchantContext(mctx, q, merchantID, now)
+		if err != nil {
+			return nil, err
+		}
+		mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+	}
+
+	chunkOpts := make([]ReprojectOption, 0, len(opts)+2)
+	chunkOpts = append(chunkOpts, WithMerchantContext(mc), withContinueOnInvariantError(true))
+	chunkOpts = append(chunkOpts, opts...)
+
+	var afterID *uuid.UUID
+	for {
+		page, err := q.ListSubscriptionDerivationPage(mctx, gen.ListSubscriptionDerivationPageParams{
+			MerchantID: merchantID,
+			AfterID:    afterID,
+			PageLimit:  reprojectPageSize,
+		})
+		if err != nil {
+			return summary, fmt.Errorf("reproject merchant: list page: %w", err)
+		}
+		if len(page) == 0 {
+			return summary, nil
+		}
+		lastID := page[len(page)-1].ID
+		afterID = &lastID
+
+		ids := activeSubscriptionIDs(page)
+		if len(ids) > 0 {
+			chunkRes, err := ReprojectInTx(mctx, txdb, merchantID, ids, now, chunkOpts...)
+			if err != nil {
+				return summary, err
+			}
+			accumulateReprojectSummary(summary, chunkRes)
+		}
+		if len(page) < reprojectPageSize {
+			return summary, nil
+		}
+	}
+}
+
+func activeSubscriptionIDs(page []gen.BillingSubscription) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(page))
+	for i := range page {
+		if page[i].DeletedAt != nil {
+			continue
+		}
+		ids = append(ids, page[i].ID)
+	}
+	return ids
+}
+
+func accumulateReprojectSummary(summary *ReprojectMerchantSummary, chunkRes []ReprojectResult) {
+	for _, r := range chunkRes {
+		summary.Checked++
+		if r.InvariantErr != nil {
+			summary.InvariantErrors++
+			continue
+		}
+		if r.Changed {
+			summary.Changed++
+		}
+		summary.ActionsEnqueued += r.Actions.Enqueued
+		summary.ActionsSuperseded += r.Actions.Superseded
 	}
 }
 
@@ -618,8 +731,83 @@ func normalizeReprojectInput(in *subscriptionderive.Input, cfg reprojectConfig) 
 			p.KeepCanceled = true
 		}
 	}
+	if cfg.preserveRestoredState {
+		in.Controls.PSPStale = false
+	}
 	if cfg.inputMutator != nil {
 		cfg.inputMutator(in)
+	}
+}
+
+func preserveRestoredLifecycle(cur gen.BillingSubscription, in subscriptionderive.Input, d *subscriptionderive.DerivedSubscription) {
+	if d == nil {
+		return
+	}
+	switch models.SubscriptionStatus(cur.Status) {
+	case models.StatusEnded:
+		if d.Status == models.StatusEnded {
+			return
+		}
+		er := models.EndReasonUnknown
+		if cur.EndReason != nil && *cur.EndReason != "" {
+			er = models.EndReason(*cur.EndReason)
+		}
+		endedAt := utcPtr(cur.EndedAt)
+		canceledAt := utcPtr(cur.CanceledAt)
+		if endedAt == nil && (d.ProviderReadAt != nil || d.CollectionPolicy == models.CollectionPolicyEngine) {
+			if canceledAt != nil {
+				t := *canceledAt
+				endedAt = &t
+			} else {
+				t := cur.UpdatedAt.UTC()
+				endedAt = &t
+			}
+		}
+		d.Status = models.StatusEnded
+		d.CancelAtPeriodEnd = false
+		d.DunningState = nil
+		d.EndReason = &er
+		d.CanceledAt = canceledAt
+		d.EndedAt = endedAt
+		d.DeletionScheduledAt = utcPtr(cur.DeletionScheduledAt)
+	case models.StatusPastDue:
+		if d.Status != models.StatusActive || d.CancelAtPeriodEnd || len(in.Attempts) > 0 || cur.CurrentPeriodEndsAt == nil {
+			return
+		}
+		if d.CurrentPeriodEndsAt != nil && d.CurrentPeriodEndsAt.UTC().After(cur.CurrentPeriodEndsAt.UTC()) {
+			return
+		}
+		d.Status = models.StatusPastDue
+		d.EndReason = nil
+		d.CanceledAt = nil
+		d.EndedAt = nil
+		d.DeletionScheduledAt = nil
+		d.DunningState = nil
+		if d.CurrentPeriodEndsAt == nil {
+			d.CurrentPeriodEndsAt = utcPtr(cur.CurrentPeriodEndsAt)
+		}
+	case models.StatusActive:
+		if !cur.CancelAtPeriodEnd || d.Status != models.StatusActive || d.CancelAtPeriodEnd || cur.CanceledAt == nil || cur.EndReason == nil || *cur.EndReason == "" || cur.CurrentPeriodEndsAt == nil {
+			return
+		}
+		er := models.EndReason(*cur.EndReason)
+		d.EndReason = &er
+		d.CanceledAt = utcPtr(cur.CanceledAt)
+		if d.CurrentPeriodEndsAt == nil {
+			d.CurrentPeriodEndsAt = utcPtr(cur.CurrentPeriodEndsAt)
+		}
+		if !d.CurrentPeriodEndsAt.UTC().After(in.Now.UTC()) {
+			end := d.CurrentPeriodEndsAt.UTC()
+			if d.CanceledAt != nil && end.Before(*d.CanceledAt) {
+				end = *d.CanceledAt
+			}
+			d.Status = models.StatusEnded
+			d.CancelAtPeriodEnd = false
+			d.EndedAt = &end
+			return
+		}
+		d.CancelAtPeriodEnd = true
+		d.EndedAt = nil
 	}
 }
 

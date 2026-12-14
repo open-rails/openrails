@@ -2,6 +2,7 @@ package subscriptionlog
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -270,4 +271,317 @@ func TestDeferredReprojectCollector(t *testing.T) {
 	res, err = FlushDeferredReproject(ctx, nil, uuid.New(), time.Now().UTC())
 	require.NoError(t, err)
 	require.Nil(t, res)
+}
+
+func TestReprojectMerchantInTx_Validation(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+
+	_, err := ReprojectMerchantInTx(context.Background(), nil, uuid.New(), now)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "transaction db handle")
+
+	_, err = ReprojectMerchantInTx(context.Background(), nil, uuid.Nil, now)
+	require.Error(t, err)
+}
+
+func TestReprojectOptions_SkipVerificationAndPreserveRestored(t *testing.T) {
+	def := resolveReprojectConfig(nil)
+	require.True(t, def.reconcileActions)
+	require.False(t, def.skipVerification)
+	require.False(t, def.preserveRestoredState)
+
+	cfg := resolveReprojectConfig([]ReprojectOption{
+		WithSkipActions(),
+		WithSkipVerification(),
+		WithPreserveRestoredState(),
+	})
+	require.False(t, cfg.reconcileActions)
+	require.True(t, cfg.skipVerification)
+	require.True(t, cfg.preserveRestoredState)
+
+	inNormal := subscriptionderive.Input{
+		Controls: subscriptionderive.MerchantControls{PSPStale: true},
+	}
+	normalizeReprojectInput(&inNormal, def)
+	require.True(t, inNormal.Controls.PSPStale)
+
+	inRestore := subscriptionderive.Input{
+		Controls: subscriptionderive.MerchantControls{PSPStale: true},
+	}
+	normalizeReprojectInput(&inRestore, cfg)
+	require.False(t, inRestore.Controls.PSPStale)
+}
+
+func TestPreserveRestoredLifecycle(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-40 * 24 * time.Hour)
+	pStart := now.Add(-10 * 24 * time.Hour)
+	pEnd := now.Add(-2 * 24 * time.Hour)
+	futureEnd := now.Add(20 * 24 * time.Hour)
+	endedAt := now.Add(-1 * 24 * time.Hour)
+	priceID := uuid.New()
+	prodID := uuid.New()
+	pspID := uuid.New()
+	subID := uuid.New()
+	merchantID := uuid.New()
+	custID := uuid.New()
+
+	t.Run("provider-billed ended via observation survives freshly stale restored PSP", func(t *testing.T) {
+		rs := "sub_stripe_1"
+		er := string(models.EndReasonProviderEnded)
+		cur := gen.BillingSubscription{
+			ID:                    subID,
+			MerchantID:            merchantID,
+			CustomerID:            custID,
+			PspID:                 pspID,
+			Rail:                  string(models.RailStripe),
+			CollectionPolicy:      string(models.CollectionPolicyProvider),
+			RailSubscriptionID:    &rs,
+			PriceID:               &priceID,
+			ProductID:             prodID,
+			Status:                string(models.StatusEnded),
+			StartedAt:             &started,
+			CurrentPeriodStartsAt: &pStart,
+			CurrentPeriodEndsAt:   &pEnd,
+			ProviderReadAt:        &endedAt,
+			CanceledAt:            &endedAt,
+			EndedAt:               &endedAt,
+			EndReason:             &er,
+			UpdatedAt:             endedAt,
+		}
+		in := subscriptionderive.Input{
+			SubscriptionID:     subID,
+			MerchantID:         merchantID,
+			CustomerID:         custID,
+			PspID:              pspID,
+			Rail:               models.RailStripe,
+			CollectionPolicy:   models.CollectionPolicyProvider,
+			RailSubscriptionID: rs,
+			CreatedAt:          started,
+			Now:                now,
+			Controls: subscriptionderive.MerchantControls{
+				TerminalCancelsArmed: true,
+				PSPStale:             true,
+			},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: started,
+					ObservedAt:  started,
+					Source:      "provider",
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyProvider,
+						Rail:               models.RailStripe,
+						RailSubscriptionID: rs,
+						PriceID:            priceID,
+						ProductID:          prodID,
+						PeriodStart:        &pStart,
+						PeriodEnd:          &pEnd,
+					},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{
+				{
+					ID:         uuid.New(),
+					ObservedAt: endedAt,
+					Status:     subscriptionderive.ObsStatusCanceled,
+					CanceledAt: &endedAt,
+					EndReason:  models.EndReasonProviderEnded,
+					Source:     "webhook",
+				},
+			},
+		}
+
+		// Without restore mode, PSPStale holds the terminal observation.
+		heldDerived, _ := subscriptionderive.DeriveWithExplanation(in)
+		require.Equal(t, models.StatusActive, heldDerived.Status)
+
+		// With restore mode, PSPStale is cleared and derivation converges cleanly with zero diff.
+		cfg := resolveReprojectConfig([]ReprojectOption{WithPreserveRestoredState()})
+		normalizeReprojectInput(&in, cfg)
+		derived, _ := subscriptionderive.DeriveWithExplanation(in)
+		preserveRestoredLifecycle(cur, in, &derived)
+		require.NoError(t, subscriptionderive.ValidateDerivedInvariants(derived))
+		require.Equal(t, models.StatusEnded, derived.Status)
+		diff := applyDerivedToModel(cur, derived, now)
+		require.False(t, diff.Changed())
+	})
+
+	t.Run("ended dunning_exhausted preserved when payment_attempts excluded", func(t *testing.T) {
+		er := string(models.EndReasonDunningExhausted)
+		cur := gen.BillingSubscription{
+			ID:                    subID,
+			MerchantID:            merchantID,
+			CustomerID:            custID,
+			PspID:                 pspID,
+			Rail:                  string(models.RailNMI),
+			CollectionPolicy:      string(models.CollectionPolicyEngine),
+			PriceID:               &priceID,
+			ProductID:             prodID,
+			Status:                string(models.StatusEnded),
+			StartedAt:             &started,
+			CurrentPeriodStartsAt: &pStart,
+			CurrentPeriodEndsAt:   &pEnd,
+			CanceledAt:            &endedAt,
+			EndedAt:               &endedAt,
+			EndReason:             &er,
+			UpdatedAt:             endedAt,
+		}
+		in := subscriptionderive.Input{
+			SubscriptionID:   subID,
+			MerchantID:       merchantID,
+			CustomerID:       custID,
+			PspID:            pspID,
+			Rail:             models.RailNMI,
+			CollectionPolicy: models.CollectionPolicyEngine,
+			CreatedAt:        started,
+			Now:              now,
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: started,
+					ObservedAt:  started,
+					Source:      "system",
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy: models.CollectionPolicyEngine,
+						Rail:             models.RailNMI,
+						PriceID:          priceID,
+						ProductID:        prodID,
+						PeriodStart:      &pStart,
+						PeriodEnd:        &pEnd,
+					},
+				},
+			},
+		}
+
+		derived, _ := subscriptionderive.DeriveWithExplanation(in)
+		require.Equal(t, models.StatusActive, derived.Status)
+
+		preserveRestoredLifecycle(cur, in, &derived)
+		require.NoError(t, subscriptionderive.ValidateDerivedInvariants(derived))
+		require.Equal(t, models.StatusEnded, derived.Status)
+		require.NotNil(t, derived.EndReason)
+		require.Equal(t, models.EndReasonDunningExhausted, *derived.EndReason)
+		require.NotNil(t, derived.EndedAt)
+		require.True(t, endedAt.Equal(*derived.EndedAt))
+		diff := applyDerivedToModel(cur, derived, now)
+		require.False(t, diff.Changed())
+	})
+
+	t.Run("past_due preserved when payment_attempts excluded and no newer payment", func(t *testing.T) {
+		cur := gen.BillingSubscription{
+			ID:                    subID,
+			MerchantID:            merchantID,
+			CustomerID:            custID,
+			PspID:                 pspID,
+			Rail:                  string(models.RailNMI),
+			CollectionPolicy:      string(models.CollectionPolicyEngine),
+			PriceID:               &priceID,
+			ProductID:             prodID,
+			Status:                string(models.StatusPastDue),
+			StartedAt:             &started,
+			CurrentPeriodStartsAt: &pStart,
+			CurrentPeriodEndsAt:   &pEnd,
+			UpdatedAt:             pEnd,
+		}
+		in := subscriptionderive.Input{
+			SubscriptionID:   subID,
+			MerchantID:       merchantID,
+			CustomerID:       custID,
+			PspID:            pspID,
+			Rail:             models.RailNMI,
+			CollectionPolicy: models.CollectionPolicyEngine,
+			CreatedAt:        started,
+			Now:              now,
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: started,
+					ObservedAt:  started,
+					Source:      "system",
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy: models.CollectionPolicyEngine,
+						Rail:             models.RailNMI,
+						PriceID:          priceID,
+						ProductID:        prodID,
+						PeriodStart:      &pStart,
+						PeriodEnd:        &pEnd,
+					},
+				},
+			},
+		}
+
+		derived, _ := subscriptionderive.DeriveWithExplanation(in)
+		require.Equal(t, models.StatusActive, derived.Status)
+
+		preserveRestoredLifecycle(cur, in, &derived)
+		require.NoError(t, subscriptionderive.ValidateDerivedInvariants(derived))
+		require.Equal(t, models.StatusPastDue, derived.Status)
+		diff := applyDerivedToModel(cur, derived, now)
+		require.False(t, diff.Changed())
+	})
+
+	t.Run("past_due recovers to active when newer paid period exists", func(t *testing.T) {
+		cur := gen.BillingSubscription{
+			ID:                    subID,
+			MerchantID:            merchantID,
+			CustomerID:            custID,
+			PspID:                 pspID,
+			Rail:                  string(models.RailNMI),
+			CollectionPolicy:      string(models.CollectionPolicyEngine),
+			PriceID:               &priceID,
+			ProductID:             prodID,
+			Status:                string(models.StatusPastDue),
+			StartedAt:             &started,
+			CurrentPeriodStartsAt: &pStart,
+			CurrentPeriodEndsAt:   &pEnd,
+			UpdatedAt:             pEnd,
+		}
+		derived := subscriptionderive.DerivedSubscription{
+			SubscriptionID:        subID,
+			MerchantID:            merchantID,
+			CustomerID:            custID,
+			PspID:                 pspID,
+			Rail:                  models.RailNMI,
+			CollectionPolicy:      models.CollectionPolicyEngine,
+			PriceID:               priceID,
+			ProductID:             prodID,
+			Status:                models.StatusActive,
+			StartedAt:             &started,
+			CurrentPeriodStartsAt: &pEnd,
+			CurrentPeriodEndsAt:   &futureEnd,
+		}
+		preserveRestoredLifecycle(cur, subscriptionderive.Input{Now: now}, &derived)
+		require.NoError(t, subscriptionderive.ValidateDerivedInvariants(derived))
+		require.Equal(t, models.StatusActive, derived.Status)
+	})
+}
+
+func TestActiveSubscriptionIDsAndAccumulateReprojectSummary(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	id1 := uuid.New()
+	id2 := uuid.New()
+	id3 := uuid.New()
+
+	ids := activeSubscriptionIDs([]gen.BillingSubscription{
+		{ID: id1},
+		{ID: id2, DeletedAt: &now},
+		{ID: id3},
+	})
+	require.Equal(t, []uuid.UUID{id1, id3}, ids)
+
+	summary := &ReprojectMerchantSummary{}
+	accumulateReprojectSummary(summary, []ReprojectResult{
+		{SubscriptionID: id1, Changed: true, Actions: ReconcileActionsResult{Enqueued: 2, Superseded: 1}},
+		{SubscriptionID: id2, InvariantErr: errors.New("bad invariant"), Changed: true, Actions: ReconcileActionsResult{Enqueued: 5}},
+		{SubscriptionID: id3, Changed: false, Actions: ReconcileActionsResult{Superseded: 3}},
+	})
+	require.Equal(t, 3, summary.Checked)
+	require.Equal(t, 1, summary.Changed)
+	require.Equal(t, 1, summary.InvariantErrors)
+	require.Equal(t, 2, summary.ActionsEnqueued)
+	require.Equal(t, 4, summary.ActionsSuperseded)
 }

@@ -153,167 +153,52 @@ func waitForProviderNextBill(ctx context.Context, d *db.DB, sub *models.Subscrip
 		return err
 	}
 	toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
-	return RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, lifecycle.Name(lifecycle.DunningStale{})))
-}
-
-// CollectSkippedRenewal hands OpenRails a period NMI's schedule skipped: the
-// row enters dunning with its first attempt due now, so the due pass charges
-// the rebill and a decline follows the merchant's schedule. The caller has
-// proven the skip from NMI's records. Reports whether the row was handed over.
-func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context, dbb *db.DB, sub *models.Subscription) (bool, error) {
-	belief := sub.CurrentPeriodEndsAt
-	if belief == nil {
-		return false, nil
-	}
-	collected := false
-	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
-			return nil
-		}
-		now := s.now()
-		effects, err := Transition(sub, lifecycle.RenewalSkipped{PeriodStart: belief.UTC()}, now)
-		if err != nil || len(effects) == 0 {
-			return err
-		}
-		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
-			return err
-		}
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
-			return err
-		}
-		// The skipped cycle's bill carries the case, its first charge due now.
-		c, err := openCase(ctx, dbb, sub, now)
-		if err != nil {
-			return err
-		}
-		c.Close()
-		c.NextAttemptAt = &now
-		collected = true
-		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
-	})
-	return collected, err
-}
-
-// ResumeCollection opens a resumed dunning case on sub's renewal missed while
-// OpenRails was not collecting, which the caller's provider read, newer than
-// the pause, found unpaid on a live NMI schedule. The periods before due are
-// passed over unbilled: the case collects the renewal due at due, under the
-// merchant's current policy, with its first attempt due now. Its window runs
-// from that attempt (CaseStart), so earlier declines spend none of it. A
-// subscription no source dated (an import's first read) has no paid period
-// to pass over. Reports whether the case opened.
-func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time, lastPaid ...*time.Time) (bool, error) {
-	belief := sub.CurrentPeriodEndsAt
-	resumed := false
-	err := withCustomerLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if (belief == nil) != (sub.CurrentPeriodEndsAt == nil) || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
-			return nil
-		}
-		var paid time.Time
-		if belief != nil {
-			paid = belief.UTC()
-		}
-		now := s.now()
-		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: paid, Due: due.UTC()}, now)
-		if err != nil || len(effects) == 0 {
-			return err
-		}
-		if sub.CurrentPeriodStartsAt == nil && sub.CurrentPeriodEndsAt != nil {
-			for _, lp := range lastPaid {
-				if lp != nil && !lp.IsZero() && !lp.After(now) && lp.Before(*sub.CurrentPeriodEndsAt) {
-					t := lp.UTC()
-					sub.CurrentPeriodStartsAt = &t
-					break
-				}
-			}
-		}
-		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
-			return err
-		}
-		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
-			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
-		}
-		// The resumed cycle's bill carries the case; save it before UpdateAt so
-		// subscriptionlog derives to_dunning_state = 'resumed_backlog' directly.
-		c, err := openCaseAt(ctx, dbb, sub, due.UTC(), now)
-		if err != nil {
-			return err
-		}
-		c.Close()
-		c.NextAttemptAt, c.ResumedAt = &now, &now
-		if err := SaveCase(ctx, dbb, sub.MerchantID, c, now); err != nil {
-			return err
-		}
-		sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
-			return err
-		}
-		resumed = true
-		return nil
-	})
-	return resumed, err
+	return RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, "dunning_stale"))
 }
 
 // ReanchorRenewal moves the next renewal boundary on a locked subscription to
 // now. Its current period moves with it, one cycle long as before, so the
 // renewal grace and any dunning keep matching it and the member keeps access.
 func (s *SubscriptionLifecycleService) ReanchorRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, calendar bool) error {
+	if sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return fmt.Errorf("reanchor renewal %s: requires engine collection policy", sub.ID)
+	}
 	shift := now.Sub(*sub.CurrentPeriodEndsAt)
-	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		var newStart *time.Time
-		if sub.CurrentPeriodStartsAt != nil {
-			start := sub.CurrentPeriodStartsAt.Add(shift).UTC()
-			newStart = &start
-		}
-		if err := subscriptionlog.VoidPassedOverRenewals(ctx, d.Gen(ctx), gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: now}); err != nil {
-			return err
-		}
-		q := d.Gen(ctx)
-		by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.RenewalReanchored{}))
-		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactRenewalReanchored)
-		if err != nil {
-			return err
-		}
-		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-			MerchantID:     sub.MerchantID,
-			SubscriptionID: sub.ID,
-			FactType:       subscriptionlog.FactRenewalReanchored,
-			EffectiveAt:    factAt,
-			ObservedAt:     now.UTC(),
-			DedupeKey:      "reanchor:" + uuidutil.NewV7().String(),
-			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "admin"),
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"at":               now.UTC(),
-				"new_period_start": newStart,
-				"calendar_anchor":  calendar || sub.CalendarAnchorAt != nil,
-			},
-		}); err != nil {
-			return err
-		}
-		_, err = ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by)
-		return err
-	}
-	effects, err := Transition(sub, lifecycle.RenewalReanchored{At: now}, now)
-	if err != nil {
-		return err
-	}
+	var newStart *time.Time
 	if sub.CurrentPeriodStartsAt != nil {
-		start := sub.CurrentPeriodStartsAt.Add(shift)
-		sub.CurrentPeriodStartsAt = &start
-	}
-	if calendar || sub.CalendarAnchorAt != nil {
-		sub.CalendarAnchorAt = &now
-	}
-	if _, err := s.ApplyEffects(ctx, d, sub, effects, now, EffectOptions{}); err != nil {
-		return err
+		start := sub.CurrentPeriodStartsAt.Add(shift).UTC()
+		newStart = &start
 	}
 	if err := subscriptionlog.VoidPassedOverRenewals(ctx, d.Gen(ctx), gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: now}); err != nil {
 		return err
 	}
-	return NewSubscriptionRepo(d).UpdateAt(ctx, sub, now)
+	q := d.Gen(ctx)
+	by := subscriptionlog.By(ctx, "renewal_reanchored")
+	factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactRenewalReanchored)
+	if err != nil {
+		return err
+	}
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       subscriptionlog.FactRenewalReanchored,
+		EffectiveAt:    factAt,
+		ObservedAt:     now.UTC(),
+		DedupeKey:      "reanchor:" + uuidutil.NewV7().String(),
+		Source:         subscriptionlog.NormalizeFactSource(by.Origin, "admin"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		Payload: map[string]any{
+			"at":               now.UTC(),
+			"new_period_start": newStart,
+			"calendar_anchor":  calendar || sub.CalendarAnchorAt != nil,
+		},
+	}); err != nil {
+		return err
+	}
+	_, err = ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by)
+	return err
 }
 
 // DeferResumedAttempt moves a resumed case's due attempt to until, the next
@@ -709,8 +594,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				c.Wait, c.EndsAt = collection.WaitHeld, &now
 			}
 			decisionName := "renewal_declined"
-			if event != nil {
-				decisionName = lifecycle.Name(event)
+			if held.Reason != "" {
+				decisionName = "terminal_held"
+			} else if decision.Outcome == collection.Exhausted {
+				decisionName = "dunning_exhausted"
 			}
 			by := subscriptionlog.By(ctx, decisionName)
 			by.FromDunningState = string(fromDunning)
@@ -897,7 +784,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				reason = SubscriptionEndReasonNonRecoverable
 			}
 			notice := models.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
-			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
+			ended, err := s.queueNotice(ctx, db, subscription, models.NotificationSubscriptionEnded, nil, NoticeOptions{EndedReason: reason, Notice: notice}, s.now())
 			if err != nil {
 				return err
 			}

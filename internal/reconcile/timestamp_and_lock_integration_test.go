@@ -16,7 +16,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
@@ -215,7 +214,7 @@ func TestReprojectAndSync_PreservesProviderCanceledAtAndNilPeriodStart(t *testin
 			RailSubscriptionID: "cc-end-1",
 			Status:             SubscriptionStatusCanceled,
 			RawStatus:          "CANCELLATION",
-			EndReason:          string(lifecycle.EndUser),
+			EndReason:          string(models.EndReasonUser),
 			CanceledAt:         &providerCancelAt,
 			NextBillingAt:      &periodEnd,
 		}, now, ObservationSourceProbe, nil))

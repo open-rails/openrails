@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -263,7 +262,7 @@ func (s *EntitlementService) refuseLiveSubscriptionWindow(ctx context.Context, w
 	if err != nil {
 		return err
 	}
-	if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
+	if sub.CanceledAt == nil && models.SubscriptionStatus(sub.Status).Live() {
 		return subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
 	}
 	return nil
@@ -305,7 +304,7 @@ func (s *EntitlementService) revokeDerivedAccessByID(ctx context.Context, access
 		if err != nil {
 			return false, err
 		}
-		if sub.CanceledAt == nil && lifecycle.Status(sub.Status).Live() {
+		if sub.CanceledAt == nil && models.SubscriptionStatus(sub.Status).Live() {
 			return true, subscriptionAccessRefusal(billing.SubscriptionID(sub.ID))
 		}
 		command, err := destructive.CommandFromContext(ctx, destructive.RevokeAccess, accessID.String(), "access-revoke:"+accessID.String(), struct {

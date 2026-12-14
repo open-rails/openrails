@@ -261,7 +261,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
 		}
 		sub.PaymentMethodID = &p.PaymentMethodID
-		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.RecurringAgreementRestored{}))
+		sub.RecordHistoryDecision("recurring_agreement_restored")
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}

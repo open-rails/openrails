@@ -349,7 +349,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		if locked.CollectionPolicy == models.CollectionPolicyEngine {
 			q := txdb.Gen(ctx)
-			by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Cancel{}))
+			by := subscriptionlog.By(ctx, "cancel")
 			by.CancelReason = reason
 			if locked.Pending != nil {
 				dropAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactScheduledChangeCanceled)

@@ -117,7 +117,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		}
 		if subscription.CollectionPolicy == models.CollectionPolicyEngine {
 			q := txdb.Gen(ctx)
-			by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Resume{}))
+			by := subscriptionlog.By(ctx, "resume")
 			factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactResumeRequested)
 			if err != nil {
 				return fmt.Errorf("resume membership: order resume fact: %w", err)

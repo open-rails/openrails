@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 type Result struct {
@@ -362,6 +363,24 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		// Its PSPs are stale from the restore until the destination reads them.
 		if err := q.OpenRestoredPSPEpisodes(ctx, gen.OpenRestoredPSPEpisodesParams{MerchantID: id.UUID(), RestoredAt: restoreNow}); err != nil {
 			return err
+		}
+		// Reproject subscription shadow rows deterministically from restored primary truth
+		// before rebuilding MRR; skip live action reconciliation and verification reads
+		// since restore lands readonly with excluded transient/analytics tables.
+		reprojectSummary, err := subscriptionlog.ReprojectMerchantInTx(
+			ctx,
+			database.NewWithPgxTx(tx),
+			id.UUID(),
+			restoreNow,
+			subscriptionlog.WithSkipActions(),
+			subscriptionlog.WithSkipVerification(),
+			subscriptionlog.WithPreserveRestoredState(),
+		)
+		if err != nil {
+			return err
+		}
+		if reprojectSummary.InvariantErrors > 0 {
+			return fmt.Errorf("reproject restored subscriptions: %d invariant error(s)", reprojectSummary.InvariantErrors)
 		}
 		// Rebuild the excluded MRR projection tables deterministically from restored primary truth.
 		if _, err := mrrhistory.RebuildMerchantMRRInTx(ctx, q, id.UUID()); err != nil {

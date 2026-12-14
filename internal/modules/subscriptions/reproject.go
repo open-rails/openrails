@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -653,8 +652,8 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 				start = latest.Start.UTC()
 			}
 			end := latest.End.UTC()
-			granted := &lifecycle.GrantPeriod{Start: start, End: end}
-			noticeOpts := EffectOptions{}
+			granted := &PeriodWindow{Start: start, End: end}
+			noticeOpts := NoticeOptions{}
 			if amt, curr, aerr := renewalNoticeAmount(ctx, q, after.MerchantID, latest); aerr != nil {
 				return fmt.Errorf("reproject and sync: load renewal amount %s: %w", after.ID, aerr)
 			} else if amt > 0 && curr != "" {
@@ -673,7 +672,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 					noticeOpts.Notice.EffectiveAt = &at
 				}
 			}
-			n := NoticeOf(after, lifecycle.NoticeRenewed, granted, noticeOpts, now)
+			n := NoticeOf(after, models.NotificationSubscriptionRenewed, granted, noticeOpts, now)
 			if err := CreateNotificationIfAbsent(ctx, txdb, n); err != nil {
 				return fmt.Errorf("reproject and sync: queue renewed notice %s: %w", after.ID, err)
 			}
@@ -777,7 +776,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 
 	// 4. Scheduled period-end cancel notice.
 	if !opts.SuppressCanceledNotice && after.Status == models.StatusActive && after.CancelAtPeriodEnd && !before.CancelAtPeriodEnd {
-		n := NoticeOf(after, lifecycle.NoticeCanceled, nil, EffectOptions{EndedReason: endReasonToNoticeReason(after.EndReason)}, now)
+		n := NoticeOf(after, models.NotificationSubscriptionCanceled, nil, NoticeOptions{EndedReason: endReasonToNoticeReason(after.EndReason)}, now)
 		if err := CreateNotificationIfAbsent(ctx, txdb, n); err != nil {
 			return fmt.Errorf("reproject and sync: queue canceled notice %s: %w", after.ID, err)
 		}
@@ -796,7 +795,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 					noticeData.FailureReason = derived.Dunning.TriggerAttempt.FailureText
 				}
 			}
-			n := NoticeOf(after, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: endNoticeReason, Notice: noticeData}, now)
+			n := NoticeOf(after, models.NotificationSubscriptionEnded, nil, NoticeOptions{EndedReason: endNoticeReason, Notice: noticeData}, now)
 			if err := CreateNotificationIfAbsent(ctx, txdb, n); err != nil {
 				return fmt.Errorf("reproject and sync: queue ended notice %s: %w", after.ID, err)
 			}

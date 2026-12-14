@@ -43,9 +43,9 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		now := s.now()
 		lastFactAt := effects.FactAt
-		decision := lifecycle.Name(lifecycle.RenewalPaid{})
+		decision := "renewal_paid"
 		if !effects.PreserveLifecycle && effects.Reinstate && sub.Status == models.StatusEnded {
-			decision = lifecycle.Name(lifecycle.Reinstate{})
+			decision = "reinstate"
 			q := d.Gen(ctx)
 			reinAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactReinstateRequested)
 			if err != nil {

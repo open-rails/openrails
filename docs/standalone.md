@@ -1118,6 +1118,7 @@ the merchant the token is bound to.
 | `openrails audit [--merchant NAME] [--json] [--strict]` | run read-only SQL invariants (perpetual subscription access, live access on ended subscriptions, paid target open manual rebills, declined active subscriptions, missing or future ended_at, invoice completion lag, and empty provider history) across one or all active merchants; exits non-zero on any critical or high violation (or any violation with `--strict`) |
 | `openrails audit subscription-parity --merchant NAME [--limit N] [--json]` | run read-only causal derivation parity check comparing the subscription causal graph against stored `billing.subscriptions` shadow rows for one merchant |
 | `openrails audit subscription-explain --merchant NAME --subscription SUB_ID [--json]` | render read-only derived shadow state and the causal derivation proof tree for one subscription |
+| `openrails subscriptions reproject --merchant NAME [--dry-run] [--json]` | deterministically reproject every subscription shadow row and managed action for one merchant from primary-truth facts in 500-row batches; `--dry-run` computes diffs without writing |
 
 ## Kubernetes and Helm
 

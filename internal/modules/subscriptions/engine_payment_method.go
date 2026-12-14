@@ -389,9 +389,9 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 		}
 		decision := ""
 		if paidEnrollment {
-			decision = lifecycle.Name(lifecycle.Reinstate{})
+			decision = "reinstate"
 		} else if resumeDunning {
-			decision = lifecycle.Name(lifecycle.MethodReplaced{})
+			decision = "method_replaced"
 		}
 		by := subscriptionlog.By(ctx, decision)
 		by.FromDunningState = string(fromDunning)
