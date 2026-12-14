@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -35,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ConvergeSubscription implements rails.SubscriptionConverger for Stripe.
@@ -603,6 +603,19 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		subRepo := subscriptions.NewSubscriptionRepo(txdb)
+		peek, err := subRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("stripe converge: load subscription for mirror facts: %w", err)
+		}
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+			MerchantID: peek.MerchantID,
+			ID:         peek.CustomerID,
+		}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("stripe converge: lock customer for mirror facts: %w", err)
+		}
 		sub, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailStripe), railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
@@ -753,18 +766,36 @@ func (s *StripeConvergeService) mirrorConvergeRecord(ctx context.Context, sub *m
 	}
 }
 
-// mirrorPortalResume applies a Stripe portal resume. The machine refuses it
-// once the paid period is over: only a payment reactivates from then on.
+// mirrorPortalResume applies a Stripe portal resume. Resuming is refused once
+// the paid period is over: only a payment reactivates from then on.
 func (s *StripeConvergeService) mirrorPortalResume(ctx context.Context, txdb *db.DB, sub *models.Subscription, now time.Time) error {
-	effects, err := subscriptions.Transition(sub, lifecycle.Resume{At: now}, now)
-	if errors.Is(err, lifecycle.ErrIllegal) {
+	nowUTC := now.UTC()
+	canResume := sub.EndReason != nil &&
+		sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(nowUTC) &&
+		((sub.Status == models.StatusActive && sub.CancelAtPeriodEnd) ||
+			(sub.Status == models.StatusEnded && (sub.EndedAt == nil || !sub.EndedAt.Before(*sub.CurrentPeriodEndsAt))))
+	if !canResume {
 		s.Log.InfoContext(ctx, "stripe converge: Stripe resumed a subscription whose paid period is over; waiting for a payment", "subscription_id", sub.ID)
 		return nil
 	}
-	if err != nil || len(effects) == 0 {
-		return err
+	anchor := nowUTC.Format(time.RFC3339Nano)
+	if sub.CanceledAt != nil && !sub.CanceledAt.IsZero() {
+		anchor = sub.CanceledAt.UTC().Format(time.RFC3339Nano)
 	}
-	if err := subscriptions.NewSubscriptionRepo(txdb).UpdateAt(ctx, sub, now); err != nil {
+	if err := subscriptionlog.AppendFact(ctx, txdb.Gen(ctx), subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       subscriptionlog.FactResumeRequested,
+		EffectiveAt:    nowUTC,
+		ObservedAt:     nowUTC,
+		DedupeKey:      "stripe_portal_resume:" + anchor,
+		Source:         "provider",
+	}); err != nil {
+		return fmt.Errorf("stripe converge: append resume fact: %w", err)
+	}
+	by := subscriptionlog.By(ctx, "resume")
+	by.Origin = "provider"
+	if _, err := subscriptions.ReprojectEngine(ctx, txdb, sub, nowUTC, by); err != nil {
 		return fmt.Errorf("stripe converge: write resume: %w", err)
 	}
 	return nil

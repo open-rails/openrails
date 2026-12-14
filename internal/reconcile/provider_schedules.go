@@ -291,6 +291,11 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 	}
 	err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
+		if sub.MerchantID != uuid.Nil && sub.CustomerID != uuid.Nil {
+			if _, lerr := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
+			}
+		}
 		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return err

@@ -3,17 +3,22 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DueEnd is an end the due pass decides on a subscription whose wait is over.
@@ -40,47 +45,41 @@ func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait 
 	return err == nil && ok && c.Wait == wait && c.EndsAt != nil && !c.EndsAt.After(now), err
 }
 
-// decision is the end's lifecycle event at now, its effects' options and the
-// premise it re-checks on the locked row.
-func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise) {
-	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: SubscriptionEndReasonExpired}
+// holds re-checks e's premise on the locked subscription row and returns the
+// optional cancel attribution reason (e.g. CancelIssuerDeferred).
+func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription, now time.Time) (bool, string, error) {
+	if locked.Status != models.StatusPastDue || locked.CancelAtPeriodEnd {
+		return false, "", nil
+	}
 	switch e {
 	case EndAwaitingMethod:
-		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-			if locked.Status != models.StatusPastDue {
-				return false, nil
-			}
-			return waitEnded(ctx, d, locked, collection.WaitPaymentMethod, now)
-		}
+		ok, err := waitEnded(ctx, d, locked, collection.WaitPaymentMethod, now)
+		return ok, "", err
 	case EndAdviceDeferred:
-		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-			if ended, err := waitEnded(ctx, d, locked, collection.WaitAdvice, now); err != nil || !ended || locked.Status != models.StatusPastDue {
-				return false, err
-			}
-			locked.SetCancelReason(CancelIssuerDeferred)
-			return true, nil
+		ok, err := waitEnded(ctx, d, locked, collection.WaitAdvice, now)
+		if err != nil || !ok {
+			return false, "", err
 		}
+		return true, CancelIssuerDeferred, nil
 	case EndHeldOutcome:
-		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-			if locked.CollectionPolicy != models.CollectionPolicyEngine || locked.Status != models.StatusPastDue {
-				return false, nil
-			}
-			return waitEnded(ctx, d, locked, collection.WaitHeld, now)
+		if locked.CollectionPolicy != models.CollectionPolicyEngine {
+			return false, "", nil
 		}
+		ok, err := waitEnded(ctx, d, locked, collection.WaitHeld, now)
+		return ok, "", err
 	case EndPolicySpent:
-		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-			c, ok, err := LockCase(ctx, d, locked)
-			if err != nil || !ok || locked.Status != models.StatusPastDue || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
-				return false, err
-			}
-			policy, err := DunningPolicy(ctx, d)
-			if err != nil {
-				return false, err
-			}
-			return c.Spent(policy)
+		c, ok, err := LockCase(ctx, d, locked)
+		if err != nil || !ok || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
+			return false, "", err
 		}
+		policy, err := DunningPolicy(ctx, d)
+		if err != nil {
+			return false, "", err
+		}
+		spent, err := c.Spent(policy)
+		return spent, "", err
 	}
-	return ev, opts, func(context.Context, *db.DB, *models.Subscription) (bool, error) { return false, nil }
+	return false, "", nil
 }
 
 // ApplyDueEnd applies e to subID in one atomic transaction (subscription row
@@ -90,8 +89,86 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 // regardless of writes=readonly or destructive_armed=false.
 func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd) (bool, error) {
 	now := s.now()
-	ev, opts, premise := e.decision(now)
-	return s.Decide(ctx, d, subID, ev, opts, premise)
+	applied := false
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		repo := NewSubscriptionRepo(txdb, s.Clock())
+		observed, err := repo.GetByID(ctx, subID)
+		if err != nil {
+			return fmt.Errorf("apply due end: load %s: %w", subID, err)
+		}
+		if observed.CustomerID != uuid.Nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				MerchantID: observed.MerchantID,
+				ID:         observed.CustomerID,
+			}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("apply due end: lock customer %s: %w", observed.CustomerID, err)
+			}
+		}
+		locked, err := repo.GetByIDForUpdate(ctx, subID)
+		if err != nil {
+			return fmt.Errorf("apply due end: lock %s: %w", subID, err)
+		}
+		ok, cancelReason, err := e.holds(ctx, txdb, locked, now)
+		if err != nil || !ok {
+			return err
+		}
+		// An end its PSP's record does not reach waits, the row as it is,
+		// until a read of the provider brings the record up to the decision.
+		hold, err := StaleRecord(ctx, txdb.Gen(ctx), locked, now)
+		if err != nil || hold.Reason != "" {
+			return err
+		}
+		q := txdb.Gen(ctx)
+		by := subscriptionlog.By(ctx, "dunning_exhausted")
+		by.CancelReason = cancelReason
+		factAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactCancelRequested)
+		if err != nil {
+			return fmt.Errorf("apply due end: order cancel fact %s: %w", locked.ID, err)
+		}
+		er := string(models.EndReasonDunningExhausted)
+		imm := false
+		payload := map[string]any{
+			"reason":      er,
+			"immediate":   imm,
+			"canceled_at": now.UTC(),
+			"ended_at":    now.UTC(),
+		}
+		if cancelReason != "" {
+			payload["cancel_reason"] = cancelReason
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "due_end:" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			EndReason:      &er,
+			Immediate:      &imm,
+			Reason:         cancelReason,
+			Payload:        payload,
+		}); err != nil {
+			return fmt.Errorf("apply due end: append cancel fact %s: %w", locked.ID, err)
+		}
+		out, err := s.ReprojectAndSync(ctx, txdb, locked.ID, maxTime(now, factAt), ReprojectOptions{Attribution: &by})
+		if err != nil {
+			return fmt.Errorf("apply due end: reproject %s: %w", locked.ID, err)
+		}
+		applied = out.Changed
+		return nil
+	})
+	if errors.Is(err, ErrSubscriptionMoved) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return applied, nil
 }
 
 // heldSubject is a held outcome's item on the hold of its control.

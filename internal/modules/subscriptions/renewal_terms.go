@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -785,19 +786,9 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 		if change == nil || !change.CreatedAt.Equal(*terms.ScheduledChangeAt) || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID {
 			return false, errors.New("scheduled change no longer matches the accepted renewal")
 		}
-		if sub.CollectionPolicy != models.CollectionPolicyEngine {
-			if err := ApplyChange(ctx, d, sub, terms.PeriodStart); err != nil {
-				return false, fmt.Errorf("apply accepted renewal change: %w", err)
-			}
-		}
 	}
 	if err := blockedRenewalMove(ctx, d, sub, terms); err != nil {
 		return false, err
-	}
-	if sub.CollectionPolicy != models.CollectionPolicyEngine {
-		sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
-		sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
-		sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
 	}
 	if !alreadyAdvanced {
 		if err := applyNonPrimaryRenewalItemChanges(ctx, d, sub, terms); err != nil {
@@ -960,7 +951,24 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 		if params.PreviousPeriodEnd != nil {
 			return nil, errors.New("previous boundary requires accepted renewal terms")
 		}
+		observed, err := repo.GetByPSPSubscriptionID(ctx, string(params.Rail), params.RailSubscriptionID)
+		if err != nil {
+			return nil, err
+		}
+		if observed.CustomerID != uuid.Nil {
+			if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
 		return repo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), params.RailSubscriptionID)
+	}
+	if params.Prepared.CustomerID != uuid.Nil {
+		mid, merr := merchant.Require(ctx)
+		if merr == nil {
+			if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: params.Prepared.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
 	}
 	sub, err := repo.GetByIDForUpdate(ctx, params.Prepared.SubscriptionID)
 	if err != nil {

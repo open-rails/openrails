@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -43,8 +42,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: ResumeFailpointKind, Subscription: params.SubscriptionID}); err != nil {
 			return err
 		}
-		if observed.CollectionPolicy == models.CollectionPolicyEngine {
-			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil {
+		if observed.CustomerID != uuid.Nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
@@ -115,37 +114,28 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		default:
 			return fmt.Errorf("resume membership: canceled subscription %s records no cancel", subscription.ID)
 		}
-		if subscription.CollectionPolicy == models.CollectionPolicyEngine {
-			q := txdb.Gen(ctx)
-			by := subscriptionlog.By(ctx, "resume")
-			factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactResumeRequested)
-			if err != nil {
-				return fmt.Errorf("resume membership: order resume fact: %w", err)
-			}
-			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-				MerchantID:     subscription.MerchantID,
-				SubscriptionID: subscription.ID,
-				FactType:       subscriptionlog.FactResumeRequested,
-				EffectiveAt:    factAt,
-				ObservedAt:     now.UTC(),
-				DedupeKey:      "resume:" + uuidutil.NewV7().String(),
-				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
-				Actor:          by.Actor,
-				Executor:       by.Executor,
-				OperationID:    by.OperationID,
-			}); err != nil {
-				return fmt.Errorf("resume membership: append resume fact: %w", err)
-			}
-			if _, err := ReprojectEngine(ctx, txdb, subscription, maxTime(now, factAt), by); err != nil {
-				return fmt.Errorf("resume membership: reproject subscription: %w", err)
-			}
-		} else {
-			if _, err := Transition(subscription, lifecycle.Resume{At: now}, now); err != nil {
-				return fmt.Errorf("resume membership %s: %w", subscription.ID, err)
-			}
-			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
-				return fmt.Errorf("resume membership: update subscription: %w", err)
-			}
+		q := txdb.Gen(ctx)
+		by := subscriptionlog.By(ctx, "resume")
+		factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactResumeRequested)
+		if err != nil {
+			return fmt.Errorf("resume membership: order resume fact: %w", err)
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     subscription.MerchantID,
+			SubscriptionID: subscription.ID,
+			FactType:       subscriptionlog.FactResumeRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "resume:" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+		}); err != nil {
+			return fmt.Errorf("resume membership: append resume fact: %w", err)
+		}
+		if _, err := ReprojectEngine(ctx, txdb, subscription, maxTime(now, factAt), by); err != nil {
+			return fmt.Errorf("resume membership: reproject subscription: %w", err)
 		}
 		// The cranker pulls a resumed Solana subscription's next period.
 		if subscription.Rail == models.RailSolana {
@@ -192,6 +182,15 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		subRepo := NewSubscriptionRepo(txdb, s.Clock())
 
+		observed, err := subRepo.GetByPSPSubscriptionID(ctx, string(params.Rail), railSubID)
+		if err != nil {
+			return fmt.Errorf("failed to get subscription for reactivation: %w", err)
+		}
+		if observed.CustomerID != uuid.Nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		subscription, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), railSubID)
 		if err != nil {
 			return fmt.Errorf("failed to get subscription for reactivation: %w", err)
@@ -206,27 +205,38 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 			}
 		}
 
-		// Reactivation buys no period: the paid period keeps its start, which
-		// stays unknown when no source recorded it.
-		var periodStartsAt *time.Time
-		if start := subscription.CurrentPeriodStartsAt; start != nil && start.Before(now) {
-			at := start.UTC()
-			periodStartsAt = &at
-		}
 		periodEndsAt := params.CurrentPeriodEndsAt.UTC()
+		periodStart := now.UTC()
+		if start := subscription.CurrentPeriodStartsAt; start != nil && start.Before(now) && start.Before(periodEndsAt) {
+			periodStart = start.UTC()
+		}
 
-		// An explicit reactivation decision; it is not a payment fact.
-		reinstate := lifecycle.Reinstate{PeriodEnd: periodEndsAt}
-		if periodStartsAt != nil {
-			reinstate.PeriodStart = *periodStartsAt
+		q := txdb.Gen(ctx)
+		by := subscriptionlog.By(ctx, "reinstate")
+		factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactReinstateRequested)
+		if err != nil {
+			return fmt.Errorf("reactivate membership %s: order reinstate fact: %w", subscription.ID, err)
 		}
-		if _, err := Transition(subscription, reinstate, now); err != nil {
-			return fmt.Errorf("reactivate membership %s: %w", subscription.ID, err)
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     subscription.MerchantID,
+			SubscriptionID: subscription.ID,
+			FactType:       subscriptionlog.FactReinstateRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "reactivate:" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload: map[string]any{
+				"period_start": periodStart,
+				"period_end":   periodEndsAt,
+			},
+		}); err != nil {
+			return fmt.Errorf("reactivate membership %s: append reinstate fact: %w", subscription.ID, err)
 		}
-		subscription.CurrentPeriodStartsAt = periodStartsAt
-		subscription.CurrentPeriodEndsAt = &periodEndsAt
-		if err := subRepo.Update(ctx, subscription); err != nil {
-			return fmt.Errorf("failed to update reactivated subscription: %w", err)
+		if _, err := ReprojectEngine(ctx, txdb, subscription, maxTime(now, factAt), by); err != nil {
+			return fmt.Errorf("failed to reproject reactivated subscription: %w", err)
 		}
 
 		reactivated = subscription

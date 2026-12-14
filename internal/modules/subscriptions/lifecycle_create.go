@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -507,8 +506,22 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		subscription.DunningState = &ds
 	}
 	if params.Prepared != nil && params.Prepared.CancelAfterInitial {
-		if _, err := Transition(subscription, lifecycle.Cancel{Reason: lifecycle.EndUser, At: params.Prepared.AcceptedAt}, params.Prepared.AcceptedAt); err != nil {
-			return nil, nil, err
+		cancelAt := params.Prepared.AcceptedAt.UTC()
+		reason := models.EndReasonUser
+		subscription.EndReason = &reason
+		subscription.CanceledAt = &cancelAt
+		if subscription.Status == models.StatusActive && subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(cancelAt) {
+			subscription.CancelAtPeriodEnd = true
+			subscription.EndedAt = nil
+		} else {
+			end := cancelAt
+			if subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(end) {
+				end = subscription.CurrentPeriodEndsAt.UTC()
+			}
+			subscription.Status = models.StatusEnded
+			subscription.DunningState = nil
+			subscription.CancelAtPeriodEnd = false
+			subscription.EndedAt = &end
 		}
 	}
 	if params.InitialPaymentReversal != "" {

@@ -230,6 +230,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		var newProduct *models.Product
 		fromProductID := subscription.ProductID
 		fromQuantity := CloneQuantity(subscription.Quantity)
+		planQty := CloneQuantity(subscription.Quantity)
 		applyingDowngrade := false
 		preserveLifecycle := false
 		paymentExists := false
@@ -299,18 +300,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			price = &models.Price{ID: planPrice, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
 			newProduct = &models.Product{ID: *plan.ProductID, DisplayName: plan.Description}
-			if subscription.CollectionPolicy != models.CollectionPolicyEngine {
-				subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
-				subscription.Quantity = CloneQuantity(plan.Quantity)
-			}
+			planQty = CloneQuantity(plan.Quantity)
 		} else {
 			return errors.New("renewal has neither accepted terms nor a provider bill")
 		}
 
-		if params.Prepared == nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
-			subscription.AccessDurationHoursSnapshot = price.AccessDurationHours
-			subscription.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
-		}
 		subscription.Price = price
 
 		amount := params.Amount
@@ -410,11 +404,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 		}
 
-		// For engine renewals, append scheduled-change / plan-term facts AFTER
-		// renewalBill so ReprojectEngine projects the new period and plan terms
-		// atomically from primary truth.
+		// Append scheduled-change / plan-term facts AFTER renewalBill so
+		// ReprojectEngine projects the new period and plan terms atomically
+		// from primary truth.
 		var renewFactAt time.Time
-		if subscription.CollectionPolicy == models.CollectionPolicyEngine && !preserveLifecycle {
+		if !preserveLifecycle {
 			q := db.Gen(ctx)
 			now := s.now()
 			by := subscriptionlog.By(ctx, "renewal_paid")
@@ -502,6 +496,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			} else if params.ProviderBill != nil {
 				termsChanged := price.ID != subscription.PriceID ||
 					price.ProductID != subscription.ProductID ||
+					!SameQuantity(planQty, subscription.Quantity) ||
 					!sameIntPtrVal(price.AccessDurationHours, subscription.AccessDurationHoursSnapshot) ||
 					price.ProviderAccessDefault != subscription.ProviderAccessDefaultSnapshot
 				if termsChanged {
@@ -509,7 +504,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 					if err != nil {
 						return err
 					}
-					pid := price.ID
+					var pidPtr *uuid.UUID
+					if price.ID != uuid.Nil {
+						pid := price.ID
+						pidPtr = &pid
+					}
 					prodID := price.ProductID
 					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
 						MerchantID:     subscription.MerchantID,
@@ -522,12 +521,12 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						Actor:          by.Actor,
 						Executor:       by.Executor,
 						OperationID:    by.OperationID,
-						PriceID:        &pid,
+						PriceID:        pidPtr,
 						ProductID:      &prodID,
 						Payload: map[string]any{
 							"price_id":                         price.ID,
 							"product_id":                       price.ProductID,
-							"quantity":                         CloneQuantity(subscription.Quantity),
+							"quantity":                         CloneQuantity(planQty),
 							"calendar_anchor_at":               utcTimePtr(subscription.CalendarAnchorAt),
 							"access_duration_hours_snapshot":   price.AccessDurationHours,
 							"provider_access_default_snapshot": price.ProviderAccessDefault,

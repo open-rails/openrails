@@ -16,12 +16,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/servicelog"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -88,6 +88,9 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 			txdb := s.rt.DB.NewWithPgxTx(tx)
 			tq := txdb.Gen(ctx)
 			repo := subscriptions.NewSubscriptionRepo(txdb)
+			if _, err := tq.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 			cur, err := repo.GetByIDForUpdate(ctx, subID)
 			if db.IsNotFound(err) {
 				return factsMovedf("subscription %s no longer exists", billing.SubscriptionID(subID))
@@ -98,20 +101,44 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 			if !cur.Status.Live() {
 				return factsMovedf("subscription %s has already ended locally", billing.SubscriptionID(subID))
 			}
-			effects, err := subscriptions.Transition(cur, lifecycle.Cancel{Reason: lifecycle.EndProviderEnded, Immediate: true, At: endedAt}, now)
+			factAt, err := nextIncidentFactTime(ctx, tq, cur.MerchantID, cur.ID, now)
 			if err != nil {
+				return err
+			}
+			providerEnded := string(models.EndReasonProviderEnded)
+			imm := true
+			by := subscriptionlog.By(ctx, "cancel")
+			if err := subscriptionlog.AppendFact(ctx, tq, subscriptionlog.FactParams{
+				MerchantID:     cur.MerchantID,
+				SubscriptionID: cur.ID,
+				FactType:       subscriptionlog.FactCancelRequested,
+				EffectiveAt:    factAt,
+				ObservedAt:     now,
+				DedupeKey:      "wrong_account_end:" + cur.ID.String() + ":" + now.Format(time.RFC3339Nano),
+				Source:         "provider",
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				EndReason:      &providerEnded,
+				Immediate:      &imm,
+				Payload: map[string]any{
+					"reason":      providerEnded,
+					"immediate":   imm,
+					"canceled_at": endedAt.UTC(),
+				},
+			}); err != nil {
 				return fmt.Errorf("end subscription %s: %w", billing.SubscriptionID(subID), err)
 			}
-			if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
-				return err
+			reprojectNow := now
+			if factAt.After(reprojectNow) {
+				reprojectNow = factAt
 			}
-			providerEnded := models.EndReasonProviderEnded
-			cur.EndReason = &providerEnded
-			if err := repo.UpdateAt(ctx, cur, now); err != nil {
-				return err
-			}
-			if err := subscriptions.StampProviderRead(ctx, tq, cur.MerchantID, cur.ID, now); err != nil {
-				return err
+			if _, err := lc.ReprojectAndSync(ctx, txdb, cur.ID, reprojectNow, subscriptions.ReprojectOptions{
+				Attribution:    &by,
+				ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: now},
+				IgnorePSPStale: true,
+			}); err != nil {
+				return fmt.Errorf("end subscription %s: %w", billing.SubscriptionID(subID), err)
 			}
 			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 				return err
@@ -241,4 +268,22 @@ func refuseSoftDeleteWithPayments(ctx context.Context, q *gen.Queries, merchantI
 		return api.Coded(billing.CodeIncidentNotActionable, fmt.Sprintf("subscription %s has recorded payments and cannot be soft-deleted; end it as provider_ended instead", billing.SubscriptionID(subID)))
 	}
 	return nil
+}
+
+func nextIncidentFactTime(ctx context.Context, q *gen.Queries, merchantID, subID uuid.UUID, at time.Time) (time.Time, error) {
+	eff := at.UTC().Truncate(time.Microsecond)
+	rows, err := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+		MerchantID:      merchantID,
+		SubscriptionIds: []uuid.UUID{subID},
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	for i := range rows {
+		existingAt := rows[i].EffectiveAt.UTC().Truncate(time.Microsecond)
+		if !existingAt.Before(eff) {
+			eff = existingAt.Add(time.Microsecond)
+		}
+	}
+	return eff, nil
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/pagination"
 
 	"github.com/google/uuid"
@@ -339,6 +338,12 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return err
 		}
 		txdb := db.NewWithPgxTx(s.Log, tx)
+		desiredDeletionScheduledAt := subscription.DeletionScheduledAt
+		if subscription.CustomerID != uuid.Nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: subscription.MerchantID, ID: subscription.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("lock customer: %w", err)
+			}
+		}
 		// Decide on the locked row, never on the snapshot read above.
 		locked, err := NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subscription.ID)
 		if err != nil {
@@ -347,97 +352,83 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
 			return ErrSubscriptionNotActive
 		}
-		if locked.CollectionPolicy == models.CollectionPolicyEngine {
-			q := txdb.Gen(ctx)
-			by := subscriptionlog.By(ctx, "cancel")
-			by.CancelReason = reason
-			if locked.Pending != nil {
-				dropAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactScheduledChangeCanceled)
-				if err != nil {
-					return fmt.Errorf("order pending cancel: %w", err)
-				}
-				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-					MerchantID:     locked.MerchantID,
-					SubscriptionID: locked.ID,
-					FactType:       subscriptionlog.FactScheduledChangeCanceled,
-					EffectiveAt:    dropAt,
-					ObservedAt:     now.UTC(),
-					DedupeKey:      "cancel_drop_pending:" + uuidutil.NewV7().String(),
-					Source:         subscriptionlog.NormalizeFactSource(by.Origin, "user"),
-					Actor:          by.Actor,
-					Executor:       by.Executor,
-					OperationID:    by.OperationID,
-					Payload:        map[string]any{"decision": "canceled"},
-				}); err != nil {
-					return fmt.Errorf("failed to append pending cancel: %w", err)
-				}
-			}
-			if err := q.ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
-				MerchantID:     locked.MerchantID,
-				SubscriptionID: locked.ID,
-				UpdatedAt:      now,
-			}); err != nil {
-				return fmt.Errorf("failed to clear pending subscription items: %w", err)
-			}
-			factAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactCancelRequested)
+		q := txdb.Gen(ctx)
+		by := subscriptionlog.By(ctx, "cancel")
+		by.CancelReason = reason
+		if locked.Pending != nil {
+			dropAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactScheduledChangeCanceled)
 			if err != nil {
-				return fmt.Errorf("order cancel fact: %w", err)
-			}
-			er := string(models.EndReasonUser)
-			imm := false
-			payload := map[string]any{
-				"reason":        er,
-				"immediate":     imm,
-				"cancel_reason": reason,
-				"canceled_at":   now.UTC(),
-			}
-			if locked.Status == models.StatusActive && locked.CurrentPeriodEndsAt != nil && locked.CurrentPeriodEndsAt.After(now) {
-				payload["cancel_at_period_end"] = true
-			} else {
-				payload["ended_at"] = now.UTC()
+				return fmt.Errorf("order pending cancel: %w", err)
 			}
 			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
 				MerchantID:     locked.MerchantID,
 				SubscriptionID: locked.ID,
-				FactType:       subscriptionlog.FactCancelRequested,
-				EffectiveAt:    factAt,
+				FactType:       subscriptionlog.FactScheduledChangeCanceled,
+				EffectiveAt:    dropAt,
 				ObservedAt:     now.UTC(),
-				DedupeKey:      "cancel_customer:" + uuidutil.NewV7().String(),
+				DedupeKey:      "cancel_drop_pending:" + uuidutil.NewV7().String(),
 				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "user"),
 				Actor:          by.Actor,
 				Executor:       by.Executor,
 				OperationID:    by.OperationID,
-				EndReason:      &er,
-				Immediate:      &imm,
-				Reason:         reason,
-				Payload:        payload,
+				Payload:        map[string]any{"decision": "canceled"},
 			}); err != nil {
-				return fmt.Errorf("failed to append cancel fact: %w", err)
-			}
-			if _, err := ReprojectEngine(ctx, txdb, locked, maxTime(now, factAt), by); err != nil {
-				return fmt.Errorf("failed to reproject subscription status: %w", err)
-			}
-		} else {
-			if _, err := Transition(locked, lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}, now); err != nil {
-				return fmt.Errorf("cancel subscription %s: %w", locked.ID, err)
-			}
-			locked.SetCancelReason(reason)
-			locked.DeletionScheduledAt = subscription.DeletionScheduledAt
-			if err := dropPendingChange(ctx, txdb, locked, now); err != nil {
-				return fmt.Errorf("failed to clear pending change: %w", err)
-			}
-			if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
-				MerchantID:     locked.MerchantID,
-				SubscriptionID: locked.ID,
-				UpdatedAt:      now,
-			}); err != nil {
-				return fmt.Errorf("failed to clear pending subscription items: %w", err)
-			}
-			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
-				return fmt.Errorf("failed to update subscription status: %w", err)
+				return fmt.Errorf("failed to append pending cancel: %w", err)
 			}
 		}
+		if err := q.ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			UpdatedAt:      now,
+		}); err != nil {
+			return fmt.Errorf("failed to clear pending subscription items: %w", err)
+		}
+		factAt, err := monotonicFactTime(ctx, q, locked.MerchantID, locked.ID, now, subscriptionlog.FactCancelRequested)
+		if err != nil {
+			return fmt.Errorf("order cancel fact: %w", err)
+		}
+		er := string(models.EndReasonUser)
+		imm := false
+		payload := map[string]any{
+			"reason":        er,
+			"immediate":     imm,
+			"cancel_reason": reason,
+			"canceled_at":   now.UTC(),
+		}
+		if locked.Status == models.StatusActive && locked.CurrentPeriodEndsAt != nil && locked.CurrentPeriodEndsAt.After(now) {
+			payload["cancel_at_period_end"] = true
+		} else {
+			endAt := now.UTC()
+			if locked.CurrentPeriodEndsAt != nil && locked.CurrentPeriodEndsAt.After(now) {
+				endAt = locked.CurrentPeriodEndsAt.UTC()
+			}
+			payload["ended_at"] = endAt
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "cancel_customer:" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "user"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			EndReason:      &er,
+			Immediate:      &imm,
+			Reason:         reason,
+			Payload:        payload,
+		}); err != nil {
+			return fmt.Errorf("failed to append cancel fact: %w", err)
+		}
+		if _, err := ReprojectEngine(ctx, txdb, locked, maxTime(now, factAt), by); err != nil {
+			return fmt.Errorf("failed to reproject subscription status: %w", err)
+		}
 		subscription = locked
+		if desiredDeletionScheduledAt != nil {
+			subscription.DeletionScheduledAt = desiredDeletionScheduledAt
+		}
 		noticeType := models.NotificationSubscriptionEnded
 		noticeData := models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
 		if subscription.CancelAtPeriodEnd {

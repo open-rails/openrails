@@ -13,16 +13,17 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 const confirmationAnswer = "confirmation_answer"
@@ -200,6 +201,9 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 	out := intents.Succeeded(map[string]any{"transaction_id": answer.TransactionID, "response_code": answer.ResponseCode, confirmationAnswer: answer, intents.ConfirmationSubmittedKey: intents.EvidenceString(in, intents.ConfirmationSubmittedKey)})
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
+		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		repo := subscriptions.NewSubscriptionRepo(d)
 		sub, err := repo.GetByIDForUpdate(ctx, p.SubscriptionID)
 		if err != nil {
@@ -245,25 +249,72 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 		if err != nil {
 			return err
 		}
-		if _, err := subscriptions.Transition(sub, lifecycle.RecurringAgreementRestored{}, now); err != nil {
-			return err
-		}
+		beforeVersion := sub.RowVersion
+		fromDunning := sub.LoadedDunningState()
 		// The restored agreement ends the wait for a card: retried now.
-		// Save the case before UpdateAt so subscriptionlog derives the new
+		// Save the case before projection so subscriptionlog derives the new
 		// dunning_state directly from billing.invoices.
 		if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
 			return err
 		} else if ok {
+			if fromDunning == "" {
+				fromDunning = collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
+			}
 			c.Wait, c.EndsAt, c.NextAttemptAt = collection.WaitNone, nil, &now
 			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
 				return err
 			}
-			sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
 		}
-		sub.PaymentMethodID = &p.PaymentMethodID
-		sub.RecordHistoryDecision("recurring_agreement_restored")
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		q := d.Gen(ctx)
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      in.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     now.UTC(),
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "recurring_confirmation_pm:" + in.ID.String(),
+			Source:          "action",
+			ActionID:        &in.ID,
+			PaymentMethodID: &p.PaymentMethodID,
+			Payload: map[string]any{
+				"payment_method_id": p.PaymentMethodID,
+				"replaced":          false,
+			},
+		}); err != nil {
 			return err
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      in.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactRecurringAgreementRestored,
+			EffectiveAt:     now.UTC(),
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "recurring_confirmation:" + in.ID.String(),
+			Source:          "action",
+			ActionID:        &in.ID,
+			PaymentMethodID: &p.PaymentMethodID,
+			Payload: map[string]any{
+				"payment_method_id": p.PaymentMethodID,
+				"transaction_id":    answer.TransactionID,
+			},
+		}); err != nil {
+			return err
+		}
+		by := subscriptionlog.By(ctx, "recurring_agreement_restored")
+		by.FromDunningState = string(fromDunning)
+		if _, err := subscriptions.ReprojectEngine(ctx, d, sub, now, by); err != nil {
+			return err
+		}
+		if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
+			var toDunning models.DunningState
+			if sub.DunningState != nil {
+				toDunning = *sub.DunningState
+			}
+			if fromDunning != toDunning {
+				if err := subscriptions.RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
+					return err
+				}
+			}
 		}
 		return intents.NewStore(d).MarkSucceeded(ctx, in, now, out.Evidence)
 	})

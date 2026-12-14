@@ -7,11 +7,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // restoreInvoiceCard completes card storage after the invoice already granted its
@@ -52,18 +52,75 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 			Rail: paid.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: paid.lineage(), AcceptedAt: now}); err != nil {
 			return err
 		}
+		beforeVersion := sub.RowVersion
+		fromDunning := models.DunningStateAwaitingMethod
+		decision := "method_replaced"
+		if !hasCase {
+			decision = "reinstate"
+		}
+		by := subscriptionlog.By(ctx, decision)
+		by.FromDunningState = string(fromDunning)
+		if hasCase {
+			if err := subscriptions.ReplaceMethod(ctx, d, sub, now); err != nil {
+				return err
+			}
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:    now.UTC(),
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "card_recovery_pm:" + invoice.ID.String() + ":" + paid.PaymentMethodID.String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload: map[string]any{
+				"replaced": true,
+			},
+		}); err != nil {
+			return err
+		}
 		if !hasCase {
 			// This invoice already paid for the current period and no renewal
 			// invoice has opened yet. Keeping its card completes enrollment.
-			_, err = subscriptions.Transition(sub, lifecycle.Reinstate{PeriodStart: *sub.CurrentPeriodStartsAt, PeriodEnd: *sub.CurrentPeriodEndsAt}, now)
-		} else {
-			err = subscriptions.ReplaceMethod(ctx, d, sub, now)
+			payload := map[string]any{}
+			if sub.CurrentPeriodStartsAt != nil {
+				payload["period_start"] = sub.CurrentPeriodStartsAt.UTC()
+			}
+			if sub.CurrentPeriodEndsAt != nil {
+				payload["period_end"] = sub.CurrentPeriodEndsAt.UTC()
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactReinstateRequested,
+				EffectiveAt:    now.UTC(),
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "card_recovery_reinstate:" + invoice.ID.String() + ":" + paid.PaymentMethodID.String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				Payload:        payload,
+			}); err != nil {
+				return err
+			}
 		}
-		if err != nil {
+		if _, err := subscriptions.ReprojectEngine(ctx, d, sub, now, by); err != nil {
 			return err
 		}
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
-			return err
+		if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
+			var toDunning models.DunningState
+			if sub.DunningState != nil {
+				toDunning = *sub.DunningState
+			}
+			if fromDunning != toDunning {
+				if err := subscriptions.RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
+					return err
+				}
+			}
 		}
 		if err := subscriptions.ResolveMethodNotice(ctx, d, sub, now); err != nil {
 			return err
@@ -88,8 +145,27 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 	}
 	// Kept as their own: the adoption wrote nothing.
 	for _, sub := range restored {
-		sub.PaymentMethodID = &paid.PaymentMethodID
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		by := subscriptionlog.By(ctx, "")
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     now.UTC(),
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "card_recovery_own:" + invoice.ID.String() + ":" + paid.PaymentMethodID.String(),
+			Source:          subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:           by.Actor,
+			Executor:        by.Executor,
+			OperationID:     by.OperationID,
+			PaymentMethodID: &paid.PaymentMethodID,
+			Payload: map[string]any{
+				"payment_method_id": paid.PaymentMethodID,
+				"replaced":          false,
+			},
+		}); err != nil {
+			return err
+		}
+		if _, err := subscriptions.ReprojectEngine(ctx, d, sub, now, by); err != nil {
 			return err
 		}
 	}

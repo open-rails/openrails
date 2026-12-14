@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -37,6 +38,13 @@ func ReadRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 }
 
 func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
+	if mid, merr := merchant.Require(ctx); merr == nil {
+		if pre, perr := d.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: id}); perr == nil && pre.CustomerID != uuid.Nil {
+			if _, lerr := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: pre.CustomerID}); lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
+			}
+		}
+	}
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
 		return err

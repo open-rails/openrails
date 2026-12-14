@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -50,6 +51,13 @@ func ShouldRecoverStart(sub *models.Subscription, start *time.Time, now ...time.
 // its start. A price of another product, or OpenRails' own, is refused with
 // the reason; a start after a paid bill of it is not its start and is left.
 func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
+	if mid, merr := merchant.Require(ctx); merr == nil {
+		if pre, perr := d.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: id}); perr == nil && pre.CustomerID != uuid.Nil {
+			if _, lerr := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: pre.CustomerID}); lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+				return "", lerr
+			}
+		}
+	}
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
 		return "", err

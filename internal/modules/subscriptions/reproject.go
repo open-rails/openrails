@@ -618,8 +618,11 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	q := txdb.Gen(ctx)
 
 	// 1. Resolve inbox notices cleared by this state transition.
+	// Provider dunning that aged out of grace into unverified without a
+	// confirmed renewal or resolution keeps its payment-failure notice open.
 	canceling := after.CancelAtPeriodEnd && !before.CancelAtPeriodEnd
-	if before.Status != after.Status || fromDunning != toDunning || canceling {
+	unverifiedGraceExpiry := before.Status == models.StatusPastDue && after.Status == models.StatusActive && !after.CancelAtPeriodEnd && derived.UnverifiedRisk
+	if !unverifiedGraceExpiry && (before.Status != after.Status || fromDunning != toDunning || canceling) {
 		asked := false
 		if (after.Status == models.StatusEnded || canceling) && before.Status == models.StatusActive {
 			var err error

@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -777,9 +776,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
-		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
-		subscription, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), originalSubscriptionID)
+		subscription, err := lockCCBillSubscription(ctx, txdb, originalSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return fmt.Errorf("subscription not found for original rail subscription ID: %s", originalSubscriptionID)
@@ -893,26 +891,84 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			// canceled access or adopting the replacement collection agreement.
 			return nil
 		}
-		if err = subscription.ActivateWithPrice(newPrice); err != nil {
+		candidate := *subscription
+		if err = candidate.ActivateWithPrice(newPrice); err != nil {
 			return fmt.Errorf("failed to activate subscription: %w", err)
 		}
-
-		subscription.RailSubscriptionID = ccBillSubID
+		candidate.RailSubscriptionID = ccBillSubID
 		// The provider's accepted upgrade period is authoritative; it need not
 		// start at the old subscription's mutable paid-through value.
-		subscription.CurrentPeriodStartsAt, subscription.CurrentPeriodEndsAt = purchasedAt, periodEnd
+		candidate.CurrentPeriodStartsAt, candidate.CurrentPeriodEndsAt = purchasedAt, periodEnd
 
-		if err = subscription.Validate(int64(billedAmountCents), now); err != nil {
+		if err = candidate.Validate(int64(billedAmountCents), now); err != nil {
 			return fmt.Errorf("failed to validate subscription: %w", err)
 		}
 
-		if err = subRepo.Update(ctx, subscription); err != nil {
-			return fmt.Errorf("failed to update subscription: %w", err)
+		q := txdb.Gen(ctx)
+		nowUTC := now.UTC()
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     subscription.MerchantID,
+			SubscriptionID: subscription.ID,
+			FactType:       subscriptionlog.FactScheduleBound,
+			EffectiveAt:    nowUTC,
+			ObservedAt:     nowUTC,
+			DedupeKey:      "ccbill_upgrade_bind:" + ccBillSubID,
+			Source:         "provider",
+			Payload: map[string]any{
+				"rail_subscription_id": ccBillSubID,
+				"psp_id":               subscription.PspID,
+			},
+		}); err != nil {
+			return fmt.Errorf("append ccbill upgrade schedule binding: %w", err)
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     subscription.MerchantID,
+			SubscriptionID: subscription.ID,
+			FactType:       subscriptionlog.FactPlanChanged,
+			EffectiveAt:    nowUTC,
+			ObservedAt:     nowUTC,
+			DedupeKey:      "ccbill_upgrade_plan:" + ccBillSubID,
+			Source:         "provider",
+			PriceID:        &newPrice.ID,
+			ProductID:      &newPrice.ProductID,
+			Payload: map[string]any{
+				"price_id":                         newPrice.ID,
+				"product_id":                       newPrice.ProductID,
+				"access_duration_hours_snapshot":   newPrice.AccessDurationHours,
+				"provider_access_default_snapshot": newPrice.ProviderAccessDefault,
+				"period_start":                     purchasedAt.UTC(),
+				"period_end":                       periodEnd.UTC(),
+			},
+		}); err != nil {
+			return fmt.Errorf("append ccbill upgrade plan fact: %w", err)
+		}
+		if (subscription.CurrentPeriodEndsAt != nil && !periodEnd.After(*subscription.CurrentPeriodEndsAt)) ||
+			subscription.Status != models.StatusActive || subscription.CancelAtPeriodEnd {
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     subscription.MerchantID,
+				SubscriptionID: subscription.ID,
+				FactType:       subscriptionlog.FactReinstateRequested,
+				EffectiveAt:    nowUTC,
+				ObservedAt:     nowUTC,
+				DedupeKey:      "ccbill_upgrade_period:" + ccBillSubID,
+				Source:         "provider",
+				Payload: map[string]any{
+					"period_start": purchasedAt.UTC(),
+					"period_end":   periodEnd.UTC(),
+				},
+			}); err != nil {
+				return fmt.Errorf("append ccbill upgrade period fact: %w", err)
+			}
 		}
 
 		if err := observed.AcceptTerms(ctx, txdb, "ccbill_upgrade:"+ccBillSubID, observed.Terms{SubscriptionID: subscription.ID, PriceID: newPrice.ID,
 			Amount: recurringAmount, Currency: bill.Currency, FromDue: *periodEnd, Hours: recurringDays * 24}, now); err != nil {
 			return fmt.Errorf("record accepted CCBill upgrade schedule: %w", err)
+		}
+
+		by := subscriptionlog.By(ctx, "paid_upgrade")
+		if _, err := subscriptions.ReprojectEngine(ctx, txdb, subscription, nowUTC, by); err != nil {
+			return fmt.Errorf("failed to update subscription: %w", err)
 		}
 
 		if err := s.updateAccessForUpgrade(ctx, txdb, priceService, subscription, oldPriceID, newPrice); err != nil {
@@ -1137,7 +1193,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 	unknown := false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
+		sub, err := lockCCBillSubscription(ctx, d, railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				unknown = true
@@ -1145,6 +1201,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			}
 			return fmt.Errorf("load subscription for reactivation: %w", err)
 		}
+		now := s.now().UTC()
 		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 			// Its cancel may still be on its way (CCBill retries a failed
 			// post): the reactivation is kept so that cancel is held.
@@ -1153,24 +1210,42 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			if next, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate); err == nil && next != nil {
 				rs.NextBillingAt = next
 			}
-			s.mirrorSchedule(ctx, d, sub, rs, s.now())
-			return subscriptionlog.Reactivated(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, s.now(), subscriptionlog.By(ctx, ccbillReactivated))
+			s.mirrorSchedule(ctx, d, sub, rs, now)
+			return subscriptionlog.Reactivated(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, now, subscriptionlog.By(ctx, ccbillReactivated))
 		}
 		rs := reconcile.RemoteSubscription{RailSubscriptionID: railSubID, Status: reconcile.SubscriptionStatusActive, RawStatus: string(EventTypeUserReactivation)}
 		if next, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate); err == nil && next != nil {
 			rs.NextBillingAt = next
 		}
-		s.mirrorSchedule(ctx, d, sub, rs, s.now())
-		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
-		if errors.Is(err, lifecycle.ErrIllegal) {
+		s.mirrorSchedule(ctx, d, sub, rs, now)
+		if !ccbillCanResume(sub, now) {
 			return raiseCCBillIncident(ctx, d, sub, ccbillReactivationUnapplied,
 				"CCBill reactivated a membership with no paid period left. Access returns with CCBill's next RenewalSuccess; confirm the charge in CCBill.",
 				map[string]any{"transaction_id": data.TransactionID, "next_renewal_date": data.NextRenewalDate, "end_reason": subscriptions.NormalizeEndReason(sub.EndReason)})
 		}
+		if err := subscriptionlog.AppendFact(ctx, d.Gen(ctx), subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactResumeRequested,
+			EffectiveAt:    now,
+			ObservedAt:     now,
+			DedupeKey:      "ccbill_reactivation:" + s.stableDedupeEventKey(),
+			Source:         "provider",
+		}); err != nil {
+			return fmt.Errorf("append ccbill resume fact: %w", err)
+		}
+		by := subscriptionlog.By(ctx, "resume")
+		reprojectCtx := subscriptions.WithProviderRead(ctx, sub.PspID, now)
+		outcome, err := s.lifecycleIn(d).ReprojectAndSync(reprojectCtx, d, sub.ID, now, subscriptions.ReprojectOptions{
+			Attribution:            &by,
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
+		})
 		if err != nil {
 			return err
 		}
-		if changed {
+		if outcome.Changed {
 			return s.recordNotices(ctx, d, &models.NotificationEvent{CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionStarted, Data: models.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID)}})
 		}
 		return nil
@@ -1337,7 +1412,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		repo := subscriptions.NewSubscriptionRepo(txdb)
 		paymentService := payments.NewPaymentService(txdb, s.Clock)
 
-		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
+		sub, err := lockCCBillSubscription(ctx, txdb, pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				unknown = true
@@ -1374,16 +1449,58 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 						return fmt.Errorf("lock voided subscription: %w", err)
 					}
 				}
-				if voided.Status != models.StatusEnded {
-					voided.SetCancelReason("CCBill void processed")
-				}
-				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Reason: lifecycle.EndMerchant, Immediate: true, At: s.now()},
-					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonRail})
+				now := s.now().UTC()
+				factAt, err := ccbillCancelFactTime(ctx, txdb.Gen(ctx), voided.MerchantID, voided.ID, now)
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
 				}
-				now := s.now()
-				s.mirrorSchedule(ctx, txdb, voided, reconcile.RemoteSubscription{
+				endReasonStr := string(models.EndReasonMerchant)
+				imm := true
+				cancelReason := ""
+				if voided.Status != models.StatusEnded {
+					cancelReason = "CCBill void processed"
+				}
+				if err := subscriptionlog.AppendFact(ctx, txdb.Gen(ctx), subscriptionlog.FactParams{
+					MerchantID:     voided.MerchantID,
+					SubscriptionID: voided.ID,
+					FactType:       subscriptionlog.FactCancelRequested,
+					EffectiveAt:    factAt,
+					ObservedAt:     now,
+					DedupeKey:      "ccbill_void:" + s.stableDedupeEventKey(),
+					Source:         "system",
+					EndReason:      &endReasonStr,
+					Immediate:      &imm,
+					Reason:         cancelReason,
+					Payload: map[string]any{
+						"reason":        endReasonStr,
+						"immediate":     imm,
+						"cancel_reason": cancelReason,
+					},
+				}); err != nil {
+					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
+				}
+				reprojectNow := now
+				if factAt.After(reprojectNow) {
+					reprojectNow = factAt
+				}
+				by := subscriptionlog.By(ctx, "cancel")
+				by.CancelReason = cancelReason
+				reprojectCtx := subscriptions.WithProviderRead(ctx, voided.PspID, reprojectNow)
+				outcome, err := s.lifecycleIn(txdb).ReprojectAndSync(reprojectCtx, txdb, voided.ID, reprojectNow, subscriptions.ReprojectOptions{
+					Attribution:            &by,
+					SuppressEndedNotice:    true,
+					SuppressCanceledNotice: true,
+					IgnorePSPStale:         true,
+				})
+				if err != nil {
+					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
+				}
+				if outcome.Before.Status != models.StatusEnded && outcome.After.Status == models.StatusEnded {
+					if err := s.recordNotices(ctx, txdb, ccbillEndedNotice(outcome.After, subscriptions.SubscriptionEndReasonRail)); err != nil {
+						return err
+					}
+				}
+				s.mirrorSchedule(ctx, txdb, outcome.After, reconcile.RemoteSubscription{
 					RailSubscriptionID: strings.TrimSpace(pSubscriptionID),
 					Status:             reconcile.SubscriptionStatusCanceled,
 					RawStatus:          string(EventTypeVoid),
@@ -1471,7 +1588,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		paymentService := payments.NewPaymentService(txdb, s.Clock)
 
-		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
+		sub, err := lockCCBillSubscription(ctx, txdb, pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				unknown = true
@@ -1528,16 +1645,58 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		}
 
 		// A chargeback ends access now, even inside a paid period.
-		if sub.Status != models.StatusEnded {
-			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
-		}
-		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Reason: lifecycle.EndChargeback, Immediate: true, At: s.now()},
-			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.SubscriptionEndReasonChargeback})
+		now := s.now().UTC()
+		factAt, err := ccbillCancelFactTime(ctx, txdb.Gen(ctx), sub.MerchantID, sub.ID, now)
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
 		}
-		now := s.now()
-		s.mirrorSchedule(ctx, txdb, sub, reconcile.RemoteSubscription{
+		endReasonStr := string(models.EndReasonChargeback)
+		imm := true
+		cancelReason := ""
+		if sub.Status != models.StatusEnded {
+			cancelReason = fmt.Sprintf("CHARGEBACK: %s", chargebackReason)
+		}
+		if err := subscriptionlog.AppendFact(ctx, txdb.Gen(ctx), subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now,
+			DedupeKey:      "ccbill_chargeback:" + s.stableDedupeEventKey(),
+			Source:         "system",
+			EndReason:      &endReasonStr,
+			Immediate:      &imm,
+			Reason:         cancelReason,
+			Payload: map[string]any{
+				"reason":        endReasonStr,
+				"immediate":     imm,
+				"cancel_reason": cancelReason,
+			},
+		}); err != nil {
+			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
+		}
+		reprojectNow := now
+		if factAt.After(reprojectNow) {
+			reprojectNow = factAt
+		}
+		by := subscriptionlog.By(ctx, "cancel")
+		by.CancelReason = cancelReason
+		reprojectCtx := subscriptions.WithProviderRead(ctx, sub.PspID, reprojectNow)
+		outcome, err := s.lifecycleIn(txdb).ReprojectAndSync(reprojectCtx, txdb, sub.ID, reprojectNow, subscriptions.ReprojectOptions{
+			Attribution:            &by,
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
+		})
+		if err != nil {
+			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
+		}
+		if outcome.Before.Status != models.StatusEnded && outcome.After.Status == models.StatusEnded {
+			if err := s.recordNotices(ctx, txdb, ccbillEndedNotice(outcome.After, subscriptions.SubscriptionEndReasonChargeback)); err != nil {
+				return err
+			}
+		}
+		s.mirrorSchedule(ctx, txdb, outcome.After, reconcile.RemoteSubscription{
 			RailSubscriptionID: strings.TrimSpace(pSubscriptionID),
 			Status:             reconcile.SubscriptionStatusCanceled,
 			RawStatus:          string(EventTypeChargeback),
@@ -1931,7 +2090,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 	unknown := false
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
+		sub, err := lockCCBillSubscription(ctx, d, railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				unknown = true
@@ -1939,7 +2098,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			}
 			return fmt.Errorf("subscription not found: %w", err)
 		}
-		now := s.now()
+		now := s.now().UTC()
 		at := ccbillEventPurchasedAt(data.Timestamp)
 		if at == nil {
 			return errors.New("CCBill decline requires its actual receipt time")
@@ -1967,12 +2126,16 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if err := s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer); err != nil {
+			return err
+		}
 		// The paid-through is CCBill's day boundary; the declined bill's due
 		// day on or after it is the unpaid period.
 		period := ccbillDeclinedPeriod(sub, &bill.PeriodStart)
-		unpaid := lifecycle.Status(sub.Status).Live() && sub.CurrentPeriodEndsAt != nil && period.Equal(sub.CurrentPeriodEndsAt.UTC())
-		if _, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.RenewalDeclined{PeriodStart: period, Bucket: lifecycle.Retry, At: now}, ccbillNotice{suppressNotices: true}); err != nil {
-			return err
+		unpaid := sub.Status.Live() && !sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil && period.Equal(sub.CurrentPeriodEndsAt.UTC())
+		if !unpaid {
+			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
+			return nil
 		}
 		s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
 			RailSubscriptionID: strings.TrimSpace(railSubID),
@@ -1980,18 +2143,33 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			RawStatus:          string(EventTypeRenewalFailure),
 			NextBillingAt:      nextRetryAt,
 		}, now)
-		if !unpaid || sub.Status != models.StatusPastDue {
-			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
-			return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
+		by := subscriptionlog.By(ctx, "renewal_declined")
+		reprojectCtx := subscriptions.WithProviderRead(ctx, sub.PspID, now)
+		outcome, err := s.lifecycleIn(d).ReprojectAndSync(reprojectCtx, d, sub.ID, now, subscriptions.ReprojectOptions{
+			Attribution:            &by,
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
+		})
+		if err != nil {
+			return err
+		}
+		if outcome.After.Status != models.StatusPastDue {
+			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", outcome.After.Status, "renewal_date", data.RenewalDate)
+			return nil
 		}
 		// CCBill's announced retry is informational and runs at CCBill:
 		// OpenRails stores no schedule it does not run, and tells the
 		// customer the date in the notice.
-		retry := capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
-		if err := s.recordNotices(ctx, d, ccbillNotice{data: models.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
-			return err
-		}
-		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
+		retry := capCCBillRetryAt(nextRetryAt, outcome.After.CurrentPeriodEndsAt)
+		return s.recordNotices(ctx, d, ccbillPaymentFailedNotice(outcome.After, models.NotificationData{
+			Rail:               billing.RailCCBill,
+			RailSubscriptionID: railSubID,
+			TransactionID:      transactionID,
+			FailureCode:        data.FailureCode,
+			FailureReason:      data.FailureReason,
+			NextAttemptAt:      retry,
+		}))
 	})
 	if err != nil {
 		return err
@@ -2052,7 +2230,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	if data.SubscriptionID == "" {
 		return fmt.Errorf("missing required field: subscriptionId")
 	}
-	now := s.now()
+	now := s.now().UTC()
 	canceled := now
 	dated := false
 	if at := ccbillEventPurchasedAt(data.Timestamp); at != nil && !at.After(now) {
@@ -2060,15 +2238,15 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	}
 	// Not a confirmed death: CCBill can reactivate it (UserReactivation) or
 	// bill it again (RenewalSuccess).
-	notice := ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonRail, providerStopped: true}
+	endedNoticeReason := subscriptions.SubscriptionEndReasonRail
 	failed := ccbillFailedRebill(data.Source, data.Reason)
 	if failed {
-		notice.ended = subscriptions.SubscriptionEndReasonExpired
+		endedNoticeReason = subscriptions.SubscriptionEndReasonExpired
 	}
 	unknown := false
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), data.SubscriptionID)
+		sub, err := lockCCBillSubscription(ctx, d, data.SubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				unknown = true
@@ -2076,12 +2254,14 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
-		cancel := lifecycle.Cancel{Reason: lifecycle.EndUnknown, At: now}
+		cancelReason := models.EndReasonUnknown
+		immediate := false
 		switch {
 		case failed:
-			cancel = lifecycle.Cancel{Reason: lifecycle.EndDunningExhausted, Immediate: true, At: now}
+			cancelReason = models.EndReasonDunningExhausted
+			immediate = true
 		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
-			cancel = lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}
+			cancelReason = models.EndReasonUser
 		}
 		needsPostCancelRefundCheck := false
 		if dated {
@@ -2106,7 +2286,8 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 					// that landed first: apply the member cancel and raise refund
 					// review for the post-cancel charge so Renewal->Cancel
 					// converges with Cancel->Renewal.
-					cancel = lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}
+					cancelReason = models.EndReasonUser
+					immediate = false
 					needsPostCancelRefundCheck = true
 				} else {
 					s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation dated before a charge CCBill dates after it", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
@@ -2117,7 +2298,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				// Our record and CCBill's date are on different clocks: CCBill's
 				// own status read decides, the row unverified until then. What
 				// the notice said is kept for the end that read confirms.
-				queued, err := subscriptionlog.QueueVerification(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, sub.PspID, s.now())
+				queued, err := subscriptionlog.QueueVerification(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, sub.PspID, now)
 				if err != nil {
 					return err
 				}
@@ -2125,48 +2306,105 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 					return nil
 				}
 				s.Log.WarnContext(ctx, "Holding a CCBill cancellation dated before a reactivation; CCBill's status read decides", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
-				ctx = subscriptionlog.WithHeldNotice(ctx, subscriptionlog.HeldNotice{EndReason: string(cancel.Reason), Reason: data.Reason})
-				_, err = s.ccbillMirrorTransition(ctx, d, sub, lifecycle.NoticeDisputed{}, ccbillNotice{})
-				return err
-			}
-		}
-		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
-			sub.SetCancelReason(data.Reason)
-		}
-		ev := lifecycle.Event(cancel)
-		_, err = s.ccbillMirrorTransition(ctx, d, sub, ev, notice)
-		if err != nil {
-			return err
-		}
-		if dated && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
-			effCanceled := canceled
-			if sub.EndedAt != nil && effCanceled.After(*sub.EndedAt) {
-				effCanceled = sub.EndedAt.UTC()
-			}
-			if sub.CanceledAt == nil || !sub.CanceledAt.Equal(effCanceled) {
-				updated, err := subscriptionlog.BackdateCanceledAt(ctx, d.Gen(ctx), subscriptionlog.By(ctx, ""), gen.BackdateSubscriptionCanceledAtParams{
-					MerchantID: sub.MerchantID,
-					ID:         sub.ID,
-					CanceledAt: effCanceled,
+				endReasonStr := string(cancelReason)
+				if err := subscriptionlog.AppendFact(ctx, d.Gen(ctx), subscriptionlog.FactParams{
+					MerchantID:     sub.MerchantID,
+					SubscriptionID: sub.ID,
+					FactType:       subscriptionlog.FactNoticeDisputed,
+					EffectiveAt:    now,
+					ObservedAt:     now,
+					DedupeKey:      "ccbill_notice_disputed:" + s.stableDedupeEventKey(),
+					Source:         "provider",
+					EndReason:      &endReasonStr,
+					Reason:         data.Reason,
+					Payload: map[string]any{
+						"end_reason": endReasonStr,
+						"reason":     data.Reason,
+					},
+				}); err != nil {
+					return err
+				}
+				disputedCtx := subscriptionlog.WithHeldNotice(subscriptions.WithProviderRead(ctx, sub.PspID, now), subscriptionlog.HeldNotice{EndReason: endReasonStr, Reason: data.Reason})
+				by := subscriptionlog.By(disputedCtx, "notice_disputed")
+				outcome, err := s.lifecycleIn(d).ReprojectAndSync(disputedCtx, d, sub.ID, now, subscriptions.ReprojectOptions{
+					Attribution:            &by,
+					SuppressEndedNotice:    true,
+					SuppressCanceledNotice: true,
+					IgnorePSPStale:         true,
 				})
 				if err != nil {
 					return err
 				}
-				sub.CanceledAt = &effCanceled
-				if len(updated) == 1 {
-					sub.RowVersion = updated[0].RowVersion
+				if !outcome.Changed {
+					if err := ccbillRecordNoticeDisputedChange(ctx, d.Gen(ctx), outcome.After, endReasonStr, data.Reason, now, by); err != nil {
+						return err
+					}
 				}
+				return nil
 			}
 		}
-		s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
+		factAt, err := ccbillCancelFactTime(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, now)
+		if err != nil {
+			return err
+		}
+		endReasonStr := string(cancelReason)
+		detailReason := ""
+		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
+			detailReason = data.Reason
+		}
+		payload := map[string]any{
+			"reason":        endReasonStr,
+			"immediate":     immediate,
+			"cancel_reason": detailReason,
+		}
+		if dated {
+			payload["canceled_at"] = canceled.UTC()
+		}
+		if err := subscriptionlog.AppendFact(ctx, d.Gen(ctx), subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now,
+			DedupeKey:      "ccbill_cancel:" + s.stableDedupeEventKey(),
+			Source:         "provider",
+			EndReason:      &endReasonStr,
+			Immediate:      &immediate,
+			Reason:         detailReason,
+			Payload:        payload,
+		}); err != nil {
+			return err
+		}
+		reprojectNow := now
+		if factAt.After(reprojectNow) {
+			reprojectNow = factAt
+		}
+		by := subscriptionlog.By(ctx, "cancel")
+		by.CancelReason = detailReason
+		reprojectCtx := subscriptions.WithProviderRead(ctx, sub.PspID, reprojectNow)
+		outcome, err := s.lifecycleIn(d).ReprojectAndSync(reprojectCtx, d, sub.ID, reprojectNow, subscriptions.ReprojectOptions{
+			Attribution:            &by,
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
+		})
+		if err != nil {
+			return err
+		}
+		if outcome.Before.Status != models.StatusEnded && outcome.After.Status == models.StatusEnded {
+			if err := s.recordNotices(ctx, d, ccbillEndedNotice(outcome.After, endedNoticeReason)); err != nil {
+				return err
+			}
+		}
+		s.mirrorSchedule(ctx, d, outcome.After, reconcile.RemoteSubscription{
 			RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
 			Status:             reconcile.SubscriptionStatusCanceled,
 			RawStatus:          string(EventTypeCancellation),
 			CanceledAt:         &canceled,
-			EndReason:          string(cancel.Reason),
+			EndReason:          endReasonStr,
 		}, now)
 		if needsPostCancelRefundCheck {
-			return reconcile.RaiseRefundsAfterCancel(ctx, d, sub, now, nil)
+			return reconcile.RaiseRefundsAfterCancel(ctx, d, outcome.After, now, nil)
 		}
 		return nil
 	}); err != nil {
@@ -2222,27 +2460,71 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
-	now := s.now()
-	applied := false
-	if err := s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
+	now := s.now().UTC()
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := db.NewWithPgxTx(s.Log, tx)
+		sub, err := lockCCBillSubscription(ctx, d, data.SubscriptionID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", data.SubscriptionID)
+				return nil
+			}
+			return fmt.Errorf("failed to get subscription: %w", err)
+		}
 		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)
 			return nil
 		}
-		applied = true
-		return lifecycle.Cancel{Reason: lifecycle.EndUnknown, At: now}
-	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true}); err != nil {
-		return err
-	}
-	if !applied {
+		factAt, err := ccbillCancelFactTime(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, now)
+		if err != nil {
+			return err
+		}
+		endReasonStr := string(models.EndReasonUnknown)
+		imm := false
+		if err := subscriptionlog.AppendFact(ctx, d.Gen(ctx), subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now,
+			DedupeKey:      "ccbill_expiration:" + s.stableDedupeEventKey(),
+			Source:         "provider",
+			EndReason:      &endReasonStr,
+			Immediate:      &imm,
+			Payload: map[string]any{
+				"reason":    endReasonStr,
+				"immediate": imm,
+			},
+		}); err != nil {
+			return err
+		}
+		reprojectNow := now
+		if factAt.After(reprojectNow) {
+			reprojectNow = factAt
+		}
+		by := subscriptionlog.By(ctx, "cancel")
+		reprojectCtx := subscriptions.WithProviderRead(ctx, sub.PspID, reprojectNow)
+		outcome, err := s.lifecycleIn(d).ReprojectAndSync(reprojectCtx, d, sub.ID, reprojectNow, subscriptions.ReprojectOptions{
+			Attribution:            &by,
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+			IgnorePSPStale:         true,
+		})
+		if err != nil {
+			return err
+		}
+		if outcome.Before.Status != models.StatusEnded && outcome.After.Status == models.StatusEnded {
+			if err := s.recordNotices(ctx, d, ccbillEndedNotice(outcome.After, subscriptions.SubscriptionEndReasonAccessEnded)); err != nil {
+				return err
+			}
+		}
+		s.mirrorSchedule(ctx, d, outcome.After, reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
+			Status:             reconcile.SubscriptionStatusCanceled,
+			RawStatus:          string(EventTypeExpiration),
+			CanceledAt:         &now,
+			EndReason:          string(models.EndReasonDunningExhausted),
+		}, now)
 		return nil
-	}
-	s.mirrorSchedule(ctx, s.DB, nil, reconcile.RemoteSubscription{
-		RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
-		Status:             reconcile.SubscriptionStatusCanceled,
-		RawStatus:          string(EventTypeExpiration),
-		CanceledAt:         &now,
-		EndReason:          string(models.EndReasonDunningExhausted),
-	}, now)
-	return nil
+	})
 }

@@ -15,12 +15,13 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DriftClass classifies a discrepancy produced by diffing
@@ -773,18 +774,40 @@ func ReviveStillBillingSubscription(
 		if err != nil {
 			return err
 		}
-		effects, err := subscriptions.Transition(cur, lifecycle.Reinstate{PeriodStart: periodStart, PeriodEnd: periodEnd}, now)
+		if cur.CurrentPeriodEndsAt != nil && cur.CurrentPeriodEndsAt.UTC().After(periodEnd) {
+			periodEnd = cur.CurrentPeriodEndsAt.UTC()
+		}
+		by := subscriptionlog.By(ctx, "reinstate")
+		factAt, err := nextReinstateFactTime(ctx, q, cur.MerchantID, cur.ID, now)
 		if err != nil {
-			return fmt.Errorf("reinstate subscription %s: %w", cur.ID, err)
+			return fmt.Errorf("reinstate fact time %s: %w", cur.ID, err)
 		}
-		if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
-			return fmt.Errorf("apply reinstate effects %s: %w", cur.ID, err)
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+			FactType:       subscriptionlog.FactReinstateRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now,
+			DedupeKey:      "revive_still_billing:" + cur.ID.String() + ":" + periodStart.UTC().Format(time.RFC3339Nano) + ":" + periodEnd.UTC().Format(time.RFC3339Nano),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload: map[string]any{
+				"period_start": periodStart.UTC(),
+				"period_end":   periodEnd.UTC(),
+			},
+		}); err != nil {
+			return fmt.Errorf("append reinstate fact %s: %w", cur.ID, err)
 		}
-		if err := repo.UpdateAt(ctx, cur, now); err != nil {
-			return fmt.Errorf("save reinstated subscription %s: %w", cur.ID, err)
+		reprojectNow := now
+		if factAt.After(reprojectNow) {
+			reprojectNow = factAt
 		}
-		if err := lc.EnsureRenewalGrace(ctx, txdb, cur); err != nil {
-			return fmt.Errorf("recompute access for reinstated subscription %s: %w", cur.ID, err)
+		if _, err := lc.ReprojectAndSync(ctx, txdb, cur.ID, reprojectNow, subscriptions.ReprojectOptions{
+			Attribution: &by,
+		}); err != nil {
+			return fmt.Errorf("reproject reinstated subscription %s: %w", cur.ID, err)
 		}
 		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for reinstated subscription %s: %w", cur.ID, err)
@@ -912,21 +935,47 @@ func ReviveDriftSubscription(
 		if err != nil {
 			return err
 		}
-		effects, err := subscriptions.Transition(cur, lifecycle.Reinstate{PeriodStart: periodStart, PeriodEnd: periodEnd}, now)
-		if err != nil {
-			return fmt.Errorf("reinstate subscription %s: %w", cur.ID, err)
-		}
-		if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
-			return fmt.Errorf("apply reinstate effects %s: %w", cur.ID, err)
-		}
-		cur.ProviderReadAt = &now
-		if err := repo.UpdateAt(ctx, cur, now); err != nil {
-			return fmt.Errorf("save reinstated subscription %s: %w", cur.ID, err)
+		if cur.CurrentPeriodEndsAt != nil && cur.CurrentPeriodEndsAt.UTC().After(periodEnd) {
+			periodEnd = cur.CurrentPeriodEndsAt.UTC()
 		}
 		if remote != nil && strings.TrimSpace(cur.RailSubscriptionID) != "" {
 			if err := MirrorProviderSchedule(ctx, q, cur.MerchantID, cur.PspID, Provider(cur.Rail), *remote, now, ObservationSourceProbe, nil); err != nil {
 				return fmt.Errorf("mirror revived schedule %s: %w", cur.ID, err)
 			}
+		}
+		by := subscriptionlog.By(ctx, "reinstate")
+		factAt, err := nextReinstateFactTime(ctx, q, cur.MerchantID, cur.ID, now)
+		if err != nil {
+			return fmt.Errorf("reinstate fact time %s: %w", cur.ID, err)
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+			FactType:       subscriptionlog.FactReinstateRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now,
+			DedupeKey:      "revive_drift:" + cur.ID.String() + ":" + periodStart.UTC().Format(time.RFC3339Nano) + ":" + periodEnd.UTC().Format(time.RFC3339Nano),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "admin"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload: map[string]any{
+				"period_start": periodStart.UTC(),
+				"period_end":   periodEnd.UTC(),
+			},
+		}); err != nil {
+			return fmt.Errorf("append reinstate fact %s: %w", cur.ID, err)
+		}
+		reprojectNow := now
+		if factAt.After(reprojectNow) {
+			reprojectNow = factAt
+		}
+		if _, err := lc.ReprojectAndSync(ctx, txdb, cur.ID, reprojectNow, subscriptions.ReprojectOptions{
+			Attribution:    &by,
+			ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: now},
+			IgnorePSPStale: true,
+		}); err != nil {
+			return fmt.Errorf("reproject revived subscription %s: %w", cur.ID, err)
 		}
 		if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for revived subscription %s: %w", cur.ID, err)
@@ -943,4 +992,22 @@ func ReviveDriftSubscription(
 		return nil
 	})
 	return revived, err
+}
+
+func nextReinstateFactTime(ctx context.Context, q *gen.Queries, merchantID, subID uuid.UUID, at time.Time) (time.Time, error) {
+	eff := at.UTC().Truncate(time.Microsecond)
+	rows, err := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+		MerchantID:      merchantID,
+		SubscriptionIds: []uuid.UUID{subID},
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	for i := range rows {
+		existingAt := rows[i].EffectiveAt.UTC().Truncate(time.Microsecond)
+		if !existingAt.Before(eff) {
+			eff = existingAt.Add(time.Microsecond)
+		}
+	}
+	return eff, nil
 }

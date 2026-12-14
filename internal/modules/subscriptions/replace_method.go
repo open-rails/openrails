@@ -2,15 +2,16 @@ package subscriptions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -24,9 +25,6 @@ func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now 
 	c, ok, err := LockCase(ctx, d, sub)
 	if err != nil {
 		return err
-	}
-	if _, err := Transition(sub, lifecycle.MethodReplaced{}, now); err != nil {
-		return fmt.Errorf("replace method on %s: %w", sub.ID, err)
 	}
 	if !ok {
 		return nil
@@ -116,6 +114,15 @@ func wakeReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethod
 		if onlySubscription != uuid.Nil && id != onlySubscription {
 			continue
 		}
+		observed, err := repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if observed.CustomerID != uuid.Nil {
+			if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		sub, err := repo.GetByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
@@ -129,74 +136,65 @@ func wakeReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethod
 		if !collects || charged == nil || *charged != paymentMethodID {
 			continue
 		}
-		if sub.CollectionPolicy == models.CollectionPolicyEngine {
-			beforeVersion := sub.RowVersion
-			c, hasCase, err := LockCase(ctx, d, sub)
-			if err != nil {
-				return err
-			}
-			fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase)
-			if err := ReplaceMethod(ctx, d, sub, now); err != nil {
-				return err
-			}
-			q := d.Gen(ctx)
-			by := subscriptionlog.By(ctx, "method_replaced")
-			by.FromDunningState = string(fromDunning)
-			factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPaymentMethodUpdated)
-			if err != nil {
-				return err
-			}
-			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-				MerchantID:      sub.MerchantID,
-				SubscriptionID:  sub.ID,
-				FactType:        subscriptionlog.FactPaymentMethodUpdated,
-				EffectiveAt:     factAt,
-				ObservedAt:      now.UTC(),
-				DedupeKey:       "wake_pm:" + uuidutil.NewV7().String(),
-				Source:          subscriptionlog.NormalizeFactSource(by.Origin, "system"),
-				Actor:           by.Actor,
-				Executor:        by.Executor,
-				OperationID:     by.OperationID,
-				PaymentMethodID: sub.PaymentMethodID,
-				Payload: map[string]any{
-					"payment_method_id": sub.PaymentMethodID,
-					"replaced":          true,
-				},
-			}); err != nil {
-				return err
-			}
-			derived, err := ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by)
-			if err != nil {
-				return err
-			}
-			if derived.Dunning != nil && derived.Dunning.Open && sub.Status == models.StatusPastDue {
-				c2, ok2, cerr := LockCase(ctx, d, sub)
-				if cerr != nil {
-					return cerr
-				}
-				if ok2 && dunningCaseDiffers(c2, *derived.Dunning) {
-					applyDerivedDunningToCase(&c2, *derived.Dunning)
-					if err := SaveCase(ctx, d, sub.MerchantID, c2, now); err != nil {
-						return err
-					}
-					sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c2, true)
-				}
-			}
-			if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
-				toDunning := dunningStateOf(sub)
-				if fromDunning != toDunning {
-					if err := RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
-						return err
-					}
-				}
-			}
-			continue
+		beforeVersion := sub.RowVersion
+		c, hasCase, err := LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase)
 		if err := ReplaceMethod(ctx, d, sub, now); err != nil {
 			return err
 		}
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		q := d.Gen(ctx)
+		by := subscriptionlog.By(ctx, "method_replaced")
+		by.FromDunningState = string(fromDunning)
+		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPaymentMethodUpdated)
+		if err != nil {
 			return err
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     factAt,
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "wake_pm:" + uuidutil.NewV7().String(),
+			Source:          subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:           by.Actor,
+			Executor:        by.Executor,
+			OperationID:     by.OperationID,
+			PaymentMethodID: sub.PaymentMethodID,
+			Payload: map[string]any{
+				"payment_method_id": sub.PaymentMethodID,
+				"replaced":          true,
+			},
+		}); err != nil {
+			return err
+		}
+		derived, err := ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by)
+		if err != nil {
+			return err
+		}
+		if derived.Dunning != nil && derived.Dunning.Open && sub.Status == models.StatusPastDue {
+			c2, ok2, cerr := LockCase(ctx, d, sub)
+			if cerr != nil {
+				return cerr
+			}
+			if ok2 && dunningCaseDiffers(c2, *derived.Dunning) {
+				applyDerivedDunningToCase(&c2, *derived.Dunning)
+				if err := SaveCase(ctx, d, sub.MerchantID, c2, now); err != nil {
+					return err
+				}
+				sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c2, true)
+			}
+		}
+		if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
+			toDunning := dunningStateOf(sub)
+			if fromDunning != toDunning {
+				if err := RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
+					return err
+				}
+			}
 		}
 		if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && schedules != nil {
 			resume := schedules
