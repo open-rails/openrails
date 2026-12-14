@@ -121,7 +121,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 						PeriodEnd:   rolledEnd,
 					},
 				}
-				return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{txn})
+				return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{txn})
 			}))
 		} else {
 			// Earlier delayed-start declines were recorded as declined initial attempts without an open renewal invoice.
@@ -787,7 +787,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		subModelAVS, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subAVS)
 		require.NoError(t, err)
 		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
-			return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), subModelAVS, []RemoteTransaction{{
+			return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), subModelAVS, []RemoteTransaction{{
 				TransactionID:  "tx_avs_zip_201",
 				SubscriptionID: "nmi_avs_zip",
 				Type:           TransactionTypeDecline,

@@ -1850,9 +1850,6 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
 				return fmt.Errorf("record charges: %w", err)
 			}
-			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
-				return fmt.Errorf("record attempts: %w", err)
-			}
 		}
 	}
 	// The card details come before the stamp, so a read that settles the

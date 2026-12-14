@@ -191,7 +191,7 @@ func TestOrderPermutationScheduleVsPayment(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
+				if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 					return err
 				}
 				_, err = lc.ReprojectAndSync(ctx, env.database, sub.ID, now, subscriptions.ReprojectOptions{})
@@ -319,7 +319,7 @@ func TestOrderPermutationScheduleVsDecline(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
+				if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 					return err
 				}
 				_, err = lc.ReprojectAndSync(ctx, env.database, sub.ID, now, subscriptions.ReprojectOptions{})
@@ -418,7 +418,7 @@ func TestOrderPermutationApprovalVsDeclineLinksInvoiceID(t *testing.T) {
 				if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, txns, now, HistoryLookback); err != nil {
 					return err
 				}
-				return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns)
+				return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns)
 			}))
 		}
 		if approveFirst {
@@ -932,7 +932,7 @@ func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
 			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, declined, now, HistoryLookback); err != nil {
 				return err
 			}
-			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
+			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
 				return err
 			}
 			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
@@ -978,7 +978,7 @@ func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
 			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, declined, now, HistoryLookback); err != nil {
 				return err
 			}
-			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
+			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
 				return err
 			}
 			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
@@ -1416,7 +1416,7 @@ func TestHotWindowHistoryCursorGuards(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
+		return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
 			TransactionID: "decl_65d_1", SubscriptionID: "nmi_65d_live",
 			Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD",
 			OccurredAt: now.Add(-2 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined",
@@ -1462,7 +1462,7 @@ func TestHotWindowHistoryCursorGuards(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
+		return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
 			TransactionID: "decl_old_1", SubscriptionID: "nmi_old_unpaid",
 			Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD",
 			OccurredAt: now.Add(-2 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined",

@@ -81,12 +81,11 @@ func RetryOnDeadlock(ctx context.Context, d *db.DB, fn func() error) error {
 	return err
 }
 
-// backfillSubscriptionPayments imports a subscription's provider-observed
-// successful charges we are missing, idempotent by transaction id (ON CONFLICT
-// DO NOTHING). Declines are attempts, not payments; refunds and chargebacks
-// are never charge rows. Bounded to lookbackCap. Returns the count inserted.
 // BackfillSubscriptionPayments imports a subscription's provider-observed
-// payments within lookbackCap.
+// payments within lookbackCap (idempotent by transaction id) and records the
+// provider schedule's charges as payment attempts (recordScheduleAttempts).
+// Declines are attempts, not payments; refunds and chargebacks are never
+// charge rows. Returns the count inserted.
 func BackfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
 	return backfillSubscriptionPayments(ctx, database, sub, txns, now, lookbackCap)
 }
@@ -402,6 +401,9 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 	}
 	if err := clearRecorded(); err != nil {
 		return inserted, fmt.Errorf("clear recorded receipts' unresolved bills: %w", err)
+	}
+	if err := recordScheduleAttempts(ctx, database.Gen(ctx), sub, txns); err != nil {
+		return inserted, fmt.Errorf("record schedule attempts: %w", err)
 	}
 	if len(unresolvedErrs) > 0 {
 		return inserted, errors.Join(unresolvedErrs...)

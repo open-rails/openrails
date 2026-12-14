@@ -67,7 +67,7 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, txns, now, HistoryLookback); err != nil {
 				return err
 			}
-			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
+			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 				return err
 			}
 			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
@@ -197,7 +197,7 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, txns, now, HistoryLookback); err != nil {
 				return err
 			}
-			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
+			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 				return err
 			}
 			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
