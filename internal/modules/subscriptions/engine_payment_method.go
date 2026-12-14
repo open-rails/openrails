@@ -438,6 +438,7 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 		Payload: map[string]any{
 			"payment_method_id": sub.PaymentMethodID,
 			"replaced":          replaced,
+			"clear":             sub.PaymentMethodID == nil,
 		},
 	}); err != nil {
 		return err

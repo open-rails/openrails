@@ -200,6 +200,7 @@ func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.Subscripti
 	if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id); err != nil {
 		return fmt.Errorf("reload subscription %s: %w", id, err)
 	}
+	sub.DeletionScheduledAt = nil
 	if err := stops.ScheduleProviderCancel(ctx, sub, timeutil.FirstClock(lc.Clock()).Now()); err != nil {
 		return fmt.Errorf("queue provider cancel for %s: %w", id, err)
 	}

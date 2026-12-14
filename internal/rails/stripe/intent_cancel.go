@@ -336,6 +336,9 @@ func (h *StripeCancelAdapter) finalizePeriodEndCancelBeforeDelete(ctx context.Co
 			SubscriptionIds: []uuid.UUID{sub.ID},
 		}); err == nil {
 			for i := range facts {
+				if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+					continue
+				}
 				if !facts[i].EffectiveAt.UTC().Before(factAt) {
 					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
 				}

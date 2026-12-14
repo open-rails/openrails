@@ -774,8 +774,8 @@ func TestCCBillAndStripeProviderSuites(t *testing.T) {
 		require.Equal(t, models.StatusActive, gotResumed.Status)
 		require.Nil(t, gotResumed.EndReason)
 
-		// CCBill reactivation via later rebill payment -> revives EndReasonUser on provider policy!
-		apr1 := mar2.Add(30 * 24 * time.Hour)
+		// Late rebill after a user-canceled CCBill subscription must NOT revive EndReasonUser;
+		// it remains ended and flags the charge in ChargeAfterCancelIDs.
 		inRebill := in
 		inRebill.Now = mar2.Add(2 * time.Hour)
 		inRebill.Payments = append(inRebill.Payments, PaymentFact{
@@ -783,8 +783,12 @@ func TestCCBillAndStripeProviderSuites(t *testing.T) {
 		})
 		gotRebilled := Derive(inRebill)
 		require.NoError(t, ValidateDerivedInvariants(gotRebilled))
-		require.Equal(t, models.StatusActive, gotRebilled.Status)
-		require.True(t, gotRebilled.CurrentPeriodEndsAt.Equal(apr1))
+		require.Equal(t, models.StatusEnded, gotRebilled.Status)
+		require.NotNil(t, gotRebilled.EndReason)
+		require.Equal(t, models.EndReasonUser, *gotRebilled.EndReason)
+		require.NotNil(t, gotRebilled.EndedAt)
+		require.True(t, gotRebilled.EndedAt.Equal(mar2))
+		require.Equal(t, []uuid.UUID{fixedUUID(115)}, gotRebilled.ChargeAfterCancelIDs)
 	})
 
 	t.Run("stripe_active_to_past_due_to_canceled_and_portal_resume", func(t *testing.T) {
@@ -3640,5 +3644,352 @@ func TestDerivationFixesBatch(t *testing.T) {
 		})
 		gotCleared := Derive(in)
 		require.Nil(t, gotCleared.PaymentMethodID)
+	})
+
+	t.Run("start_only_provider_read_preserves_started_at_without_setting_provider_read_at", func(t *testing.T) {
+		recoveredStart := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		importedAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = importedAt
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_startonly_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: importedAt,
+				Source:      "import",
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					Rail:               models.RailCCBill,
+					RailSubscriptionID: "cc-startonly-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_startonly_rec")),
+				Type:        FactProviderReadSettled,
+				EffectiveAt: recoveredStart,
+				Source:      "provider",
+				ProviderRead: &ProviderReadPayload{
+					StartedAt: tPtr(recoveredStart),
+					StartOnly: true,
+				},
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Nil(t, got.ProviderReadAt)
+		require.NotNil(t, got.StartedAt)
+		require.True(t, got.StartedAt.Equal(recoveredStart))
+	})
+
+	t.Run("unread_imported_provider_sub_ignores_webhook_obs_and_payment_for_started_at", func(t *testing.T) {
+		importedAt := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		payAt := time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC)
+		payEnd := payAt.Add(30 * 24 * time.Hour)
+		now := time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = importedAt
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_unread_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: importedAt,
+				Source:      "import",
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					Rail:               models.RailCCBill,
+					RailSubscriptionID: "cc-unread-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusActive,
+				},
+			},
+		}
+		in.Payments = []PaymentFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_unread_pay")),
+				TransactionID:  "cc_tx_1",
+				OccurredAt:     payAt,
+				AmountCents:    1999,
+				Currency:       "USD",
+				Succeeded:      true,
+				PeriodStartsAt: tPtr(payAt),
+				PeriodEndsAt:   tPtr(payEnd),
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_unread_wh")),
+				ObservedAt:    payAt,
+				Status:        ObsStatusActive,
+				NextBillingAt: tPtr(payEnd),
+				Source:        "webhook",
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Nil(t, got.ProviderReadAt)
+		require.Nil(t, got.StartedAt)
+	})
+
+	t.Run("read_provider_sub_without_explicit_start_dates_from_earliest_cancel_before_created_at", func(t *testing.T) {
+		canceledAt := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+		createdAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		readAt := time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC)
+		er := models.EndReasonUser
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = createdAt
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_clampstart_imp")),
+				Type:        FactImportDeclared,
+				EffectiveAt: createdAt,
+				Source:      "import",
+				ImportDecl: &ImportDeclaredPayload{
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					Rail:               models.RailCCBill,
+					RailSubscriptionID: "cc-clamp-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					Status:             models.StatusEnded,
+					CanceledAt:         tPtr(canceledAt),
+					EndedAt:            tPtr(canceledAt),
+					EndReason:          &er,
+				},
+			},
+			{
+				ID:           uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_clampstart_read")),
+				Type:         FactProviderReadSettled,
+				EffectiveAt:  readAt,
+				Source:       "provider",
+				ProviderRead: &ProviderReadPayload{ReadAt: readAt},
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.NotNil(t, got.ProviderReadAt)
+		require.NotNil(t, got.StartedAt)
+		require.True(t, got.StartedAt.Equal(canceledAt))
+	})
+
+	t.Run("nmi_delayed_start_clamps_to_stated_start_for_short_intro_period", func(t *testing.T) {
+		openAt := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+		now := openAt.Add(time.Hour)
+		nextBill := openAt.Add(48 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		in.CreatedAt = openAt
+		in.PriceCadence = PriceCadence{
+			PriceID:    in.PriceCadence.PriceID,
+			ProductID:  in.PriceCadence.ProductID,
+			CycleHours: 7 * 24,
+		}
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_delay_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: openAt,
+				Source:      "checkout",
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "nmi-intro-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+				},
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_delay_obs")),
+				ObservedAt:    now,
+				Status:        ObsStatusActive,
+				StartedAt:     tPtr(nextBill),
+				NextBillingAt: tPtr(nextBill),
+				IntervalDays:  7,
+				Source:        "probe",
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.NotNil(t, got.StartedAt)
+		require.True(t, got.StartedAt.Equal(openAt), "delayed start must not pull StartedAt before opening sale")
+		require.NotNil(t, got.CurrentPeriodStartsAt)
+		require.True(t, got.CurrentPeriodStartsAt.Equal(openAt))
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(nextBill))
+	})
+
+	t.Run("reason_only_cancel_orders_after_equal_timestamp_provider_dead_resolved", func(t *testing.T) {
+		start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		disputeAt := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
+		deadAt := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 6, 12, 0, 0, 0, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = start
+		in.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_ro_open")),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: start,
+				Source:      "provider",
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					Rail:               models.RailCCBill,
+					RailSubscriptionID: "cc-ro-1",
+					PriceID:            in.PriceCadence.PriceID,
+					ProductID:          in.PriceCadence.ProductID,
+					PeriodStart:        tPtr(start),
+					PeriodEnd:          tPtr(start.Add(30 * 24 * time.Hour)),
+				},
+			},
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_ro_nd")),
+				Type:           FactNoticeDisputed,
+				EffectiveAt:    disputeAt,
+				Source:         "provider",
+				NoticeDisputed: &NoticeDisputedPayload{EndReason: models.EndReasonChargeback},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_ro_reason")),
+				Type:        FactCancelRequested,
+				EffectiveAt: deadAt,
+				Source:      "system",
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonChargeback,
+					CanceledAt: tPtr(deadAt),
+					ReasonOnly: true,
+				},
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:               uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_ro_dead")),
+				ObservedAt:       deadAt,
+				Status:           ObsStatusAbsent,
+				ExhaustiveRoster: true,
+				Source:           "roster",
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonChargeback, *got.EndReason)
+	})
+
+	t.Run("shorten_ended_book_period_keeps_ccbill_active_span", func(t *testing.T) {
+		jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		jan31 := jan1.Add(30 * 24 * time.Hour)
+		mar2 := jan31.Add(30 * 24 * time.Hour)
+		cancelAt := jan31.Add(5 * 24 * time.Hour)
+		now := mar2.Add(24 * time.Hour)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.CreatedAt = jan1
+		in.Payments = []PaymentFact{
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_short_p1")),
+				TransactionID: "cc_init",
+				OccurredAt:    jan1,
+				AmountCents:   1999,
+				Currency:      "USD",
+				Succeeded:     true,
+			},
+		}
+		in.Observations = []ObservationFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_short_act")),
+				ObservedAt:     jan31.Add(time.Hour),
+				Status:         ObsStatusActive,
+				PeriodStartsAt: tPtr(jan31),
+				NextBillingAt:  tPtr(mar2),
+				Source:         "roster",
+			},
+			{
+				ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_short_can")),
+				ObservedAt:    cancelAt,
+				Status:        ObsStatusCanceled,
+				CanceledAt:    tPtr(cancelAt),
+				KeepsPaidTime: true,
+				EndReason:     models.EndReasonUser,
+				Source:        "probe",
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(mar2), "ccbill_active_span paid-through must not be shortened back to earlier payment")
+	})
+
+	t.Run("immediate_deletion_skips_cooling_off_for_explicit_cancels_and_chargebacks", func(t *testing.T) {
+		start := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+		cancelAt := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+		now := cancelAt.Add(time.Hour)
+
+		for _, tc := range []struct {
+			name        string
+			reason      models.EndReason
+			expectDelay bool
+		}{
+			{name: "chargeback", reason: models.EndReasonChargeback, expectDelay: false},
+			{name: "merchant", reason: models.EndReasonMerchant, expectDelay: false},
+			{name: "refund", reason: models.EndReasonRefund, expectDelay: false},
+			{name: "user", reason: models.EndReasonUser, expectDelay: false},
+			{name: "dunning_exhausted", reason: models.EndReasonDunningExhausted, expectDelay: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+				in.CreatedAt = start
+				in.Controls.DeferredDeleteCoolingOff = 24 * time.Hour
+				in.Payments = []PaymentFact{
+					{
+						ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_cool_p_"+tc.name)),
+						TransactionID: "nmi_tx_1",
+						OccurredAt:    start,
+						AmountCents:   1999,
+						Currency:      "USD",
+						Succeeded:     true,
+					},
+				}
+				in.Facts = []Fact{
+					{
+						ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("p4a_cool_c_"+tc.name)),
+						Type:        FactCancelRequested,
+						EffectiveAt: cancelAt,
+						Source:      "staff",
+						Cancel: &CancelRequestPayload{
+							Reason:     tc.reason,
+							Immediate:  true,
+							CanceledAt: tPtr(cancelAt),
+						},
+					},
+				}
+
+				got := Derive(in)
+				require.NoError(t, ValidateDerivedInvariants(got))
+				require.NotNil(t, got.DeletionScheduledAt)
+				expected := cancelAt
+				if tc.expectDelay {
+					expected = cancelAt.Add(24 * time.Hour)
+				}
+				require.True(t, got.DeletionScheduledAt.Equal(expected))
+			})
+		}
 	})
 }

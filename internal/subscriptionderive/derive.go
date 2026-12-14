@@ -36,6 +36,7 @@ const (
 	lcEvResume
 	lcEvReinstate
 	lcEvProviderDeadResolved
+	lcEvCancelReasonOnly
 )
 
 type lcEvent struct {
@@ -141,10 +142,14 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		at := f.EffectiveAt.UTC()
 		switch f.Type {
 		case FactCancelRequested:
-			if f.Source != "provider" && at.After(latestLocalCancelAt) {
-				latestLocalCancelAt = at
+			if f.Cancel != nil && f.Cancel.ReasonOnly {
+				events = append(events, lcEvent{at: at, kind: lcEvCancelReasonOnly, id: f.ID, fact: f})
+			} else {
+				if f.Source != "provider" && at.After(latestLocalCancelAt) {
+					latestLocalCancelAt = at
+				}
+				events = append(events, lcEvent{at: at, kind: lcEvCancel, id: f.ID, fact: f})
 			}
-			events = append(events, lcEvent{at: at, kind: lcEvCancel, id: f.ID, fact: f})
 		case FactResumeRequested:
 			events = append(events, lcEvent{at: at, kind: lcEvResume, id: f.ID, fact: f})
 		case FactReinstateRequested:
@@ -291,7 +296,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.ChargeAfterCancelIDs = append(out.ChargeAfterCancelIDs, *sp.PaymentID)
 			}
 
-		case lcEvCancel:
+		case lcEvCancel, lcEvCancelReasonOnly:
 			reason := models.EndReasonUser
 			immediate := false
 			reasonOnly := false
@@ -931,9 +936,6 @@ func isRevivableEnd(policy models.CollectionPolicy, reason models.EndReason) boo
 	if reason == models.EndReasonDunningExhausted || reason == models.EndReasonUnpaidCutoff || reason == models.EndReasonUnknown {
 		return true
 	}
-	if policy == models.CollectionPolicyProvider && reason == models.EndReasonUser {
-		return true
-	}
 	return false
 }
 
@@ -1049,7 +1051,7 @@ func shortenEndedBookPeriod(ci canonicalInput, st stage1State, s2 stage2Result, 
 				ae := sp.Start.UTC().Add(time.Duration(*out.AccessDurationHoursSnapshot) * time.Hour)
 				later(&ae)
 			}
-		} else if sp.Source == "ccbill_cancel_paid_through" {
+		} else if sp.Source == "ccbill_cancel_paid_through" || sp.Source == "ccbill_active_span" || sp.Source == "stripe_live_span" {
 			e := sp.End
 			later(&e)
 		}
@@ -1217,7 +1219,8 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 
 	// Ensure StartedAt incorporates any earlier derived period start <= Now,
 	// and is always non-nil whenever ProviderReadAt != nil.
-	if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.UTC().After(ci.now) {
+	unreadProviderImport := st.hasImport && out.ProviderReadAt == nil && out.CollectionPolicy != models.CollectionPolicyEngine
+	if !unreadProviderImport && out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.UTC().After(ci.now) {
 		if out.StartedAt == nil || out.CurrentPeriodStartsAt.UTC().Before(*out.StartedAt) {
 			s := out.CurrentPeriodStartsAt.UTC()
 			out.StartedAt = &s
@@ -1263,6 +1266,13 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerConfirmedGone &&
 		!endedFromImportOnly {
+		coolingOff := ci.in.Controls.DeferredDeleteCoolingOff
+		if out.EndReason != nil {
+			switch *out.EndReason {
+			case models.EndReasonChargeback, models.EndReasonMerchant, models.EndReasonRefund, models.EndReasonUser:
+				coolingOff = 0
+			}
+		}
 		var anchor time.Time
 		switch {
 		case out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil:
@@ -1279,11 +1289,11 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 				}
 			}
 		case out.CanceledAt != nil:
-			anchor = out.CanceledAt.UTC().Add(ci.in.Controls.DeferredDeleteCoolingOff)
+			anchor = out.CanceledAt.UTC().Add(coolingOff)
 		case out.EndedAt != nil:
-			anchor = out.EndedAt.UTC().Add(ci.in.Controls.DeferredDeleteCoolingOff)
+			anchor = out.EndedAt.UTC().Add(coolingOff)
 		default:
-			anchor = ci.now.Add(ci.in.Controls.DeferredDeleteCoolingOff)
+			anchor = ci.now.Add(coolingOff)
 		}
 		out.DeletionScheduledAt = &anchor
 	} else {

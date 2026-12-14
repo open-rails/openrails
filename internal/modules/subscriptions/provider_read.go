@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -102,6 +103,12 @@ func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptio
 			reprojNow = factAt
 		}
 	}
+	payload := map[string]any{
+		"read_at": readAtUTC,
+	}
+	if cur.StartedAt != nil && !cur.StartedAt.IsZero() {
+		payload["started_at"] = cur.StartedAt.UTC()
+	}
 	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
 		MerchantID:     merchantID,
 		SubscriptionID: subscriptionID,
@@ -110,9 +117,7 @@ func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptio
 		ObservedAt:     readAtUTC,
 		DedupeKey:      fmt.Sprintf("provider_read:%s:%s", subscriptionID, readAtUTC.Format(time.RFC3339Nano)),
 		Source:         "provider",
-		Payload: map[string]any{
-			"read_at": readAtUTC,
-		},
+		Payload:        payload,
 	}); err != nil {
 		return fmt.Errorf("append provider_read_settled fact for %s: %w", subscriptionID, err)
 	}
@@ -130,7 +135,25 @@ func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptio
 	}
 	status := cur.Status
 	if len(results) > 0 {
-		status = results[0].Row.Status
+		row := results[0].Row
+		status = row.Status
+		lifecycleChanged := results[0].Changed && (row.Status != cur.Status ||
+			row.CancelAtPeriodEnd != cur.CancelAtPeriodEnd ||
+			!sameTimePtrMicro(row.CurrentPeriodEndsAt, cur.CurrentPeriodEndsAt) ||
+			!sameTimePtrMicro(row.CanceledAt, cur.CanceledAt) ||
+			!sameTimePtrMicro(row.EndedAt, cur.EndedAt))
+		if lifecycleChanged && cur.CustomerID != uuid.Nil {
+			if err := jobargs.QueueCustomerConverge(ctx, txdb, billing.MerchantID(merchantID), cur.CustomerID); err != nil {
+				return fmt.Errorf("stamp provider read: queue customer converge %s: %w", subscriptionID, err)
+			}
+			beforeLive := models.SubscriptionStatus(cur.Status).Live() && !cur.CancelAtPeriodEnd
+			afterStopped := row.Status == string(models.StatusEnded) || row.CancelAtPeriodEnd
+			if beforeLive && afterStopped {
+				if err := jobargs.QueueCustomerConvergeEmailSharers(ctx, txdb, billing.MerchantID(merchantID), cur.CustomerID); err != nil {
+					return fmt.Errorf("stamp provider read: queue customer converge email sharers %s: %w", subscriptionID, err)
+				}
+			}
+		}
 	}
 	if markImportRead {
 		if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{

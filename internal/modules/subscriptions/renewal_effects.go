@@ -42,8 +42,10 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	now := s.now()
 	lastFactAt := effects.FactAt
 	decision := "renewal_paid"
-	if !effects.PreserveLifecycle && effects.Reinstate && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
-		decision = "reinstate"
+	if !effects.PreserveLifecycle && !effects.KeepCanceled && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
+		if effects.Reinstate {
+			decision = "reinstate"
+		}
 		q := d.Gen(ctx)
 		reinAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactReinstateRequested)
 		if err != nil {

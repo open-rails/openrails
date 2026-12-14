@@ -1305,7 +1305,8 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			read = &PSPRead{Err: errors.New("the reader gave no answer")}
 			reads[sub.ID] = read
 		}
-		if read.Err == nil {
+		willDecide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
+		if read.Err == nil && !willDecide {
 			if mErr := MirrorSubscriptionRead(ctx, v.DB, sub, read, now, ObservationSourceProbe); mErr != nil {
 				v.Log.WarnContext(ctx, "psp reads: mirroring provider schedule failed", "subscription_id", sub.ID, "psp_id", psp, logx.Err(mErr))
 			}

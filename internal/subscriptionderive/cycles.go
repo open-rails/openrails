@@ -460,6 +460,9 @@ func resolveStage1(ci canonicalInput) stage1State {
 				}
 			}
 		case FactProviderReadSettled:
+			if f.ProviderRead != nil && f.ProviderRead.StartOnly {
+				continue
+			}
 			at := f.EffectiveAt.UTC()
 			if f.ProviderRead != nil && !f.ProviderRead.ReadAt.IsZero() {
 				at = f.ProviderRead.ReadAt.UTC()
@@ -712,7 +715,8 @@ func resolveStage1(ci canonicalInput) stage1State {
 			continue
 		}
 		st.activeObs = append(st.activeObs, obs)
-		if !obs.ObservedAt.IsZero() && (st.providerReadAt == nil || obs.ObservedAt.UTC().After(*st.providerReadAt)) {
+		isReadSnapshot := obs.Source != "webhook" && obs.Source != "action" && obs.Source != "history"
+		if isReadSnapshot && !obs.ObservedAt.IsZero() && (st.providerReadAt == nil || obs.ObservedAt.UTC().After(*st.providerReadAt)) {
 			t := obs.ObservedAt.UTC()
 			st.providerReadAt = &t
 		}
@@ -838,24 +842,29 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 		consider(obs.StartedAt)
 		consider(obs.PeriodStartsAt)
 	}
-	for _, p := range ci.payments {
-		if p.Succeeded {
-			t := p.OccurredAt
-			consider(&t)
-			consider(p.PeriodStartsAt)
+	unreadProviderImport := st.hasImport && st.providerReadAt == nil && st.collectionPolicy != models.CollectionPolicyEngine
+	if !unreadProviderImport {
+		for _, p := range ci.payments {
+			if p.Succeeded {
+				t := p.OccurredAt
+				consider(&t)
+				consider(p.PeriodStartsAt)
+			}
 		}
-	}
-	for _, inv := range ci.invoices {
-		if inv.Status == "paid" {
-			consider(inv.PeriodStartsAt)
-			consider(inv.PaidAt)
+		for _, inv := range ci.invoices {
+			if inv.Status == "paid" {
+				consider(inv.PeriodStartsAt)
+				consider(inv.PaidAt)
+			}
 		}
 	}
 
 	stated = cloneTimePtr(best)
 
-	// Ensure StartedAt != nil whenever ProviderReadAt != nil or engine has CreatedAt.
-	if best == nil && (st.providerReadAt != nil || st.collectionPolicy == models.CollectionPolicyEngine) {
+	// Ensure engine subscriptions fall back to CreatedAt; provider-managed
+	// subscriptions with ProviderReadAt != nil fall through to clampInvariants
+	// so earlier derived period/cancel/end timestamps take precedence.
+	if best == nil && st.collectionPolicy == models.CollectionPolicyEngine {
 		if !ci.in.CreatedAt.IsZero() {
 			t := ci.in.CreatedAt
 			consider(&t)
@@ -1165,6 +1174,18 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 				if st.cycle.known() {
 					if cs := st.cycle.add(next, -1); cs.Before(next) && !cs.After(ci.now) {
 						start = cs
+					}
+				}
+				if st.statedStartedAt != nil {
+					s := st.statedStartedAt.UTC()
+					if !s.After(ci.now) && s.Before(next) && s.After(start) {
+						start = s
+					}
+				}
+				if st.latestLiveObs.StartedAt != nil {
+					s := st.latestLiveObs.StartedAt.UTC()
+					if !s.After(ci.now) && s.Before(next) && s.After(start) {
+						start = s
 					}
 				}
 				addSpan(PaidSpan{

@@ -1004,6 +1004,9 @@ func nextReinstateFactTime(ctx context.Context, q *gen.Queries, merchantID, subI
 		return time.Time{}, err
 	}
 	for i := range rows {
+		if rows[i].FactType == subscriptionlog.FactProviderTermsObserved {
+			continue
+		}
 		existingAt := rows[i].EffectiveAt.UTC().Truncate(time.Microsecond)
 		if !existingAt.Before(eff) {
 			eff = existingAt.Add(time.Microsecond)

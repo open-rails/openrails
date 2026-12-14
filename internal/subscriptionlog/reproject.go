@@ -310,8 +310,10 @@ func ReprojectInTx(
 		if err != nil {
 			return nil, err
 		}
-		mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
-		mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+		if shouldLoadDunningPolicy(cfg) {
+			mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+			mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+		}
 	}
 
 	inputs, err := subscriptionderive.LoadBatchInputs(ctx, q, merchantID, subs, now, mc)
@@ -525,18 +527,7 @@ func ReprojectMerchantInTx(
 	}
 
 	mc := cfg.merchantCtx
-	if mc == nil {
-		var err error
-		mc, err = subscriptionderive.LoadMerchantContext(mctx, q, merchantID, now)
-		if err != nil {
-			return nil, err
-		}
-		mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
-	}
-
-	chunkOpts := make([]ReprojectOption, 0, len(opts)+2)
-	chunkOpts = append(chunkOpts, WithMerchantContext(mc), withContinueOnInvariantError(true))
-	chunkOpts = append(chunkOpts, opts...)
+	var chunkOpts []ReprojectOption
 
 	var afterID *uuid.UUID
 	for {
@@ -556,6 +547,20 @@ func ReprojectMerchantInTx(
 
 		ids := activeSubscriptionIDs(page)
 		if len(ids) > 0 {
+			if mc == nil {
+				mc, err = subscriptionderive.LoadMerchantContext(mctx, q, merchantID, now)
+				if err != nil {
+					return summary, err
+				}
+				if shouldLoadDunningPolicy(cfg) {
+					mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+				}
+			}
+			if chunkOpts == nil {
+				chunkOpts = make([]ReprojectOption, 0, len(opts)+2)
+				chunkOpts = append(chunkOpts, opts...)
+				chunkOpts = append(chunkOpts, WithMerchantContext(mc), withContinueOnInvariantError(true))
+			}
 			chunkRes, err := ReprojectInTx(mctx, txdb, merchantID, ids, now, chunkOpts...)
 			if err != nil {
 				return summary, err
@@ -566,6 +571,10 @@ func ReprojectMerchantInTx(
 			return summary, nil
 		}
 	}
+}
+
+func shouldLoadDunningPolicy(cfg reprojectConfig) bool {
+	return !cfg.preserveRestoredState
 }
 
 func activeSubscriptionIDs(page []gen.BillingSubscription) []uuid.UUID {

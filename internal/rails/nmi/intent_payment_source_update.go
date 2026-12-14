@@ -213,6 +213,9 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 						SubscriptionIds: []uuid.UUID{sub.ID},
 					}); ferr == nil {
 						for i := range facts {
+							if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+								continue
+							}
 							if !facts[i].EffectiveAt.UTC().Before(factAt) {
 								factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
 							}
@@ -471,6 +474,9 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 			SubscriptionIds: []uuid.UUID{sub.ID},
 		}); ferr == nil {
 			for i := range facts {
+				if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+					continue
+				}
 				if !facts[i].EffectiveAt.UTC().Before(factAt) {
 					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
 				}

@@ -710,6 +710,26 @@ func emitFactsForChange(ctx context.Context, q *gen.Queries, old, s *gen.Billing
 		}); err != nil {
 			return fmt.Errorf("append provider_read_settled fact for %s: %w", s.ID, err)
 		}
+	} else if s.StartedAt != nil && !sameTime(old.StartedAt, s.StartedAt) {
+		startedAt := s.StartedAt.UTC()
+		if err := AppendFact(ctx, q, FactParams{
+			MerchantID:     s.MerchantID,
+			SubscriptionID: s.ID,
+			FactType:       FactProviderReadSettled,
+			EffectiveAt:    startedAt,
+			ObservedAt:     occurredAt,
+			DedupeKey:      fmt.Sprintf("started_at:%s:%d", startedAt.Format(time.RFC3339Nano), s.RowVersion),
+			Source:         NormalizeFactSource(by.Origin, "provider"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload: map[string]any{
+				"started_at": startedAt,
+				"start_only": true,
+			},
+		}); err != nil {
+			return fmt.Errorf("append started_at provider_read_settled fact for %s: %w", s.ID, err)
+		}
 	}
 
 	if by.factKind == "import_end_unread" || by.factKind == "import_fill_cancels" {

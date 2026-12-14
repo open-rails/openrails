@@ -289,6 +289,7 @@ func TestReprojectOptions_SkipVerificationAndPreserveRestored(t *testing.T) {
 	require.True(t, def.reconcileActions)
 	require.False(t, def.skipVerification)
 	require.False(t, def.preserveRestoredState)
+	require.True(t, shouldLoadDunningPolicy(def))
 
 	cfg := resolveReprojectConfig([]ReprojectOption{
 		WithSkipActions(),
@@ -298,6 +299,7 @@ func TestReprojectOptions_SkipVerificationAndPreserveRestored(t *testing.T) {
 	require.False(t, cfg.reconcileActions)
 	require.True(t, cfg.skipVerification)
 	require.True(t, cfg.preserveRestoredState)
+	require.False(t, shouldLoadDunningPolicy(cfg))
 
 	inNormal := subscriptionderive.Input{
 		Controls: subscriptionderive.MerchantControls{PSPStale: true},

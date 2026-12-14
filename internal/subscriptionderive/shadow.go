@@ -752,7 +752,9 @@ func appendSynthesizedRawRowBaseline(
 		case FactOpeningAgreement, FactImportDeclared:
 			hasOpening = true
 		case FactProviderReadSettled:
-			hasProviderRead = true
+			if facts[i].ProviderRead == nil || !facts[i].ProviderRead.StartOnly {
+				hasProviderRead = true
+			}
 		case FactProviderTermsObserved:
 			hasTerms = true
 		case FactCancelRequested:
@@ -961,8 +963,14 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 	hasExplicitProviderRead := false
 	for i := range rows {
 		if FactType(rows[i].FactType) == FactProviderReadSettled {
-			hasExplicitProviderRead = true
-			break
+			var raw map[string]json.RawMessage
+			if len(rows[i].Payload) > 0 {
+				_ = json.Unmarshal(rows[i].Payload, &raw)
+			}
+			if !shadowJSONBool(raw, "start_only") {
+				hasExplicitProviderRead = true
+				break
+			}
 		}
 	}
 	for i := range rows {
@@ -1039,6 +1047,7 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 			f.ProviderRead = &ProviderReadPayload{
 				ReadAt:                 readAt,
 				StartedAt:              shadowJSONTimePtr(raw, "started_at"),
+				StartOnly:              shadowJSONBool(raw, "start_only"),
 				HasTransactionCoverage: shadowJSONBool(raw, "has_transaction_coverage"),
 				TransactionWindowSince: shadowJSONTimePtr(raw, "transaction_window_since"),
 			}

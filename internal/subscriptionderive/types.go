@@ -147,6 +147,7 @@ type ImportDeclaredPayload struct {
 type ProviderReadPayload struct {
 	ReadAt                 time.Time
 	StartedAt              *time.Time
+	StartOnly              bool `json:"start_only,omitempty"`
 	HasTransactionCoverage bool
 	TransactionWindowSince *time.Time
 }

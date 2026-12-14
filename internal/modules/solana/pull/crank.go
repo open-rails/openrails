@@ -660,6 +660,9 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 			SubscriptionIds: []uuid.UUID{locked.ID},
 		}); ferr == nil {
 			for i := range facts {
+				if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+					continue
+				}
 				if !facts[i].EffectiveAt.UTC().Before(factAt) {
 					factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
 				}

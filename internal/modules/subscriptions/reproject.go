@@ -485,6 +485,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 				after.MerchantID,
 				[]uuid.UUID{after.ID},
 				maxTime(now, factAt),
+				subscriptionlog.WithMerchantContext(mc),
 				subscriptionlog.WithSkipActions(),
 				subscriptionlog.WithSkipVerification(),
 				subscriptionlog.WithAttribution(by),
@@ -1305,6 +1306,9 @@ func monotonicFactTime(ctx context.Context, q *gen.Queries, merchantID, subID uu
 	}
 	newPrio := engineFactPriority(factType)
 	for i := range rows {
+		if rows[i].FactType == subscriptionlog.FactProviderTermsObserved && factType != subscriptionlog.FactProviderTermsObserved {
+			continue
+		}
 		existingAt := rows[i].EffectiveAt.UTC().Truncate(time.Microsecond)
 		if existingAt.After(eff) {
 			eff = existingAt.Add(time.Microsecond)

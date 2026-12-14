@@ -218,6 +218,55 @@ func TestShadowDecodeFacts_ProviderReadCoverageAndNoticeDisputed(t *testing.T) {
 	require.Equal(t, "member requested cancel via portal", facts[1].NoticeDisputed.Reason)
 }
 
+func TestShadowDecodeFacts_StartOnlyProviderRead(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-60 * 24 * time.Hour)
+	readAt := now.Add(-2 * 24 * time.Hour)
+
+	openPayload, err := json.Marshal(map[string]any{
+		"collection_policy": "provider",
+		"provider_read_at":  readAt,
+	})
+	require.NoError(t, err)
+
+	startOnlyPayload, err := json.Marshal(map[string]any{
+		"started_at": started,
+		"start_only": true,
+	})
+	require.NoError(t, err)
+
+	facts := shadowDecodeFacts([]gen.ListSubscriptionFactsBySubscriptionIDsRow{
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactOpeningAgreement),
+			EffectiveAt: readAt,
+			ObservedAt:  readAt,
+			Source:      "system",
+			Payload:     openPayload,
+		},
+		{
+			ID:          uuid.New(),
+			FactType:    string(FactProviderReadSettled),
+			EffectiveAt: started,
+			ObservedAt:  now,
+			Source:      "provider",
+			Payload:     startOnlyPayload,
+		},
+	})
+
+	// Expect synthesized provider_read_settled (from opening_agreement), opening_agreement, and start_only fact.
+	require.Len(t, facts, 3)
+	require.Equal(t, FactProviderReadSettled, facts[0].Type)
+	require.False(t, facts[0].ProviderRead.StartOnly)
+	require.True(t, facts[0].ProviderRead.ReadAt.Equal(readAt))
+
+	require.Equal(t, FactProviderReadSettled, facts[2].Type)
+	require.NotNil(t, facts[2].ProviderRead)
+	require.True(t, facts[2].ProviderRead.StartOnly)
+	require.NotNil(t, facts[2].ProviderRead.StartedAt)
+	require.True(t, facts[2].ProviderRead.StartedAt.Equal(started))
+}
+
 func TestShadowDecodeObservations_StripeUnpaidIsExpired(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	unpaid := "unpaid"

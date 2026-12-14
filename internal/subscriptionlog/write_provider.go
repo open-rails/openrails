@@ -2,10 +2,12 @@ package subscriptionlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -121,7 +123,23 @@ func MarkCCBillSignupRead(ctx context.Context, q *gen.Queries, p gen.MarkCCBillS
 		if err := q.MarkCCBillSignupRead(ctx, p); err != nil {
 			return err
 		}
+		if shouldSkipFactDualEmit(ctx) {
+			return nil
+		}
 		readAt := p.Now.UTC()
+		payload := map[string]any{
+			"read_at": readAt,
+		}
+		cur, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
+			ID:         p.ID,
+			MerchantID: p.MerchantID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("load subscription %s for ccbill signup read fact: %w", p.ID, err)
+		}
+		if err == nil && cur.StartedAt != nil {
+			payload["started_at"] = cur.StartedAt.UTC()
+		}
 		if err := AppendFact(ctx, q, FactParams{
 			MerchantID:     p.MerchantID,
 			SubscriptionID: p.ID,
@@ -130,9 +148,7 @@ func MarkCCBillSignupRead(ctx context.Context, q *gen.Queries, p gen.MarkCCBillS
 			ObservedAt:     readAt,
 			DedupeKey:      "ccbill_signup_read:" + p.ID.String(),
 			Source:         "provider",
-			Payload: map[string]any{
-				"read_at": readAt,
-			},
+			Payload:        payload,
 		}); err != nil {
 			return fmt.Errorf("append ccbill signup provider_read_settled fact for %s: %w", p.ID, err)
 		}

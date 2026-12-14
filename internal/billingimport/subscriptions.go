@@ -982,6 +982,9 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	}
 	maxFactAt := make(map[uuid.UUID]time.Time, len(targets))
 	for i := range existingFacts {
+		if existingFacts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+			continue
+		}
 		fid := existingFacts[i].SubscriptionID
 		if ft := existingFacts[i].EffectiveAt.UTC(); ft.After(maxFactAt[fid]) {
 			maxFactAt[fid] = ft
@@ -1028,7 +1031,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 			FactType:       subscriptionlog.FactImportDeclared,
 			EffectiveAt:    factAt,
 			ObservedAt:     l.now.UTC(),
-			DedupeKey:      fmt.Sprintf("import_end_unread:%s:%s", l.run, cur.ID),
+			DedupeKey:      fmt.Sprintf("import_end_unread:%s:%s:%s", l.run, cur.ID, uuidutil.NewV7()),
 			Source:         "import",
 			PriceID:        cur.PriceID,
 			ProductID:      &cur.ProductID,
@@ -1146,6 +1149,9 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 			SubscriptionIds: []uuid.UUID{full.ID},
 		}); ferr == nil {
 			for i := range existingFacts {
+				if existingFacts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+					continue
+				}
 				if !existingFacts[i].EffectiveAt.UTC().Before(factAt) {
 					factAt = existingFacts[i].EffectiveAt.UTC().Add(time.Microsecond)
 				}
@@ -1157,7 +1163,7 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 			FactType:       subscriptionlog.FactImportDeclared,
 			EffectiveAt:    factAt,
 			ObservedAt:     l.now.UTC(),
-			DedupeKey:      fmt.Sprintf("import_reopen_unread:%s:%s", l.run, full.ID),
+			DedupeKey:      fmt.Sprintf("import_reopen_unread:%s:%s:%s", l.run, full.ID, uuidutil.NewV7()),
 			Source:         "import",
 			PriceID:        full.PriceID,
 			ProductID:      &full.ProductID,
@@ -1257,6 +1263,9 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 	maxFactAt := make(map[uuid.UUID]time.Time, len(targets))
 	hasCancelFact := make(map[uuid.UUID]bool, len(targets))
 	for i := range existingFacts {
+		if existingFacts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+			continue
+		}
 		fid := existingFacts[i].SubscriptionID
 		if ft := existingFacts[i].EffectiveAt.UTC(); ft.After(maxFactAt[fid]) {
 			maxFactAt[fid] = ft
@@ -1369,7 +1378,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 				FactType:       subscriptionlog.FactImportDeclared,
 				EffectiveAt:    factAt,
 				ObservedAt:     l.now.UTC(),
-				DedupeKey:      fmt.Sprintf("import_fill_cancel:%s:%s", l.run, s.ID),
+				DedupeKey:      fmt.Sprintf("import_fill_cancel:%s:%s:%s", l.run, s.ID, uuidutil.NewV7()),
 				Source:         "import",
 				PriceID:        s.PriceID,
 				ProductID:      &s.ProductID,
@@ -1412,7 +1421,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 				FactType:       subscriptionlog.FactCancelRequested,
 				EffectiveAt:    factAt,
 				ObservedAt:     l.now.UTC(),
-				DedupeKey:      fmt.Sprintf("import_fill_cancel_reason:%s:%s", l.run, s.ID),
+				DedupeKey:      fmt.Sprintf("import_fill_cancel_reason:%s:%s:%s", l.run, s.ID, uuidutil.NewV7()),
 				Source:         "import",
 				EndReason:      &er,
 				Immediate:      &imm,
