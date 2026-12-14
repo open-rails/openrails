@@ -2647,14 +2647,15 @@ func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoice
 
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
 UPDATE billing.invoices o
-SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now(),
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1::timestamptz, updated_at = $1::timestamptz,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
-WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
+WHERE o.merchant_id = $2::uuid AND o.subscription_id = $3::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
+	Now            time.Time
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
@@ -2672,7 +2673,7 @@ type VoidEndedRenewalInvoicesRow struct {
 // A canceled or deleted subscription's open engine renewal invoices are void
 // (renewals.VoidEnded tells the host of each).
 func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]VoidEndedRenewalInvoicesRow, error) {
-	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
+	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.Now, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}

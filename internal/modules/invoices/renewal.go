@@ -470,7 +470,7 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 		book := ledger.NewBook(q, invoice.MerchantID, func() time.Time { return now })
 		draw := ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "renewal_credit"}, Invoice: invoice.ID}
 		if err := book.GiveBackDrawn(ctx, invoice.CustomerID, invoice.Currency, draw, invoice.CreditedAmount, invoice.CreditedAmount, ledger.Coord{
-			Operation: ledger.OpCreditAdjustment,
+			Operation: ledger.OpCreditRelease,
 			Source:    "void_renewal",
 			SourceID:  key,
 		}, &invoice.ID); err != nil {

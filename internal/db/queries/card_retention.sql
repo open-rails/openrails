@@ -243,10 +243,19 @@ SELECT
             JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
               AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
             WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
-              AND NOT EXISTS (SELECT 1 FROM billing.actions a
-                              WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id
-                                AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
-                                AND a.executed_at >= ps.observed_at)
+            UNION
+            SELECT sub.id FROM billing.subscriptions sub
+            JOIN LATERAL (
+                SELECT a.executed_at, a.result_evidence->>'new_vault_id' AS vault
+                FROM billing.actions a
+                WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id AND a.psp_id = sub.psp_id
+                  AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
+                ORDER BY a.executed_at DESC, a.id DESC LIMIT 1
+            ) swap ON swap.vault = pm.rail_customer_ref
+            LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+              AND ps.rail_subscription_key = sub.rail_subscription_key
+            WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+              AND sub.deleted_at IS NULL AND (ps.observed_at IS NULL OR ps.observed_at < swap.executed_at)
         ) candidate
         JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
         WHERE pm.custodian = 'nmi'

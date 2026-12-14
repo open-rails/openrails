@@ -2888,13 +2888,16 @@ pkg openrails/billing, type DuplicateResolutionListParams struct, CustomerID Cus
 pkg openrails/billing, type DuplicateResolutionListParams struct, IncidentID IncidentID `form:"incident_id"`
 pkg openrails/billing, type DuplicateResolutionListParams struct, Status DuplicateResolutionStatus `form:"status"`
 pkg openrails/billing, type DuplicateResolutionListParams struct, embedded PageRequest
+pkg openrails/billing, type DuplicateResolutionRefundOutcome struct
+pkg openrails/billing, type DuplicateResolutionRefundOutcome struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type DuplicateResolutionRefundOutcome struct, RefundIDs []PaymentID `json:"refund_ids"`
 pkg openrails/billing, type DuplicateResolutionRefundResult struct
 pkg openrails/billing, type DuplicateResolutionRefundResult struct, AlreadySpent bool `json:"already_spent"`
-pkg openrails/billing, type DuplicateResolutionRefundResult struct, DebitedAmount catalog.Decimal `json:"debited_amount"`
-pkg openrails/billing, type DuplicateResolutionRefundResult struct, RefundCount int `json:"refund_count"`
-pkg openrails/billing, type DuplicateResolutionRefundResult struct, RefundIDs []PaymentID `json:"refund_ids"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, Pending DuplicateResolutionRefundOutcome `json:"pending"`
 pkg openrails/billing, type DuplicateResolutionRefundResult struct, RemainingCredit catalog.Decimal `json:"remaining_credit"`
 pkg openrails/billing, type DuplicateResolutionRefundResult struct, Resolution DuplicateResolution `json:"resolution"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, Returned DuplicateResolutionRefundOutcome `json:"returned"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, Settled DuplicateResolutionRefundOutcome `json:"settled"`
 pkg openrails/billing, type DuplicateResolutionStatus string
 pkg openrails/billing, type EffectiveCaptcha struct
 pkg openrails/billing, type EffectiveCaptcha struct, Enabled bool `json:"enabled"`
@@ -3179,6 +3182,7 @@ pkg openrails/billing, type Incident struct, Evidence map[string]any `json:"evid
 pkg openrails/billing, type Incident struct, ExpiresAt *time.Time `json:"expires_at"`
 pkg openrails/billing, type Incident struct, Fix string `json:"fix"`
 pkg openrails/billing, type Incident struct, Hold *string `json:"hold"`
+pkg openrails/billing, type Incident struct, HoldOpenedByCaller bool `json:"hold_opened_by_caller"`
 pkg openrails/billing, type Incident struct, ID IncidentID `json:"id"`
 pkg openrails/billing, type Incident struct, Import *PSPImportID `json:"import_id"`
 pkg openrails/billing, type Incident struct, ItemKey string `json:"item_key"`

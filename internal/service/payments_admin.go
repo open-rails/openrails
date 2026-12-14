@@ -477,7 +477,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 
 	reservationMetadata := adminRefundMetadata(idempotencyKey, req, amount, "pending", "")
 	if duplicateResolutionID != uuid.Nil {
-		reservationMetadata[intents.DuplicateResolutionRefundMetadata] = duplicateResolutionID.String()
+		reservationMetadata[payments.DuplicateResolutionRefundMetadata] = duplicateResolutionID.String()
 	}
 	reservation, err := paymentService.ReserveRefundWithTax(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), amount, adminRefundReason(req), reservationMetadata, taxReversed)
 	if err != nil {

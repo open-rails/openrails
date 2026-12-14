@@ -74,7 +74,7 @@ export function IncidentControls({
         : resets?.merchant_breaker
   const resolvable =
     canUpdate &&
-    (!personReset(f) || Boolean(resettable)) &&
+    (!personReset(f) || (Boolean(resettable) && !f.hold_opened_by_caller)) &&
     !kept(f) &&
     !hold &&
     f.status !== "resolved"

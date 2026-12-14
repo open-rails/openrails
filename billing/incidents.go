@@ -94,6 +94,8 @@ type Incident struct {
 	// on it and runs when it closes, and its evidence counts it (operations,
 	// by_type, reads). Null for a type that holds nothing.
 	Hold *string `json:"hold"`
+	// HoldOpenedByCaller blocks self-clearance of breaker and erasure holds.
+	HoldOpenedByCaller bool `json:"hold_opened_by_caller"`
 	// ExpiresAt is when an episode its type resolves by timeout ends by
 	// itself (a breaker trip, a day after it tripped).
 	ExpiresAt *time.Time `json:"expires_at"`

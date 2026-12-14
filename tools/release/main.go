@@ -92,7 +92,7 @@ func prepare(v, branch, base string) error {
 	if cmd("", "git", "merge-base", "--is-ancestor", "origin/master", "origin/"+base) != nil {
 		return fmt.Errorf("%s is behind origin/master; update it first", base)
 	}
-	owner, err := releaser("")
+	signer, err := releaseSigner("")
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func prepare(v, branch, base string) error {
 	if _, err := os.Stat(work); err == nil {
 		return fmt.Errorf("%s already exists; resume its owned release work", work)
 	}
-	if err := allocate(work, branch, base, owner); err != nil {
+	if err := allocate(work, branch, base, signer.owner); err != nil {
 		return err
 	}
 	// Every module that requires the root or the server gets v, or its
@@ -146,7 +146,7 @@ func prepare(v, branch, base string) error {
 			return err
 		}
 	}
-	if err := cmd(work, "git", "commit", "--quiet", "-S", "-am", "Release "+v+": pin every module requiring the root or server to the paired root"); err != nil {
+	if err := signer.commit(work, "Release "+v+": pin every module requiring the root or server to the paired root"); err != nil {
 		return err
 	}
 	if err := cmd(work, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+branch); err != nil {
@@ -228,6 +228,62 @@ func releaser(dir string) (string, error) {
 		ident = value
 	}
 	return ident[:strings.LastIndexByte(ident, '>')+1], nil
+}
+
+type commitSigner struct {
+	author, owner string
+	options       []string
+}
+
+// releaseSigner captures the caller's identity and settings before Git
+// switches to the release branch and reevaluates its conditional includes.
+func releaseSigner(dir string) (commitSigner, error) {
+	owner, err := releaser(dir)
+	if err != nil {
+		return commitSigner{}, err
+	}
+	author, err := out(dir, "git", "-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT")
+	if err != nil {
+		return commitSigner{}, err
+	}
+	author = author[:strings.LastIndexByte(author, '>')+1]
+	name, email, _ := strings.Cut(owner, " <")
+	signer := commitSigner{author: author, owner: owner, options: []string{
+		"-c", "committer.name=" + name, "-c", "committer.email=" + strings.TrimSuffix(email, ">"),
+		"-c", "gpg.format=openpgp", "-c", "user.signingkey=" + owner,
+		"-c", "gpg.program=gpg", "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.program=ssh-keygen",
+		"-c", "gpg.ssh.defaultKeyCommand=",
+	}}
+	settings, err := out(dir, "git", "config", "--null", "--get-regexp", "^(user[.]signingkey|gpg[.](format|program|(openpgp|x509|ssh)[.]program|ssh[.]defaultkeycommand))$")
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return commitSigner{}, fmt.Errorf("read release signing configuration: %w", err)
+		}
+	}
+	values := strings.Split(strings.TrimSuffix(settings, "\x00"), "\x00")
+	format, hasKey := "openpgp", false
+	for _, value := range values {
+		key, value, ok := strings.Cut(value, "\n")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "gpg.format":
+			format = value
+		case "user.signingkey":
+			hasKey = value != ""
+		}
+		signer.options = append(signer.options, "-c", key+"="+value)
+	}
+	if format == "ssh" && !hasKey {
+		signer.options = append(signer.options, "-c", "user.signingkey=")
+	}
+	return signer, nil
+}
+
+func (s commitSigner) commit(dir, message string) error {
+	return cmd(dir, "git", append(s.options, "commit", "--quiet", "-S", "--author", s.author, "-am", message)...)
 }
 
 func createSignedTags(runCmd func(dir, name string, args ...string) error, v, message, head string, tags []string) ([]string, error) {

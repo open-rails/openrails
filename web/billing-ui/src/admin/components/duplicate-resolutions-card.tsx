@@ -288,9 +288,17 @@ function ConvertCreditToRefundDialog({
       if (result.already_spent) {
         toast.info("Credit was already spent; no card refunds were issued.")
       } else {
-        toast.success(
-          `Converted ${formatMoneyCode(result.debited_amount, resolution.currency)} into ${result.refund_count} ${result.refund_count === 1 ? "refund" : "refunds"}.`
-        )
+        const amounts = [
+          [result.settled.amount, "refunded"],
+          [result.pending.amount, "pending refund"],
+          [result.returned.amount, "returned to credit"],
+        ] as const
+        const message = amounts
+          .filter(([amount]) => Number(amount) > 0)
+          .map(([amount, status]) => `${formatMoneyCode(amount, resolution.currency)} ${status}`)
+          .join(", ")
+        if (Number(result.settled.amount) > 0) toast.success(message)
+        else toast.info(message || "No card refunds were issued.")
       }
       onClose()
     } catch (err) {

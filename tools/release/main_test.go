@@ -132,6 +132,18 @@ func TestReleaseUsesTheReleasersIdentity(t *testing.T) {
 		git(t, repo, "push", "-q", "origin", "master")
 		git(t, repo, "fetch", "-q", "origin")
 
+		git(t, repo, "switch", "-q", "-c", "rc/test-release")
+		git(t, repo, "config", "--local", "--unset", "user.signingkey")
+		git(t, repo, "config", "user.name", "Fallback")
+		git(t, repo, "config", "user.email", "fallback@example.test")
+		rcConfig := filepath.Join(dir, "release.gitconfig")
+		for keyName, value := range map[string]string{
+			"user.name": "Release Tester", "user.email": "release@example.test", "user.signingkey": key,
+		} {
+			git(t, repo, "config", "--file", rcConfig, keyName, value)
+		}
+		git(t, repo, "config", "includeIf.onbranch:rc/**.path", rcConfig)
+
 		readFile := func(path string) []byte {
 			t.Helper()
 			data, err := os.ReadFile(path)
@@ -142,20 +154,20 @@ func TestReleaseUsesTheReleasersIdentity(t *testing.T) {
 		}
 		config := filepath.Join(repo, ".git", "config")
 		before := readFile(config)
-		owner, err := releaser(repo)
-		if err != nil || owner != identity {
-			t.Fatalf("releaser = %q, %v, want %q", owner, err, identity)
+		signer, err := releaseSigner(repo)
+		if err != nil || signer.owner != identity {
+			t.Fatalf("releaser = %q, %v, want %q", signer.owner, err, identity)
 		}
 		t.Chdir(repo)
 		work := filepath.Join(dir, "worktree")
-		if err := allocate(work, "chore/release-v9.9.9", "master", owner); err != nil {
+		if err := allocate(work, "chore/release-v9.9.9", "master", signer.owner); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(work, "release.txt"), []byte("release\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		git(t, work, "add", "release.txt")
-		if err := cmd(work, "git", "commit", "--quiet", "-S", "-am", "Release v9.9.9"); err != nil {
+		if err := signer.commit(work, "Release v9.9.9"); err != nil {
 			t.Fatalf("sign release commit: %v", err)
 		}
 		head := git(t, work, "rev-parse", "HEAD")

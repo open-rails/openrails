@@ -355,7 +355,7 @@ func (s *EntitlementService) listDerivedAccessRows(
 		CustomerIds:     customers,
 		ProductIds:      products,
 		SubscriptionIds: subscriptions,
-		FetchLimit:      paidLimit,
+		FetchLimit:      &paidLimit,
 	})
 	if err != nil {
 		return nil, err

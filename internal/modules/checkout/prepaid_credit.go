@@ -186,7 +186,7 @@ func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 	}
 	book := ledger.NewBook(q, merchantID, clock.Now)
 	if err := book.GiveBackDrawn(ctx, customerID, currency, draw, held, amount, ledger.Coord{
-		Operation: ledger.OpCreditAdjustment,
+		Operation: ledger.OpCreditRelease,
 		Source:    source,
 		SourceID:  key,
 	}, invoiceID); err != nil {

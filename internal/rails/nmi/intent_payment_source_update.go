@@ -464,6 +464,12 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 			if err := reconcile.MirrorProviderSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, *nmiTerms(read, true, readAt), readAt, reconcile.ObservationSourceAction, nil); err != nil {
 				return err
 			}
+			if err := q.RecordVerifiedNMIScheduleVault(ctx, gen.RecordVerifiedNMIScheduleVaultParams{
+				MerchantID: sub.MerchantID, PspID: sub.PspID, RailSubscriptionID: sub.RailSubscriptionID,
+				Vault: strings.TrimSpace(read.CustomerVaultID), ObservedAt: readAt,
+			}); err != nil {
+				return err
+			}
 		}
 		if !p.Follow && sub.PaymentMethodID != nil && *sub.PaymentMethodID == p.NewPaymentMethodID {
 			return nil

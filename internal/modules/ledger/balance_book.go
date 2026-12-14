@@ -55,6 +55,7 @@ const (
 	OpInvoice          Operation = "order"
 	OpCreditExpire     Operation = "credit_expire"
 	OpCreditAdjustment Operation = "credit_adjustment"
+	OpCreditRelease    Operation = "credit_release"
 	// OpUsagePosting is one posting of a customer's usage in a period.
 	OpUsagePosting Operation = "usage_posting"
 	// OpOverdraftSettle is a new grant in a unit paying the wallet's

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -160,6 +161,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			return fmt.Errorf("subscription not found: %w", err)
 		}
 
+		var restoringInvoice *gen.BillingInvoice
 		if bill := params.ProviderBill; bill != nil {
 			if bill.SubscriptionID == nil || *bill.SubscriptionID != subscription.ID || bill.CustomerID != subscription.CustomerID || bill.PSPID != subscription.PspID {
 				return errors.New("provider bill belongs to another subscription")
@@ -197,8 +199,12 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				copy.ProviderBill = &reviewed
 				recordParams = &copy
 			}
-			if _, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now()); err != nil {
+			recorded, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now())
+			if err != nil {
 				return err
+			}
+			if recordParams.ProviderBill.Restores && recorded.Invoice.Status == "paid" {
+				restoringInvoice = &recorded.Invoice
 			}
 			// Money survives late, partial and duplicate observations. Only a
 			// settled renewal newer than its locked paid period may advance it.
@@ -576,6 +582,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		})
 		if err != nil {
 			return err
+		}
+		if restoringInvoice != nil {
+			if err := entitlements.RollCompsPastPaidRenewal(ctx, tx, *restoringInvoice, s.now()); err != nil {
+				return fmt.Errorf("roll comps for restored renewal %s: %w", restoringInvoice.ID, err)
+			}
 		}
 		renewalApplied = true
 		if notification != nil {

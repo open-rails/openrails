@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -38,7 +39,8 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if d == nil {
 		return result, errors.New("observed bill requires a transaction")
 	}
-	if _, ok := d.Qx(ctx).(pgx.Tx); !ok {
+	tx, ok := d.Qx(ctx).(pgx.Tx)
+	if !ok {
 		return result, errors.New("observed bill requires a transaction-bound database")
 	}
 	mid, err := merchant.Require(ctx)
@@ -227,6 +229,11 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		}
 		if err := servicelog.Record(ctx, q, mid.UUID(), result.Invoice.ID, nil); err != nil {
 			return result, err
+		}
+		if bill.Kind == "renewal" && bill.SourceKind != SourceHistory && !bill.Restores {
+			if err := entitlements.RollCompsPastPaidRenewal(ctx, tx, result.Invoice, now); err != nil {
+				return result, fmt.Errorf("roll comps for paid renewal %s: %w", result.Invoice.ID, err)
+			}
 		}
 	}
 	result.Invoice, err = q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: result.Invoice.ID})

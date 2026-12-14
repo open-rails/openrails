@@ -522,11 +522,12 @@ func StripeSnapshotFromLiveness(railSubID string, rec StripeLivenessRecord, now 
 	// subscription's failed invoice is no decline in progress, and an unpaid
 	// proration (a tier change) is no declined renewal.
 	attempt := normalize.FirstNonEmpty(rec.LatestInvoiceTransactionID, rec.LatestInvoiceID)
-	if rec.LatestInvoiceCollectionFailed && rec.LatestInvoiceAmountDue > 0 && sub.Status != reconcile.SubscriptionStatusExpired &&
+	if rec.LatestBill != nil && rec.LatestInvoiceCollectionFailed && rec.LatestInvoiceAmountDue > 0 && sub.Status != reconcile.SubscriptionStatusExpired &&
 		!strings.EqualFold(rec.LatestInvoiceBillingReason, "subscription_update") &&
 		attempt != "" && !rec.LatestInvoiceCreated.IsZero() {
 		snap.Transactions = append(snap.Transactions, reconcile.RemoteTransaction{
 			TransactionID:  "failed:" + attempt,
+			ProviderBill:   rec.LatestBill,
 			SubscriptionID: railSubID,
 			Type:           reconcile.TransactionTypeDecline,
 			AmountCents:    rec.LatestInvoiceAmountDue,

@@ -215,7 +215,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		}
 	}
 	if old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.DeletedAt, s.DeletedAt) {
-		if err := voidEndedRenewals(ctx, q, *s); err != nil {
+		if err := voidEndedRenewals(ctx, q, *s, s.UpdatedAt.UTC()); err != nil {
 			return err
 		}
 	}
@@ -486,7 +486,7 @@ func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertS
 // dropPendingImportEnd drops the end a book left pending on a subscription
 // once a cancel that says why decides it (a chargeback, a refund, a staff or
 // member cancel, dunning): the book's end is the weakest evidence. An end that
-// shows the book's own reason and date, read from the pending end, keeps it
+// shows the book's own reason, read from the pending end, keeps it
 // for claimAndAppendPendingImportEnd to record as an import fact.
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil || by.ProviderEnd || (s.Status != "ended" && !s.CancelAtPeriodEnd) || s.EndReason == nil || !models.EndReason(*s.EndReason).Reasoned() {
@@ -501,13 +501,12 @@ func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.Billi
 	}
 	for _, raw := range ends {
 		var e struct {
-			EndReason  string     `json:"end_reason"`
-			CanceledAt *time.Time `json:"canceled_at"`
+			EndReason string `json:"end_reason"`
 		}
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return fmt.Errorf("decode pending import end of %s: %w", s.ID, err)
 		}
-		if e.EndReason == *s.EndReason && (e.CanceledAt == nil || (s.CanceledAt != nil && e.CanceledAt.Truncate(time.Microsecond).Equal(s.CanceledAt.Truncate(time.Microsecond)))) {
+		if e.EndReason == *s.EndReason {
 			return nil
 		}
 	}

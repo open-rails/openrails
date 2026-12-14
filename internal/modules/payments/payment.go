@@ -201,7 +201,16 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 			return err
 		}
 
-		if _, err := transactionDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+		q := transactionDB.Gen(ctx)
+		var lockedCustomers []uuid.UUID
+		if reversalKind == ReversalChargeback {
+			lockedCustomers, err = q.LockChargebackCustomers(ctx, gen.LockChargebackCustomersParams{
+				MerchantID: mid.UUID(), CustomerID: original.CustomerID, PaymentID: originalPaymentID,
+			})
+			if err != nil {
+				return err
+			}
+		} else if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
 			return err
 		}
 		if _, err := transactionDB.Gen(ctx).LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
@@ -214,13 +223,19 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		if reversalKind == ReversalChargeback {
 			// Refunds that have not left yet are released, newest first, as
 			// far as the chargeback needs room; the rest are still sent.
-			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{
+			released, err := q.ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{
 				MerchantID:              mid.UUID(),
 				PaymentID:               originalPaymentID,
 				ChargebackAmount:        amount,
 				ChargebackTransactionID: refundTransactionID,
-			}); err != nil {
+			})
+			if err != nil {
 				return fmt.Errorf("release unsent refunds of a charged-back payment: %w", err)
+			}
+			for _, reservation := range released {
+				if err := ReturnConversionCredit(ctx, q, mid.UUID(), s.now(), reservation, lockedCustomers); err != nil {
+					return err
+				}
 			}
 		}
 		scoped := NewPaymentService(transactionDB, s.clock)

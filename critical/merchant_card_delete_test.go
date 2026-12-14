@@ -937,6 +937,22 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		c.readAll(t, ms...)
 
+		verifier := worldVerifier(c.a.world)
+		mid := c.a.alpha.MerchantID()
+		psp := pspIDOf(t, c.a.alpha, "nmi")
+		cursor := ""
+		for {
+			hydrated, wait, err := verifier.StepVaultHydration(t.Context(), mid, psp.UUID(), cursor, false)
+			require.NoError(t, err)
+			require.Zero(t, wait)
+			require.Zero(t, hydrated.SubscriptionsLinked)
+			if !hydrated.HasMore {
+				break
+			}
+			require.NotEqual(t, cursor, hydrated.NextCursor)
+			cursor = hydrated.NextCursor
+		}
+
 		for _, m := range ms {
 			require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND payment_method_id IS NULL", m.schedule),
 				"read must not link subscription %s onto a card whose removal is pending", m.schedule)
@@ -954,6 +970,14 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.NotNil(t, fence)
 			require.Equal(t, fences[id], *fence)
 			require.Nil(t, erasedAt)
+		}
+
+		armRetentionMerchant(t, c.a, ops.ProviderWritesFull, true)
+		for _, id := range []uuid.UUID{linkedID, bareID} {
+			runToEnd(t, c.a.world, fences[id], intents.StatusSuperseded)
+		}
+		for _, m := range ms {
+			require.NotNil(t, c.p.core.Vault(m.vault), "the later removal still sees the schedule billing this vault")
 		}
 	})
 

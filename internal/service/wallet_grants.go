@@ -86,6 +86,12 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if strings.HasPrefix(strings.TrimSpace(item.SourceID), "cn:") {
 			return nil, apperr.Invalidf("source_id prefix %q is reserved for credit notes", "cn:").WithParam(param("source_id"))
 		}
+		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.DuplicateRefundReturnSource) {
+			return nil, apperr.Invalidf("source %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnSource).WithParam(param("source"))
+		}
+		if strings.HasPrefix(strings.TrimSpace(item.SourceID), ledger.DuplicateRefundReturnKeyPrefix) {
+			return nil, apperr.Invalidf("source_id prefix %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnKeyPrefix).WithParam(param("source_id"))
+		}
 		// Left out, a new grant is a grant and a replay matches what the grant
 		// recorded (a deposit migrated as a purchase among them).
 		var funding ledger.FundingSource

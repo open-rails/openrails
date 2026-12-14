@@ -575,6 +575,17 @@ func TestDestructiveBreaker(t *testing.T) {
 			require.Equal(t, billing.HoldResets{}, holdResets(t, a, a.alphaKey.Secret))
 			require.True(t, holdResets(t, a, a.aliceToken).MerchantBreaker)
 
+			for _, caller := range []struct {
+				token  string
+				opened bool
+			}{{a.aliceToken, true}, {managerToken, false}} {
+				status, raw := a.request(t, http.MethodGet, "/v1/incidents/"+trip.ID.String(), caller.token, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				var view billing.Incident
+				require.NoError(t, json.Unmarshal(raw, &view))
+				require.Equal(t, caller.opened, view.HoldOpenedByCaller)
+			}
+
 			// Not by the person who tripped it, an application, or an
 			// application naming a manager as its invoker: it takes a person.
 			for _, c := range []struct {

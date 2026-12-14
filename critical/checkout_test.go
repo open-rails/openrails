@@ -308,10 +308,54 @@ func TestCheckout(t *testing.T) {
 		require.NotNil(t, restoredLong.ExpiresAt)
 		sameInstant(t, *longGrant.ExpiresAt, *restoredLong.ExpiresAt)
 		require.Equal(t, decUSD(3_000_000), restoredLong.RemainingAmount)
+		require.Equal(t, longGrant.FundingSource, restoredLong.FundingSource)
+		require.Equal(t, []string{"deposit:3000000"}, grantMoves(t, a.world, restoredLong.ID))
+		require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["revenue_adjustments"])
 	})
 
 	// Buying a credit pack never draws existing prepaid credit; the full price is
 	// charged by card and funded as a paid purchase grant.
+	t.Run("OR-J08-S145/voiding-a-renewal-returns-credit-live-at-the-business-time", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t, behindWall(14*24*time.Hour, "compare the renewal cancellation against the store's clock"))
+		due := *sub.CurrentPeriodEndsAt
+		expiry := due.Add(24 * time.Hour)
+		issued, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: sub.CustomerID, Currency: "USD", Amount: decUSD(3_000_000), Source: "critical",
+			SourceID: "renewal-credit", ExpiresAt: &expiry,
+		}})
+		require.NoError(t, err)
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		current := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.NotNil(t, current.Dunning.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *current.Dunning.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(3_000_000), invoice.CreditedAmount)
+
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Customer requested cancellation"})
+		require.NoError(t, err)
+		invoice, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceVoid, invoice.Status)
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: sub.CustomerID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		require.Len(t, grants.Items, 2)
+		for _, g := range grants.Items {
+			if g.ID == issued[0].ID {
+				require.Equal(t, decUSD(0), g.RemainingAmount)
+				continue
+			}
+			require.Equal(t, decUSD(3_000_000), g.RemainingAmount)
+			require.NotNil(t, g.ExpiresAt)
+			sameInstant(t, expiry, *g.ExpiresAt)
+		}
+	})
+
 	t.Run("OR-J08-S144/credit-never-pays-for-a-credit-pack", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{

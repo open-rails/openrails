@@ -26,8 +26,8 @@ import (
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -784,24 +784,25 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 
 		mid := c.a.alpha.MerchantID()
-		pspUUID := pspIDOf(t, c.a.alpha, "nmi").UUID()
 		rt := internalengine.Graph(c.a.world.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
-			q := rt.DB.Gen(ctx)
-			ev, err := json.Marshal(map[string]any{
-				"transaction_id":  sale.TransactionID,
-				"subscription_id": sub.ID.String(),
-				"error":           observed.ReasonScheduleVersionUnproven,
-			})
+			current, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, id)
 			if err != nil {
 				return err
 			}
-			_, err = incidents.Raise(ctx, q, incidents.Incident{
-				Merchant: mid.UUID(), PSP: &pspUUID, Type: incidents.PullBillUnresolved,
-				Subject: "receipt:" + sale.TransactionID, Action: "Resolve the accepted provider bill or cycle evidence, then replay this observation.", Evidence: ev,
-			})
-			return err
+			// The receipt arrives at the apparent renewal boundary without a
+			// billed currency. The attempt must wait for the complete read.
+			current.CurrentPeriodEndsAt = &sale.At
+			_, err = reconcile.BackfillSubscriptionPayments(ctx, rt.DB, current, []reconcile.RemoteTransaction{{
+				TransactionID: sale.TransactionID, SubscriptionID: m.schedule, Type: reconcile.TransactionTypeSale,
+				Success: true, OccurredAt: sale.At,
+			}}, c.now, 180*claimDay)
+			var unplaced *reconcile.UnresolvedReceiptError
+			require.ErrorAs(t, err, &unplaced)
+			require.Equal(t, sale.TransactionID, unplaced.TransactionID)
+			return nil
 		}))
+		require.Zero(t, c.count(t, "payment_attempts", "transaction_id = $2", sale.TransactionID))
 
 		verifier := worldVerifier(c.a.world)
 		refresh := &riverjobs.ProviderRefreshWorker{
@@ -828,7 +829,7 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id))
 		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'", incidents.PullBillUnresolved, "receipt:"+sale.TransactionID))
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", sale.TransactionID))
-		require.Equal(t, 1, c.count(t, "payment_attempts", "transaction_id = $2 AND outcome = 'approved'", sale.TransactionID))
+		require.Equal(t, 1, c.count(t, "payment_attempts", "transaction_id = $2 AND outcome = 'approved' AND invoice_id IS NOT NULL AND payment_id IS NOT NULL", sale.TransactionID))
 	})
 }
 

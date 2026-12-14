@@ -242,3 +242,14 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = ANY(sqlc.arg(ids)::uuid[])
   AND s.deleted_at IS NULL
   AND (s.collection_policy <> 'engine' OR ps.rail_subscription_key IS NOT NULL);
+
+-- name: RecordVerifiedNMIScheduleVault :exec
+-- A confirmed swap proves the vault even when the read supplies no cadence.
+INSERT INTO billing.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status,
+    remote_customer_ref, observed_at, observation_source)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'nmi', sqlc.arg(rail_subscription_id)::text,
+    'active', sqlc.arg(vault)::text, sqlc.arg(observed_at)::timestamptz, 'action')
+ON CONFLICT (merchant_id, psp_id, rail_subscription_key) DO UPDATE
+SET remote_customer_ref = EXCLUDED.remote_customer_ref, observed_at = EXCLUDED.observed_at,
+    observation_source = EXCLUDED.observation_source, updated_at = now()
+WHERE billing.provider_schedules.observed_at <= EXCLUDED.observed_at;

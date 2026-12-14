@@ -844,7 +844,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		if err := refuseHeld(ctx, q, merchantID, customerID, out.Lines, uuid.Nil, false, at); err != nil {
 			return nil, err
 		}
-		if err := refuseUnentitled(ctx, s.DB, q, merchantID, customerID, out.Lines, at); err != nil {
+		if err := refuseUnentitled(ctx, s.DB, q, merchantID, customerID, out.Lines, at, true); err != nil {
 			return nil, err
 		}
 	}

@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,8 +20,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/nmimock"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 )
@@ -800,6 +804,9 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		first, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "customer asked for cash"})
 		require.NoError(t, err)
 		require.False(t, first.AlreadySpent)
+		require.Equal(t, decUSD(0), first.Settled.Amount)
+		require.Equal(t, decUSD(0), first.Pending.Amount)
+		require.Equal(t, decUSD(20_000_000), first.Returned.Amount)
 		require.Equal(t, billing.DuplicateResolutionCredited, first.Resolution.Status)
 		require.Equal(t, decUSD(20_000_000), first.RemainingCredit)
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales))
@@ -822,10 +829,10 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		retry, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "customer asked for cash"})
 		require.NoError(t, err)
 		require.False(t, retry.AlreadySpent)
-		require.Equal(t, decUSD(20_000_000), retry.DebitedAmount)
-		require.Len(t, retry.RefundIDs, 2)
-		for _, id := range retry.RefundIDs {
-			require.NotContains(t, first.RefundIDs, id)
+		require.Equal(t, decUSD(20_000_000), retry.Settled.Amount)
+		require.Len(t, retry.Settled.RefundIDs, 2)
+		for _, id := range retry.Settled.RefundIDs {
+			require.NotContains(t, first.Returned.RefundIDs, id)
 		}
 		require.Equal(t, []int64{1000, 1000}, refundedCents(w.p.core, w.secondSales))
 
@@ -840,6 +847,39 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, third.AlreadySpent)
 		require.Equal(t, []int64{1000, 1000}, refundedCents(w.p.core, w.secondSales))
+		booksAudited(t, w.a.world)
+	})
+
+	t.Run("OR-J15-S335/a-chargeback-returns-credit-reserved-for-an-unsent-conversion-refund", func(t *testing.T) {
+		w := newDupWorldWith(t, dupSetup{otherRecord: true})
+		res := creditDuplicate(t, w)
+		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
+		conv, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "Customer requested cash"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(20_000_000), conv.Pending.Amount)
+		require.Equal(t, decUSD(0), conv.RemainingCredit)
+		require.Len(t, conv.Pending.RefundIDs, 2)
+
+		page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: w.dupSub})
+		require.NoError(t, err)
+		var charge billing.Payment
+		for _, p := range page.Items {
+			if p.TransactionID == w.secondSales[0].TransactionID {
+				charge = p
+			}
+		}
+		require.False(t, charge.ID.IsZero())
+		require.NotEqual(t, charge.CustomerID, res.CustomerID)
+		dispute := receiveNMIChargebackForCard(t, w.a, charge, "conversion-chargeback", "1881")
+		require.NotNil(t, dispute.ReversalPaymentID)
+
+		got, err := w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.DuplicateResolutionPartiallyRefunded, got.Status)
+		require.Equal(t, decUSD(10_000_000), got.RefundedAmount)
+		require.Equal(t, decUSD(10_000_000), got.RemainingCredit)
+		require.Equal(t, []string{"grant:1:never:10000000/10000000"}, returnedGrants(t, w.a.world, res.CustomerID))
+		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales))
 		booksAudited(t, w.a.world)
 	})
 
@@ -869,6 +909,31 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		booksAudited(t, w.a.world)
 	})
 
+	t.Run("OR-J15-S336/only-the-exact-failed-reservation-can-fund-a-conversion-retry", func(t *testing.T) {
+		w := newDupWorld(t)
+		res := creditDuplicate(t, w)
+		key := "dupr-return:" + res.ID.UUID().String() + ":" + uuid.NewString()
+		for _, item := range []billing.CreateCreditGrantParams{
+			{CustomerID: res.CustomerID, Currency: "USD", Amount: decUSD(5_000_000), Source: "duplicate_refund_return", SourceID: "other"},
+			{CustomerID: res.CustomerID, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: key},
+		} {
+			_, err := w.a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{item})
+			requireCode(t, err, billing.CodeInvalidParam)
+		}
+		// A grant carrying the label and resolution prefix still needs a real reservation.
+		ctx := merchant.WithID(t.Context(), w.a.alpha.MerchantID())
+		rt := internalengine.Graph(w.a.engine).Runtime
+		require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			book := ledger.NewBook(rt.DB.NewWithPgxTx(tx).Gen(ctx), w.a.alpha.MerchantID().UUID(), w.a.clock.Now)
+			_, err := book.Issue(ctx, ledger.Issue{Customer: res.CustomerID.UUID(), Currency: "USD", Amount: 5_000_000,
+				Funding: ledger.Grant, Source: "duplicate_refund_return", SourceID: key, Invoker: "critical"})
+			return err
+		}))
+		read, err := w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(20_000_000), read.RemainingCredit)
+	})
+
 	t.Run("OR-J15-S333/a-lost-conversion-refund-resolved-not-executed-gives-the-credit-back", func(t *testing.T) {
 		// Proves an ambiguous conversion refund keeps credit debited until an operator resolves it not-executed, which gives the credit back as a new grant.
 		w := newDupWorld(t)
@@ -885,6 +950,9 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		conv, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "customer asked for cash"})
 		require.NoError(t, err)
 		require.False(t, conv.AlreadySpent)
+		require.Equal(t, decUSD(0), conv.Settled.Amount)
+		require.Equal(t, decUSD(20_000_000), conv.Pending.Amount)
+		require.Equal(t, decUSD(0), conv.Returned.Amount)
 		require.Equal(t, 2, w.count(t, "actions", "intent_type = 'refund' AND status = 'unknown_needs_verify'"))
 
 		got, err := w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)
@@ -937,6 +1005,9 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		first, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "customer asked for cash"})
 		require.NoError(t, err)
 		require.False(t, first.AlreadySpent)
+		require.Equal(t, decUSD(10_000_000), first.Settled.Amount)
+		require.Equal(t, decUSD(0), first.Pending.Amount)
+		require.Equal(t, decUSD(10_000_000), first.Returned.Amount)
 		require.Equal(t, []int64{1000, 0}, refundedCents(w.p.core, w.secondSales))
 
 		got, err := w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)
@@ -952,7 +1023,7 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		retry, err := w.a.alpha.DuplicateResolutions().ConvertToRefund(t.Context(), res.ID, billing.ConvertDuplicateResolutionToRefundParams{Reason: "customer asked for cash"})
 		require.NoError(t, err)
 		require.False(t, retry.AlreadySpent)
-		require.Equal(t, decUSD(10_000_000), retry.DebitedAmount)
+		require.Equal(t, decUSD(10_000_000), retry.Settled.Amount)
 		require.Equal(t, []int64{1000, 1000}, refundedCents(w.p.core, w.secondSales))
 
 		got, err = w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)

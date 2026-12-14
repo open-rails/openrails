@@ -673,6 +673,7 @@ JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 LEFT JOIN billing.subscription_changes pt
   ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(invoice_id)::uuid IS NULL OR l.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
   AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR l.customer_id = ANY (sqlc.narg(customer_ids)::uuid[]))
@@ -688,7 +689,7 @@ WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
            AND COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) >= s.ended_at)
 ORDER BY COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) DESC, o.id DESC, l."position" ASC
-LIMIT sqlc.arg(fetch_limit)::int;
+LIMIT sqlc.narg(fetch_limit)::int;
 
 -- name: ListProductAccessViews :many
 SELECT pa.*, p.key AS product_key, p.display_name AS product_name

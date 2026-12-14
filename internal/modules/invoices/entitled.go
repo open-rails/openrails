@@ -20,7 +20,7 @@ const RefusalEntitlementRequired = string(billing.CodeEntitlementRequired)
 
 // refuseUnentitled refuses each buyable line whose product requires keys the
 // customer does not hold at at.
-func refuseUnentitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, lines []QuotedLine, at time.Time) error {
+func refuseUnentitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, lines []QuotedLine, at time.Time, applyDunning bool) error {
 	var keys []string
 	for _, l := range lines {
 		if l.Refusal == nil && l.Product != nil {
@@ -30,9 +30,13 @@ func refuseUnentitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID,
 	if len(keys) == 0 {
 		return nil
 	}
-	policy, err := entitlements.LoadDunningAccessPolicy(ctx, d)
-	if err != nil {
-		return err
+	var policy entitlements.DunningAccessPolicy
+	if applyDunning {
+		var err error
+		policy, err = entitlements.LoadDunningAccessPolicy(ctx, d)
+		if err != nil {
+			return err
+		}
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -72,7 +76,7 @@ func refuseUnentitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID,
 // does not hold at at: what refuses a purchase of it, and a change into it.
 func MissingEntitlements(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, product *models.Product, at time.Time) ([]string, error) {
 	lines := []QuotedLine{{Product: product}}
-	if err := refuseUnentitled(ctx, d, q, merchantID, customerID, lines, at); err != nil || lines[0].Refusal == nil {
+	if err := refuseUnentitled(ctx, d, q, merchantID, customerID, lines, at, true); err != nil || lines[0].Refusal == nil {
 		return nil, err
 	}
 	return lines[0].Refusal.Missing, nil
@@ -80,7 +84,7 @@ func MissingEntitlements(ctx context.Context, d *db.DB, q *gen.Queries, merchant
 
 // entitled refuses a sale's line whose product requires keys the customer no
 // longer holds at at.
-func entitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) error {
+func entitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time, applyDunning bool) error {
 	ids := make([]uuid.UUID, 0, len(lines))
 	for _, l := range lines {
 		if l.ProductID != nil {
@@ -108,7 +112,7 @@ func entitled(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, custome
 			quoted[i].Product = products[*l.ProductID]
 		}
 	}
-	if err := refuseUnentitled(ctx, d, q, merchantID, customerID, quoted, at); err != nil {
+	if err := refuseUnentitled(ctx, d, q, merchantID, customerID, quoted, at, applyDunning); err != nil {
 		return err
 	}
 	for i, l := range quoted {

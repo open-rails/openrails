@@ -1166,11 +1166,12 @@ JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 LEFT JOIN billing.subscription_changes pt
   ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
 WHERE l.merchant_id = $1::uuid
+  AND ($2::uuid IS NULL OR l.invoice_id = $2::uuid)
   AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
   AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
-  AND ($2::uuid[] IS NULL OR l.customer_id = ANY ($2::uuid[]))
-  AND ($3::uuid[] IS NULL OR l.product_id = ANY ($3::uuid[]))
-  AND ($4::uuid[] IS NULL OR COALESCE(o.subscription_id, l.subscription_id) = ANY ($4::uuid[]))
+  AND ($3::uuid[] IS NULL OR l.customer_id = ANY ($3::uuid[]))
+  AND ($4::uuid[] IS NULL OR l.product_id = ANY ($4::uuid[]))
+  AND ($5::uuid[] IS NULL OR COALESCE(o.subscription_id, l.subscription_id) = ANY ($5::uuid[]))
   AND COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) IS NOT NULL
   AND billing.derive_invoice_line_end(
       COALESCE(o.subscription_bill_kind, ''), COALESCE(o.period_starts_at, l.service_starts_at, s.started_at),
@@ -1181,15 +1182,16 @@ WHERE l.merchant_id = $1::uuid
   AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
            AND COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) >= s.ended_at)
 ORDER BY COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) DESC, o.id DESC, l."position" ASC
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListDerivedSubscriptionPaidWindowsParams struct {
 	MerchantID      uuid.UUID
+	InvoiceID       *uuid.UUID
 	CustomerIds     []uuid.UUID
 	ProductIds      []uuid.UUID
 	SubscriptionIds []uuid.UUID
-	FetchLimit      int32
+	FetchLimit      *int32
 }
 
 type ListDerivedSubscriptionPaidWindowsRow struct {
@@ -1212,6 +1214,7 @@ type ListDerivedSubscriptionPaidWindowsRow struct {
 func (q *Queries) ListDerivedSubscriptionPaidWindows(ctx context.Context, arg ListDerivedSubscriptionPaidWindowsParams) ([]ListDerivedSubscriptionPaidWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listDerivedSubscriptionPaidWindows,
 		arg.MerchantID,
+		arg.InvoiceID,
 		arg.CustomerIds,
 		arg.ProductIds,
 		arg.SubscriptionIds,

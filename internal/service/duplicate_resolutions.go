@@ -236,7 +236,6 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 		debitedTotal    int64
 		alreadySpent    bool
 		preparedRefunds []*adminRefundPrepared
-		refundIDs       []billing.PaymentID
 	)
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.rt.DB.NewWithPgxTx(tx)
@@ -339,7 +338,6 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 			budget -= sliceAmt
 			debitedTotal += sliceAmt
 			preparedRefunds = append(preparedRefunds, prep)
-			refundIDs = append(refundIDs, billing.PaymentID(prep.reservationID))
 		}
 		if debitedTotal > 0 {
 			nextStatus := billing.DuplicateResolutionPartiallyRefunded
@@ -380,16 +378,33 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 	if err != nil {
 		return nil, err
 	}
+	reservationIDs := make([]uuid.UUID, 0, len(preparedRefunds))
+	for _, prep := range preparedRefunds {
+		reservationIDs = append(reservationIDs, prep.reservationID)
+	}
+	reservations, err := q.ListPaymentsByIDs(ctx, gen.ListPaymentsByIDsParams{MerchantID: mid.UUID(), Ids: reservationIDs})
+	if err != nil {
+		return nil, fmt.Errorf("read conversion refund outcomes: %w", err)
+	}
 	money := moneyutil.Wire{}
-	if refundIDs == nil {
-		refundIDs = []billing.PaymentID{}
+	outcome := func(status string) billing.DuplicateResolutionRefundOutcome {
+		ids := []billing.PaymentID{}
+		var total int64
+		for i := range reservations {
+			r := &reservations[i]
+			if payments.StatusOf(r) == status {
+				total -= r.Amount
+				ids = append(ids, billing.PaymentID(r.ID))
+			}
+		}
+		return billing.DuplicateResolutionRefundOutcome{Amount: money.Amount(total, updatedRow.Currency), RefundIDs: ids}
 	}
 	out := &billing.DuplicateResolutionRefundResult{
 		Resolution:      view,
-		DebitedAmount:   money.Amount(debitedTotal, updatedRow.Currency),
+		Settled:         outcome(payments.PaymentStatusSucceededValue),
+		Pending:         outcome(payments.PaymentStatusPendingValue),
+		Returned:        outcome(payments.PaymentStatusFailedValue),
 		RemainingCredit: view.RemainingCredit,
-		RefundCount:     len(refundIDs),
-		RefundIDs:       refundIDs,
 		AlreadySpent:    alreadySpent,
 	}
 	if money.Err != nil {
@@ -419,7 +434,7 @@ func duplicateConversionRefundKey(ctx context.Context, q *gen.Queries, merchantI
 
 func resolutionGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, res gen.BillingDuplicateResolution, now time.Time) ([]gen.BillingCreditGrant, int64, error) {
 	grants, err := q.ListDuplicateResolutionGrants(ctx, gen.ListDuplicateResolutionGrantsParams{
-		MerchantID: merchantID, CustomerID: res.CustomerID, GrantID: res.CreditGrantID, ResolutionID: res.ID, AsOf: now,
+		MerchantID: merchantID, CustomerID: res.CustomerID, GrantID: res.CreditGrantID, ResolutionID: res.ID, AsOf: now, Currency: res.Currency,
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list duplicate resolution grants: %w", err)

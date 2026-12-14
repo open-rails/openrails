@@ -615,7 +615,7 @@ RETURNING id, customer_id, total, credited_amount, currency, number, voided_at;
 -- A canceled or deleted subscription's open engine renewal invoices are void
 -- (renewals.VoidEnded tells the host of each).
 UPDATE billing.invoices o
-SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now(),
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'

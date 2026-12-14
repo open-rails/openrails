@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -428,11 +429,38 @@ func TestDefaultCard(t *testing.T) {
 			" WHERE merchant_id = $1 AND id = $2", mid.UUID(), swapID).Scan(&swapStatus))
 		require.Equal(t, intents.StatusUnknownNeedsVerify, swapStatus)
 
+		j.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = time.Time{} })
 		runToEnd(t, a.world, swapID, intents.StatusSucceeded)
 		recorded, source, _ = readMirror()
 		require.Equal(t, thirdVault, recorded)
 		require.Equal(t, string(reconcile.ObservationSourceAction), source)
 		require.Equal(t, updatesBefore+1, len(j.core.ScheduleUpdates(schedule)))
+
+		// Both readers retain the vault NMI confirmed, even if a prior mirror
+		// observation still names the previous default.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "provider_schedules")+
+			" SET remote_customer_ref = $3, observed_at = $4 WHERE merchant_id = $1 AND rail_subscription_id = $2",
+			mid.UUID(), schedule, newVault, observedAt.Add(-time.Minute))
+		require.NoError(t, err)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}})
+			if err != nil {
+				return err
+			}
+			require.Len(t, facts, 2)
+			for _, card := range facts {
+				n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{
+					MerchantID: mid.UUID(), PaymentMethodID: card.ID,
+				})
+				if err != nil {
+					return err
+				}
+				require.Positive(t, n)
+				require.True(t, card.HasUnlinkedNmiSchedule)
+			}
+			return nil
+		}))
 	})
 
 	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {

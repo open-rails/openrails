@@ -69,13 +69,13 @@ func claimAndAppendPendingImportEnd(
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return false, time.Time{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
 		}
-		// Derivation reads the pending end, so record the book's matching reason
-		// and date as a fact when spending it.
-		fromBook := !unstated && models.EndReason(e.EndReason) == *curEndReason && (e.CanceledAt == nil || (curCanceledAt != nil && e.CanceledAt.Truncate(time.Microsecond).Equal(curCanceledAt.Truncate(time.Microsecond))))
-		if r := models.EndReason(e.EndReason); (unstated || fromBook) && r != "" && r != models.EndReasonUnknown {
+		// Derivation can take the book's reason and the provider's date.
+		reasonFromBook := !unstated && models.EndReason(e.EndReason) == *curEndReason
+		dateFromBook := e.CanceledAt != nil && curCanceledAt != nil && e.CanceledAt.Truncate(time.Microsecond).Equal(curCanceledAt.Truncate(time.Microsecond))
+		if r := models.EndReason(e.EndReason); (unstated || reasonFromBook) && r != "" && r != models.EndReasonUnknown {
 			resolvedReason = r
 		}
-		if at := e.CanceledAt; at != nil && !at.IsZero() && (unstated || fromBook || curCanceledAt == nil) && (curEndedAt == nil || !at.UTC().After(curEndedAt.UTC())) {
+		if at := e.CanceledAt; at != nil && !at.IsZero() && (curCanceledAt == nil || dateFromBook) && (curEndedAt == nil || !at.UTC().After(curEndedAt.UTC())) {
 			decided := at.UTC()
 			resolvedCanceled = &decided
 		}

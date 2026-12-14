@@ -292,7 +292,18 @@ func TestPublicEntitlements(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		fleet := quietFleet(t, a.world)
 		due := *sub.CurrentPeriodEndsAt
+		addon, addonPrice := createItemCatalogProductPrice(t, a.alpha, "renewing-addon", "Renewing add-on", "USD", 5_000_000, ptr(30*24), nil, nil, nil, 0, []string{"addon:renewing"}, nil)
+		_, err := a.alpha.Subscriptions().CreateItem(t.Context(), sub.ID, billing.AddSubscriptionItemParams{
+			PriceID: addonPrice.ID, ProrationBehavior: "none", Reason: "Attach the add-on",
+		}, openrails.WithIdempotencyKey("attach-renewing-addon"))
+		require.NoError(t, err)
 		a.clock.Advance(48 * time.Hour)
+		addonComp, err := a.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
+			CustomerID: sub.CustomerID, ProductID: addon.ID, Hours: ptr(48), Reason: billing.GrantReasonComp,
+		}}, openrails.WithIdempotencyKey("renewing-addon-comp"))
+		require.NoError(t, err)
+		require.Len(t, addonComp, 1)
+		sameInstant(t, due, addonComp[0].StartsAt)
 		comp, err := a.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("renewing-comp"))
 		require.NoError(t, err)
 		require.Len(t, comp, 1)
@@ -328,6 +339,11 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NotNil(t, moved.EndsAt)
 			sameInstant(t, paidEnd, moved.StartsAt)
 			sameInstant(t, paidEnd.Add(48*time.Hour), *moved.EndsAt)
+			movedAddon := windowsOf(t, a, addon.ID)[addonComp[0].SourceID]
+			require.Equal(t, addonComp[0].ID, movedAddon.ID)
+			require.NotNil(t, movedAddon.EndsAt)
+			sameInstant(t, paidEnd, movedAddon.StartsAt)
+			sameInstant(t, paidEnd.Add(48*time.Hour), *movedAddon.EndsAt)
 			for _, grant := range []billing.EntitlementGrant{fixed[0], imported} {
 				unchanged := windows[grant.SourceID]
 				require.Equal(t, grant.ID, unchanged.ID)
@@ -898,7 +914,7 @@ func TestPublicEntitlements(t *testing.T) {
 	t.Run("OR-J27-S29/a-key-suspended-for-non-payment-does-not-buy-a-product-that-requires-it", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessKeep}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		addon, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
@@ -917,7 +933,7 @@ func TestPublicEntitlements(t *testing.T) {
 			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
 		})
 		require.NoError(t, err)
-		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 			CustomerID: sub.CustomerID,
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
 		}, openrails.WithIdempotencyKey("addon-while-paid"))
@@ -928,6 +944,13 @@ func TestPublicEntitlements(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "past_due")
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "Keep still allows access during dunning")
+		paidAt := a.clock.Now()
+		a.clock.Advance(time.Minute)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) {
+			m.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+		})
+		followed(t, fleet)
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "suspend ends the dunned member's access")
 
 		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
@@ -935,6 +958,13 @@ func TestPublicEntitlements(t *testing.T) {
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
 		}, openrails.WithIdempotencyKey("addon-while-suspended"))
 		requireCode(t, err, billing.CodeEntitlementRequired)
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{
+			InvoiceID: invoice.ID, Amount: decUSD(5_000_000), TransactionID: "remittance-while-kept", PaidAt: &paidAt,
+		})
+		require.NoError(t, err, "the received remittance settles under the access the customer held")
+		paid, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 	})
 	t.Run("OR-J27-S32/holder-pages-and-catalog-counts-agree-with-individual-checks", func(t *testing.T) {
 		a, _, sub := boughtSeats(t, 3)

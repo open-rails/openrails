@@ -165,16 +165,27 @@ func (q *Queries) GetLastDuplicateConversionRefund(ctx context.Context, arg GetL
 const listDuplicateResolutionGrants = `-- name: ListDuplicateResolutionGrants :many
 SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at FROM billing.credit_grants g
 WHERE g.merchant_id = $1::uuid AND g.customer_id = $2::uuid
-  AND g.remaining > 0 AND g.effective_at <= $3::timestamptz
-  AND (g.expires_at IS NULL OR g.expires_at > $3::timestamptz)
-  AND (g.id = $4::uuid
-       OR g.source = 'duplicate_refund_return' AND g.source_id LIKE 'dupr-return:' || $5::uuid::text || ':%')
-ORDER BY g.id = $4::uuid DESC, g.created_at, g.id
+  AND g.currency = $3::text
+  AND g.remaining > 0 AND g.effective_at <= $4::timestamptz
+  AND (g.expires_at IS NULL OR g.expires_at > $4::timestamptz)
+  AND (g.id = $5::uuid
+       OR g.source = 'duplicate_refund_return' AND EXISTS (
+           SELECT 1 FROM billing.payments r
+           WHERE r.merchant_id = g.merchant_id
+             AND r.id = CASE WHEN pg_input_is_valid(split_part(g.source_id, ':', 3), 'uuid')
+                             THEN split_part(g.source_id, ':', 3)::uuid END
+             AND r.reversal_kind = 'refund' AND r.status = 'failed' AND r.deleted_at IS NULL
+             AND r.currency = g.currency
+             AND r.metadata->>'duplicate_resolution_id' = $6::uuid::text
+             AND g.source_id = 'dupr-return:' || $6::uuid::text || ':' || r.id::text
+       ))
+ORDER BY g.id = $5::uuid DESC, g.created_at, g.id
 `
 
 type ListDuplicateResolutionGrantsParams struct {
 	MerchantID   uuid.UUID
 	CustomerID   uuid.UUID
+	Currency     string
 	AsOf         time.Time
 	GrantID      uuid.UUID
 	ResolutionID uuid.UUID
@@ -186,6 +197,7 @@ func (q *Queries) ListDuplicateResolutionGrants(ctx context.Context, arg ListDup
 	rows, err := q.db.Query(ctx, listDuplicateResolutionGrants,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.Currency,
 		arg.AsOf,
 		arg.GrantID,
 		arg.ResolutionID,

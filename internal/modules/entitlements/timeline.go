@@ -68,23 +68,31 @@ func GetAccessTimelineTailEnd(ctx context.Context, qx gen.DBTX, customer, produc
 	return end, nil
 }
 
-// RollCompsPastPaidCoverage moves unused staff comp time behind paid coverage.
-// The caller holds the customer row lock in tx.
-func RollCompsPastPaidCoverage(ctx context.Context, tx pgx.Tx, customer, product uuid.UUID, now time.Time) error {
-	if err := LockAccessTimeline(ctx, tx, customer.String(), product); err != nil {
-		return err
-	}
-	tail, err := GetAccessTimelineTailEnd(ctx, tx, customer, product, true)
+// RollCompsPastPaidRenewal moves unused duration comps behind each product's
+// verified coverage on the settled renewal.
+func RollCompsPastPaidRenewal(ctx context.Context, tx pgx.Tx, invoice gen.BillingInvoice, now time.Time) error {
+	q := gen.New(tx)
+	windows, err := q.ListDerivedSubscriptionPaidWindows(ctx, gen.ListDerivedSubscriptionPaidWindowsParams{
+		MerchantID: invoice.MerchantID, InvoiceID: &invoice.ID,
+	})
 	if err != nil {
 		return err
 	}
-	if tail == nil || !tail.After(now) {
-		return nil
+	access := NewAccess(q, invoice.MerchantID, func() time.Time { return now })
+	for _, window := range windows {
+		from := now
+		if window.StartsAt.After(from) {
+			from = window.StartsAt
+		}
+		if window.RefundAccessRevoked || !window.EndsAt.After(from) {
+			continue
+		}
+		if err := LockAccessTimeline(ctx, tx, invoice.CustomerID.String(), window.ProductID); err != nil {
+			return err
+		}
+		if err := access.MoveCompsAfter(ctx, invoice.CustomerID, window.ProductID, from, window.EndsAt); err != nil {
+			return err
+		}
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	access := NewAccess(gen.New(tx), mid.UUID(), func() time.Time { return now })
-	return access.MoveCompsAfter(ctx, customer, product, now, *tail)
+	return nil
 }

@@ -1577,12 +1577,17 @@ export type DuplicateResolution = {
   updated_at: string
 }
 
+export type DuplicateResolutionRefundOutcome = {
+  amount: string
+  refund_ids: string[]
+}
+
 export type DuplicateResolutionRefundResult = {
   resolution: DuplicateResolution
-  debited_amount: string
+  settled: DuplicateResolutionRefundOutcome
+  pending: DuplicateResolutionRefundOutcome
+  returned: DuplicateResolutionRefundOutcome
   remaining_credit: string
-  refund_count: number
-  refund_ids: string[]
   already_spent: boolean
 }
 
@@ -1836,6 +1841,7 @@ export type Incident = {
   resolved_by: string | null
   reason: string | null
   hold: string | null
+  hold_opened_by_caller: boolean
   expires_at: string | null
   import_id: string | null
   created_at: string
