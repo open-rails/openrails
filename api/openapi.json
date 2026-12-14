@@ -7388,6 +7388,66 @@
         ]
       }
     },
+    "/v1/subscriptions/{id}/explain": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ExplainSubscription",
+        "description": "ExplainSubscription derives a subscription's state read-only from its primary facts and returns the causal proof tree alongside parity and invariant checks.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionExplanation"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/subscriptions/{id}/cancel": {
       "post": {
         "tags": [
@@ -24647,6 +24707,35 @@
           "message"
         ]
       },
+      "CausalExplanationNode": {
+        "type": "object",
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "eval_count": {
+            "type": "integer"
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CausalExplanationNode"
+            }
+          }
+        },
+        "required": [
+          "node",
+          "kind",
+          "summary",
+          "eval_count"
+        ]
+      },
       "ChangeSubscriptionParams": {
         "type": "object",
         "properties": {
@@ -41902,6 +41991,97 @@
           "amount",
           "currency",
           "resumed"
+        ]
+      },
+      "SubscriptionExplanation": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "type": "string"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stored_status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "ended",
+              "past_due"
+            ]
+          },
+          "derived_status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "ended",
+              "past_due"
+            ]
+          },
+          "dunning_state": {
+            "type": "string",
+            "enum": [
+              "awaiting_method",
+              "issuer_deferred",
+              "resumed_backlog",
+              "retrying"
+            ]
+          },
+          "unverified_risk": {
+            "type": "boolean"
+          },
+          "in_sync": {
+            "type": "boolean"
+          },
+          "invariant_error": {
+            "type": "string"
+          },
+          "desired_intents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionExplanationDesiredIntent"
+            }
+          },
+          "explanation": {
+            "$ref": "#/components/schemas/CausalExplanationNode"
+          },
+          "formatted_tree": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscription_id",
+          "evaluated_at",
+          "stored_status",
+          "derived_status",
+          "unverified_risk",
+          "in_sync",
+          "desired_intents",
+          "explanation",
+          "formatted_tree"
+        ]
+      },
+      "SubscriptionExplanationDesiredIntent": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "idempotency_key"
         ]
       },
       "SubscriptionHistory": {

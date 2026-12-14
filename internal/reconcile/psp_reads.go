@@ -1470,7 +1470,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	}
 	// Settle ended book subscriptions' paid-through end dates on full reads,
 	// and recompute derived customer access for every settled row.
-	if unsettled, err := settleReadEndedBooksAndRecompute(ctx, v.DB, mid.UUID(), subs, reads, settled, mode == readFull, now); err != nil {
+	if unsettled, err := settleReadEndedBooksAndRecompute(ctx, v.DB, v.lifecycle(), mid.UUID(), subs, reads, settled, mode == readFull, now); err != nil {
 		for _, id := range unsettled {
 			if settled[id] {
 				delete(settled, id)
@@ -1797,41 +1797,35 @@ func latestCharge(txns []RemoteTransaction) *time.Time {
 
 // settleReadEndedBooksAndRecompute settles ended_at on ended book subscriptions
 // when full-read charge evidence dates their paid-through.
-func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, fullRead bool, now time.Time) ([]uuid.UUID, error) {
+func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, fullRead bool, now time.Time) ([]uuid.UUID, error) {
 	if !fullRead {
 		return nil, nil
 	}
 	var failed []uuid.UUID
 	var errs error
+	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, sub := range subs {
 		r := reads[sub.ID]
 		if !settled[sub.ID] || r == nil || r.Unheld {
 			continue
 		}
-		var charged *time.Time
-		if r.Snapshot != nil && !r.TransactionsDeferred {
-			charged = latestCharge(r.Snapshot.Transactions)
+		cur, err := repo.GetByID(ctx, sub.ID)
+		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+			continue
 		}
-		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := d.NewWithPgxTx(tx)
-			if sub.CustomerID != uuid.Nil {
-				if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-			}
-			cur, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
-			if err != nil {
-				return err
-			}
-			if (cur.Status == models.StatusEnded && cur.EndedAt != nil) ||
-				(cur.Status == models.StatusActive && cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil) {
-				if _, err := subscriptions.SettleEndedBookPeriod(ctx, txdb, cur, charged, nil, now); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
 		if err != nil {
+			failed = append(failed, sub.ID)
+			errs = errors.Join(errs, fmt.Errorf("settle ended book period %s: %w", billing.SubscriptionID(sub.ID), err))
+			continue
+		}
+		if !((cur.Status == models.StatusEnded && cur.EndedAt != nil) ||
+			(cur.Status == models.StatusActive && cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil)) {
+			continue
+		}
+		if _, err := lc.ReprojectAndSync(ctx, d, sub.ID, now, subscriptions.ReprojectOptions{
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+		}); err != nil {
 			failed = append(failed, sub.ID)
 			errs = errors.Join(errs, fmt.Errorf("settle ended book period %s: %w", billing.SubscriptionID(sub.ID), err))
 		}

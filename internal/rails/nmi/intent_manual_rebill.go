@@ -475,8 +475,8 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), h.DB.Gen(ctx), sub, remoteTxns); err != nil {
 			return intents.Parked("read-before-write record attempts: " + err.Error()), true
 		}
-		if err := reconcile.RenewFromRecordedCharges(ctx, h.DB, h.lifecycle(h.DB), sub.ID, remoteTxns, h.now()); err != nil {
-			return intents.Parked("read-before-write renew subscription: " + err.Error()), true
+		if _, err := h.lifecycle(h.DB).ReprojectAndSync(ctx, h.DB, sub.ID, h.now(), subscriptions.ReprojectOptions{}); err != nil {
+			return intents.Parked("read-before-write reproject subscription: " + err.Error()), true
 		}
 	}
 	var targetInvoiceID uuid.UUID

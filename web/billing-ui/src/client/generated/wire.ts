@@ -396,6 +396,14 @@ export type CatalogWarning = {
   message: string
 }
 
+export type CausalExplanationNode = {
+  node: string
+  kind: string
+  summary: string
+  eval_count: number
+  parents?: CausalExplanationNode[]
+}
+
 export type ChangeSubscriptionParams = {
   price_id?: string
   quantity?: number
@@ -3899,6 +3907,27 @@ export type SubscriptionDunning = {
   amount: string | null
   currency: string | null
   resumed: boolean
+}
+
+export type SubscriptionExplanation = {
+  subscription_id: string
+  evaluated_at: string
+  stored_status: "active" | "ended" | "past_due"
+  derived_status: "active" | "ended" | "past_due"
+  dunning_state?: "awaiting_method" | "issuer_deferred" | "resumed_backlog" | "retrying"
+  unverified_risk: boolean
+  in_sync: boolean
+  invariant_error?: string
+  desired_intents: SubscriptionExplanationDesiredIntent[]
+  explanation: CausalExplanationNode
+  formatted_tree: string
+}
+
+export type SubscriptionExplanationDesiredIntent = {
+  kind: string
+  idempotency_key: string
+  due_at?: string
+  reason?: string
 }
 
 export type SubscriptionHistory = {

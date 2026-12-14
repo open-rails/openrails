@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -349,115 +348,32 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 			return err
 		}
 		next := nextBillingAt.UTC()
-		canActivate, err := canPassOverToActive(ctx, dbb, sub, c)
-		if err != nil {
-			return err
-		}
-		if !canActivate {
-			// Never return a subscription that has never paid its prior cycle
-			// or has multi-cycle unpaid declines back to status = active with
-			// unearned access; wait for NMI's next scheduled rebill instead.
-			fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
-			waitEnd := next.Add(nmiProviderWaitGrace)
-			c.Close()
-			c.Wait = collection.WaitProvider
-			c.EndsAt = &waitEnd
-			if err := SaveCase(ctx, dbb, sub.MerchantID, c, now); err != nil {
-				return err
-			}
-			toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
-			return RecordCasePhaseChange(ctx, dbb, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, "pass_over_wait_provider"))
-		}
-		sub.Status = models.StatusActive
-		sub.DunningState = nil
-		sub.CurrentPeriodEndsAt = &next
-		sub.MarkLifecycleDecision(lifecycle.Name(lifecycle.RenewalReanchored{}))
-		if err := subscriptionlog.VoidPassedOverRenewals(ctx, dbb.Gen(ctx), gen.VoidPassedOverRenewalsParams{
-			Now:            now,
+		if err := subscriptionlog.AppendFact(ctx, dbb.Gen(ctx), subscriptionlog.FactParams{
 			MerchantID:     sub.MerchantID,
 			SubscriptionID: sub.ID,
-			Due:            next,
+			FactType:       subscriptionlog.FactNMIPassOver,
+			EffectiveAt:    now.UTC(),
+			ObservedAt:     now.UTC(),
+			DedupeKey:      fmt.Sprintf("nmi_pass_over:%s:%s", belief.UTC().Format(time.RFC3339), next.Format(time.RFC3339)),
+			Source:         "system",
+			Payload: map[string]any{
+				"from_due":        belief.UTC().Format(time.RFC3339Nano),
+				"next_billing_at": next.Format(time.RFC3339Nano),
+			},
 		}); err != nil {
 			return err
 		}
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+		out, err := s.ReprojectAndSync(ctx, dbb, sub.ID, now, ReprojectOptions{})
+		if err != nil {
 			return err
 		}
-		passedOver = true
+		if out.After != nil {
+			*sub = *out.After
+		}
+		passedOver = out.After != nil && out.After.Status == models.StatusActive
 		return nil
 	})
 	return passedOver, err
-}
-
-// canPassOverToActive reports whether an nmi_schedule past_due subscription
-// within 72h of NMI's next scheduled rebill may safely return to status=active.
-// Subscriptions that never paid the cycle preceding due (e.g. delayed-start
-// declines or current_period_starts_at IS NULL without a covering payment) or
-// have multi-cycle unpaid decline streaks must remain past_due waiting on NMI's
-// next rebill rather than regaining active status and unearned access.
-func canPassOverToActive(ctx context.Context, d *db.DB, sub *models.Subscription, c collection.Case) (bool, error) {
-	if sub == nil || sub.CurrentPeriodEndsAt == nil {
-		return false, nil
-	}
-	due := sub.CurrentPeriodEndsAt.UTC()
-	cycle := time.Duration(c.CycleHours()) * time.Hour
-	if cycle <= 0 {
-		return false, nil
-	}
-	// Allow 3d slack for month-end clamping (e.g. Feb 28 -> Mar 31).
-	priorFloor := due.Add(-cycle - 3*24*time.Hour)
-	q := d.Gen(ctx)
-
-	var latestPaid time.Time
-	pay, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-	})
-	switch {
-	case err == nil:
-		latestPaid = pay.OccurredAt.UTC()
-		// A resumed case intentionally passes over missed cycles from a pause
-		// when NMI's next scheduled rebill is imminent, provided the schedule
-		// has previously paid at least once.
-		if c.ResumedAt != nil {
-			return true, nil
-		}
-		if latestPaid.Before(priorFloor) {
-			return false, nil
-		}
-	case errors.Is(err, pgx.ErrNoRows):
-		if sub.CurrentPeriodStartsAt == nil {
-			return false, nil
-		}
-		if c.ResumedAt == nil && sub.CurrentPeriodStartsAt.UTC().Before(priorFloor) {
-			return false, nil
-		}
-		if c.ResumedAt != nil {
-			return true, nil
-		}
-	default:
-		return false, err
-	}
-
-	attempts, err := q.ListPaymentAttempts(ctx, gen.ListPaymentAttemptsParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-		RowLimit:       10,
-	})
-	if err != nil {
-		return false, err
-	}
-	earlierCutoff := due.Add(-24 * time.Hour)
-	for _, a := range attempts {
-		if a.Kind == "verify" || a.Outcome == "approved" {
-			continue
-		}
-		at := a.AttemptedAt.UTC()
-		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 // TerminalHeld is the renewal.stalled subject of terminal declines whose
@@ -688,13 +604,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			if err != nil {
 				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
 			}
-			if unpaidDue && subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodStartsAt == nil {
-				start, rerr := resolveRewoundPeriodStart(ctx, db, subscription)
-				if rerr != nil {
-					return fmt.Errorf("resolve rewound period start for %s: %w", subscription.ID, rerr)
-				}
-				subscription.CurrentPeriodStartsAt = start
-			}
 		}
 		c = decision.Case
 		if _, held := event.(lifecycle.TerminalHeld); held && subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusPastDue {
@@ -907,124 +816,4 @@ func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args payment
 	}
 	// Four running at once: this decline's ask is left to them.
 	return nil
-}
-
-// resolveRewoundPeriodStart determines the start of the prior paid period when
-// an unpaid NMI renewal decline rewinds current_period_ends_at backward to the
-// unpaid due date. It uses only real evidence (paid invoice, settled charge, or
-// known billing cadence clamped to started_at) and returns nil when unknown.
-func resolveRewoundPeriodStart(ctx context.Context, d *db.DB, sub *models.Subscription) (*time.Time, error) {
-	if sub == nil || sub.CurrentPeriodEndsAt == nil {
-		return nil, nil
-	}
-	end := sub.CurrentPeriodEndsAt.UTC()
-	q := d.Gen(ctx)
-
-	var hours, months int
-	if sub.ProviderTerms != nil {
-		if sub.ProviderTerms.Months > 0 {
-			months = sub.ProviderTerms.Months
-		} else if sub.ProviderTerms.Hours > 0 {
-			hours = sub.ProviderTerms.Hours
-		}
-	}
-	if hours == 0 && months == 0 && sub.PriceID != uuid.Nil {
-		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil {
-			if price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0 {
-				months = int(*price.BillingIntervalMonths)
-			} else if price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0 {
-				hours = int(*price.BillingIntervalHours)
-			}
-		}
-	}
-	hasCycle := hours > 0 || months > 0
-	var cycleStart time.Time
-	if hasCycle {
-		if months > 0 {
-			cycleStart = calendarutil.AddMonths(end, -months).UTC()
-		} else {
-			cycleStart = end.Add(-time.Duration(hours) * time.Hour).UTC()
-		}
-	}
-
-	const slack = 24 * time.Hour
-	paidStatus := "paid"
-	invs, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-		Status:         &paidStatus,
-		RowLimit:       10,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var slackInvStart *time.Time
-	for i := range invs {
-		inv := &invs[i]
-		if inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
-			continue
-		}
-		invStart := inv.PeriodStartsAt.UTC()
-		invEnd := inv.PeriodEndsAt.UTC()
-		if !invStart.Before(end) {
-			continue
-		}
-		if invEnd.Equal(end) {
-			return &invStart, nil
-		}
-		if slackInvStart == nil && invEnd.Sub(end).Abs() <= slack {
-			cand := invStart
-			slackInvStart = &cand
-		}
-	}
-	if slackInvStart != nil {
-		return slackInvStart, nil
-	}
-
-	chargeKind := "charge"
-	pays, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-		Kind:           &chargeKind,
-		RowLimit:       10,
-	})
-	if err != nil {
-		return nil, err
-	}
-	for i := range pays {
-		p := &pays[i]
-		if p.ReversalKind != nil || p.Amount <= 0 {
-			continue
-		}
-		at := p.OccurredAt.UTC()
-		if !at.Before(end) {
-			continue
-		}
-		if hasCycle {
-			if !at.Before(cycleStart.Add(-slack)) {
-				return &at, nil
-			}
-			break
-		}
-		if end.Sub(at) <= 366*24*time.Hour {
-			return &at, nil
-		}
-		break
-	}
-
-	if !hasCycle {
-		return nil, nil
-	}
-	cand := cycleStart
-	if sub.StartedAt != nil && !sub.StartedAt.IsZero() && sub.StartedAt.UTC().After(cand) && sub.StartedAt.UTC().Before(end) {
-		cand = sub.StartedAt.UTC()
-	}
-	if !cand.Before(end) {
-		return nil, nil
-	}
-	return &cand, nil
 }

@@ -49,6 +49,10 @@ var subscriptionsRoutes = []Route{
 		Doc: "GetSubscriptionHistory reads retained subscription evidence, newest first. It uses the merchant's " +
 			"subscription read permission, including when embedded.",
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.SubscriptionHistory{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found"), Handler: h(handlers.GetSubscriptionHistory)},
+	{Method: GET, Path: "/v1/subscriptions/{id}/explain", Group: Admin, Auth: AuthMerchant, Name: "ExplainSubscription", Level: LevelRead,
+		Doc: "ExplainSubscription derives a subscription's state read-only from its primary facts and returns " +
+			"the causal proof tree alongside parity and invariant checks.",
+		Responses: []Reply{{200, billing.SubscriptionExplanation{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.ExplainSubscription)},
 	{Method: POST, Path: "/v1/subscriptions/{id}/cancel", Group: Admin, Auth: AuthMerchant, Name: "CancelSubscription", Level: LevelUpdate,
 		Doc: "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and " +
 			"returns the subscription. Both stop provider billing. StopDunning ends a subscription in dunning now as a " +

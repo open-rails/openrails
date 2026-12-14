@@ -158,42 +158,36 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 			errs = errors.Join(errs, fmt.Errorf("restate CCBill MRR history: %w", rerr))
 		}
 	}
-	return errors.Join(errs, settleEndedBookPeriods(ctx, database, merchantID, psp, rows, now))
+	return errors.Join(errs, settleEndedBookPeriods(ctx, database, lc, merchantID, psp, rows, now))
 }
 
 // settleEndedBookPeriods settles the ended_at and projected access of ended
 // CCBill subscriptions whose DataLink rows date their paid-through.
-func settleEndedBookPeriods(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
-	type paidEvidence struct {
-		charged *time.Time
-		stated  *time.Time
-	}
-	evidence := map[string]paidEvidence{}
+func settleEndedBookPeriods(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID, psp uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
+	stated := map[string]*time.Time{}
+	seen := map[string]struct{}{}
 	for _, row := range rows {
 		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
-		var at *time.Time
-		switch row.TransactionType {
-		case ccbillint.DataLinkTxnRebill:
-			at = dayThrough(row.Timestamp())
-		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
-			at = dayThrough(row.ExpireDate())
-		}
-		if key == "" || at == nil {
+		if key == "" {
 			continue
 		}
-		ev := evidence[key]
-		if row.TransactionType == ccbillint.DataLinkTxnRebill {
-			ev.charged = laterTime(ev.charged, at)
-		} else {
-			ev.stated = laterTime(ev.stated, at)
+		switch row.TransactionType {
+		case ccbillint.DataLinkTxnRebill:
+			if dayThrough(row.Timestamp()) != nil {
+				seen[key] = struct{}{}
+			}
+		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
+			if at := dayThrough(row.ExpireDate()); at != nil {
+				seen[key] = struct{}{}
+				stated[key] = laterTime(stated[key], at)
+			}
 		}
-		evidence[key] = ev
 	}
-	if len(evidence) == 0 {
+	if len(seen) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(evidence))
-	for key := range evidence {
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
 		keys = append(keys, key)
 	}
 	held, err := d.Gen(ctx).ListCCBillEndedBookSubs(ctx, gen.ListCCBillEndedBookSubsParams{MerchantID: merchantID, PspID: psp, Keys: keys})
@@ -201,19 +195,38 @@ func settleEndedBookPeriods(ctx context.Context, d *db.DB, merchantID, psp uuid.
 		return err
 	}
 	var errs error
+	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, h := range held {
-		ev := evidence[models.DerefStr(h.RailSubscriptionKey)]
-		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := d.NewWithPgxTx(tx)
-			sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, h.ID)
-			if err != nil {
-				return err
+		statedEnd := stated[models.DerefStr(h.RailSubscriptionKey)]
+		if statedEnd != nil {
+			sub, gerr := repo.GetByID(ctx, h.ID)
+			if gerr != nil {
+				errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), gerr))
+				continue
 			}
-			_, err = subscriptions.SettleEndedBookPeriod(ctx, txdb, sub, ev.charged, ev.stated, now)
-			return err
-		})
-		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), err))
+			if sub.RailSubscriptionID != "" {
+				if oerr := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return subscriptionlog.RecordScheduleObservation(ctx, d.NewWithPgxTx(tx).Gen(ctx), subscriptionlog.ScheduleObservationParams{
+						MerchantID:         merchantID,
+						PspID:              psp,
+						Rail:               string(models.RailCCBill),
+						RailSubscriptionID: sub.RailSubscriptionID,
+						Status:             "canceled",
+						NextBillingAt:      statedEnd,
+						ObservedAt:         now.UTC(),
+						ObservationSource:  "history",
+					})
+				}); oerr != nil {
+					errs = errors.Join(errs, fmt.Errorf("record stated expiry for %s: %w", billing.SubscriptionID(h.ID), oerr))
+					continue
+				}
+			}
+		}
+		if _, rerr := lc.ReprojectAndSync(ctx, d, h.ID, now, subscriptions.ReprojectOptions{
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+		}); rerr != nil {
+			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), rerr))
 		}
 	}
 	return errs

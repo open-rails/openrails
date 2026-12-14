@@ -283,6 +283,8 @@ type stage1State struct {
 	providerAccessDefaultSnapshot bool
 	pending                       *models.ScheduledChange
 	providerTerms                 *models.ProviderTerms
+	termsDueAt                    *time.Time
+	awaitingMethodOpening         bool
 	cycle                         billingCycle
 	providerReadAt                *time.Time
 	startedAt                     *time.Time
@@ -354,6 +356,7 @@ func resolveStage1(ci canonicalInput) stage1State {
 				st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
 				st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
 				st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
+				st.awaitingMethodOpening = p.AwaitingMethod
 				if p.PaymentMethodID != nil {
 					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
 				}
@@ -452,6 +455,12 @@ func resolveStage1(ci canonicalInput) stage1State {
 				}
 				if st.priceID == uuid.Nil && p.PriceID != uuid.Nil {
 					st.priceID = p.PriceID
+				}
+				if !p.DueAt.IsZero() {
+					d := p.DueAt.UTC()
+					if st.termsDueAt == nil || d.After(*st.termsDueAt) {
+						st.termsDueAt = &d
+					}
 				}
 			}
 		case FactPlanChanged:
@@ -552,11 +561,15 @@ func resolveStage1(ci canonicalInput) stage1State {
 			if p := f.PaymentMethod; p != nil {
 				if p.PaymentMethodID != nil {
 					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+					st.awaitingMethodOpening = false
 				}
 				if p.Replaced {
 					st.activeAdvice = ""
+					st.awaitingMethodOpening = false
 				}
 			}
+		case FactRecurringAgreementRestored:
+			st.awaitingMethodOpening = false
 		case FactCardAdviceObserved:
 			if p := f.CardAdvice; p != nil {
 				st.activeAdvice = p.Reason
@@ -914,12 +927,12 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 
 		// Safe NMI intro-alignment on the latest settled payment ONLY when:
 		//   - zero non-verify declines occurred after p.OccurredAt, AND
-		//   - live NMI observation's next_billing_at lies within [0.5*cycle, 1.5*cycle] of p.OccurredAt.
+		//   - live NMI observation (or accepted provider terms) next_billing_at
+		//     lies within [0.5*cycle, 1.5*cycle] of p.OccurredAt.
 		if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
-			idx == len(settledPayments)-1 &&
-			st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil {
-			if !hasDeclineAfter(failedAttempts, s) {
-				next := st.latestLiveObs.NextBillingAt.UTC()
+			idx == len(settledPayments)-1 {
+			if nextPtr := liveScheduleNextBilling(st); nextPtr != nil && !hasDeclineAfter(failedAttempts, s) {
+				next := nextPtr.UTC()
 				span := e.Sub(s)
 				minEnd := s.Add(span / 2)
 				maxEnd := e.Add(span / 2)
@@ -1037,21 +1050,28 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		}
 
 		// Long-cycle NMI schedule: zero declines + cycleStart < Now - 35d + HistoryCursor <= cycleStart.
-		if len(failedAttempts) == 0 && st.cycle.known() && st.latestLiveObs != nil &&
-			st.latestLiveObs.NextBillingAt != nil && st.latestLiveObs.NextBillingAt.UTC().After(ci.now) {
-			next := st.latestLiveObs.NextBillingAt.UTC()
-			cycleStart := st.cycle.add(next, -1)
-			if st.statedStartedAt != nil && st.statedStartedAt.After(cycleStart) && st.statedStartedAt.Before(next) {
-				cycleStart = *st.statedStartedAt
-			}
-			hotCutoff := ci.now.Add(-LongCycleLookback)
-			if cycleStart.Before(hotCutoff) && ci.in.Controls.HistoryCursor != nil && !ci.in.Controls.HistoryCursor.UTC().After(cycleStart) {
-				addSpan(PaidSpan{
-					Start:      &cycleStart,
-					End:        next,
-					Source:     "nmi_long_cycle",
-					EvidenceAt: st.latestLiveObs.ObservedAt.UTC(),
-				})
+		if len(failedAttempts) == 0 && st.cycle.known() {
+			if nextPtr := liveScheduleNextBilling(st); nextPtr != nil && nextPtr.UTC().After(ci.now) {
+				next := nextPtr.UTC()
+				cycleStart := st.cycle.add(next, -1)
+				if st.statedStartedAt != nil && st.statedStartedAt.After(cycleStart) && st.statedStartedAt.Before(next) {
+					cycleStart = *st.statedStartedAt
+				}
+				hotCutoff := ci.now.Add(-LongCycleLookback)
+				if cycleStart.Before(hotCutoff) && ci.in.Controls.HistoryCursor != nil && !ci.in.Controls.HistoryCursor.UTC().After(cycleStart) {
+					evAt := ci.now
+					if st.latestLiveObs != nil && !st.latestLiveObs.ObservedAt.IsZero() {
+						evAt = st.latestLiveObs.ObservedAt.UTC()
+					} else if st.providerReadAt != nil {
+						evAt = st.providerReadAt.UTC()
+					}
+					addSpan(PaidSpan{
+						Start:      &cycleStart,
+						End:        next,
+						Source:     "nmi_long_cycle",
+						EvidenceAt: evAt,
+					})
+				}
 			}
 		}
 
@@ -1154,11 +1174,17 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 						s := st.cycle.add(to, -1)
 						start = &s
 					}
+					evAt := obs.ObservedAt.UTC()
+					if start != nil && start.Before(evAt) {
+						evAt = *start
+					} else if obs.CanceledAt != nil && obs.CanceledAt.UTC().Before(evAt) {
+						evAt = obs.CanceledAt.UTC()
+					}
 					addSpan(PaidSpan{
 						Start:      start,
 						End:        to,
 						Source:     "ccbill_cancel_paid_through",
-						EvidenceAt: obs.ObservedAt.UTC(),
+						EvidenceAt: evAt,
 					})
 				}
 			}
@@ -1232,13 +1258,38 @@ func addOpeningAgreementBaselineSpans(ci canonicalInput, st stage1State, hasSett
 			end.After(st.latestLiveObs.NextBillingAt.UTC().Add(DefaultAlignmentSlack)) {
 			continue
 		}
+		start := cloneTimePtr(f.Opening.PeriodStart)
+		if start == nil && st.cycle.known() {
+			cand := st.cycle.add(end, -1)
+			if st.statedStartedAt != nil && st.statedStartedAt.After(cand) && st.statedStartedAt.Before(end) {
+				cand = *st.statedStartedAt
+			}
+			if !ci.now.IsZero() && cand.After(ci.now) {
+				cand = ci.now
+			}
+			if cand.Before(end) {
+				start = &cand
+			}
+		}
 		addSpan(PaidSpan{
-			Start:      cloneTimePtr(f.Opening.PeriodStart),
+			Start:      start,
 			End:        end,
 			Source:     "opening_agreement",
 			EvidenceAt: f.EffectiveAt.UTC(),
 		})
 	}
+}
+
+func liveScheduleNextBilling(st stage1State) *time.Time {
+	if st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil {
+		return st.latestLiveObs.NextBillingAt
+	}
+	if st.termsDueAt != nil {
+		if st.latestObs == nil || (st.latestObs.Status != ObsStatusCanceled && st.latestObs.Status != ObsStatusExpired && st.latestObs.Status != ObsStatusAbsent && !st.latestObs.Paused) {
+			return st.termsDueAt
+		}
+	}
+	return nil
 }
 
 func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []PaymentFact, spans []PaidSpan, failedAttempts []AttemptFact, hasResumed bool) bool {
@@ -1251,6 +1302,15 @@ func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []Pa
 	for _, p := range settledPayments {
 		if !p.OccurredAt.UTC().After(due) && p.OccurredAt.UTC().After(latestPaid) {
 			latestPaid = p.OccurredAt.UTC()
+		}
+	}
+
+	// Reject if a multi-cycle unpaid decline streak exists before this due cycle.
+	earlierCutoff := due.Add(-DefaultAlignmentSlack)
+	for _, a := range failedAttempts {
+		at := a.AttemptedAt.UTC()
+		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
+			return false
 		}
 	}
 
@@ -1274,14 +1334,6 @@ func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []Pa
 		}
 	}
 
-	// Reject if a multi-cycle unpaid decline streak exists before this due cycle.
-	earlierCutoff := due.Add(-DefaultAlignmentSlack)
-	for _, a := range failedAttempts {
-		at := a.AttemptedAt.UTC()
-		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
-			return false
-		}
-	}
 	return true
 }
 

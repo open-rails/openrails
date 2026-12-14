@@ -125,18 +125,14 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		}
 	}
 
-	// NMI 6-month ResumeCutoff check: if unpaid renewal due is older than 6 months
-	// and we have evidence of an unpaid renewal on a live schedule (or decline),
-	// collection ends unpaid under CertaintyResumeCutoff.
-	if st.collectionPolicy == models.CollectionPolicyNMISchedule {
-		if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
-			return cutoffOut
-		}
-	}
-
 	// NMI account-updater card advice without a decline: past NMIRebillDeadline,
 	// pause collection and await a replacement payment method.
 	if len(events) == 0 {
+		if st.collectionPolicy == models.CollectionPolicyNMISchedule {
+			if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
+				return cutoffOut
+			}
+		}
 		if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
 			st.activeAdvice != "" &&
 			!ci.now.Before(due.Add(NMIRebillDeadline)) {
@@ -183,24 +179,47 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	for _, ev := range events {
 		switch ev.kind {
 		case dunningEvResumed:
-			// Resumed collection opens a fresh case on Due so earlier declines
-			// during a pause do not consume this case's retry budget.
 			resumedAt := ev.at
-			c = collection.Case{
-				Due:           due,
-				PeriodStart:   due,
-				PeriodEnd:     periodEnd,
-				Renewal:       true,
-				Method:        method,
-				ResumedAt:     &resumedAt,
-				NextAttemptAt: &resumedAt,
+			switch {
+			case out.Open && c.Wait == collection.WaitPaymentMethod:
+				// Anchor an expired awaiting_method window onto resumedAt so
+				// the subscriber still gets a full card-update window.
+				c.ResumedAt = &resumedAt
+				if w, werr := ci.policy.Window(c.CycleHours()); werr == nil {
+					end := resumedAt.Add(w)
+					c.EndsAt = &end
+				}
+				c.NextAttemptAt = nil
+			case out.Open && c.Wait == collection.WaitNone && c.Attempted() && out.TerminalOutcome != collection.NonRecoverable:
+				// Anchor a backlogged or near-expiring retrying case onto
+				// resumedAt while keeping its recorded decline evidence.
+				c.ResumedAt = &resumedAt
+				if c.NextAttemptAt == nil || c.NextAttemptAt.Before(resumedAt) {
+					c.NextAttemptAt = &resumedAt
+				}
+				out.TerminalOutcome = 0
+				out.TerminalAt = nil
+				out.TerminalCertainty = ""
+				out.IssuerDeferred = false
+			default:
+				// Resumed collection opens a fresh case on Due so earlier declines
+				// during a pause do not consume this case's retry budget.
+				c = collection.Case{
+					Due:           due,
+					PeriodStart:   due,
+					PeriodEnd:     periodEnd,
+					Renewal:       true,
+					Method:        method,
+					ResumedAt:     &resumedAt,
+					NextAttemptAt: &resumedAt,
+				}
+				out.Open = true
+				out.TerminalOutcome = 0
+				out.TerminalAt = nil
+				out.TerminalCertainty = ""
+				out.IssuerDeferred = false
+				allRecorded = true
 			}
-			out.Open = true
-			out.TerminalOutcome = 0
-			out.TerminalAt = nil
-			out.TerminalCertainty = ""
-			out.IssuerDeferred = false
-			allRecorded = true
 
 		case dunningEvSkipped:
 			if !out.Open {
@@ -272,6 +291,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 					Code:          a.FailureCode,
 					Text:          a.FailureText,
 					IssuerCode:    a.IssuerCode,
+					IssuerText:    a.IssuerText,
 					AVS:           a.AVS,
 					CVV:           a.CVV,
 					Advice:        a.Advice,
@@ -301,6 +321,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			c = dec.Case
 			aid := a.ID
 			out.TriggerAttemptID = &aid
+			out.TriggerAttempt = cloneAttemptPtr(a)
 
 			switch dec.Outcome {
 			case collection.NonRecoverable:
@@ -327,18 +348,30 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		return nil
 	}
 
+	// NMI 6-month ResumeCutoff check: if unpaid renewal due is older than 6 months
+	// and not already ended by a non-recoverable decline, end unpaid under
+	// CertaintyResumeCutoff once settled history covers the cutoff.
+	if st.collectionPolicy == models.CollectionPolicyNMISchedule && out.TerminalOutcome != collection.NonRecoverable {
+		if cutoffOut := checkNMIResumeCutoff(ci, st, s2, due, earliestDeclineAt, hasFailedAttempt); cutoffOut != nil {
+			cutoffOut.TriggerAttemptID = out.TriggerAttemptID
+			cutoffOut.TriggerAttempt = out.TriggerAttempt
+			return cutoffOut
+		}
+	}
+
 	// NMI 72h cutoff: suppress manual_rebill and wait for NMI's next scheduled
 	// rebill when now is within 72h of next_billing_at.
 	if st.collectionPolicy == models.CollectionPolicyNMISchedule &&
 		out.TerminalOutcome == 0 &&
-		c.Wait == collection.WaitNone &&
-		st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil {
-		next := st.latestLiveObs.NextBillingAt.UTC()
-		if next.After(due) && collection.WithinNMIDunningCutoff(ci.now, next) {
-			waitEnd := next.Add(PeriodGrace)
-			c.NextAttemptAt = nil
-			c.Wait = collection.WaitProvider
-			c.EndsAt = &waitEnd
+		c.Wait == collection.WaitNone {
+		if nextPtr := liveScheduleNextBilling(st); nextPtr != nil {
+			next := nextPtr.UTC()
+			if next.After(due) && collection.WithinNMIDunningCutoff(ci.now, next) {
+				waitEnd := next.Add(PeriodGrace)
+				c.NextAttemptAt = nil
+				c.Wait = collection.WaitProvider
+				c.EndsAt = &waitEnd
+			}
 		}
 	}
 
@@ -452,13 +485,15 @@ func checkNMIResumeCutoff(ci canonicalInput, st stage1State, s2 stage2Result, du
 	}
 	// Require either a settled payment anchor or history covering ResumeCutoff.
 	historyCoversCutoff := ci.in.Controls.HistoryCursor != nil && !ci.in.Controls.HistoryCursor.UTC().After(ci.now.AddDate(0, -collection.ResumeCutoffMonths, 0))
-	if s2.latestSettledPaymentAt.IsZero() && !historyCoversCutoff && earliestDeclineAt.IsZero() {
+	if s2.latestSettledPaymentAt.IsZero() && !historyCoversCutoff {
 		return nil
 	}
 	termAt := ci.now
-	if st.latestObs != nil && !st.latestObs.ObservedAt.IsZero() {
+	if st.providerReadAt != nil && !st.providerReadAt.IsZero() && !st.providerReadAt.UTC().After(ci.now) {
+		termAt = st.providerReadAt.UTC()
+	} else if st.latestObs != nil && !st.latestObs.ObservedAt.IsZero() && !st.latestObs.ObservedAt.UTC().After(ci.now) {
 		termAt = st.latestObs.ObservedAt.UTC()
-	} else if !earliestDeclineAt.IsZero() {
+	} else if !earliestDeclineAt.IsZero() && !earliestDeclineAt.After(ci.now) {
 		termAt = earliestDeclineAt
 	}
 	periodEnd := resolveDunningPeriodEnd(ci, st, due)
@@ -498,10 +533,25 @@ func resolveDunningPeriodEnd(ci canonicalInput, st stage1State, due time.Time) t
 			return a.PeriodEndsAt.UTC()
 		}
 	}
-	if st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil && st.latestLiveObs.NextBillingAt.After(due) {
-		return st.latestLiveObs.NextBillingAt.UTC()
+	if nextPtr := liveScheduleNextBilling(st); nextPtr != nil && nextPtr.After(due) {
+		return nextPtr.UTC()
 	}
 	return time.Time{}
+}
+
+func cloneAttemptPtr(a *AttemptFact) *AttemptFact {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.InvoiceID = cloneUUIDPtr(a.InvoiceID)
+	cp.PeriodStartsAt = cloneTimePtr(a.PeriodStartsAt)
+	cp.PeriodEndsAt = cloneTimePtr(a.PeriodEndsAt)
+	if a.Classified != nil {
+		c := *a.Classified
+		cp.Classified = &c
+	}
+	return &cp
 }
 
 func resolveOpenInvoiceMethod(ci canonicalInput, due time.Time) string {

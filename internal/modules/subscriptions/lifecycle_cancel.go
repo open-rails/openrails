@@ -17,11 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
-	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DecisionProviderPaidThrough names a read's shortening of an ended book
@@ -428,126 +425,4 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 		}
 		return nil
 	})
-}
-
-// SettleEndedBookPeriod shortens a canceled imported subscription's recorded
-// end (ended_at when already ended, or current_period_ends_at when active with
-// cancel_at_period_end) to the latest paid-through proven by provider reads
-// (latest paid bill, latest charge + cycle, or provider-stated expiry), logs
-// the shortening, restates MRR history, and recomputes the customer's access
-// projection. Returns the dated paid-through (nil when undated). The caller
-// owns the transaction and the subscription's lock.
-func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, charged, stated *time.Time, now time.Time) (*time.Time, error) {
-	if sub == nil {
-		return nil, nil
-	}
-	var oldEnd time.Time
-	scheduledCancel := false
-	switch {
-	case sub.Status == models.StatusEnded && sub.EndedAt != nil:
-		oldEnd = sub.EndedAt.UTC()
-	case sub.Status == models.StatusActive && sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil:
-		oldEnd = sub.CurrentPeriodEndsAt.UTC()
-		scheduledCancel = true
-	default:
-		return nil, nil
-	}
-	var through *time.Time
-	later := func(t *time.Time) {
-		if t != nil && (through == nil || t.After(*through)) {
-			at := t.UTC()
-			through = &at
-		}
-	}
-	bill, err := d.Gen(ctx).GetLatestPaidBill(ctx, gen.GetLatestPaidBillParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-	switch {
-	case err == nil:
-		later(&bill.PeriodEndsAt)
-		later(chargePaysThrough(sub, bill.PeriodStartsAt))
-	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, err
-	}
-	pay, err := d.Gen(ctx).GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-	})
-	switch {
-	case err == nil:
-		later(chargePaysThrough(sub, pay.OccurredAt.UTC()))
-	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, err
-	}
-	if charged != nil {
-		later(chargePaysThrough(sub, *charged))
-	}
-	later(stated)
-	if !scheduledCancel && sub.ProviderReadAt != nil {
-		later(sub.CurrentPeriodEndsAt)
-	}
-	if through == nil {
-		return nil, nil
-	}
-	if !scheduledCancel {
-		later(sub.CurrentPeriodEndsAt)
-	}
-
-	q := d.Gen(ctx)
-	by := subscriptionlog.By(ctx, DecisionProviderPaidThrough)
-	moved, err := subscriptionlog.SettleBookEnd(ctx, q, by, gen.SettleBookEndParams{EndedAt: *through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
-	if err != nil {
-		return through, err
-	}
-	if len(moved) > 0 {
-		var newEnd *time.Time
-		if moved[0].EndedAt != nil {
-			t := moved[0].EndedAt.UTC()
-			newEnd = &t
-		} else if moved[0].CancelAtPeriodEnd && moved[0].CurrentPeriodEndsAt != nil {
-			t := moved[0].CurrentPeriodEndsAt.UTC()
-			newEnd = &t
-		}
-		if newEnd != nil {
-			if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, &oldEnd, *newEnd, now.UTC(), by); err != nil {
-				return through, err
-			}
-			if err := mrrhistory.RebuildSubscriptionsMRR(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
-				return through, err
-			}
-		}
-	}
-	return through, nil
-}
-
-// chargePaysThrough is the latest a charge at start pays access through: a
-// cycle of its price (or accepted provider terms) on, or its own access
-// duration when its price states one; nil when neither is known.
-func chargePaysThrough(sub *models.Subscription, start time.Time) *time.Time {
-	var end *time.Time
-	if p := sub.Price; p != nil {
-		months, hours := p.ProviderBillingMonths(), p.ProviderBillingInterval()
-		switch {
-		case months != nil && *months > 0:
-			at := calendarutil.AddMonths(start, *months)
-			end = &at
-		case hours != nil && *hours > 0:
-			at := start.Add(time.Duration(*hours) * time.Hour)
-			end = &at
-		}
-	}
-	if end == nil && sub.ProviderTerms != nil {
-		switch {
-		case sub.ProviderTerms.Months > 0:
-			at := calendarutil.AddMonths(start, sub.ProviderTerms.Months)
-			end = &at
-		case sub.ProviderTerms.Hours > 0:
-			at := start.Add(time.Duration(sub.ProviderTerms.Hours) * time.Hour)
-			end = &at
-		}
-	}
-	if !sub.ProviderAccessDefaultSnapshot {
-		if a := accessEnd(start, sub.AccessDurationHoursSnapshot); a != nil && (end == nil || a.After(*end)) {
-			end = a
-		}
-	}
-	return end
 }

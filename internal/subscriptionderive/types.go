@@ -124,6 +124,7 @@ type OpeningAgreementPayload struct {
 	AccessDurationHoursSnapshot   *int
 	ProviderAccessDefaultSnapshot bool
 	PaymentMethodID               *uuid.UUID
+	AwaitingMethod                bool
 }
 
 type ImportDeclaredPayload struct {
@@ -308,6 +309,8 @@ type InvoiceFact struct {
 	Reversed           bool
 	KeepCanceled       bool
 	CollectionMethod   string
+	DunningWait        string
+	DunningResumedAt   *time.Time
 	PriceID            uuid.UUID
 	ProductID          uuid.UUID
 	Quantity           *int
@@ -337,9 +340,11 @@ type AttemptFact struct {
 	Kind            string
 	Outcome         string
 	Rail            string
+	TransactionID   string
 	FailureCode     string
 	FailureText     string
 	IssuerCode      string
+	IssuerText      string
 	AVS             string
 	CVV             string
 	Advice          string
@@ -478,6 +483,7 @@ type DerivedDunningCase struct {
 	TerminalCertainty string
 	IssuerDeferred    bool
 	TriggerAttemptID  *uuid.UUID
+	TriggerAttempt    *AttemptFact
 	WakeFactID        *uuid.UUID
 	UnknownCycle      bool
 }

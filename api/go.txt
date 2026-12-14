@@ -1809,6 +1809,12 @@ pkg openrails/billing, type CatalogWarning struct
 pkg openrails/billing, type CatalogWarning struct, Key string `json:"key"`
 pkg openrails/billing, type CatalogWarning struct, Message string `json:"message"`
 pkg openrails/billing, type CatalogWarning struct, ProductKey string `json:"product_key"`
+pkg openrails/billing, type CausalExplanationNode struct
+pkg openrails/billing, type CausalExplanationNode struct, EvalCount int `json:"eval_count"`
+pkg openrails/billing, type CausalExplanationNode struct, Kind string `json:"kind"`
+pkg openrails/billing, type CausalExplanationNode struct, Node string `json:"node"`
+pkg openrails/billing, type CausalExplanationNode struct, Parents []CausalExplanationNode `json:"parents,omitempty"`
+pkg openrails/billing, type CausalExplanationNode struct, Summary string `json:"summary"`
 pkg openrails/billing, type ChangeSubscriptionParams struct
 pkg openrails/billing, type ChangeSubscriptionParams struct, PriceID *PriceID `json:"price_id,omitempty"`
 pkg openrails/billing, type ChangeSubscriptionParams struct, Quantity *int `json:"quantity,omitempty"`
@@ -5258,6 +5264,23 @@ pkg openrails/billing, type SubscriptionDunning struct, Paused bool `json:"pause
 pkg openrails/billing, type SubscriptionDunning struct, Resumed bool `json:"resumed"`
 pkg openrails/billing, type SubscriptionDunning struct, RetriesLeft *int `json:"retries_left"`
 pkg openrails/billing, type SubscriptionDunning struct, WaitingForNewCard bool `json:"waiting_for_new_card"`
+pkg openrails/billing, type SubscriptionExplanation struct
+pkg openrails/billing, type SubscriptionExplanation struct, DerivedStatus SubscriptionStatus `json:"derived_status"`
+pkg openrails/billing, type SubscriptionExplanation struct, DesiredIntents []SubscriptionExplanationDesiredIntent `json:"desired_intents"`
+pkg openrails/billing, type SubscriptionExplanation struct, DunningState *DunningState `json:"dunning_state,omitempty"`
+pkg openrails/billing, type SubscriptionExplanation struct, EvaluatedAt time.Time `json:"evaluated_at"`
+pkg openrails/billing, type SubscriptionExplanation struct, Explanation CausalExplanationNode `json:"explanation"`
+pkg openrails/billing, type SubscriptionExplanation struct, FormattedTree string `json:"formatted_tree"`
+pkg openrails/billing, type SubscriptionExplanation struct, InSync bool `json:"in_sync"`
+pkg openrails/billing, type SubscriptionExplanation struct, InvariantError string `json:"invariant_error,omitempty"`
+pkg openrails/billing, type SubscriptionExplanation struct, StoredStatus SubscriptionStatus `json:"stored_status"`
+pkg openrails/billing, type SubscriptionExplanation struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type SubscriptionExplanation struct, UnverifiedRisk bool `json:"unverified_risk"`
+pkg openrails/billing, type SubscriptionExplanationDesiredIntent struct
+pkg openrails/billing, type SubscriptionExplanationDesiredIntent struct, DueAt *time.Time `json:"due_at,omitempty"`
+pkg openrails/billing, type SubscriptionExplanationDesiredIntent struct, IdempotencyKey string `json:"idempotency_key"`
+pkg openrails/billing, type SubscriptionExplanationDesiredIntent struct, Kind string `json:"kind"`
+pkg openrails/billing, type SubscriptionExplanationDesiredIntent struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type SubscriptionHistory struct
 pkg openrails/billing, type SubscriptionHistory struct, Coverage SubscriptionHistoryCoverage `json:"coverage"`
 pkg openrails/billing, type SubscriptionHistory struct, Events ListPage[SubscriptionHistoryEntry] `json:"events"`

@@ -65,6 +65,7 @@ import type {
   ChangeSubscriptionParams,
   SubscriptionChange,
   SubscriptionChangePreview,
+  SubscriptionExplanation,
 } from "./types"
 
 export interface ProductGrant {
@@ -537,6 +538,14 @@ export function createEndpoints(client: AdminClient) {
       { query: { ...page }, signal }
     )
 
+  // getSubscriptionExplain derives a subscription's state read-only from its
+  // primary facts and returns its causal proof tree and parity check.
+  const getSubscriptionExplain = (id: string, signal?: AbortSignal) =>
+    api<SubscriptionExplanation>(
+      `/subscriptions/${encodeURIComponent(id)}/explain`,
+      { signal }
+    )
+
   // archived: false lists live products, true archived ones, undefined both.
   // Each product carries its current prices.
   const listProducts = (
@@ -929,6 +938,7 @@ export function createEndpoints(client: AdminClient) {
     updatePrice,
     getPriceHistory,
     getSubscriptionHistory,
+    getSubscriptionExplain,
     previewPriceMigration,
     createPriceMigration,
     listPriceMigrations,

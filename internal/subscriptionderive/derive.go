@@ -102,10 +102,6 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 
 	for i := range s2.spans {
 		sp := s2.spans[i]
-		if sp.Source == "ccbill_cancel_paid_through" {
-			// Carried by the CCBill cancel observation itself.
-			continue
-		}
 		evAt := sp.EvidenceAt
 		if evAt.IsZero() && sp.Start != nil {
 			evAt = *sp.Start
@@ -297,10 +293,17 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 
 		case lcEvProviderDead:
 			obs := ev.obs
-			// While paid time remains on a scheduled period-end cancel, a
-			// provider reporting canceled/absent is expected (except chargeback).
-			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(ci.now) && obs.EndReason != models.EndReasonChargeback {
+			// While a scheduled period-end cancel is in effect, a provider
+			// reporting canceled/absent confirms it without moving CanceledAt
+			// or extending EndedAt past CurrentPeriodEndsAt (except chargeback).
+			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && obs.EndReason != models.EndReasonChargeback {
 				providerConfirmedGone = true
+				if !out.CurrentPeriodEndsAt.After(ci.now) {
+					end := *out.CurrentPeriodEndsAt
+					out.Status = models.StatusEnded
+					out.CancelAtPeriodEnd = false
+					out.EndedAt = &end
+				}
 				continue
 			}
 			if !out.Status.Live() {
@@ -424,18 +427,21 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.EndedAt = nil
 			} else {
 				// Paid time elapsed or never paid: requires transaction coverage to prove dead.
-				if !pausedHasTxnCoverage(obs, st.cycle, out.CurrentPeriodStartsAt, out.CurrentPeriodEndsAt, ci.now) {
+				if !pausedHasTxnCoverage(obs, st.cycle, out.StartedAt, out.CurrentPeriodStartsAt, out.CurrentPeriodEndsAt, ci.now) {
 					out.UnverifiedRisk = true
 					continue
 				}
 				end := at
-				if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+				if out.CurrentPeriodEndsAt != nil {
 					end = *out.CurrentPeriodEndsAt
+				} else if out.StartedAt != nil && out.StartedAt.Before(at) {
+					end = *out.StartedAt
 				}
+				canceledAt := end
 				out.Status = models.StatusEnded
 				out.CancelAtPeriodEnd = false
 				out.EndReason = &reason
-				out.CanceledAt = &at
+				out.CanceledAt = &canceledAt
 				out.EndedAt = &end
 			}
 		}
@@ -468,6 +474,20 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			applyDunningStage4(ci, st, dunning, latestTerminalHoldFact, &out)
 		}
 	}
+
+	// Paid engine enrollment awaiting initial card storage stays past_due /
+	// awaiting_method until a payment method is stored or a dunning case takes over.
+	if out.Status == models.StatusActive && !out.CancelAtPeriodEnd && out.Dunning == nil &&
+		st.awaitingMethodOpening && st.collectionPolicy == models.CollectionPolicyEngine {
+		out.Status = models.StatusPastDue
+		ds := models.DunningStateAwaitingMethod
+		out.DunningState = &ds
+	}
+
+	// Ended-book shortening: once provider history has been read, shorten an
+	// ended or period-end-canceled subscription whose recorded end exceeds its
+	// proven paid-through (settled payments/invoices or provider-stated expiry).
+	shortenEndedBookPeriod(ci, st, s2, &out)
 
 	// Clock-only overdue check on non-engine subscriptions (LIFE law):
 	// stays active, sets UnverifiedRisk = true so Stage 5 emits a provider probe.
@@ -750,6 +770,11 @@ func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDu
 	if dunning != nil && dunning.Open && dunning.Wait == collection.WaitPaymentMethod {
 		return true
 	}
+	for _, inv := range ci.invoices {
+		if inv.Status == "open" && inv.DunningWait == string(collection.WaitPaymentMethod) {
+			return true
+		}
+	}
 	if st.activeAdvice != "" {
 		return true
 	}
@@ -766,7 +791,7 @@ func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDu
 	return false
 }
 
-func pausedHasTxnCoverage(obs *ObservationFact, cycle billingCycle, periodStart, periodEnd *time.Time, now time.Time) bool {
+func pausedHasTxnCoverage(obs *ObservationFact, cycle billingCycle, startedAt, periodStart, periodEnd *time.Time, now time.Time) bool {
 	if obs == nil || !obs.HasTransactionCoverage {
 		return false
 	}
@@ -783,6 +808,9 @@ func pausedHasTxnCoverage(obs *ObservationFact, cycle billingCycle, periodStart,
 	if obs.StartedAt != nil && !since.UTC().After(obs.StartedAt.UTC()) {
 		return true
 	}
+	if startedAt != nil && !since.UTC().After(startedAt.UTC()) {
+		return true
+	}
 	return false
 }
 
@@ -796,6 +824,96 @@ func gateProviderTerminal(ctrl MerchantControls, evidenceAt time.Time) (ok bool,
 		}
 	}
 	return true, false
+}
+
+func shortenEndedBookPeriod(ci canonicalInput, st stage1State, s2 stage2Result, out *DerivedSubscription) {
+	if out.CollectionPolicy == models.CollectionPolicyEngine {
+		return
+	}
+	scheduledCancel := out.Status == models.StatusActive && out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil
+	ended := out.Status == models.StatusEnded && out.EndedAt != nil
+	if !scheduledCancel && !ended {
+		return
+	}
+
+	var through *time.Time
+	later := func(t *time.Time) {
+		if t == nil || t.IsZero() {
+			return
+		}
+		u := t.UTC()
+		if through == nil || u.After(*through) {
+			cp := u
+			through = &cp
+		}
+	}
+
+	for _, sp := range s2.spans {
+		if sp.FromPayment {
+			e := sp.End
+			later(&e)
+			if !out.ProviderAccessDefaultSnapshot && out.AccessDurationHoursSnapshot != nil && *out.AccessDurationHoursSnapshot > 0 && sp.Start != nil {
+				ae := sp.Start.UTC().Add(time.Duration(*out.AccessDurationHoursSnapshot) * time.Hour)
+				later(&ae)
+			}
+		} else if sp.Source == "ccbill_cancel_paid_through" {
+			e := sp.End
+			later(&e)
+		}
+	}
+	for _, obs := range st.activeObs {
+		if (obs.Status == ObsStatusCanceled || obs.Status == ObsStatusExpired) && obs.KeepsPaidTime && obs.NextBillingAt != nil {
+			later(obs.NextBillingAt)
+		}
+	}
+	if through == nil {
+		return
+	}
+
+	if ended {
+		discoveryEnded := out.EndReason != nil &&
+			(*out.EndReason == models.EndReasonProviderEnded || *out.EndReason == models.EndReasonUnpaidCutoff) &&
+			(out.CanceledAt == nil || out.CanceledAt.UTC().Equal(out.EndedAt.UTC()))
+		newEnd := *through
+		if discoveryEnded {
+			if out.StartedAt != nil && out.StartedAt.UTC().After(newEnd) {
+				newEnd = out.StartedAt.UTC()
+			}
+			if newEnd.Before(out.EndedAt.UTC()) {
+				out.EndedAt = &newEnd
+				if out.CanceledAt != nil && newEnd.Before(out.CanceledAt.UTC()) {
+					c := newEnd
+					out.CanceledAt = &c
+				}
+			}
+		} else {
+			if out.CanceledAt != nil && out.CanceledAt.UTC().After(newEnd) {
+				newEnd = out.CanceledAt.UTC()
+			}
+			if newEnd.Before(out.EndedAt.UTC()) {
+				out.EndedAt = &newEnd
+			}
+		}
+		return
+	}
+
+	newEnd := *through
+	if out.CanceledAt != nil && out.CanceledAt.UTC().After(newEnd) {
+		newEnd = out.CanceledAt.UTC()
+	}
+	if !newEnd.Before(out.CurrentPeriodEndsAt.UTC()) {
+		return
+	}
+	out.CurrentPeriodEndsAt = &newEnd
+	if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.UTC().Before(newEnd) {
+		out.CurrentPeriodStartsAt = nil
+	}
+	if !newEnd.After(ci.now) {
+		end := newEnd
+		out.Status = models.StatusEnded
+		out.CancelAtPeriodEnd = false
+		out.EndedAt = &end
+	}
 }
 
 func adoptSpan(out *DerivedSubscription, sp PaidSpan) {

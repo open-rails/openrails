@@ -195,7 +195,8 @@ func TestOrderPermutationScheduleVsPayment(t *testing.T) {
 				if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 					return err
 				}
-				return RenewFromRecordedCharges(ctx, env.database, lc, sub.ID, txns, now)
+				_, err = lc.ReprojectAndSync(ctx, env.database, sub.ID, now, subscriptions.ReprojectOptions{})
+				return err
 			}))
 		}
 
@@ -322,7 +323,8 @@ func TestOrderPermutationScheduleVsDecline(t *testing.T) {
 				if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 					return err
 				}
-				return RenewFromRecordedCharges(ctx, env.database, lc, sub.ID, txns, now)
+				_, err = lc.ReprojectAndSync(ctx, env.database, sub.ID, now, subscriptions.ReprojectOptions{})
+				return err
 			}))
 		}
 
@@ -928,7 +930,14 @@ func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
 					PeriodEnd:   nextEnd,
 				},
 			}}
-			return RenewFromRecordedCharges(ctx, env.database, lc, subID, declined, now)
+			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, declined, now, HistoryLookback); err != nil {
+				return err
+			}
+			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
+				return err
+			}
+			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
+			return err
 		}))
 
 		var status string
@@ -953,6 +962,10 @@ func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
 		}))
 		lc := newTestLifecycle(env.database, now)
 		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, subID)
+			if err != nil {
+				return err
+			}
 			declined := []RemoteTransaction{{
 				TransactionID: "tx_a5_skew_dec", SubscriptionID: "nmi_a5_skew",
 				Type: TransactionTypeDecline, Success: false, AmountCents: 1000, Currency: "USD",
@@ -963,7 +976,14 @@ func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
 					PeriodEnd:   nextEnd,
 				},
 			}}
-			return RenewFromRecordedCharges(ctx, env.database, lc, subID, declined, now)
+			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, declined, now, HistoryLookback); err != nil {
+				return err
+			}
+			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, declined); err != nil {
+				return err
+			}
+			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
+			return err
 		}))
 
 		var status string

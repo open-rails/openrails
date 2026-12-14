@@ -1128,6 +1128,7 @@ func openingAgreementPayload(s *gen.BillingSubscription) map[string]any {
 		"provider_access_default_snapshot": s.ProviderAccessDefaultSnapshot,
 		"payment_method_id":                s.PaymentMethodID,
 		"provider_read_at":                 utcPtr(s.ProviderReadAt),
+		"awaiting_method":                  s.Status == string(models.StatusPastDue),
 	}
 }
 

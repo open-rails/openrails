@@ -450,6 +450,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 				},
 				now:      now,
 				facts:    can.facts,
+				invoices: can.invoices,
 				disputes: can.disputes,
 			}
 			return resolveStage4(ci, st, s2, dunning)
@@ -788,6 +789,8 @@ func stage1Eq(a, b stage1State) bool {
 		a.providerAccessDefaultSnapshot == b.providerAccessDefaultSnapshot &&
 		reflect.DeepEqual(a.pending, b.pending) &&
 		reflect.DeepEqual(a.providerTerms, b.providerTerms) &&
+		equalTimePtr(a.termsDueAt, b.termsDueAt) &&
+		a.awaitingMethodOpening == b.awaitingMethodOpening &&
 		a.cycle == b.cycle &&
 		equalTimePtr(a.providerReadAt, b.providerReadAt) &&
 		equalTimePtr(a.startedAt, b.startedAt) &&
@@ -860,8 +863,38 @@ func dunningCaseEq(a, b *DerivedDunningCase) bool {
 		a.TerminalCertainty == b.TerminalCertainty &&
 		a.IssuerDeferred == b.IssuerDeferred &&
 		reflect.DeepEqual(a.TriggerAttemptID, b.TriggerAttemptID) &&
+		attemptPtrEq(a.TriggerAttempt, b.TriggerAttempt) &&
 		reflect.DeepEqual(a.WakeFactID, b.WakeFactID) &&
 		a.UnknownCycle == b.UnknownCycle
+}
+
+func attemptPtrEq(a, b *AttemptFact) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ID == b.ID &&
+		reflect.DeepEqual(a.InvoiceID, b.InvoiceID) &&
+		a.AttemptedAt.Equal(b.AttemptedAt) &&
+		a.Kind == b.Kind &&
+		a.Outcome == b.Outcome &&
+		a.Rail == b.Rail &&
+		a.TransactionID == b.TransactionID &&
+		a.FailureCode == b.FailureCode &&
+		a.FailureText == b.FailureText &&
+		a.IssuerCode == b.IssuerCode &&
+		a.IssuerText == b.IssuerText &&
+		a.AVS == b.AVS &&
+		a.CVV == b.CVV &&
+		a.Advice == b.Advice &&
+		a.NetworkAdvice == b.NetworkAdvice &&
+		reflect.DeepEqual(a.Classified, b.Classified) &&
+		a.ActionOverride == b.ActionOverride &&
+		a.RetryAfter == b.RetryAfter &&
+		a.CustomerAttempt == b.CustomerAttempt &&
+		a.Terminal == b.Terminal &&
+		a.Unrecorded == b.Unrecorded &&
+		equalTimePtr(a.PeriodStartsAt, b.PeriodStartsAt) &&
+		equalTimePtr(a.PeriodEndsAt, b.PeriodEndsAt)
 }
 
 func derivedSubEq(a, b DerivedSubscription) bool {

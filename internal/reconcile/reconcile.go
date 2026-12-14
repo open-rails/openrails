@@ -177,7 +177,7 @@ type RemoteTransaction struct {
 	// HistoricalRenewalInvoice and HistoricalRenewalPayment link a settled
 	// pre-schedule renewal charge (SourceHistory with Kind == "renewal") so
 	// RecordScheduleAttempts records its approved rebill attempt without
-	// letting RenewFromRecordedCharges advance current_period_ends_at.
+	// advancing current_period_ends_at past later periods.
 	HistoricalRenewalInvoice *uuid.UUID `json:"-"`
 	HistoricalRenewalPayment *uuid.UUID `json:"-"`
 	// HistoricalRenewalDecline marks a pre-schedule decline after the

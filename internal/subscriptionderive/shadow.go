@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/causalgraph"
@@ -131,6 +132,20 @@ func LoadMerchantContext(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		pspFreshness: pspFresh,
 		PriceCache:   make(map[uuid.UUID]PriceCadence),
 	}, nil
+}
+
+// SetPSPNotStale overrides PSP freshness for pspID (for example when the caller
+// holds a fresh provider read for pspID through now).
+func (mc *MerchantContext) SetPSPNotStale(pspID uuid.UUID) {
+	if mc == nil || pspID == uuid.Nil {
+		return
+	}
+	if mc.pspFreshness == nil {
+		mc.pspFreshness = make(map[uuid.UUID]shadowPSPFreshness)
+	}
+	f := mc.pspFreshness[pspID]
+	f.stale = false
+	mc.pspFreshness[pspID] = f
 }
 
 // LoadDunningPolicy reads the merchant's configured collection policy from d,
@@ -300,18 +315,11 @@ func shadowLoadMerchantControls(ctx context.Context, q *gen.Queries, merchantID 
 	if err != nil {
 		return MerchantControls{}, fmt.Errorf("subscription parity: load merchant controls: %w", err)
 	}
-	posture := ctrl.Posture()
+	// Local subscription endings execute regardless of writes=readonly or
+	// destructive_armed=false; external provider stops are gated in
+	// billing.actions at execution time.
 	mc := MerchantControls{
-		TerminalCancelsArmed: ctrl.DestructiveArmed && !posture.Limited(),
-	}
-	if !mc.TerminalCancelsArmed {
-		if posture.Limited() && posture.Reason != "" {
-			mc.TerminalBlockedReason = posture.Reason
-			mc.TerminalHoldControl = "writes"
-		} else {
-			mc.TerminalBlockedReason = "destructive_disarmed"
-			mc.TerminalHoldControl = "destructive_armed"
-		}
+		TerminalCancelsArmed: true,
 	}
 	if ctrl.FirstPullCompletedAt != nil && !ctrl.FirstPullCompletedAt.IsZero() {
 		mc.EvidenceFloor = ctrl.FirstPullCompletedAt.UTC()
@@ -579,6 +587,44 @@ func LoadBatchInputs(
 		if s.RailSubscriptionKey != nil && *s.RailSubscriptionKey != "" {
 			obsRows = obsByKey[shadowObsKey{pspID: s.PspID, key: *s.RailSubscriptionKey}]
 		}
+		if len(obsRows) == 0 && s.RailSubscriptionID != nil && *s.RailSubscriptionID != "" && s.PspID != uuid.Nil {
+			ps, perr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+				MerchantID:         merchantID,
+				PspID:              s.PspID,
+				Rail:               s.Rail,
+				RailSubscriptionID: *s.RailSubscriptionID,
+			})
+			if perr == nil {
+				psKey := ps.RailSubscriptionKey
+				obsRows = []gen.ListProviderScheduleObservationsByKeysRow{{
+					ID:                  uuid.NewSHA1(uuid.NameSpaceOID, []byte("provider_schedule:"+ps.PspID.String()+":"+ps.Rail+":"+ps.RailSubscriptionID)),
+					PspID:               ps.PspID,
+					Rail:                ps.Rail,
+					RailSubscriptionID:  ps.RailSubscriptionID,
+					RailSubscriptionKey: &psKey,
+					Status:              ps.Status,
+					RawStatus:           ps.RawStatus,
+					RemoteCustomerRef:   ps.RemoteCustomerRef,
+					RemotePlanID:        ps.RemotePlanID,
+					RemoteItemCount:     ps.RemoteItemCount,
+					Amount:              ps.Amount,
+					RawAmount:           ps.RawAmount,
+					Currency:            ps.Currency,
+					IntervalDays:        ps.IntervalDays,
+					IntervalMonths:      ps.IntervalMonths,
+					PeriodStartsAt:      ps.PeriodStartsAt,
+					NextBillingAt:       ps.NextBillingAt,
+					LastBilledAt:        ps.LastBilledAt,
+					StartedAt:           ps.StartedAt,
+					CanceledAt:          ps.CanceledAt,
+					EndReason:           ps.EndReason,
+					ObservedAt:          ps.ObservedAt,
+					ObservationSource:   ps.ObservationSource,
+				}}
+			} else if !errors.Is(perr, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("subscription derive: fallback provider schedule for %s: %w", s.ID, perr)
+			}
+		}
 		inputs[i] = shadowBuildInput(
 			s,
 			now,
@@ -623,6 +669,17 @@ func shadowBuildInput(
 	ctrl := baseControls
 	ctrl.PSPStale = fresh.stale
 	ctrl.HistoryCursor = fresh.historyCursor
+	if models.Rail(sub.Rail) == models.RailNMI {
+		ctrl.DeferredDeleteCoolingOff = 24 * time.Hour
+	}
+	for i := range actRows {
+		if actRows[i].IntentType == "nmi_schedule_takeover" {
+			switch actRows[i].Status {
+			case "pending", "in_flight", "unknown_needs_verify", "failed_retryable":
+				ctrl.TakeoverInFlight = true
+			}
+		}
+	}
 
 	var activeCadence PriceCadence
 	if sub.PriceID != nil {
@@ -647,6 +704,8 @@ func shadowBuildInput(
 	actions := shadowDecodeActions(actRows)
 	importBooks := shadowDecodeImports(impRows)
 
+	facts = appendSynthesizedRawRowBaseline(sub, facts, invoices, attempts)
+
 	return Input{
 		SubscriptionID:     sub.ID,
 		MerchantID:         sub.MerchantID,
@@ -670,6 +729,186 @@ func shadowBuildInput(
 		ImportBooks:        importBooks,
 		Actions:            actions,
 	}
+}
+
+// appendSynthesizedRawRowBaseline provides a deterministic baseline for
+// subscriptions seeded directly via SQL (with neither opening_agreement nor
+// import_declared facts). It never manufactures a PaidSpan from a premature
+// NMI current_period_ends_at when an unpaid decline exists.
+func appendSynthesizedRawRowBaseline(
+	sub gen.BillingSubscription,
+	facts []Fact,
+	invoices []InvoiceFact,
+	attempts []AttemptFact,
+) []Fact {
+	hasOpening := false
+	hasProviderRead := false
+	hasTerms := false
+	hasCancel := false
+	hasResumed := false
+	for i := range facts {
+		switch facts[i].Type {
+		case FactOpeningAgreement, FactImportDeclared:
+			hasOpening = true
+		case FactProviderReadSettled:
+			hasProviderRead = true
+		case FactProviderTermsObserved:
+			hasTerms = true
+		case FactCancelRequested:
+			hasCancel = true
+		case FactCollectionResumed:
+			hasResumed = true
+		}
+	}
+	if hasOpening {
+		return facts
+	}
+
+	hasFailedAttempt := false
+	for i := range attempts {
+		if attempts[i].Kind != "verify" && attempts[i].Outcome != "approved" {
+			hasFailedAttempt = true
+			break
+		}
+	}
+
+	effAt := sub.CreatedAt.UTC()
+	if sub.StartedAt != nil && !sub.StartedAt.IsZero() {
+		effAt = sub.StartedAt.UTC()
+	}
+
+	var periodStart, periodEnd *time.Time
+	policy := models.CollectionPolicy(sub.CollectionPolicy)
+	if !(policy == models.CollectionPolicyNMISchedule && hasFailedAttempt) {
+		periodStart = cloneTimePtr(sub.CurrentPeriodStartsAt)
+		periodEnd = cloneTimePtr(sub.CurrentPeriodEndsAt)
+	}
+
+	var priceID uuid.UUID
+	if sub.PriceID != nil {
+		priceID = *sub.PriceID
+	}
+
+	out := make([]Fact, 0, len(facts)+4)
+	out = append(out, Fact{
+		ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_opening:"+sub.ID.String())),
+		Type:        FactOpeningAgreement,
+		EffectiveAt: effAt,
+		ObservedAt:  sub.CreatedAt.UTC(),
+		Source:      "system",
+		Opening: &OpeningAgreementPayload{
+			CollectionPolicy:              policy,
+			Rail:                          models.Rail(sub.Rail),
+			RailSubscriptionID:            shadowStrVal(sub.RailSubscriptionID),
+			PriceID:                       priceID,
+			ProductID:                     sub.ProductID,
+			Quantity:                      shadowIntPtrFromInt32(sub.Quantity),
+			PeriodStart:                   periodStart,
+			PeriodEnd:                     periodEnd,
+			CalendarAnchorAt:              cloneTimePtr(sub.CalendarAnchorAt),
+			AccessDurationHoursSnapshot:   shadowIntPtrFromInt32(sub.AccessDurationHoursSnapshot),
+			ProviderAccessDefaultSnapshot: sub.ProviderAccessDefaultSnapshot,
+			PaymentMethodID:               cloneUUIDPtr(sub.PaymentMethodID),
+			AwaitingMethod:                sub.Status == string(models.StatusPastDue) && len(attempts) == 0 && len(invoices) == 0 && policy == models.CollectionPolicyEngine,
+		},
+	})
+
+	if !hasProviderRead && sub.ProviderReadAt != nil && !sub.ProviderReadAt.IsZero() {
+		pr := sub.ProviderReadAt.UTC()
+		out = append(out, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_provider_read:"+sub.ID.String())),
+			Type:        FactProviderReadSettled,
+			EffectiveAt: pr,
+			ObservedAt:  pr,
+			Source:      "provider",
+			ProviderRead: &ProviderReadPayload{
+				ReadAt:    pr,
+				StartedAt: cloneTimePtr(sub.StartedAt),
+			},
+		})
+	}
+
+	if !hasTerms && sub.TermsSource != nil && *sub.TermsSource != "" && sub.TermsPriceID != nil {
+		var anchorAt, dueAt time.Time
+		if sub.TermsAnchorAt != nil {
+			anchorAt = sub.TermsAnchorAt.UTC()
+		}
+		if sub.TermsDueAt != nil {
+			dueAt = sub.TermsDueAt.UTC()
+		}
+		tEff := effAt
+		if !anchorAt.IsZero() {
+			tEff = anchorAt
+		}
+		out = append(out, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_terms:"+sub.ID.String())),
+			Type:        FactProviderTermsObserved,
+			EffectiveAt: tEff,
+			ObservedAt:  tEff,
+			Source:      "provider",
+			Terms: &ProviderTermsPayload{
+				Source:   *sub.TermsSource,
+				PriceID:  *sub.TermsPriceID,
+				Amount:   shadowInt64Val(sub.TermsAmount),
+				Currency: shadowStrVal(sub.TermsCurrency),
+				Hours:    shadowInt32Val(sub.TermsCadenceHours),
+				Months:   shadowInt32Val(sub.TermsCadenceMonths),
+				AnchorAt: anchorAt,
+				DueAt:    dueAt,
+			},
+		})
+	}
+
+	if !hasCancel && (sub.Status == string(models.StatusEnded) || sub.CancelAtPeriodEnd) {
+		er := models.EndReasonUnknown
+		if sub.EndReason != nil && *sub.EndReason != "" {
+			er = models.EndReason(*sub.EndReason)
+		}
+		cEff := sub.UpdatedAt.UTC()
+		if sub.CanceledAt != nil && !sub.CanceledAt.IsZero() {
+			cEff = sub.CanceledAt.UTC()
+		} else if sub.EndedAt != nil && !sub.EndedAt.IsZero() {
+			cEff = sub.EndedAt.UTC()
+		}
+		imm := !sub.CancelAtPeriodEnd && (er == models.EndReasonChargeback ||
+			(sub.EndedAt != nil && (sub.CurrentPeriodEndsAt == nil || !sub.EndedAt.After(*sub.CurrentPeriodEndsAt))))
+		out = append(out, Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_cancel:"+sub.ID.String())),
+			Type:        FactCancelRequested,
+			EffectiveAt: cEff,
+			ObservedAt:  cEff,
+			Source:      "system",
+			Cancel: &CancelRequestPayload{
+				Reason:     er,
+				Immediate:  imm,
+				CanceledAt: cloneTimePtr(sub.CanceledAt),
+				EndedAt:    cloneTimePtr(sub.EndedAt),
+			},
+		})
+	}
+
+	if !hasResumed {
+		for i := range invoices {
+			inv := invoices[i]
+			if inv.Status == "open" && inv.BillKind == "renewal" && inv.PeriodStartsAt != nil && inv.DunningResumedAt != nil {
+				resumedAt := inv.DunningResumedAt.UTC()
+				out = append(out, Fact{
+					ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_resumed:"+inv.ID.String())),
+					Type:        FactCollectionResumed,
+					EffectiveAt: resumedAt,
+					ObservedAt:  resumedAt,
+					Source:      "system",
+					CollectionResumed: &CollectionResumedPayload{
+						Due:       inv.PeriodStartsAt.UTC(),
+						ResumedAt: &resumedAt,
+					},
+				})
+			}
+		}
+	}
+
+	out = append(out, facts...)
+	return out
 }
 
 func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []Fact {
@@ -710,6 +949,7 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				AccessDurationHoursSnapshot:   shadowJSONIntPtr(raw, "access_duration_hours_snapshot"),
 				ProviderAccessDefaultSnapshot: shadowJSONBool(raw, "provider_access_default_snapshot"),
 				PaymentMethodID:               shadowJSONUUIDPtr(raw, "payment_method_id", r.PaymentMethodID),
+				AwaitingMethod:                shadowJSONBool(raw, "awaiting_method"),
 			}
 			f.Opening = p
 			// Migration 0009 stores pre-existing provider_read_at on the opening_agreement payload.
@@ -1046,7 +1286,9 @@ func shadowDecodeInvoices(rows []gen.ListSubscriptionInvoicesForDerivationRow, r
 			PrepaidCreditCents: r.CreditedAmount,
 			Currency:           r.Currency,
 			Reversed:           reversedInvoices[r.ID],
-			CollectionMethod:   r.CollectionOwner,
+			CollectionMethod:   r.CollectionMethod,
+			DunningWait:        shadowStrVal(r.DunningWait),
+			DunningResumedAt:   cloneTimePtr(r.DunningResumedAt),
 		})
 	}
 	return out
@@ -1073,6 +1315,10 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 				Action: act,
 			}
 		}
+		failureText := shadowStrVal(r.ResponseText)
+		if failureText == "" {
+			failureText = shadowStrVal(r.Reason)
+		}
 		out = append(out, AttemptFact{
 			ID:              r.ID,
 			InvoiceID:       cloneUUIDPtr(r.InvoiceID),
@@ -1080,7 +1326,13 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 			Kind:            r.Kind,
 			Outcome:         r.Outcome,
 			Rail:            r.Rail,
-			FailureText:     shadowStrVal(r.Reason),
+			TransactionID:   shadowStrVal(r.TransactionID),
+			FailureCode:     shadowStrVal(r.ResponseCode),
+			FailureText:     failureText,
+			IssuerCode:      shadowStrVal(r.IssuerCode),
+			IssuerText:      shadowStrVal(r.IssuerText),
+			AVS:             shadowStrVal(r.AvsResult),
+			CVV:             shadowStrVal(r.CvvResult),
 			Advice:          shadowStrVal(r.AdviceCode),
 			NetworkAdvice:   shadowStrVal(r.NetworkAdviceCode),
 			Classified:      classified,

@@ -70,7 +70,8 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 				return err
 			}
-			return RenewFromRecordedCharges(ctx, env.database, lc, subID, txns, now)
+			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
+			return err
 		}))
 
 		// 1. Open renewal invoice created for [2026-12-12, 2027-01-11).
@@ -199,7 +200,8 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 			if err := RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, txns); err != nil {
 				return err
 			}
-			return RenewFromRecordedCharges(ctx, env.database, lc, subID, txns, now)
+			_, err = lc.ReprojectAndSync(ctx, env.database, subID, now, subscriptions.ReprojectOptions{})
+			return err
 		}))
 
 		var openInv int

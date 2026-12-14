@@ -492,6 +492,13 @@ SELECT
     action,
     advice_code,
     network_advice_code,
+    transaction_id,
+    response_code,
+    response_text,
+    issuer_code,
+    issuer_text,
+    avs_result,
+    cvv_result,
     amount,
     currency,
     renewal_due_at,
@@ -527,6 +534,13 @@ type ListSubscriptionAttemptsForDerivationRow struct {
 	Action            *string
 	AdviceCode        *string
 	NetworkAdviceCode *string
+	TransactionID     *string
+	ResponseCode      *string
+	ResponseText      *string
+	IssuerCode        *string
+	IssuerText        *string
+	AvsResult         *string
+	CvvResult         *string
 	Amount            int64
 	Currency          *string
 	RenewalDueAt      *time.Time
@@ -562,6 +576,13 @@ func (q *Queries) ListSubscriptionAttemptsForDerivation(ctx context.Context, arg
 			&i.Action,
 			&i.AdviceCode,
 			&i.NetworkAdviceCode,
+			&i.TransactionID,
+			&i.ResponseCode,
+			&i.ResponseText,
+			&i.IssuerCode,
+			&i.IssuerText,
+			&i.AvsResult,
+			&i.CvvResult,
 			&i.Amount,
 			&i.Currency,
 			&i.RenewalDueAt,
@@ -943,6 +964,7 @@ SELECT
     origin,
     status,
     payment_status,
+    collection_method,
     collection_owner,
     subscription_bill_kind,
     currency,
@@ -982,6 +1004,7 @@ type ListSubscriptionInvoicesForDerivationRow struct {
 	Origin                   string
 	Status                   string
 	PaymentStatus            string
+	CollectionMethod         string
 	CollectionOwner          string
 	SubscriptionBillKind     *string
 	Currency                 string
@@ -1021,6 +1044,7 @@ func (q *Queries) ListSubscriptionInvoicesForDerivation(ctx context.Context, arg
 			&i.Origin,
 			&i.Status,
 			&i.PaymentStatus,
+			&i.CollectionMethod,
 			&i.CollectionOwner,
 			&i.SubscriptionBillKind,
 			&i.Currency,

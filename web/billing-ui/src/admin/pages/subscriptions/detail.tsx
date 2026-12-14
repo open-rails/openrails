@@ -68,6 +68,7 @@ import { ChangeSubscriptionDialog } from "#orba/pages/subscriptions/change-subsc
 import { dunningSummary } from "#orba/pages/subscriptions/dunning"
 import { StopDunningButton } from "#orba/pages/subscriptions/dunning-page"
 import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
+import { SubscriptionExplain } from "./explain"
 import { SubscriptionHistory, SubscriptionRenewals } from "./history"
 import {
   ProviderSyncBadge,
@@ -446,6 +447,7 @@ export function SubscriptionDetailPage() {
       </Card>
       <SubscriptionRenewals subscriptionId={sub.id} />
       <SubscriptionHistory subscriptionId={sub.id} />
+      <SubscriptionExplain subscriptionId={sub.id} />
     </div>
   )
 }

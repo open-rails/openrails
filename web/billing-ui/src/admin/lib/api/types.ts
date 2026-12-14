@@ -49,6 +49,35 @@ export type {
   SubscriptionChangePreview,
 } from "#orck/wire"
 
+export interface CausalExplanationNode {
+  node: string
+  kind: string
+  summary: string
+  eval_count: number
+  parents?: CausalExplanationNode[]
+}
+
+export interface SubscriptionExplanationDesiredIntent {
+  kind: string
+  idempotency_key: string
+  due_at?: string | null
+  reason?: string
+}
+
+export interface SubscriptionExplanation {
+  subscription_id: string
+  evaluated_at: string
+  stored_status: SubscriptionStatus
+  derived_status: SubscriptionStatus
+  dunning_state?: SubscriptionDunningState | null
+  unverified_risk: boolean
+  in_sync: boolean
+  invariant_error?: string
+  desired_intents: SubscriptionExplanationDesiredIntent[]
+  explanation: CausalExplanationNode
+  formatted_tree: string
+}
+
 // --- Catalog ---
 
 // PSPRoutingSkip mirrors the routing skip vocabulary

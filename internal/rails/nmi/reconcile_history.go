@@ -227,7 +227,7 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 		return nil
 	})
 	if err == nil && len(endedToSettle) > 0 {
-		if serr := settleDiscoveryEndedSubscriptions(ctx, d, endedToSettle, now); serr != nil {
+		if serr := settleDiscoveryEndedSubscriptions(ctx, d, lc, endedToSettle, now); serr != nil {
 			recordErr = serr
 			err = serr
 		}
@@ -390,7 +390,7 @@ type nmiCharge struct {
 // customer's payment with a finding. A schedule it names that OpenRails does
 // not hold, on a known customer's vault, is a finding naming its charges;
 // one on a vault no customer holds is recorded nowhere. A renewal charge it
-// records renews its live subscription (renewFromRecordedCharges).
+// records reprojects its live subscription via ReprojectAndSync.
 func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, raw []nmiint.QueryTransaction, skipRecorded bool, endedCollector map[uuid.UUID]struct{}, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
@@ -617,8 +617,10 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 			return err
 		}
-		if err := reconcile.RenewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
-			return fmt.Errorf("renew %s from its charges: %w", billing.SubscriptionID(sub), err)
+		if current.Status.Live() && current.CollectionPolicy != models.CollectionPolicyEngine && current.CurrentPeriodEndsAt != nil {
+			if _, err := lc.ReprojectAndSync(ctx, d, sub, now, subscriptions.ReprojectOptions{}); err != nil {
+				return fmt.Errorf("reproject %s from its charges: %w", billing.SubscriptionID(sub), err)
+			}
 		}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return reconcile.ReadRecurringAgreement(ctx, d.NewWithPgxTx(tx), sub, txns, now)
@@ -638,7 +640,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		settled = append(settled, sub)
 	}
 	if len(localEnded) > 0 {
-		if err := settleDiscoveryEndedSubscriptions(ctx, d, localEnded, now); err != nil {
+		if err := settleDiscoveryEndedSubscriptions(ctx, d, lc, localEnded, now); err != nil {
 			return err
 		}
 	}
@@ -661,25 +663,14 @@ func isDiscoveryEndedSubscription(sub *models.Subscription) bool {
 // settleDiscoveryEndedSubscriptions backdates ended_at (and discovery-stamped
 // canceled_at) on provider_ended/unpaid_cutoff subscriptions once historical
 // charges are recorded, amending their cancel change row and rebuilding MRR.
-func settleDiscoveryEndedSubscriptions(ctx context.Context, d *db.DB, subIDs map[uuid.UUID]struct{}, now time.Time) error {
+func settleDiscoveryEndedSubscriptions(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, subIDs map[uuid.UUID]struct{}, now time.Time) error {
 	ids := slices.Collect(maps.Keys(subIDs))
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	for _, id := range ids {
-		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := d.NewWithPgxTx(tx)
-			locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, id)
-			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if !isDiscoveryEndedSubscription(locked) {
-				return nil
-			}
-			_, err = subscriptions.SettleEndedBookPeriod(ctx, txdb, locked, nil, nil, now)
-			return err
-		}); err != nil {
+		if _, err := lc.ReprojectAndSync(ctx, d, id, now, subscriptions.ReprojectOptions{
+			SuppressEndedNotice:    true,
+			SuppressCanceledNotice: true,
+		}); err != nil && !errors.Is(err, subscriptions.ErrSubscriptionNotFound) && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("settle discovery-ended subscription %s: %w", billing.SubscriptionID(id), err)
 		}
 	}

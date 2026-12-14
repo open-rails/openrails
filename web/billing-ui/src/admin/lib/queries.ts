@@ -109,6 +109,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getSubscription,
     getDunningPlan,
     getSubscriptionHistory,
+    getSubscriptionExplain,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
@@ -417,6 +418,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(id),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load subscription history" },
+      }),
+    subscriptionExplain: (id: string, enabled = false) =>
+      queryOptions({
+        queryKey: [...queryKeys.subscription(id), "explain"],
+        queryFn: ({ signal }) => getSubscriptionExplain(id, signal),
+        enabled: Boolean(id) && enabled,
+        meta: { errorAction: "Load causal proof" },
       }),
     cycle: (id: string) =>
       queryOptions({

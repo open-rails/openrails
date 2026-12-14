@@ -1731,4 +1731,236 @@ func TestParityCalibrationFixes(t *testing.T) {
 		require.Equal(t, models.StatusActive, gotReinstated.Status)
 		require.Nil(t, gotReinstated.EndReason)
 	})
+
+	t.Run("shorten_ended_book_period_discovery_explicit_and_cape", func(t *testing.T) {
+		now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+		started := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		lastPay := time.Date(2026, 7, 30, 10, 0, 0, 0, time.UTC)
+		wantThrough := lastPay.Add(720 * time.Hour)
+
+		// Discovery-ended (provider_ended) backdates both EndedAt and CanceledAt to paid-through.
+		inDisc := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		inDisc.Facts = []Fact{
+			{
+				ID:          fixedUUID(245),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: started,
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:              models.CollectionPolicyNMISchedule,
+					Rail:                          models.RailNMI,
+					RailSubscriptionID:            "sched-disc",
+					PriceID:                       inDisc.PriceCadence.PriceID,
+					ProductID:                     inDisc.PriceCadence.ProductID,
+					ProviderAccessDefaultSnapshot: true,
+				},
+			},
+			{
+				ID:          fixedUUID(246),
+				Type:        FactProviderReadSettled,
+				EffectiveAt: now,
+				ProviderRead: &ProviderReadPayload{
+					ReadAt:    now,
+					StartedAt: tPtr(started),
+				},
+			},
+			{
+				ID:          fixedUUID(247),
+				Type:        FactCancelRequested,
+				EffectiveAt: now,
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonProviderEnded,
+					Immediate:  true,
+					CanceledAt: tPtr(now),
+					EndedAt:    tPtr(now),
+				},
+			},
+		}
+		inDisc.Payments = []PaymentFact{
+			{ID: fixedUUID(248), TransactionID: "tx_disc_last", OccurredAt: lastPay, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		gotDisc := Derive(inDisc)
+		require.NoError(t, ValidateDerivedInvariants(gotDisc))
+		require.Equal(t, models.StatusEnded, gotDisc.Status)
+		require.NotNil(t, gotDisc.EndedAt)
+		require.True(t, gotDisc.EndedAt.Equal(wantThrough), "got %s want %s", gotDisc.EndedAt, wantThrough)
+		require.NotNil(t, gotDisc.CanceledAt)
+		require.True(t, gotDisc.CanceledAt.Equal(wantThrough), "got %s want %s", gotDisc.CanceledAt, wantThrough)
+
+		// Explicit user cancel clamps EndedAt at CanceledAt and never moves CanceledAt.
+		canceledAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		bookEnd := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
+		inUser := inDisc
+		inUser.Facts = slices.Clone(inDisc.Facts)
+		inUser.Facts[2] = Fact{
+			ID:          fixedUUID(249),
+			Type:        FactCancelRequested,
+			EffectiveAt: canceledAt,
+			Cancel: &CancelRequestPayload{
+				Reason:     models.EndReasonUser,
+				Immediate:  true,
+				CanceledAt: tPtr(canceledAt),
+				EndedAt:    tPtr(bookEnd),
+			},
+		}
+		gotUser := Derive(inUser)
+		require.NoError(t, ValidateDerivedInvariants(gotUser))
+		require.Equal(t, models.StatusEnded, gotUser.Status)
+		require.NotNil(t, gotUser.EndedAt)
+		require.True(t, gotUser.EndedAt.Equal(canceledAt), "got %s want %s", gotUser.EndedAt, canceledAt)
+		require.NotNil(t, gotUser.CanceledAt)
+		require.True(t, gotUser.CanceledAt.Equal(canceledAt), "got %s want %s", gotUser.CanceledAt, canceledAt)
+
+		// CancelAtPeriodEnd with CCBill stated expiry in the past finalizes to ended at stated expiry.
+		statedEnd := time.Date(2026, 10, 15, 23, 59, 59, 0, time.UTC)
+		inCAPE := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		inCAPE.Facts = []Fact{
+			{
+				ID:          fixedUUID(250),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: started,
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:              models.CollectionPolicyProvider,
+					Rail:                          models.RailCCBill,
+					RailSubscriptionID:            "ccb-cape",
+					PriceID:                       inCAPE.PriceCadence.PriceID,
+					ProductID:                     inCAPE.PriceCadence.ProductID,
+					PeriodStart:                   tPtr(started),
+					PeriodEnd:                     tPtr(bookEnd),
+					ProviderAccessDefaultSnapshot: true,
+				},
+			},
+			{
+				ID:          fixedUUID(251),
+				Type:        FactCancelRequested,
+				EffectiveAt: time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC),
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonUser,
+					Immediate:  false,
+					CanceledAt: tPtr(time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)),
+				},
+			},
+		}
+		inCAPE.Observations = []ObservationFact{
+			{
+				ID:            fixedUUID(252),
+				ObservedAt:    now,
+				Status:        ObsStatusCanceled,
+				NextBillingAt: tPtr(statedEnd),
+				KeepsPaidTime: true,
+				Source:        "history",
+			},
+		}
+		gotCAPE := Derive(inCAPE)
+		require.NoError(t, ValidateDerivedInvariants(gotCAPE))
+		require.Equal(t, models.StatusEnded, gotCAPE.Status)
+		require.False(t, gotCAPE.CancelAtPeriodEnd)
+		require.NotNil(t, gotCAPE.EndedAt)
+		require.True(t, gotCAPE.EndedAt.Equal(statedEnd), "got %s want %s", gotCAPE.EndedAt, statedEnd)
+	})
+
+	t.Run("opening_agreement_awaiting_method_keeps_engine_past_due", func(t *testing.T) {
+		now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+		in := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		in.Facts = []Fact{
+			{
+				ID:          fixedUUID(253),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: now.Add(-time.Hour),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyEngine,
+					Rail:             models.RailNMI,
+					PriceID:          in.PriceCadence.PriceID,
+					ProductID:        in.PriceCadence.ProductID,
+					PeriodStart:      tPtr(now.Add(-time.Hour)),
+					PeriodEnd:        tPtr(now.Add(719 * time.Hour)),
+					AwaitingMethod:   true,
+				},
+			},
+		}
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusPastDue, got.Status)
+	})
+
+	t.Run("dunning_resumed_anchors_expiring_retrying_and_expired_wait_method", func(t *testing.T) {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		due := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		declAt := due.Add(2 * time.Hour)
+
+		// Expiring retrying case anchored onto now preserves recorded decline count and trigger attempt.
+		inRetry := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		inRetry.Facts = []Fact{
+			{
+				ID:          fixedUUID(254),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: due.Add(-30 * 24 * time.Hour),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched-anchor",
+					PriceID:            inRetry.PriceCadence.PriceID,
+					ProductID:          inRetry.PriceCadence.ProductID,
+					PeriodStart:        tPtr(due.Add(-30 * 24 * time.Hour)),
+					PeriodEnd:          tPtr(due),
+				},
+			},
+			{
+				ID:          fixedUUID(255),
+				Type:        FactCollectionResumed,
+				EffectiveAt: now,
+				CollectionResumed: &CollectionResumedPayload{
+					Due:       due,
+					ResumedAt: tPtr(now),
+				},
+			},
+		}
+		attID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("test_anchor_1"))
+		inRetry.Attempts = []AttemptFact{
+			{
+				ID:             attID,
+				TransactionID:  "tx_anchor_1",
+				AttemptedAt:    declAt,
+				Kind:           "rebill",
+				Outcome:        "declined",
+				FailureCode:    "202",
+				FailureText:    "Insufficient funds",
+				PeriodStartsAt: tPtr(due),
+			},
+		}
+		gotRetry := Derive(inRetry)
+		require.NoError(t, ValidateDerivedInvariants(gotRetry))
+		require.Equal(t, models.StatusPastDue, gotRetry.Status)
+		require.NotNil(t, gotRetry.Dunning)
+		require.Equal(t, 1, gotRetry.Dunning.Declines)
+		require.NotNil(t, gotRetry.Dunning.ResumedAt)
+		require.True(t, gotRetry.Dunning.ResumedAt.Equal(now))
+		require.NotNil(t, gotRetry.Dunning.NextAttemptAt)
+		require.True(t, gotRetry.Dunning.NextAttemptAt.Equal(now))
+		require.NotNil(t, gotRetry.Dunning.TriggerAttempt)
+		require.Equal(t, "tx_anchor_1", gotRetry.Dunning.TriggerAttempt.TransactionID)
+
+		// Expired WaitPaymentMethod case anchored onto now extends EndsAt to now + window.
+		inHard := inRetry
+		inHard.Attempts = []AttemptFact{
+			{
+				ID:             uuid.NewSHA1(uuid.NameSpaceOID, []byte("test_anchor_hard")),
+				TransactionID:  "tx_anchor_hard",
+				AttemptedAt:    declAt,
+				Kind:           "rebill",
+				Outcome:        "declined",
+				FailureCode:    "222",
+				FailureText:    "Expired card",
+				PeriodStartsAt: tPtr(due),
+			},
+		}
+		gotHard := Derive(inHard)
+		require.NoError(t, ValidateDerivedInvariants(gotHard))
+		require.Equal(t, models.StatusPastDue, gotHard.Status)
+		require.NotNil(t, gotHard.Dunning)
+		require.Equal(t, collection.WaitPaymentMethod, gotHard.Dunning.Wait)
+		require.NotNil(t, gotHard.Dunning.ResumedAt)
+		require.True(t, gotHard.Dunning.ResumedAt.Equal(now))
+		require.NotNil(t, gotHard.Dunning.EndsAt)
+		require.True(t, gotHard.Dunning.EndsAt.After(now))
+	})
 }

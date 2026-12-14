@@ -288,17 +288,13 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 	require.True(t, gotB.CanceledAt.UTC().Equal(now), "sub B canceled_at must stay at %s, got %s", now, gotB.CanceledAt.UTC())
 	_ = custB
 
-	// Verify Sub C (explicit user_cancel): SettleEndedBookPeriod shortens ended_at
+	// Verify Sub C (explicit user_cancel): ReprojectAndSync shortens ended_at
 	// only to canceled_at (2026-11-01), never earlier than canceled_at.
-	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := database.NewWithPgxTx(tx)
-		locked, lerr := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subCID)
-		if lerr != nil {
-			return lerr
-		}
-		_, serr := subscriptions.SettleEndedBookPeriod(ctx, txdb, locked, nil, nil, historyNow)
-		return serr
-	}))
+	_, err = lc.ReprojectAndSync(mctx, database, subCID, historyNow, subscriptions.ReprojectOptions{
+		SuppressEndedNotice:    true,
+		SuppressCanceledNotice: true,
+	})
+	require.NoError(t, err)
 	gotC, err := database.Gen(mctx).GetSubscriptionByID(mctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subCID})
 	require.NoError(t, err)
 	require.NotNil(t, gotC.EndedAt)
