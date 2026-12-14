@@ -76,6 +76,16 @@ func (q *Quote) HasRecurring() bool {
 	return false
 }
 
+// BuysCredit reports whether any line of the quote buys credit.
+func (q *Quote) BuysCredit() bool {
+	for _, l := range q.Lines {
+		if l.Credit != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // QuotedLine is one priced line, or why it cannot be bought.
 type QuotedLine struct {
 	Price   *models.Price

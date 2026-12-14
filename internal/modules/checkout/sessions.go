@@ -152,7 +152,7 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
 		return nil, err
 	}
-	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 {
+	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 && !quote.BuysCredit() {
 		credited, err := previewFiatCredit(ctx, q, mid.UUID(), customer, quote.Currency, quote.Total, now)
 		if err != nil {
 			return nil, err
@@ -526,7 +526,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := invoices.CalculateQuoteTaxWithOptions(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr, taxOpts); err != nil {
 			return err
 		}
-		if in.CustomerID != uuid.Nil && quote.Total > 0 {
+		if in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
 			credited, cerr := previewFiatCredit(ctx, q, merchantID, in.CustomerID, quote.Currency, quote.Total, now)
 			if cerr != nil {
 				return cerr
@@ -678,7 +678,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
-		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 {
+		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
 			drawn, derr := drawFiatCredit(ctx, txDB, s.deps.clock, in.CustomerID, quote.Currency, quote.Total, "checkout", checkoutCreditDraw(row.ID).Coord, nil)
 			if derr != nil {
 				return derr

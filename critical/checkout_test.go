@@ -309,4 +309,85 @@ func TestCheckout(t *testing.T) {
 		sameInstant(t, *longGrant.ExpiresAt, *restoredLong.ExpiresAt)
 		require.Equal(t, decUSD(3_000_000), restoredLong.RemainingAmount)
 	})
+
+	// Buying a credit pack never draws existing prepaid credit; the full price is
+	// charged by card and funded as a paid purchase grant.
+	t.Run("OR-J08-S144/credit-never-pays-for-a-credit-pack", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "pack-s144", DisplayName: "Credit Pack S144", Ownership: catalog.OwnershipConsumable,
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(decUSD(10_000_000)), ExpiresAfterDays: ptr(30)},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "pack-s144", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(a.alice)
+		created, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: aliceID, Currency: "USD", Amount: decUSD(20_000_000), Source: "critical", SourceID: "s144",
+		}})
+		require.NoError(t, err)
+		require.Len(t, created, 1)
+		staffGrant := created[0]
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, decUSD(10_000_000), session.Total)
+		require.Equal(t, decUSD(0), session.CreditedAmount)
+		require.Equal(t, decUSD(10_000_000), session.AmountDue)
+
+		pay := billing.PayParams{
+			ExpectedTotal: decUSD(10_000_000),
+			Payment: billing.PaymentParams{
+				Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}),
+				BillingDetails: billedTo("US", "10001"),
+			},
+			Reusable: ptr(true),
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "s144-pay"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
+		require.NotNil(t, paid.InvoiceID)
+
+		sales := journal.core.Sales()
+		require.Len(t, sales, 1)
+		require.Equal(t, "10.00", sales[0].Amount)
+
+		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *paid.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, decUSD(0), invoice.CreditedAmount)
+
+		grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: aliceID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		require.Len(t, grantsPage.Items, 2)
+		var gotStaff, gotPurchase *billing.CreditGrant
+		for i := range grantsPage.Items {
+			g := &grantsPage.Items[i]
+			if g.ID == staffGrant.ID {
+				gotStaff = g
+			} else {
+				gotPurchase = g
+			}
+		}
+		require.NotNil(t, gotStaff)
+		require.Equal(t, decUSD(20_000_000), gotStaff.RemainingAmount)
+		require.NotNil(t, gotPurchase)
+		require.Equal(t, billing.CreditFundingPurchase, gotPurchase.FundingSource)
+		require.Equal(t, decUSD(10_000_000), gotPurchase.Amount)
+		require.Equal(t, decUSD(10_000_000), gotPurchase.PaidAmount)
+
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(30_000_000), funds.Balance)
+	})
 }
