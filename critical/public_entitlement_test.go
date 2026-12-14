@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -830,6 +831,89 @@ func TestPublicEntitlements(t *testing.T) {
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
 		}, openrails.WithIdempotencyKey("addon-while-suspended"))
 		requireCode(t, err, billing.CodeEntitlementRequired)
+	})
+	t.Run("OR-J27-S32/holder-pages-and-catalog-counts-agree-with-individual-checks", func(t *testing.T) {
+		a, _, sub := boughtSeats(t, 3)
+		const key = "team:member"
+		past := sub.CurrentPeriodStartsAt.Add(time.Hour)
+		customers := []billing.CustomerID{sub.CustomerID}
+		grants := make([]billing.CreateEntitlementGrantParams, 0, 4)
+		for i := range 4 {
+			customer := billing.CustomerID(uuid.New())
+			_, err := a.alpha.Customers().Create(t.Context(), billing.CreateCustomerParams{CustomerID: customer})
+			require.NoError(t, err)
+			customers = append(customers, customer)
+			grant := billing.CreateEntitlementGrantParams{CustomerID: customer, ProductID: sub.ProductID}
+			if i == 0 {
+				grant.EndsAt = ptr(past.Add(time.Hour))
+			}
+			grants = append(grants, grant)
+		}
+		_, err := a.alpha.Entitlements().Grant(t.Context(), grants, openrails.WithIdempotencyKey("holder-grants"))
+		require.NoError(t, err)
+		slices.SortFunc(customers, func(x, y billing.CustomerID) int {
+			return strings.Compare(x.String(), y.String())
+		})
+
+		fleet := startFleet(t, a.world)
+		renewedAt(t, a, fleet, sub.ID, *sub.CurrentPeriodEndsAt, *sub.CurrentPeriodEndsAt)
+		require.NoError(t, fleet.Stop(t.Context()))
+
+		assertPages := func(key string, at time.Time, count int) {
+			t.Helper()
+			want := make([]billing.CustomerEntitlement, 0, count)
+			for _, customer := range customers {
+				check, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+					CustomerID: customer, Entitlements: []string{key}, At: at,
+				})
+				require.NoError(t, err)
+				if check.Entitlements[key] {
+					want = append(want, billing.CustomerEntitlement{CustomerID: customer, Entitlement: key, Quantity: check.Quantities[key]})
+				}
+				if customer == sub.CustomerID {
+					require.Equal(t, ptr(3), check.Quantities[key])
+				}
+			}
+			require.Len(t, want, count)
+			for _, size := range []int{1, 2, 10} {
+				cursor := ""
+				for offset := 0; offset < len(want); offset += size {
+					page, err := invoke[*billing.ListPage[billing.CustomerEntitlement]](t.Context(), a.alpha, "ListEntitlements", billing.EntitlementListParams{
+						PageRequest: billing.PageRequest{Limit: size, Cursor: cursor}, Entitlements: []string{key}, At: at,
+					})
+					require.NoError(t, err)
+					end := min(offset+size, len(want))
+					require.Equal(t, want[offset:end], page.Items)
+					require.Equal(t, end < len(want), page.HasMore)
+					require.Equal(t, page.HasMore, page.Next != "")
+					cursor = page.Next
+				}
+			}
+		}
+		assertPages(key, a.clock.Now(), 4)
+
+		doc, err := invoke[*catalog.Application](t.Context(), a.alpha, "GetCatalogDocument")
+		require.NoError(t, err)
+		team := doc.Products["team"]
+		team.Entitlements = catalog.Value([]string{"team:paid"})
+		receipt, err := declare(t, a.alpha, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+			EntitlementReplacements: []catalog.EntitlementReplacement{{From: key, To: "team:paid"}},
+			Products:                map[string]catalog.ApplyProduct{"team": team},
+		})
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+		require.Equal(t, []billing.EntitlementChange{{
+			ProductID: sub.ProductID, ProductKey: "team", Added: []string{"team:paid"}, Removed: []string{key}, Holders: 4,
+		}}, receipt.EntitlementChanges)
+
+		// An ended subscription's paid history must still supply its seats.
+		ended, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{
+			Reason: "End current access", RevokeAccess: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionEnded, ended.Status)
+		assertPages("team:paid", past, 5)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "team:paid"))
 	})
 }
 
