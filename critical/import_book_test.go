@@ -1369,6 +1369,54 @@ func TestImportBook(t *testing.T) {
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 
+	t.Run("OR-J61-S47/a-books-reason-and-date-survive-the-providers-later-reads", func(t *testing.T) {
+		c := newClaimWorld(t)
+		members, subs, ends, fleet := c.liveReadMembers(t, 1)
+		m, sub, end := members[0], subs[0], ends[0]
+
+		decided := c.now.Add(-2 * claimDay)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(m, "sub-held-0", &billing.DeclaredEnd{At: end, CanceledAt: &decided, EndReason: billing.EndReasonUser}),
+		}})
+		require.Equal(t, []string{"sub-held-0"}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-held-0"]))
+		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'end_reason' = 'user'", sub.ID.UUID()))
+
+		c.p.core.DeleteSchedule(m.schedule)
+		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.Advance(time.Hour)
+		ids := []billing.SubscriptionID{sub.ID}
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.stored(t, m).Status == "ended"
+		}, time.Minute, 100*time.Millisecond, "the provider read ends the subscription")
+		s := c.stored(t, m)
+		require.Equal(t, "user", s.EndReason)
+		require.NotNil(t, s.Canceled)
+		require.True(t, decided.Equal(*s.Canceled), "the read applies the book's decision date")
+		require.NotNil(t, s.Ended)
+		require.True(t, end.Equal(*s.Ended), "the end is the paid-through date")
+		require.Zero(t, c.count(t, "import_records", "pending_end IS NOT NULL"))
+
+		c.a.clock.Advance(time.Hour)
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+		}, time.Minute, 100*time.Millisecond, "the later provider read settles")
+		s = c.stored(t, m)
+		require.Equal(t, "user", s.EndReason, "a later read keeps the book's reason")
+		require.NotNil(t, s.Canceled, "a later read keeps the book's decision date")
+		require.True(t, decided.Equal(*s.Canceled), "a later read keeps the book's decision date (got %s, want %s)", *s.Canceled, decided)
+		require.NotNil(t, s.Ended, "a later read keeps the paid-through date")
+		require.True(t, end.Equal(*s.Ended), "a later read keeps the paid-through date (got %s, want %s)", *s.Ended, end)
+		require.Zero(t, c.count(t, "actions", "true"))
+		require.Empty(t, c.p.core.Calls())
+	})
+
 	t.Run("OR-J61-S40/http-client-pages-billing-imports-over-1-mib-idempotently", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)

@@ -24,7 +24,8 @@ type pendingImportEnd struct {
 // claimAndAppendPendingImportEnd spends any pending_end recorded on
 // billing.import_records for an ended subscription and appends a reason-only
 // import cancel fact when the pending end supplies a missing end reason or
-// cancel date. A chargeback keeps all its own while still spending pending_end.
+// cancel date, or the end shows the ones it took from the pending end. A
+// chargeback keeps all its own while still spending pending_end.
 // Returns (true, factAt, nil) when a fact was appended and the caller should
 // reproject the subscription.
 func claimAndAppendPendingImportEnd(
@@ -68,10 +69,13 @@ func claimAndAppendPendingImportEnd(
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return false, time.Time{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
 		}
-		if r := models.EndReason(e.EndReason); unstated && r != "" && r != models.EndReasonUnknown {
+		// Derivation reads the pending end, so record the book's matching reason
+		// and date as a fact when spending it.
+		fromBook := !unstated && models.EndReason(e.EndReason) == *curEndReason && (e.CanceledAt == nil || (curCanceledAt != nil && e.CanceledAt.Truncate(time.Microsecond).Equal(curCanceledAt.Truncate(time.Microsecond))))
+		if r := models.EndReason(e.EndReason); (unstated || fromBook) && r != "" && r != models.EndReasonUnknown {
 			resolvedReason = r
 		}
-		if at := e.CanceledAt; at != nil && !at.IsZero() && (unstated || curCanceledAt == nil) && (curEndedAt == nil || !at.UTC().After(curEndedAt.UTC())) {
+		if at := e.CanceledAt; at != nil && !at.IsZero() && (unstated || fromBook || curCanceledAt == nil) && (curEndedAt == nil || !at.UTC().After(curEndedAt.UTC())) {
 			decided := at.UTC()
 			resolvedCanceled = &decided
 		}
