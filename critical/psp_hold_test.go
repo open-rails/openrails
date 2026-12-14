@@ -25,8 +25,9 @@ import (
 // edited there outside OpenRails as an operator does.
 type heldWorld struct {
 	*claimWorld
-	vault *vaulttest.Vault
-	logs  *capturedLogs
+	vault       *vaulttest.Vault
+	logs        *capturedLogs
+	newPayments bool
 }
 
 const heldMessage = "PSP held: credentials missing; what needs it waits until they are added"
@@ -66,14 +67,42 @@ func newHeldWorld(t *testing.T) *heldWorld {
 // not, as an operator's own Vault write: nothing announces it.
 func (h *heldWorld) putPSP(t *testing.T, keyed bool) {
 	t.Helper()
-	secrets := map[string]string{"webhook_signing_secret": "critical-nmi-webhook"}
 	if keyed {
-		secrets["security_key"] = "critical-nmi-key"
+		h.putPSPKey(t, "critical-nmi-key")
+		return
+	}
+	h.putPSPKey(t, "")
+}
+
+func (h *heldWorld) putPSPKey(t *testing.T, key string) {
+	t.Helper()
+	secrets := map[string]string{"webhook_signing_secret": "critical-nmi-webhook"}
+	if key != "" {
+		secrets["security_key"] = key
 	}
 	h.vault.Put(t, "openrails/merchants/"+h.a.alpha.MerchantID().UUID().String()+"/psps/nmi", merchantdocs.PSP{
-		Rail: "nmi", Environment: string(billing.EnvironmentTest), AccountID: "critical-gateway",
+		Rail: "nmi", Environment: string(billing.EnvironmentTest), AccountID: "critical-gateway", TakesNewPayments: h.newPayments,
 		Settings: map[string]any{"tokenization_key": "critical-collect-key"}, Secrets: secrets,
 	})
+}
+
+// takeNewPayments enables new checkouts on the NMI PSP and waits until it is
+// served that way.
+func (h *heldWorld) takeNewPayments(t *testing.T) {
+	t.Helper()
+	h.newPayments = true
+	h.putPSPKey(t, "critical-nmi-key")
+	h.announce(t)
+	eventually(t, func() bool {
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), h.a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		for _, psp := range psps.Items {
+			if psp.Key == "nmi" {
+				return psp.TakesNewPayments
+			}
+		}
+		return false
+	}, 20*time.Second, 50*time.Millisecond, "the NMI PSP takes new payments")
 }
 
 // announce tells the replicas the merchant's configuration changed.

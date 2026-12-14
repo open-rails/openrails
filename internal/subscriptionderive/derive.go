@@ -78,11 +78,10 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	// Import baseline (status / cancel_at_period_end). An imported ended
 	// subscription remains ended after provider reads settle unless explicitly
 	// reinstated or revived by a revivable post-end payment.
-	endedFromImportOnly := false
 	if st.hasImport {
 		if st.importStatus == models.StatusEnded {
 			out.Status = models.StatusEnded
-			endedFromImportOnly = true
+			out.BookOnlyEnd = true
 			r := models.EndReasonUnknown
 			if st.importReason != nil && *st.importReason != "" {
 				r = *st.importReason
@@ -93,6 +92,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		} else if st.importCAPE {
 			out.Status = models.StatusActive
 			out.CancelAtPeriodEnd = true
+			out.BookOnlyEnd = true
 			r := models.EndReasonUser
 			if st.importReason != nil && *st.importReason != "" {
 				r = *st.importReason
@@ -286,7 +286,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.EndedAt = nil
 				out.DeletionScheduledAt = nil
 				providerConfirmedGone = false
-				endedFromImportOnly = false
+				out.BookOnlyEnd = false
 				adoptSpan(&out, *sp)
 				continue
 			}
@@ -316,13 +316,13 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
 			}
 			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough, reasonOnly, overwriteImport)
-			if !reasonOnly {
-				endedFromImportOnly = false
+			if !reasonOnly && ev.fact.Source != "import" && ev.fact.Source != "provider" {
+				out.BookOnlyEnd = false
 			}
 
 		case lcEvDispute:
 			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil, false, false)
-			endedFromImportOnly = false
+			out.BookOnlyEnd = false
 
 		case lcEvResume:
 			if canResume(out, ev.at) {
@@ -334,7 +334,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.EndedAt = nil
 				out.DeletionScheduledAt = nil
 				providerConfirmedGone = false
-				endedFromImportOnly = false
+				out.BookOnlyEnd = false
 			}
 
 		case lcEvReinstate:
@@ -348,7 +348,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			out.EndedAt = nil
 			out.DeletionScheduledAt = nil
 			providerConfirmedGone = false
-			endedFromImportOnly = false
+			out.BookOnlyEnd = false
 			s := p.PeriodStart.UTC()
 			e := p.PeriodEnd.UTC()
 			if wasActive {
@@ -561,6 +561,22 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		}
 	}
 
+	if out.Status.Live() && !out.CancelAtPeriodEnd && st.collectionPolicy != models.CollectionPolicyEngine &&
+		st.providerReadAt != nil && !st.providerReadAt.Before(st.bookCutover) &&
+		st.bookAccessEnd != nil && st.bookAccessEnd.Before(st.bookCutover) {
+		paidThrough := *st.bookAccessEnd
+		for _, span := range s2.spans {
+			// An NMI schedule date alone cannot establish paid coverage.
+			if (span.FromPayment || span.Source == "ccbill_active_span" || span.Source == "stripe_live_span" ||
+				span.Source == "reinstate_requested") && span.End.After(paidThrough) {
+				paidThrough = span.End
+			}
+		}
+		if !paidThrough.After(st.bookCutover) {
+			out.GraceCutoffAt = &paidThrough
+		}
+	}
+
 	// Apply Stage 3 dunning state only while live and not cancel_at_period_end,
 	// and never let declines predating a reinstatement re-end or mark past_due.
 	if out.Status.Live() && !out.CancelAtPeriodEnd && dunning != nil && dunning.Open {
@@ -604,13 +620,21 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	}
 
 	// Final invariant clamps so ValidateDerivedInvariants holds by construction.
-	clampInvariants(ci, st, &out, s2.latestSettledPaymentAt, providerConfirmedGone, endedFromImportOnly)
+	clampInvariants(ci, st, &out, s2.latestSettledPaymentAt, providerConfirmedGone)
 
 	return out
 }
 
 func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, holdFact *Fact, out *DerivedSubscription) {
 	dc := *dunning
+	// A recorded final failure ends grace even when the schedule stop is held.
+	if out.GraceCutoffAt == nil && dc.ConfirmedFailureAt != nil {
+		cutoff := *dc.ConfirmedFailureAt
+		if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(cutoff) {
+			cutoff = *out.CurrentPeriodEndsAt
+		}
+		out.GraceCutoffAt = &cutoff
+	}
 
 	if dc.TerminalOutcome != 0 {
 		hold, floored := evaluateTerminalHold(ci, st, dc, holdFact)
@@ -1155,7 +1179,7 @@ func adoptSpan(out *DerivedSubscription, sp PaidSpan) {
 	}
 }
 
-func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, latestSettledPaymentAt time.Time, providerConfirmedGone, endedFromImportOnly bool) {
+func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, latestSettledPaymentAt time.Time, providerConfirmedGone bool) {
 	// Ensure valid period (Start < End).
 	if out.CurrentPeriodStartsAt != nil && out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodStartsAt.Before(*out.CurrentPeriodEndsAt) {
 		out.CurrentPeriodStartsAt = nil
@@ -1284,7 +1308,7 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerConfirmedGone &&
-		!endedFromImportOnly &&
+		!out.BookOnlyEnd &&
 		!isHistoricalBackfillEnd(ci, st, *out) {
 		coolingOff := ci.in.Controls.DeferredDeleteCoolingOff
 		if out.EndReason != nil {

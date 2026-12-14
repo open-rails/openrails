@@ -15,7 +15,6 @@ import (
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -27,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
@@ -211,6 +211,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	}
 	var id uuid.UUID
 	var found bool
+	var totalChanged bool
 	var expiredAttempt *uuid.UUID
 	for attempt := range 2 {
 		attemptCtx := ctx
@@ -224,7 +225,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 		if taxPre != nil {
 			attemptCtx = tax.WithPrecomputed(attemptCtx, taxPre)
 		}
-		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
+		id, found, totalChanged, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
 		if errors.Is(err, errRaced) || errors.Is(err, discounts.ErrCustomerDiscountRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) {
 			if attempt == 1 && (errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, discounts.ErrCustomerDiscountRaced)) {
 				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
@@ -238,6 +239,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	}
 	s.abandonAttempt(ctx, expiredAttempt)
 	session, err := s.Get(ctx, billing.CheckoutSessionID(id), in.CustomerID)
+	if err == nil && totalChanged {
+		err = invoices.ErrTotalChanged
+	}
 	return session, found, err
 }
 
@@ -352,7 +356,7 @@ func (s *Service) precomputeExternalPricing(ctx context.Context, merchantID uuid
 	return shipPre, taxPre, nil
 }
 
-func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
+func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found, totalChanged bool, expiredAttempt *uuid.UUID, err error) {
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.deps.db.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
@@ -539,16 +543,19 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
 			}
 			if want != quote.AmountDue() {
-				return invoices.ErrTotalChanged
+				if in.CheckPayment == nil || quote.Total == 0 || invoices.InMerchantUnit(quote.Currency) {
+					return invoices.ErrTotalChanged
+				}
+				totalChanged = true
 			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
 		awaitingShipping := quote.RequiresShipping() && (quote.ShippingAddress == nil || (quote.HasShippableLines() && quote.ShippingOption == nil))
 		// Keep card capture required on initial recurring checkouts even when
 		// a finite 100%-off discount or prepaid fiat credit covers 100% of the
-		// first period; non-recurring $0 or credit-covered checkouts settle inline.
-		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && !quote.HasRecurring() && (quote.Total == 0 || unit || quote.AmountDue() == 0)
-		if in.CheckPayment != nil {
+		// first period. A one-off using fiat credit is also paid after opening.
+		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && !quote.HasRecurring() && (quote.Total == 0 || unit)
+		if in.CheckPayment != nil && !totalChanged {
 			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
 			}
@@ -678,23 +685,16 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
-		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
-			drawn, derr := drawFiatCredit(ctx, txDB, s.deps.clock, in.CustomerID, quote.Currency, quote.Total, "checkout", checkoutCreditDraw(row.ID).Coord, nil)
-			if derr != nil {
-				return derr
+		if quote.CreditedAmount > 0 {
+			row, err = q.SetCheckoutSessionCreditedAmount(ctx, gen.SetCheckoutSessionCreditedAmountParams{
+				MerchantID:     merchantID,
+				ID:             row.ID,
+				CreditedAmount: quote.CreditedAmount,
+				Now:            now,
+			})
+			if err != nil {
+				return err
 			}
-			if drawn > 0 {
-				row, err = q.SetCheckoutSessionCreditedAmount(ctx, gen.SetCheckoutSessionCreditedAmountParams{
-					MerchantID:     merchantID,
-					ID:             row.ID,
-					CreditedAmount: drawn,
-					Now:            now,
-				})
-				if err != nil {
-					return err
-				}
-			}
-			paidNow = !awaitingShipping && sessionAmountDue(row) == 0 && !quote.HasRecurring()
 		}
 		if applied != nil {
 			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, applied, now); err != nil {
@@ -715,7 +715,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		return attach(row, false)
 	})
-	return id, found, expiredAttempt, err
+	return id, found, totalChanged, expiredAttempt, err
 }
 
 func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote) error {
@@ -805,6 +805,69 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 		return nil, err
 	}
 	return s.session(ctx, q, row)
+}
+
+// RequoteCredit quotes again the credit of an open session with no live
+// attempt, and reports whether the quote changed.
+func (s *Service) RequoteCredit(ctx context.Context, session *Session) (*Session, bool, error) {
+	cur := models.DerefStr(session.Currency)
+	if session.CustomerID == nil || invoices.InMerchantUnit(cur) {
+		return session, false, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	merchantID, customer := mid.UUID(), *session.CustomerID
+	changed := false
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
+			return err
+		}
+		row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: session.ID})
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		if row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) || !row.ExpiresAt.After(now) {
+			return nil
+		}
+		if err := releaseCheckoutCredit(ctx, q, row, uuid.Nil, now); err != nil {
+			return err
+		}
+		limit := checkoutCreditLimit(models.DerefInt64(row.Total), session.Lines)
+		var credit int64
+		if limit > 0 && moneyutil.RequireFiatCurrency(cur) == nil {
+			book := ledger.NewBook(q, merchantID, func() time.Time { return now })
+			book.ExcludeRecurring()
+			live, err := settleBeforeFiatDraw(ctx, book, customer, cur, now)
+			if err != nil {
+				return err
+			}
+			if live {
+				credit, err = previewFiatCredit(ctx, q, merchantID, customer, cur, limit, now)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if credit == row.CreditedAmount {
+			return nil
+		}
+		if _, err := q.SetCheckoutSessionCreditedAmount(ctx, gen.SetCheckoutSessionCreditedAmountParams{
+			MerchantID: merchantID, ID: row.ID, CreditedAmount: credit, Now: now,
+		}); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	refreshed, err := s.Get(ctx, billing.CheckoutSessionID(session.ID), customer)
+	return refreshed, changed, err
 }
 
 // session reads row's lines: a draft's as a request names them, a frozen
@@ -1020,6 +1083,41 @@ func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) err
 	}
 }
 
+// ReconcileOpenCredit returns the draws that predate payment admission on
+// open sessions which are waiting for a payment method.
+func (s *Service) ReconcileOpenCredit(ctx context.Context, now time.Time, batch int32) error {
+	database := s.deps.db
+	rows, err := database.GenDirectory().ListCheckoutCreditToReconcile(ctx, batch)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range rows {
+		err := database.RunInMerchantScope(ctx, billing.MerchantID(candidate.MerchantID), "checkout credit reconciliation", func(ctx context.Context) error {
+			return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				q := database.NewWithPgxTx(tx).Gen(ctx)
+				if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: candidate.MerchantID, ID: *candidate.CustomerID}); err != nil {
+					return err
+				}
+				row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: candidate.MerchantID, ID: candidate.ID})
+				if db.IsNotFound(err) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) {
+					return nil
+				}
+				return releaseCheckoutCredit(ctx, q, row, uuid.Nil, now)
+			})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -1082,9 +1180,8 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
-	if row.CreditedAmount > 0 && row.CustomerID != nil {
-		if err := restoreFiatCreditQ(ctx, q, row.MerchantID, clockwork.NewFakeClockAt(now), *row.CustomerID, models.DerefStr(row.Currency),
-			checkoutCreditDraw(row.ID), row.CreditedAmount, row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
+	if row.PaymentStatus == string(billing.PaymentIntentRequiresPaymentMethod) {
+		if err := releaseCheckoutCredit(ctx, q, row, uuid.Nil, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1094,16 +1191,27 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, nil, now); err != nil {
 		return nil, err
 	}
-	if row.CollectionID != nil {
-		// A page or wallet closes with the session.
+	if row.CollectionID != nil && row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
+		attempt, err := q.LockCheckoutCollection(ctx, gen.LockCheckoutCollectionParams{MerchantID: row.MerchantID, ID: *row.CollectionID})
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case stripeCheckoutCollection(attempt):
+			// Stripe must confirm that its page cannot take payment.
+			return row.CollectionID, nil
+		case row.CreditedAmount > 0 && attempt.Rail == string(models.RailSolana) && railStateText(attempt.RailState, "built_transaction") != "":
+			// The chain watcher still owns the offered transaction.
+			return nil, nil
+		}
 		reason := "the checkout session expired"
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
 			MerchantID: row.MerchantID, ID: *row.CollectionID, Status: models.OperationExpired, Reason: &reason, Now: now,
 		}); err != nil {
 			return nil, err
 		}
-		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
-			return row.CollectionID, nil
+		if err := releaseCheckoutCredit(ctx, q, row, attempt.ID, now); err != nil {
+			return nil, err
 		}
 	} else if row.CollectionActionID != nil && row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 		// A challenged card payment is closed by its verifier (AbandonCollection).
@@ -1223,6 +1331,46 @@ func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, session *Ses
 	return s.deps.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
 }
 
+// PayFromCredit completes a confirmed, fully credited one-off in one transaction.
+func (s *Service) PayFromCredit(ctx context.Context, session *Session) error {
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		customer := sessionCustomerUUID(session.BillingCheckoutSession)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: session.MerchantID, ID: customer}); err != nil {
+			return err
+		}
+		row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: session.MerchantID, ID: session.ID})
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		if row.Status == string(billing.CheckoutSessionComplete) && row.PaymentID == nil && row.CreditedAmount > 0 && sessionAmountDue(row) == 0 {
+			return nil
+		}
+		if row.Status != string(billing.CheckoutSessionOpen) || !row.ExpiresAt.After(now) {
+			return ErrNotPayable
+		}
+		if row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) {
+			return invoices.ErrInProgress
+		}
+		if row.Revision != session.Revision || sessionAmountDue(row) != 0 {
+			return invoices.ErrTotalChanged
+		}
+		if row.CreditedAmount == 0 || checkoutPayable(session).recurring {
+			return invoices.ErrOptionMissing
+		}
+		if err := s.StillBuyable(ctx, q, session, now); err != nil {
+			return err
+		}
+		if err := freezeCheckoutCredit(ctx, d, row, session.Lines, ledger.CheckoutAttemptDraw(row.ID), now); err != nil {
+			return err
+		}
+		_, err = s.complete(ctx, d, row, nil, now)
+		return err
+	})
+}
+
 // Declined closes the attempt and returns an open checkout to its pay form.
 func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.UUID, failure *billing.PaymentFailure) error {
 	mid, err := merchant.Require(ctx)
@@ -1245,13 +1393,26 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 		return err
 	}
 	var reason *string
+	status := models.OperationFailed
 	if failure != nil && failure.Reason != "" {
 		text := string(failure.Reason)
 		reason = &text
+		if failure.Reason == billing.DeclinePaymentPageExpired {
+			status = models.OperationExpired
+		}
 	}
 	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
-		MerchantID: mid.UUID(), ID: attempt, Status: models.OperationFailed, Reason: reason, Now: now,
+		MerchantID: mid.UUID(), ID: attempt, Status: status, Reason: reason, Now: now,
 	}); err != nil {
+		return err
+	}
+	if !checkoutHasAttempt(row, attempt) || row.Status == string(billing.CheckoutSessionComplete) || row.PaymentID != nil {
+		return nil
+	}
+	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus == string(billing.PaymentIntentRequiresPaymentMethod) {
+		return nil
+	}
+	if err := releaseCheckoutCredit(ctx, q, row, attempt, now); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(failure)
@@ -1267,6 +1428,10 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	row.PaymentStatus = string(billing.PaymentIntentRequiresPaymentMethod)
 	_, err = expire(ctx, q, row, now)
 	return err
+}
+
+func checkoutHasAttempt(row gen.BillingCheckoutSession, attempt uuid.UUID) bool {
+	return attempt != uuid.Nil && (uuidOrNil(row.CollectionID) == attempt || uuidOrNil(row.CollectionActionID) == attempt)
 }
 
 // MarkSubmitted records when the customer tried to pay and fills missing

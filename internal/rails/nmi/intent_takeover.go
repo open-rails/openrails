@@ -95,7 +95,7 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 	present, err := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
 	if err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent.Attempts, "provider read before takeover delete", err)
+			return nmiAuthDenialOutcome(intent, "provider read before takeover delete", err)
 		}
 		if isPermanentNMIV5Refusal(err) {
 			return intents.Terminal("provider read before takeover delete refused permanently: " + err.Error())
@@ -139,7 +139,7 @@ func (h *NMIScheduleTakeoverHandler) deleteWriteOutcome(ctx context.Context, cli
 	case nmiWriteDisarmed:
 		return intents.UnprovenBeforeEffect(intent, "nmi takeover delete held by posture gate: "+err.Error())
 	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent.Attempts, "takeover delete_subscription", err)
+		return nmiAuthDenialOutcome(intent, "takeover delete_subscription", err)
 	case nmiWriteNotDispatched:
 		return intents.Retryable("takeover delete_subscription not dispatched: " + err.Error())
 	case nmiWriteRefused:

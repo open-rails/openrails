@@ -4,6 +4,8 @@ package critical_test
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,7 +295,7 @@ func TestResumedCollection(t *testing.T) {
 		require.NoError(t, owned(), "a quote of an applied change locks no later one")
 	})
 
-	t.Run("OR-J16-S92/an-nmi-dunning-attempt-within-three-days-of-the-next-rebill-passes-over-the-missed-period", func(t *testing.T) {
+	t.Run("OR-J16-S92/an-nmi-dunning-attempt-within-three-days-of-the-next-rebill-waits-for-nmi-without-a-paid-period", func(t *testing.T) {
 		n := newResumedEnds(t)
 		comp, err := n.a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
 			CustomerID: n.sub.CustomerID, ProductID: n.sub.ProductID, Hours: ptr(14 * 24), Reason: billing.GrantReasonComp,
@@ -304,19 +306,18 @@ func TestResumedCollection(t *testing.T) {
 		fleet := startFleet(t, n.a.world)
 		// First let overdueRenewals + psp_reads observe the missed renewal and enter past_due.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		before := subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.NotNil(t, before.CurrentPeriodEndsAt)
+		periodEnd := *before.CurrentPeriodEndsAt
 
 		// Now advance inside the 72h proximity cutoff (2 days before NMI's next scheduled rebill).
 		n.a.clock.advanceTo(nextDue.Add(-48 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 
-		// No manual_rebill is attempted; period A is passed over, the
-		// subscription stays active with entitlement intact, and NMI's
-		// schedule is not canceled.
-		sub := subscriptionState(t, n.a, n.sub.ID, "active")
+		sub := subscriptionState(t, n.a, n.sub.ID, "past_due")
 		require.NotNil(t, sub.CurrentPeriodEndsAt)
-		sameInstant(t, nextDue, *sub.CurrentPeriodEndsAt)
+		sameInstant(t, periodEnd, *sub.CurrentPeriodEndsAt)
 		require.Zero(t, n.rebills(t, n.sub.ID), "no manual_rebill inside 72h of next scheduled rebill")
 		require.Empty(t, n.p.charges(), "no NMI charge sent inside 72h cutoff")
 		require.Zero(t, n.intents(t, "provider_cancel", ""), "NMI schedule must not be canceled on proximity pass-over")
@@ -328,5 +329,82 @@ func TestResumedCollection(t *testing.T) {
 		sameInstant(t, comp[0].StartsAt, grants.Items[0].StartsAt)
 		require.NotNil(t, grants.Items[0].EndsAt)
 		sameInstant(t, *comp[0].EndsAt, *grants.Items[0].EndsAt)
+	})
+
+	t.Run("OR-J16-S226/under-suspend-a-passed-over-nmi-renewal-grants-no-access", func(t *testing.T) {
+		n := newResumedEnds(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		nextDue := n.pause(t, 4, "202").Add(7 * 24 * time.Hour)
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+
+		n.a.clock.advanceTo(nextDue.Add(-48 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays suspended while awaiting NMI's rebill")
+		require.Zero(t, n.rebills(t, n.sub.ID), "no manual_rebill inside 72h of next scheduled rebill")
+		require.Empty(t, n.p.charges(), "no NMI charge sent inside 72h cutoff")
+
+		n.card("")
+		// Let the provider wait expire so the billing pass reads the rebill.
+		n.a.clock.advanceTo(nextDue.Add(49 * time.Hour))
+		sales := n.p.core.RunDue()
+		require.Len(t, sales, 1)
+		require.Empty(t, sales[0].Declined)
+		require.NoError(t, n.p.persist(t.Context()))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+
+		paid := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.NotNil(t, paid.CurrentPeriodStartsAt)
+		sameInstant(t, nextDue, *paid.CurrentPeriodStartsAt)
+		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "NMI's approved rebill restores access")
+	})
+
+	t.Run("OR-J16-S228/keep-grace-ends-when-the-final-retry-declines-even-with-the-stop-disarmed", func(t *testing.T) {
+		n := newResumedEnds(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{
+				Tiers: []billing.DunningTier{{RetryAfterHours: []int{24}}},
+			}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		n.pause(t, 4, "202")
+		fleet := quietFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		var final *time.Time
+		eventually(t, func() bool {
+			current, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
+			if err != nil || current.Dunning == nil || current.Dunning.Attempts != 1 {
+				return false
+			}
+			final = current.Dunning.NextRetryAt
+			return final != nil
+		}, 20*time.Second, 20*time.Millisecond, "first own decline schedules the final retry")
+		armDestructive(t, n.a, false)
+		n.a.clock.advanceTo(final.Add(time.Minute))
+		hold := n.p.core.Hold(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/transact.php") }, nmimock.HoldRequest)
+		defer hold.Release()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-hold.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the final retry never reached NMI")
+		}
+		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "the due date alone leaves grace in place")
+		hold.Release()
+		settleOperations(t, fleet)
+
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.Len(t, n.p.charges(), 2, "the final retry actually ran")
+		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "confirmed exhaustion ends grace")
+		require.Zero(t, n.intents(t, "provider_cancel", ""), "the provider stop is held")
 	})
 }

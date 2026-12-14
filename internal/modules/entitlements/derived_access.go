@@ -203,12 +203,16 @@ func synthesizeDerivedAccessRows(
 		coveredByPaid := hasPaid && r.CurrentPeriodEndsAt != nil && !paidEnd.Before(r.CurrentPeriodEndsAt.UTC())
 		isBookCancelGrace := r.Status == string(models.StatusActive) && r.CancelAtPeriodEnd &&
 			r.BookAsOf != nil && r.CurrentPeriodEndsAt != nil && !coveredByPaid
+		periodEnd := pEnd
+		if periodEnd != nil && r.GraceCutoffAt != nil && r.GraceCutoffAt.Before(*periodEnd) {
+			periodEnd = r.GraceCutoffAt
+		}
 		if (r.Status == string(models.StatusActive) || r.Status == string(models.StatusPastDue)) &&
-			!isBookCancelGrace && !r.PeriodRefundRevoked && pEnd != nil && pEnd.After(pStart) {
+			!isBookCancelGrace && !r.PeriodRefundRevoked && periodEnd != nil && periodEnd.After(pStart) {
 			k := winKey{subID: subID, productID: r.ProductID, sourceType: string(models.AccessSourceSubscription), startsAt: pStart.UnixMicro()}
 			if !seen[k] {
 				seen[k] = true
-				endCopy := pEnd.UTC()
+				endCopy := periodEnd.UTC()
 				appendRow(gen.ListProductAccessPageRow{
 					ID:            derivedAccessID(pStart, subID, r.ProductID, models.AccessSourceSubscription),
 					MerchantID:    merchantID,
@@ -239,8 +243,8 @@ func synthesizeDerivedAccessRows(
 			if r.BookAsOf != nil && r.EndedAt != nil {
 				bookAt := r.BookAsOf.UTC()
 				sAt := bookAt
-				if at.Before(sAt) {
-					sAt = at
+				if r.StartedAt != nil && r.StartedAt.After(sAt) {
+					sAt = r.StartedAt.UTC()
 				}
 				if hasPaid && paidEnd.After(sAt) {
 					sAt = paidEnd
@@ -289,6 +293,9 @@ func synthesizeDerivedAccessRows(
 				eAt := pEnd.UTC().Add(RenewalGraceDuration(pSpan))
 				gEnd = &eAt
 			}
+		}
+		if r.GraceCutoffAt != nil && (gEnd == nil || r.GraceCutoffAt.Before(*gEnd)) {
+			gEnd = r.GraceCutoffAt
 		}
 		if gStart != nil && (gEnd == nil || gEnd.After(*gStart)) {
 			k := winKey{subID: subID, productID: r.ProductID, sourceType: string(models.AccessSourceGrace), startsAt: gStart.UnixMicro()}

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -150,7 +151,11 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)
 			}
 		}
-		return intents.Parked("arm accepted recurring charge: " + err.Error())
+		reason := "arm accepted recurring charge: " + err.Error()
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, p.Instrument.PSPID, reason))
+		}
+		return intents.ParkedOn(reason, err)
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
@@ -191,14 +196,22 @@ func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, i
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), "")
 	if err != nil {
-		return intents.Retryable("the obligation's order cannot be read before a new attempt: " + err.Error()), true
+		reason := "the obligation's order cannot be read before a new attempt: " + err.Error()
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, p.Instrument.PSPID, reason)), true
+		}
+		return intents.Retryable(reason), true
 	}
 	if found {
 		return h.completePaid(ctx, in, p, receipt), true
 	}
 	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.railRegistry())
 	if err != nil {
-		return intents.Retryable("the obligation's attempts cannot be qualified before submission: " + err.Error()), true
+		reason := "the obligation's attempts cannot be qualified before submission: " + err.Error()
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, p.Instrument.PSPID, reason)), true
+		}
+		return intents.Retryable(reason), true
 	}
 	if attempts.Declined {
 		refusal := intents.RecurringDecline{ResponseCode: attempts.DeclineCode, Reference: attempts.DeclineTransactionID, Issuer: attempts.DeclineIssuer, At: attempts.DeclineAt}
@@ -257,6 +270,12 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 	})
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
+	}
+	if errors.Is(err, rails.ErrCredentialsRejected) && errors.Is(err, charge.ErrNotDispatched) {
+		if clearErr := intents.NewStore(h.DB).TakeBackProgress(ctx, in, "submitted_at"); clearErr != nil {
+			return intents.Ambiguous("record renewal credential refusal: " + clearErr.Error())
+		}
+		return intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, p.Instrument.PSPID, "NMI renewal refused credentials: "+err.Error()))
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)

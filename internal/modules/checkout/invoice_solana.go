@@ -113,14 +113,14 @@ func (s *Collector) openSolana(ctx context.Context, target payable, attemptID, p
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
 	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.deps.db.NewWithPgxTx(tx)
 		if target.session != nil {
-			return s.openCheckoutSolana(ctx, d, mid.UUID(), target, attemptID, psp, reference, raw, validUntil, replaces)
+			return s.openCheckoutSolana(ctx, d, mid.UUID(), target, attemptID, psp, reference, state, validUntil, replaces)
+		}
+		raw, err := json.Marshal(state)
+		if err != nil {
+			return err
 		}
 		invoice := target.invoice
 		q := d.Gen(ctx)
@@ -179,10 +179,17 @@ func (s *Collector) openSolana(ctx context.Context, target payable, attemptID, p
 	})
 }
 
-func (s *Collector) openCheckoutSolana(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID, psp uuid.UUID, reference string, raw []byte, validUntil time.Time, replaces uuid.UUID) error {
+func (s *Collector) openCheckoutSolana(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID, psp uuid.UUID, reference string, state map[string]any, validUntil time.Time, replaces uuid.UUID) error {
 	q := d.Gen(ctx)
 	now := s.now()
-	if replaces != uuid.Nil {
+	var p gen.CreateCollectionParams
+	if replaces == uuid.Nil {
+		var err error
+		p, err = s.lockPayable(ctx, d, merchantID, target, attemptID)
+		if err != nil {
+			return err
+		}
+	} else {
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: target.customer}); err != nil {
 			return err
 		}
@@ -196,18 +203,31 @@ func (s *Collector) openCheckoutSolana(ctx context.Context, d *db.DB, merchantID
 		if current.CollectionID == nil || *current.CollectionID != replaces || current.PaymentStatus != string(billing.PaymentIntentRequiresAction) {
 			return invoices.ErrInProgress
 		}
+		prior, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: merchantID, ID: replaces})
+		if err != nil {
+			return err
+		}
+		if prior.Status != models.OperationRequiresAction && prior.Status != models.OperationExpired {
+			return invoices.ErrInProgress
+		}
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
 			MerchantID: merchantID, ID: replaces, Status: models.OperationExpired, Reason: &requoted, Now: now,
 		}); err != nil {
 			return err
 		}
-		if _, err := q.SetCheckoutPaymentFailed(ctx, gen.SetCheckoutPaymentFailedParams{
-			MerchantID: merchantID, ID: target.id, OperationID: replaces, Now: now,
-		}); err != nil {
-			return err
+		if current.CreditedAmount > 0 {
+			draw := railStateText(prior.RailState, "credit_draw_attempt")
+			if draw == "" {
+				draw = replaces.String()
+			}
+			state["credit_draw_attempt"] = draw
+		}
+		p = gen.CreateCollectionParams{
+			MerchantID: merchantID, CustomerID: target.customer, CheckoutSessionID: &current.ID,
+			Amount: prior.Amount, Currency: prior.Currency, Now: now,
 		}
 	}
-	p, err := s.lockPayable(ctx, d, merchantID, target, now)
+	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}

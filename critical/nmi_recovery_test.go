@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -29,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -832,6 +834,68 @@ func TestRecordedRenewals(t *testing.T) {
 		require.Empty(t, p.charges(), "nothing is charged")
 	})
 
+	t.Run("OR-J60-S57/a-refund-of-an-nmi-renewal-keeps-its-cycle-and-refund-policy-decides-access", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		armDestructive(t, a, true)
+		schedule, due := *sub.RailSubscriptionID, sub.CurrentPeriodEndsAt.UTC()
+		next := due.Add(7 * 24 * time.Hour)
+		mid, psp := a.alpha.MerchantID(), sub.PSPID.UUID()
+		verifier := worldVerifier(a.world)
+
+		renewal := p.core.AddScheduleSale(schedule, due)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(2 * time.Hour))
+		readHistory(t, verifier, mid, psp)
+
+		renewed := readStateOf(t, a, sub.ID)
+		sameInstant(t, due, renewed.start)
+		sameInstant(t, next, renewed.end)
+		require.Equal(t, billing.SubscriptionActive, renewed.status)
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
+		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
+		renewalID := payments.Items[i].ID
+
+		_, err = a.alpha.Payments().Refund(t.Context(), renewalID, billing.RefundPaymentParams{
+			Amount: decUSD(1_000_000), Reason: "Goodwill",
+		}, openrails.WithIdempotencyKey("goodwill-"+renewalID.String()))
+		require.NoError(t, err)
+		parityHolds(t, a, sub.ID, "a $1 refund leaves the renewed cycle where it is")
+		readHistory(t, verifier, mid, psp)
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, due.Add(-time.Hour), a.clock.Now()))
+		partial := readStateOf(t, a, sub.ID)
+		sameInstant(t, renewed.start, partial.start, "the partial refund keeps the renewal period")
+		sameInstant(t, renewed.end, partial.end)
+		require.Equal(t, renewed.status, partial.status)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
+
+		refundInFull(t, a, renewalID)
+		parityHolds(t, a, sub.ID, "a full refund leaves the renewed cycle where it is")
+		readHistory(t, verifier, mid, psp)
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, due.Add(-time.Hour), a.clock.Now()))
+		full := readStateOf(t, a, sub.ID)
+		sameInstant(t, due, full.start, "the full refund keeps the renewal period")
+		sameInstant(t, next, full.end)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
+
+		following := next.Add(7 * 24 * time.Hour)
+		p.core.AddScheduleSale(schedule, next)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = following })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(next.Add(2 * time.Hour))
+		readHistory(t, verifier, mid, psp)
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, due.Add(-time.Hour), a.clock.Now()))
+		current := readStateOf(t, a, sub.ID)
+		sameInstant(t, next, current.start)
+		sameInstant(t, following, current.end)
+		require.Equal(t, billing.SubscriptionActive, current.status)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
+		charges := slices.DeleteFunc(p.charges(), func(call nmimock.Call) bool { return call.Form.Get("type") == "refund" })
+		require.Empty(t, charges, "OpenRails charges nothing itself")
+	})
+
 	t.Run("OR-J60-S54/an-nmi-rebill-a-read-repairs-after-a-full-refund-is-raised-for-review", func(t *testing.T) {
 		for _, refund := range []string{refundedBeforeRenewal, notRefunded, refundedAfterRenewal} {
 			t.Run(refund, func(t *testing.T) {
@@ -990,4 +1054,14 @@ func readHistory(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, ps
 		}
 	}
 	t.Fatal("the history read is not done after 20 runs")
+}
+
+// parityHolds is that a dry-run reprojection of sub changes nothing: what is
+// stored is what its facts derive.
+func parityHolds(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, msg string) {
+	t.Helper()
+	results, err := subscriptionlog.Reproject(t.Context(), internalengine.Graph(a.engine).Runtime.DB, a.alpha.MerchantID().UUID(), []uuid.UUID{sub.UUID()}, a.clock.Now(), subscriptionlog.WithDryRun(true))
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.False(t, results[0].Changed, msg)
 }

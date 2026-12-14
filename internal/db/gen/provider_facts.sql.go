@@ -96,7 +96,7 @@ WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL
        OR s.started_at > $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at
 `
 
 type RecoverSubscriptionStartParams struct {
@@ -171,6 +171,7 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.EndReason,
+			&i.GraceCutoffAt,
 		); err != nil {
 			return nil, err
 		}
@@ -200,7 +201,7 @@ UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
   FROM charges c
  WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
    AND (s.provider_read_at IS NULL OR s.provider_read_at <= $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at
 `
 
 type StampProviderReadParams struct {
@@ -270,6 +271,7 @@ func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadPa
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.EndReason,
+			&i.GraceCutoffAt,
 		); err != nil {
 			return nil, err
 		}

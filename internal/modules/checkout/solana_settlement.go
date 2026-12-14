@@ -150,6 +150,15 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *gen.BillingPaym
 	return true, nil
 }
 
+// ExpireSolanaCheckout releases the allocation once the chain watch ends unpaid.
+func (s *Collector) ExpireSolanaCheckout(ctx context.Context, d *db.DB, collection gen.BillingPaymentCollection) error {
+	row, err := d.Gen(ctx).GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: collection.MerchantID, ID: *collection.CheckoutSessionID})
+	if err != nil || row.CreditedAmount == 0 {
+		return err
+	}
+	return s.sessions.Declined(ctx, d, row.ID, collection.ID, nil)
+}
+
 // creditSolanaTransfer credits the purchase from its accepted terms, inside
 // a savepoint: a transfer that already settled another collection, or a
 // purchase that refuses, leaves nothing. Its payment keeps the transfer as

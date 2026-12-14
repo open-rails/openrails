@@ -183,10 +183,9 @@ var ErrReferenceUndetermined = errors.New("solana: could not determine whether a
 
 // ReferenceHasOurTransfer reports whether a transaction built for this
 // purchase (its memo) and paying the recipient has landed on the reference at
-// confirmed commitment. Failed, foreign and unreadable transactions do not
-// count, so they cannot stop the buyer from retrying. The check is bounded in
-// signatures read and time; past either bound it answers
-// ErrReferenceUndetermined.
+// confirmed commitment. Failed or foreign transactions do not count.
+// Unreadable transactions or a read past either bound leave the outcome
+// undetermined.
 func (s *SolanaTransactionService) ReferenceHasOurTransfer(ctx context.Context, reference, recipient, mint string, sessionID uuid.UUID) (bool, error) {
 	rpc := s.rpcClient(ctx)
 	if rpc == nil {
@@ -212,7 +211,7 @@ func (s *SolanaTransactionService) ReferenceHasOurTransfer(ctx context.Context, 
 				MemoLocalID: sessionID, MemoPolicy: solanarpc.MemoRequired, Commitment: chainrpc.CommitmentConfirmed,
 			})
 			switch {
-			case errors.Is(err, solanarpc.ErrForeignTransfer), errors.Is(err, solanarpc.ErrFailedOnChain), errors.Is(err, solanarpc.ErrUnreadableTransfer):
+			case errors.Is(err, solanarpc.ErrForeignTransfer), errors.Is(err, solanarpc.ErrFailedOnChain):
 				continue
 			case err != nil:
 				return false, errors.Join(ErrReferenceUndetermined, err)

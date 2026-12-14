@@ -204,6 +204,25 @@ func Reproject(
 	return results, nil
 }
 
+// BookOnlyNMIEnd checks whether an NMI schedule's local end came only from an import.
+func BookOnlyNMIEnd(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+		return false, nil
+	}
+	var bookOnly bool
+	err := d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(sub.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
+		results, err := ReprojectInTx(ctx, d.NewWithPgxTx(tx), sub.MerchantID, []uuid.UUID{sub.ID}, now, WithDryRun(true), WithSkipVerification())
+		if err == nil && len(results) > 0 {
+			bookOnly = results[0].Derived.BookOnlyEnd
+		}
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("check NMI stop provenance: %w", err)
+	}
+	return bookOnly, nil
+}
+
 // ReprojectInTx projects subIDs inside an existing merchant transaction held by
 // txdb. It enforces canonical customers -> subscriptions lock order (sorted
 // customer_id via LockCustomerForSpend before sorted sub_id via
@@ -969,6 +988,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 		!sameTimeMicro(cur.StartedAt, targetStartedAt) ||
 		!sameTimeMicro(cur.CurrentPeriodStartsAt, targetPeriodStart) ||
 		!sameTimeMicro(cur.CurrentPeriodEndsAt, targetPeriodEnd) ||
+		!sameTimeMicro(cur.GraceCutoffAt, d.GraceCutoffAt) ||
 		!sameTimeMicro(cur.DeletionScheduledAt, targetDeletionScheduledAt) ||
 		!sameID(cur.PriceID, targetPriceID) ||
 		cur.ProductID != targetProductID ||
@@ -1012,6 +1032,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 			EndedAt:                       targetEndedAt,
 			CurrentPeriodStartsAt:         targetPeriodStart,
 			CurrentPeriodEndsAt:           targetPeriodEnd,
+			GraceCutoffAt:                 utcPtr(d.GraceCutoffAt),
 			Rail:                          targetRail,
 			PspID:                         targetPspID,
 			RailSubscriptionID:            targetRailSubID,

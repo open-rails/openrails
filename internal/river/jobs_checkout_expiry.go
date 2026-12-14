@@ -38,7 +38,11 @@ const checkoutExpiryBatch = 200
 // since before at.
 func (w CheckoutExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	due, err := invoices.ExpiryMerchants(ctx, w.DB, at, uuid.Nil, 1)
-	return len(due) > 0, err
+	if err != nil || len(due) > 0 {
+		return len(due) > 0, err
+	}
+	credit, err := w.DB.GenDirectory().ListCheckoutCreditToReconcile(ctx, 1)
+	return len(credit) > 0, err
 }
 
 // Pass pages through the merchants with something due and drains each, within
@@ -50,14 +54,15 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 	now := workerNow(w.Clock)
 	// One merchant's failure never stops the others; the job reports them all.
 	failed := apperr.NewTally("merchants")
+	reconcileErr := w.Checkouts.ReconcileOpenCredit(ctx, now, checkoutExpiryBatch)
 	for after := uuid.Nil; ; {
 		merchants, err := invoices.ExpiryMerchants(ctx, w.DB, now, after, checkoutExpiryBatch)
 		if err != nil {
-			return errors.Join(failed.Err(), fmt.Errorf("checkout expiry: list merchants: %w", err))
+			return errors.Join(reconcileErr, failed.Err(), fmt.Errorf("checkout expiry: list merchants: %w", err))
 		}
 		for _, id := range merchants {
 			if err := ctx.Err(); err != nil {
-				return errors.Join(failed.Err(), fmt.Errorf("checkout expiry: %w", err))
+				return errors.Join(reconcileErr, failed.Err(), fmt.Errorf("checkout expiry: %w", err))
 			}
 			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "checkout expiry sweep", func(ctx context.Context) error {
 				if err := w.Checkouts.ExpireDue(ctx, now, checkoutExpiryBatch); err != nil {
@@ -93,11 +98,11 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 	for after := uuid.Nil; ; {
 		stale, err := w.DB.GenDirectory().ListStaleSetupMerchants(ctx, gen.ListStaleSetupMerchantsParams{Before: before, Now: now, AfterMerchantID: after, MerchantLimit: checkoutExpiryBatch})
 		if err != nil {
-			return errors.Join(failed.Err(), fmt.Errorf("card save expiry: list merchants: %w", err))
+			return errors.Join(reconcileErr, failed.Err(), fmt.Errorf("card save expiry: list merchants: %w", err))
 		}
 		for _, id := range stale {
 			if err := ctx.Err(); err != nil {
-				return errors.Join(failed.Err(), fmt.Errorf("card save expiry: %w", err))
+				return errors.Join(reconcileErr, failed.Err(), fmt.Errorf("card save expiry: %w", err))
 			}
 			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "card save expiry", func(ctx context.Context) error {
 				_, err := w.DB.Gen(ctx).AbandonStalePaymentMethodSetups(ctx, gen.AbandonStalePaymentMethodSetupsParams{MerchantID: id, Before: before, Now: now})
@@ -107,7 +112,7 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 			}
 		}
 		if len(stale) < checkoutExpiryBatch {
-			return failed.Err()
+			return errors.Join(reconcileErr, failed.Err())
 		}
 		after = stale[len(stale)-1]
 	}

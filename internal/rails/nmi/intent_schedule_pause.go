@@ -178,7 +178,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	}
 	if outcome, settled, err := h.settled(ctx, client, intent, p); err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent.Attempts, "nmi read before the update", err)
+			return nmiAuthDenialOutcome(intent, "nmi read before the update", err)
 		}
 		if isPermanentNMIV5Refusal(err) {
 			return intents.Terminal("nmi read before the update refused permanently: " + err.Error())
@@ -206,7 +206,7 @@ func (h *NMISchedulePauseHandler) classifyPauseWriteError(ctx context.Context, c
 	case nmiWriteDisarmed:
 		return intents.UnprovenBeforeEffect(intent, "nmi schedule pause held by posture gate: "+err.Error())
 	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent.Attempts, "update_subscription paused_subscription", err)
+		return nmiAuthDenialOutcome(intent, "update_subscription paused_subscription", err)
 	case nmiWriteNotDispatched:
 		return intents.Retryable("update_subscription paused_subscription not dispatched: " + err.Error())
 	case nmiWriteDirectPostRefused:

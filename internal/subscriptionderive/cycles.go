@@ -328,6 +328,8 @@ type stage1State struct {
 	importEndedAt              *time.Time
 	importReason               *models.EndReason
 	importCAPE                 bool
+	bookCutover                time.Time
+	bookAccessEnd              *time.Time
 }
 
 type pendingMeta struct {
@@ -698,6 +700,23 @@ func resolveStage1(ci canonicalInput) stage1State {
 		}
 	}
 
+	// Use the first active book, or the latest declaration for ended imports.
+	var earliestActive *ImportBookFact
+	for i := range ci.importBooks {
+		book := &ci.importBooks[i]
+		if book.FirstActiveAsOf != nil && (earliestActive == nil || book.FirstActiveAsOf.Before(*earliestActive.FirstActiveAsOf)) {
+			earliestActive = book
+		}
+	}
+	if earliestActive != nil {
+		st.bookCutover = earliestActive.FirstActiveAsOf.UTC()
+		st.bookAccessEnd = cloneTimePtr(earliestActive.BookAccessEnd)
+	} else if len(ci.importBooks) > 0 {
+		book := ci.importBooks[len(ci.importBooks)-1]
+		st.bookCutover = book.DeclaredAt.UTC()
+		st.bookAccessEnd = cloneTimePtr(book.BookAccessEnd)
+	}
+
 	// Non-engine calendar anchor is disallowed by DB invariant.
 	if st.collectionPolicy != models.CollectionPolicyEngine {
 		st.calendarAnchorAt = nil
@@ -895,7 +914,6 @@ type stage2Result struct {
 	unpaidCycleDue         *time.Time
 	latestSettledPaymentAt time.Time
 	reversedPaymentIDs     map[uuid.UUID]bool
-	rejectedPassOverNext   *time.Time
 }
 
 // resolveStage2 builds the settled PaidSpan timeline (Paid-Through Law) and
@@ -1231,57 +1249,6 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			}
 		}
 
-		// Verified nmi_pass_over: only when prior cycle paid & no multi-cycle unpaid decline streak.
-		hasResumed := hasFactType(ci.facts, FactCollectionResumed)
-		if !hasResumed {
-			for _, inv := range ci.invoices {
-				if inv.BillKind == "renewal" && inv.DunningResumedAt != nil {
-					hasResumed = true
-					break
-				}
-			}
-		}
-		for _, f := range ci.facts {
-			if f.Type != FactNMIPassOver || f.PassOver == nil {
-				continue
-			}
-			po := f.PassOver
-			if !po.NextBillingAt.After(po.FromDue) {
-				continue
-			}
-			passOverResumed := hasResumed
-			if !passOverResumed {
-				if _, latest := latestValidSpan(res.spans); latest != nil && po.FromDue.UTC().After(latest.End) {
-					ownAttemptOnPaid := false
-					paidFloor := latest.End.Add(-AlignmentSlack(latest.Start, &latest.End))
-					for _, a := range failedAttempts {
-						if !a.ProviderSchedule && !a.AttemptedAt.UTC().Before(paidFloor) && a.AttemptedAt.UTC().Before(po.FromDue.UTC()) {
-							ownAttemptOnPaid = true
-							break
-						}
-					}
-					if !ownAttemptOnPaid {
-						passOverResumed = true
-					}
-				}
-			}
-			if canPassOverToActive(po.FromDue.UTC(), st.cycle, settledPayments, res.spans, failedAttempts, passOverResumed) {
-				var priorStart *time.Time
-				if _, latest := latestValidSpan(res.spans); latest != nil && latest.Start != nil && latest.Start.Before(po.NextBillingAt.UTC()) {
-					priorStart = cloneTimePtr(latest.Start)
-				}
-				addSpan(PaidSpan{
-					Start:      priorStart,
-					End:        po.NextBillingAt.UTC(),
-					Source:     "nmi_pass_over",
-					EvidenceAt: f.EffectiveAt.UTC(),
-				})
-			} else {
-				next := po.NextBillingAt.UTC()
-				res.rejectedPassOverNext = &next
-			}
-		}
-
 	case models.CollectionPolicyProvider:
 		for _, f := range ci.facts {
 			switch f.Type {
@@ -1535,6 +1502,10 @@ func alignNMIPaidSpanEnd(
 	if !next.After(start) {
 		return end
 	}
+	if st.bookAccessEnd != nil && st.bookAccessEnd.Before(st.bookCutover) &&
+		!end.After(st.bookCutover) && next.After(end) {
+		return end
+	}
 
 	if isInitial {
 		return next
@@ -1562,51 +1533,6 @@ func liveScheduleNextBilling(st stage1State) *time.Time {
 		}
 	}
 	return nil
-}
-
-func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []PaymentFact, spans []PaidSpan, failedAttempts []AttemptFact, hasResumed bool) bool {
-	if !cycle.known() {
-		return false
-	}
-	priorFloor := cycle.add(due, -1).Add(-multiCycleFloorSlack)
-
-	var latestPaid time.Time
-	for _, p := range settledPayments {
-		if !p.OccurredAt.UTC().After(due) && p.OccurredAt.UTC().After(latestPaid) {
-			latestPaid = p.OccurredAt.UTC()
-		}
-	}
-
-	if !latestPaid.IsZero() {
-		if hasResumed {
-			return true
-		}
-		if latestPaid.Before(priorFloor) {
-			return false
-		}
-	} else {
-		_, latest := latestValidSpan(spans)
-		if latest == nil || latest.Start == nil {
-			return false
-		}
-		if hasResumed {
-			return true
-		}
-		if latest.Start.Before(priorFloor) {
-			return false
-		}
-	}
-
-	// Reject if a multi-cycle unpaid decline streak exists before this due cycle.
-	earlierCutoff := due.Add(-DefaultAlignmentSlack)
-	for _, a := range failedAttempts {
-		at := a.AttemptedAt.UTC()
-		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
-			return false
-		}
-	}
-
-	return true
 }
 
 func computeUnpaidCycleDue(ci canonicalInput, st stage1State, res stage2Result, failedAttempts []AttemptFact) *time.Time {

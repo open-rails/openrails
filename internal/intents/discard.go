@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -86,7 +87,7 @@ func Discardable(in gen.BillingAction) bool {
 // discarded them and why, clearing blocked_by, releasing any pending refund
 // reservations, closing any bound processing collections, and finishing any
 // admitted destructive commands.
-func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult, error) {
+func (s *Store) Discard(ctx context.Context, req DiscardRequest, at time.Time) (DiscardResult, error) {
 	var out DiscardResult
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -142,7 +143,7 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult,
 				}
 			}
 		} else if len(ids) > 0 {
-			discarded, err := s.discardPage(ctx, mid.UUID(), ids, note, actor, reason)
+			discarded, err := s.discardPage(ctx, mid.UUID(), ids, note, actor, reason, at)
 			if err != nil {
 				return out, err
 			}
@@ -163,7 +164,7 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult,
 	}
 }
 
-func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingAction, error) {
+func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string, at time.Time) ([]gen.BillingAction, error) {
 	var discarded []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
@@ -172,7 +173,7 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID,
 			return fmt.Errorf("intents: lock conversion refund customers: %w", err)
 		}
 		rows, err := q.DiscardActions(ctx, gen.DiscardActionsParams{
-			Reason: note, CanceledBy: string(by), CancelReason: reason,
+			Reason: note, CanceledBy: string(by), CancelReason: reason, CanceledAt: at.UTC(),
 			MerchantID: mid, Ids: ids, Fences: cancelFences,
 		})
 		if err != nil {
@@ -200,6 +201,30 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID,
 				MerchantID: mid, OperationIds: discardedIDs, Now: rows[0].UpdatedAt,
 			}); err != nil {
 				return fmt.Errorf("intents: clear discarded erasure fences: %w", err)
+			}
+			stalled, err := q.StallDiscardedRenewals(ctx, gen.StallDiscardedRenewalsParams{
+				MerchantID: mid, Ids: discardedIDs, Now: rows[0].UpdatedAt,
+			})
+			if err != nil {
+				return fmt.Errorf("intents: stall discarded renewals: %w", err)
+			}
+			for _, row := range stalled {
+				due := row.DueAt.UTC()
+				key := incidents.DiscardedRenewalKey(row.SubscriptionID, due)
+				evidence, _ := json.Marshal(map[string]string{
+					"subscription_id":     row.SubscriptionID.String(),
+					"collection_policy":   row.CollectionPolicy,
+					"status":              row.Status,
+					"due_at":              due.Format(time.RFC3339Nano),
+					"discarded_action_id": row.ActionID.String(),
+					"reason":              reason,
+				})
+				const action = "Staff discarded these renewal charges. End the subscription or charge an engine subscription from now. A verified payment or a later billing period closes the item."
+				if _, err := incidents.Raise(ctx, q, incidents.Incident{
+					Merchant: mid, Type: incidents.RenewalStalled, Subject: incidents.RenewalDiscarded, Action: action, Evidence: evidence,
+				}, incidents.Item{Key: key, Body: evidence}); err != nil {
+					return fmt.Errorf("intents: raise discarded renewal %s: %w", key, err)
+				}
 			}
 		}
 		for action := range actions {

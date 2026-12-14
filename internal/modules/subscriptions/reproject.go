@@ -818,6 +818,21 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	return nil
 }
 
+func clearDiscardedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscription, due time.Time, before models.SubscriptionStatus, dunning *subscriptionderive.DerivedDunningCase) error {
+	if due.IsZero() {
+		return nil
+	}
+	if sub.Status == models.StatusEnded || sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(due) ||
+		before == models.StatusPastDue && sub.Status == models.StatusActive ||
+		dunning != nil && dunning.DiscardedRetryResolved {
+		key := incidents.DiscardedRenewalKey(sub.ID, due)
+		if _, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, incidents.RenewalDiscarded, key); err != nil {
+			return fmt.Errorf("clear discarded renewal %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
 func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 	ctx context.Context,
 	txdb *db.DB,
@@ -826,6 +841,12 @@ func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 	now time.Time,
 ) error {
 	q := txdb.Gen(ctx)
+
+	if before.CurrentPeriodEndsAt != nil {
+		if err := clearDiscardedRenewal(ctx, q, after, *before.CurrentPeriodEndsAt, before.Status, derived.Dunning); err != nil {
+			return err
+		}
+	}
 
 	if derived.TerminalHold != nil && derived.TerminalHold.Held {
 		h := derived.TerminalHold
@@ -1167,6 +1188,10 @@ func reprojectEngineWithPending(
 		if err := notificationinbox.Resolve(ctx, txdb.Gen(ctx), sub.CustomerID, sub.UpdatedAt, cleared...); err != nil {
 			return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
 		}
+	}
+
+	if err := clearDiscardedRenewal(ctx, txdb.Gen(ctx), sub, sub.LoadedPeriodEnd(), sub.LoadedStatus(), res.Derived.Dunning); err != nil {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
 	}
 
 	if sub.LifecycleChanged() || res.Changed {

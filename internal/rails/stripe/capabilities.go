@@ -351,17 +351,20 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 
 	resp, err := r.stripeClients().Client(0).Do(httpReq)
 	if err != nil {
-		return rails.HostedCheckoutResult{}, fmt.Errorf("stripe checkout failed: %w", err)
+		return rails.HostedCheckoutResult{}, fmt.Errorf("%w: stripe checkout failed: %w", rails.ErrTransportAmbiguous, err)
 	}
 	defer resp.Body.Close()
 	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
-		return rails.HostedCheckoutResult{}, fmt.Errorf("read stripe checkout response: %w", err)
+		return rails.HostedCheckoutResult{}, fmt.Errorf("%w: read stripe checkout response: %w", rails.ErrTransportAmbiguous, err)
 	}
 	if resp.StatusCode >= 400 {
 		msg := ParseStripeAPIError(body)
 		if msg == "" {
 			msg = fmt.Sprintf("stripe checkout failed (%d)", resp.StatusCode)
+		}
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusConflict {
+			return rails.HostedCheckoutResult{}, fmt.Errorf("%w: %s", rails.ErrRequiresVerification, msg)
 		}
 		return rails.HostedCheckoutResult{}, errors.New(msg)
 	}
@@ -370,10 +373,10 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 		URL string `json:"url"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return rails.HostedCheckoutResult{}, fmt.Errorf("stripe checkout parse failed: %w", err)
+		return rails.HostedCheckoutResult{}, fmt.Errorf("%w: stripe checkout parse failed: %w", rails.ErrRequiresVerification, err)
 	}
 	if strings.TrimSpace(out.URL) == "" || strings.TrimSpace(out.ID) == "" {
-		return rails.HostedCheckoutResult{}, errors.New("stripe checkout returned no session")
+		return rails.HostedCheckoutResult{}, fmt.Errorf("%w: stripe checkout returned no session", rails.ErrRequiresVerification)
 	}
 	return rails.HostedCheckoutResult{SessionID: out.ID, URL: out.URL, ExpiresAt: req.ExpiresAt}, nil
 }

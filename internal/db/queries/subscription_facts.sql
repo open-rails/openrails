@@ -331,7 +331,14 @@ SELECT
     next_attempt_at,
     executed_at,
     created_at,
-    updated_at
+    updated_at,
+    canceled_at,
+    COALESCE((CASE WHEN status = 'discarded' AND origin = 'system' THEN
+        CASE intent_type
+            WHEN 'subscription_collection' THEN payload->>'previous_period_end'
+            WHEN 'manual_rebill' THEN payload->'renewal'->>'period_start'
+        END
+    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS discarded_renewal_due_at
 FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
@@ -339,21 +346,32 @@ ORDER BY subscription_id, created_at, id;
 
 -- name: ListSubscriptionImportsForDerivation :many
 SELECT
-    id,
-    import_id,
-    object_id::uuid AS subscription_id,
-    psp_id,
-    provider_ref,
-    state,
-    reason,
-    occurred_at,
-    applied_as_of,
-    first_active_as_of,
-    pending_end,
-    created_at,
-    updated_at
-FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND kind = 'subscription'
-  AND object_id = ANY(sqlc.arg(subscription_ids)::uuid[])
-ORDER BY object_id, created_at, id;
+    ir.id,
+    ir.import_id,
+    ir.object_id::uuid AS subscription_id,
+    ir.psp_id,
+    ir.provider_ref,
+    ir.state,
+    ir.reason,
+    ir.occurred_at,
+    ir.applied_as_of,
+    ir.first_active_as_of,
+    ir.pending_end,
+    ir.created_at,
+    ir.updated_at,
+    history.ends_at AS book_access_end
+FROM billing.import_records ir
+LEFT JOIN billing.product_access history ON history.merchant_id = ir.merchant_id AND history.id = (
+    SELECT pa.id
+    FROM billing.product_access pa
+    WHERE pa.merchant_id = ir.merchant_id AND pa.customer_id = ir.customer_id
+      AND pa.source_type = 'book_history' AND pa.source_id = ir.object_id::text
+      AND pa.deleted_at IS NULL AND pa.revoked_at IS NULL
+      AND pa.starts_at <= COALESCE(ir.first_active_as_of, ir.applied_as_of)
+    ORDER BY pa.ends_at DESC NULLS FIRST
+    LIMIT 1
+)
+WHERE ir.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND ir.kind = 'subscription'
+  AND ir.object_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+ORDER BY ir.object_id, ir.created_at, ir.id;

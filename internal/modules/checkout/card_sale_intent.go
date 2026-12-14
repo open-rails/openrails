@@ -682,20 +682,29 @@ func (h *CardSaleIntentHandler) absentSale(ctx context.Context, in gen.BillingAc
 	}
 }
 
-func (h *CardSaleIntentHandler) releaseUnconfirmed(ctx context.Context, in gen.BillingAction, reason string) intents.Outcome {
+func (h *CardSaleIntentHandler) releaseUnconfirmed(ctx context.Context, in gen.BillingAction, reason string) (intents.Outcome, error) {
+	if in.CheckoutSessionID != nil {
+		row, err := h.database().Gen(ctx).GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: in.MerchantID, ID: *in.CheckoutSessionID})
+		if err != nil {
+			return intents.Outcome{}, err
+		}
+		if row.CreditedAmount > 0 {
+			return intents.Outcome{}, intents.RejectResolution("this checkout holds credit; confirm the sale or its refusal before releasing it")
+		}
+	}
 	if _, paid, err := intents.LoadCollectedReceipt(in); err != nil {
-		return intents.Ambiguous(err.Error())
+		return intents.Ambiguous(err.Error()), nil
 	} else if paid {
-		return intents.Ambiguous("paid sale cannot be released")
+		return intents.Ambiguous("paid sale cannot be released"), nil
 	}
 	evidence := map[string]any{"released_unconfirmed": true, "release_reason": reason, "submitted_at": intents.EvidenceString(in, "submitted_at")}
 	if record := intents.OperatorResolutionRecord(ctx); record != nil {
 		evidence["operator_resolution"] = record
 	}
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
-		return intents.Ambiguous("cannot retain unconfirmed sale release: " + err.Error())
+		return intents.Ambiguous("cannot retain unconfirmed sale release: " + err.Error()), nil
 	}
-	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence))
+	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence)), nil
 }
 
 // unresolvedSale keeps the sale unknown as a standing operator finding,
@@ -751,7 +760,7 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 			return intents.Outcome{}, intents.RejectResolution("NMI transaction search is unavailable: %v", err)
 		}
 		if order.Transactions == 0 {
-			return h.releaseUnconfirmed(ctx, in, "operator attested release and NMI's order search shows zero transactions"), nil
+			return h.releaseUnconfirmed(ctx, in, "operator attested release and NMI's order search shows zero transactions")
 		}
 		if !order.Declined {
 			return intents.Outcome{}, intents.RejectResolution("NMI shows %d transaction(s) under the order; resolve with the sale's receipt", order.Transactions)

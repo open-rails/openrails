@@ -76,6 +76,10 @@ SELECT s.id,
                        sqlc.arg(suspend_when_held)::boolean,
                        sqlc.arg(now)::timestamptz
                    ) AS w_end
+           ) raw
+           CROSS JOIN LATERAL (
+               SELECT raw.w_start,
+                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id
@@ -123,6 +127,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- in billing.provider_schedules (active/past_due) OR that received confirmed
 -- positive unrefunded rail payments after COALESCE(ended_at, canceled_at)
 -- within active_since (60d) without a subsequent confirmed provider_cancel.
+-- Includes book-only NMI cancels before paid-through.
 -- When non_terminal_only is true, restricts to non-terminal cancellations
 -- ('unknown', 'dunning_exhausted', 'unpaid_cutoff', or NULL) for still-billing
 -- duplicate/solo triage.
@@ -178,20 +183,40 @@ WITH recent_charges AS (
     FROM unrefunded
     ORDER BY subscription_id, occurred_at DESC, payment_id DESC
 ), mirror_live AS (
-    SELECT s.id AS subscription_id
+    SELECT s.id AS subscription_id, provenance.book_end
     FROM billing.subscriptions s
     JOIN billing.provider_schedules ps
       ON ps.merchant_id = s.merchant_id
      AND ps.psp_id = s.psp_id
      AND ps.rail_subscription_key = s.rail_subscription_key
+    LEFT JOIN LATERAL (
+        SELECT (sf.payload->>'status' = 'ended' OR (sf.payload->>'cancel_at_period_end')::boolean) AS ended,
+               sf.effective_at
+        FROM billing.subscription_facts sf
+        WHERE sf.merchant_id = s.merchant_id AND sf.subscription_id = s.id AND sf.fact_type = 'import_declared'
+        ORDER BY sf.effective_at DESC, sf.id DESC
+        LIMIT 1
+    ) b ON s.collection_policy = 'nmi_schedule'
+    CROSS JOIN LATERAL (
+        SELECT (COALESCE(b.ended, false) AND NOT EXISTS (
+            SELECT 1 FROM billing.subscription_facts sf
+            WHERE sf.merchant_id = s.merchant_id AND sf.subscription_id = s.id
+              AND (
+                  (sf.fact_type IN ('resume_requested', 'reinstate_requested') AND sf.effective_at >= b.effective_at)
+                  OR (s.status = 'ended' AND sf.fact_type = 'cancel_requested' AND sf.source NOT IN ('import', 'provider')
+                      AND NOT COALESCE((sf.payload->>'reason_only')::boolean, false))
+              )
+        )) AS book_end
+    ) provenance
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
       AND s.deleted_at IS NULL
-      AND s.status = 'ended'
+      AND (s.status = 'ended' OR s.cancel_at_period_end AND provenance.book_end)
       AND s.collection_policy <> 'engine'
       AND ps.status IN ('active', 'past_due')
       AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
       AND (
           NOT sqlc.arg(non_terminal_only)::boolean
+          OR provenance.book_end
           OR s.end_reason IS NULL
           OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
           OR (
@@ -206,7 +231,8 @@ WITH recent_charges AS (
               )
           )
       )
-      AND (COALESCE(s.ended_at, s.canceled_at) IS NULL OR ps.observed_at > COALESCE(s.ended_at, s.canceled_at))
+      AND (CASE WHEN provenance.book_end THEN s.canceled_at ELSE COALESCE(s.ended_at, s.canceled_at) END IS NULL
+           OR ps.observed_at > CASE WHEN provenance.book_end THEN s.canceled_at ELSE COALESCE(s.ended_at, s.canceled_at) END)
 ), candidates AS (
     SELECT subscription_id FROM mirror_live
     UNION
@@ -223,10 +249,13 @@ SELECT s.id,
        s.psp_id,
        s.rail,
        s.rail_subscription_id,
+       s.status,
+       COALESCE(ml.book_end, false)::boolean AS book_end,
        s.end_reason,
        COALESCE(s.started_at, s.created_at)::timestamptz AS started_at,
        s.ended_at,
        s.canceled_at,
+       s.current_period_ends_at,
        s.provider_read_at,
        s.deletion_scheduled_at,
        CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS terms_amount,
@@ -297,6 +326,10 @@ SELECT s.id,
                        sqlc.arg(suspend_when_held)::boolean,
                        sqlc.arg(now)::timestamptz
                    ) AS w_end
+           ) raw
+           CROSS JOIN LATERAL (
+               SELECT raw.w_start,
+                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id
@@ -335,6 +368,7 @@ LEFT JOIN billing.provider_schedules ps
  AND ps.rail_subscription_key = s.rail_subscription_key
 LEFT JOIN charge_summary sm
   ON sm.subscription_id = s.id
+LEFT JOIN mirror_live ml ON ml.subscription_id = s.id
 WHERE (
     ps.status IN ('active', 'past_due')
     OR (

@@ -564,6 +564,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 	// freeze selected address/shipping/tax onto billing.checkout_sessions.
 	actor := networkInvoiceActor(r, mid, link.CustomerID, profile)
 	var boundView *billing.CheckoutSession
+	var fromCredit bool
 	err = r.State.DB.RunInMerchantConn(mctx, func(mctx context.Context) error {
 		if err := db.AdmitCustomer(mctx, r.State.DB.Gen(mctx), mid.UUID(), link.CustomerID.UUID(), profile.Issuer, true); err != nil {
 			return err
@@ -605,18 +606,23 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		if err != nil {
 			return err
 		}
+		curSession, changed, err := r.State.Checkouts.RequoteCredit(mctx, curSession)
+		if err != nil {
+			return err
+		}
 		expectedMinor, perr := moneyutil.ParseWire(curSession.Reg, models.DerefStr(curSession.Currency), body.ExpectedTotal)
 		view, verr := svc.GetCheckoutSession(mctx, actor, sessionID)
 		if verr != nil {
 			return verr
 		}
-		if perr != nil || curSession.Total == nil || curSession.AmountDue() != expectedMinor {
+		if changed || perr != nil || curSession.Total == nil || curSession.AmountDue() != expectedMinor {
 			return &checkout.TotalChangedError{
 				Session: view,
 				Message: "Checkout total changed; review the updated summary before paying.",
 			}
 		}
 		boundView = view
+		fromCredit = !hasRecurring && expectedMinor == 0 && curSession.CreditedAmount > 0
 		return nil
 	})
 	if err != nil {
@@ -639,27 +645,23 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		}
 	}
 
-	// Step 5: Authorize merchant-scoped payment token via NetworkDeps.Vault OUTSIDE any Postgres TX.
-	reusable := body.Reusable || hasRecurring
-	_, authRes, err := netSvc.AuthorizeCheckout(ctx, profile.ID, selectedPMID, mid, link.CustomerID, reusable, "network-checkout:"+sessionID.String()+":"+key)
-	if err != nil {
-		writeNetworkError(r, err, "network vault checkout authorization failed")
-		return
-	}
-
-	// Build billing details from saved network payment method or selected billing/shipping address.
-	billDetails := buildNetworkBillingDetails(pm, profile, body.BillingAddress, shipAddr)
-
-	// Step 6: Settle through OpenRails' native checkout payment engine.
-	payParams := billing.PayParams{
-		ExpectedTotal: body.ExpectedTotal,
-		Reusable:      &reusable,
-		Payment: billing.PaymentParams{
+	// Authorize a card token only when the checkout needs a card.
+	payParams := billing.PayParams{ExpectedTotal: body.ExpectedTotal}
+	reusable := !fromCredit && (body.Reusable || hasRecurring)
+	if !fromCredit {
+		_, authRes, err := netSvc.AuthorizeCheckout(ctx, profile.ID, selectedPMID, mid, link.CustomerID, reusable, "network-checkout:"+sessionID.String()+":"+key)
+		if err != nil {
+			writeNetworkError(r, err, "network vault checkout authorization failed")
+			return
+		}
+		payParams.Reusable = &reusable
+		payParams.Payment = billing.PaymentParams{
 			PSPID:          targetPSP,
 			Token:          authRes.Token,
-			BillingDetails: billDetails,
-		},
+			BillingDetails: buildNetworkBillingDetails(pm, profile, body.BillingAddress, shipAddr),
+		}
 	}
+	// Settle through OpenRails' native checkout payment engine.
 	settledView, failed, err := svc.PayCheckoutSession(mctx, actor, sessionID, payParams, "network:"+key)
 	if err != nil {
 		writeRefusal(r, err, "network checkout payment failed")

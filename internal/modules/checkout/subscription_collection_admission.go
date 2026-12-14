@@ -520,7 +520,7 @@ func (s *Collector) quoteRenewalTerms(ctx context.Context, d *db.DB, sub *models
 	attempt := 0
 	previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
-		if previous.Status == intents.StatusDiscarded && customer == uuid.Nil && intents.Origin(previous.Origin) == intents.OriginSystem {
+		if previous.Status == intents.StatusDiscarded && customer == uuid.Nil && intents.Origin(previous.Origin) == intents.OriginSystem && c.NextAttemptAt == nil {
 			return quote, ErrEngineCollectionNotDue
 		}
 		if previous.Status != intents.StatusFailedTerminal && previous.Status != intents.StatusDiscarded && previous.Status != intents.StatusSuperseded {

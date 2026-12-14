@@ -29,6 +29,8 @@ Staff can upload a JSON book from Provider imports. Preview runs the import unde
 
 A book never cancels anything at a provider, records no payment, invoice, ledger entry or provider intent, and never deletes: a row it omits is not visited. An import raises no incident per subscription and none for an ended one: its subscriptions are items of their cause's incident ([incidents](incidents.md)). Live ones a read cannot place are one `import.review` incident per cause, keyed by their PSP and the cause (a plan or terms no price maps, no such subscription at the provider), each subscription an item of it; so are live ones a book ends while a read holds them live. Each resolves, telling its operators again should it return, once a read places them; a book that names an unplaced subscription again has it read again. Each source id's outcome is `Imported`, `Updated`, `Skipped` or `Blocked`; `Reasons` begins with a stable `billing.ImportReason` (`ImportReasonOf`; `Transient` for a refusal a later book may land).
 
+When a read finds a schedule still live after the book declares an end, OpenRails raises a `drift.still_billing_canceled` item for staff and stops the schedule only after a fresh cancel, a chargeback or a terminal dunning outcome.
+
 ### Roster import
 
 `internal/pspimport`. Each step (`StepPull`, `StepRelink`, `StepApply`) is an `openrails.import` River job on the `psp_import` queue.
@@ -89,7 +91,7 @@ Checks:
 
 ### 4. A read corrects access a book over-extended
 
-A book's access for a provider-owned subscription lasts only until a read dates what was paid: a canceled one's access and end then move to its paid-through, its churn with them, a live one keeps its renewal grace, an undated one keeps the book's end, and comps stand.
+A book's access for a provider-owned subscription lasts only until a read dates what was paid: a canceled one's access and end then move to its paid-through, its churn with them, a live one keeps its renewal grace, an undated one keeps the book's end, and comps stand. A member whose book history ended before the book's `as_of` and whose read finds the renewal unpaid gets no dunning grace until a verified payment renews the subscription, and a member the book held entitled at cutover keeps the merchant's dunning grace.
 
 Checks:
 - OR-J61-S30: an imported cancel with a far-future book end ends at NMI's paid-through on its first read, access, end and churn alike, recorded and listed, with no destructive action spent.
@@ -97,6 +99,8 @@ Checks:
 - OR-J61-S32: a comp past the paid-through is untouched.
 - OR-J61-S33: a live import keeps its paid period and renewal grace.
 - OR-J61-S34: an imported CCBill cancel ends at CCBill's expiry, access, end and churn alike, and the same book again moves nothing back.
+- OR-J61-S48: a book's cancel of a live NMI schedule goes to staff before paid-through, an already-queued stop is superseded unsent, and a fresh authenticated cancel still stops it.
+- OR-J61-S49: a lapsed import's first read keeps it dark, a declined NMI rebill keeps it dark, and NMI's approved rebill restores access.
 
 ### 5. Access control and tenant isolation
 

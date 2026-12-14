@@ -5,8 +5,10 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +21,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -511,6 +516,194 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2))
 		schedulesLive(t, c.p, schedules)
 		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil), "nothing of the held PSP reaches NMI")
+	})
+
+	t.Run("OR-J62-S22/a-refused-key-holds-an-nmi-cancel-until-a-new-key-runs-it", func(t *testing.T) {
+		h := newHeldWorld(t)
+		c := h.claimWorld
+		sub := onlySubscription(t, c.a.alpha, nmiMembers(t, c, 1)[0])
+		schedules := []string{*sub.RailSubscriptionID}
+		operator(t, c.a.world, "destructive", "arm", merchantRef(c.a.alpha.MerchantID()), "staff cancel is reviewed")
+		// The key reads but NMI refuses its write.
+		c.p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/") && r.Header.Get("Authorization") == "critical-nmi-key"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusUnauthorized, `{"type":"error","error_code":"unauthorized","message":"Authentication failed"}`), nil
+		})
+		canceled, err := c.a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+		require.NoError(t, err)
+		require.True(t, canceled.CancelAtPeriodEnd)
+
+		fleet := quietFleet(t, c.a.world, 1)
+		for range 4 {
+			wakeOperations(t, fleet)
+			settleOperations(t, fleet)
+		}
+		held := heldOn(t, c.a.world, "provider_cancel", 1)
+		require.False(t, held.IsZero(), "the cancel still waits on its PSP: %+v", opsOf(t, c.a.world, "provider_cancel"))
+		require.Contains(t, operationRow(t, c.a.world, opsOf(t, c.a.world, "provider_cancel")[0].ID).LastFailureReason, "delete_subscription refused credentials")
+		f := incidentByID(t, c.a.alpha, held)
+		same(t, incidents.HoldPSPCredentials, f.Type)
+		same(t, billing.IncidentOpen, f.Status)
+		same(t, ptr(sub.PSPID), f.PSPID)
+		schedulesLive(t, c.p, schedules)
+		deletes := len(c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil))
+
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+		same(t, held, heldOn(t, c.a.world, "provider_cancel", 1))
+		same(t, deletes, len(c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil)))
+
+		h.putPSPKey(t, "critical-nmi-key-rotated")
+		h.announce(t)
+		eventually(t, func() bool {
+			ops := opsOf(t, c.a.world, "provider_cancel")
+			return schedulesDeleted(c.p, schedules) && len(ops) == 1 && ops[0].Status == "succeeded"
+		}, 20*time.Second, 50*time.Millisecond, "the new key runs the cancel")
+		same(t, deletes+1, len(c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil)))
+		same(t, billing.IncidentResolved, incidentByID(t, c.a.alpha, held).Status)
+	})
+
+	t.Run("OR-J62-S23/credential-refusal-during-recurring-preflight-holds-the-renewal-without-counting-a-decline", func(t *testing.T) {
+		h := newHeldWorld(t)
+		c := h.claimWorld
+		h.takeNewPayments(t)
+		sub := nmiEngineMembershipOn(t, c.a, c.p, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		c.a.clock.advanceTo(due)
+		arrivals := len(c.p.core.Arrivals())
+		var preflight atomic.Bool
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeProvider && site.Kind == "subscription_collection" && site.Subscription == sub.ID.UUID() {
+				preflight.Store(true)
+			}
+			return nil
+		}))
+		c.p.core.Intercept(func(r *http.Request) bool {
+			return preflight.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/") &&
+				r.Header.Get("Authorization") == "critical-nmi-key"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusUnauthorized, `{"error_code":"unauthorized","message":"Authentication failed"}`), nil
+		})
+
+		fleet := quietFleet(t, c.a.world, 1)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		for range 3 {
+			wakeOperations(t, fleet)
+			settleOperations(t, fleet)
+		}
+		held := heldOn(t, c.a.world, "subscription_collection", 1)
+		require.False(t, held.IsZero(), "the renewal waits on its PSP: %+v", opsOf(t, c.a.world, "subscription_collection"))
+		op := opsOf(t, c.a.world, "subscription_collection")[0]
+		require.Contains(t, operationRow(t, c.a.world, op.ID).LastFailureReason, "NMI renewal refused credentials")
+		require.Zero(t, op.Attempts)
+		f := incidentByID(t, c.a.alpha, held)
+		same(t, incidents.HoldPSPCredentials, f.Type)
+		same(t, billing.IncidentOpen, f.Status)
+		same(t, ptr(sub.PSPID), f.PSPID)
+		for _, call := range c.p.core.Arrivals()[arrivals:] {
+			require.False(t, call.API == "direct", "no sale is sent while the key is refused")
+		}
+		current, err := c.a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		same(t, billing.SubscriptionActive, current.Status)
+		require.Nil(t, current.Dunning)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
+
+		h.putPSPKey(t, "critical-nmi-key-rotated")
+		h.announce(t)
+		eventually(t, func() bool {
+			current, err = c.a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			return current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
+		}, 20*time.Second, 50*time.Millisecond, "the new key runs the renewal")
+		settleOperations(t, fleet)
+		same(t, billing.SubscriptionActive, current.Status)
+		sameInstant(t, due.Add(7*24*time.Hour), *current.CurrentPeriodEndsAt)
+		same(t, 1, len(sentWith(c.p, "sale", "critical-nmi-key-rotated")))
+		same(t, billing.InvoicePaid, renewalInvoice(t, c.a, sub.ID, due).Status)
+		same(t, billing.IncidentResolved, incidentByID(t, c.a.alpha, held).Status)
+	})
+
+	t.Run("OR-J62-S24/a-refused-key-holds-a-staff-refund-and-a-new-key-refunds-it-once", func(t *testing.T) {
+		h := newHeldWorld(t)
+		c := h.claimWorld
+		h.takeNewPayments(t)
+		sub := nmiEngineMembershipOn(t, c.a, c.p, 7*24)
+		armDestructive(t, c.a, true)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), c.a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		charge := paid.Items[0]
+		refundPath := "/payments/" + charge.TransactionID + "/refund"
+		c.p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, refundPath) &&
+				r.Header.Get("Authorization") == "critical-nmi-key"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusUnauthorized, `{"error_code":"unauthorized","message":"Authentication failed"}`), nil
+		})
+		refund, err := c.a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("s24-refund"))
+		require.NoError(t, err)
+
+		fleet := quietFleet(t, c.a.world, 1)
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		held := heldOn(t, c.a.world, "refund", 1)
+		require.False(t, held.IsZero(), "the refund waits on its PSP: %+v", opsOf(t, c.a.world, "refund"))
+		require.Contains(t, operationRow(t, c.a.world, opsOf(t, c.a.world, "refund")[0].ID).LastFailureReason, "nmi refund refused credentials")
+		f := incidentByID(t, c.a.alpha, held)
+		same(t, incidents.HoldPSPCredentials, f.Type)
+		same(t, billing.IncidentOpen, f.Status)
+		same(t, charge.PSPID, f.PSPID)
+		pending, err := c.a.alpha.Payments().Get(t.Context(), refund.ID)
+		require.NoError(t, err)
+		same(t, billing.PaymentPending, pending.Status)
+		same(t, 0, len(c.p.core.CallsTo(http.MethodPost, refundPath, nil)))
+
+		h.putPSPKey(t, "critical-nmi-key-rotated")
+		h.announce(t)
+		eventually(t, func() bool {
+			ops := opsOf(t, c.a.world, "refund")
+			return len(ops) == 1 && ops[0].Status == "succeeded"
+		}, 20*time.Second, 50*time.Millisecond, "the new key runs the refund")
+		same(t, 1, len(c.p.core.CallsTo(http.MethodPost, refundPath, nil)))
+		completed, err := c.a.alpha.Payments().Get(t.Context(), refund.ID)
+		require.NoError(t, err)
+		same(t, billing.PaymentSucceeded, completed.Status)
+		same(t, billing.IncidentResolved, incidentByID(t, c.a.alpha, held).Status)
+	})
+
+	t.Run("OR-J62-S25/a-lost-renewal-answer-stays-in-verification-when-credentials-are-refused", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		sales := len(p.charges())
+		p.core.Intercept(nmiSaleRequest, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+			require.NoError(t, serve().Body.Close())
+			return nil, errors.New("lost renewal response")
+		})
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		require.Len(t, p.charges(), sales+1)
+
+		verify := func() {
+			rt := internalengine.Graph(a.engine).Runtime
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+				var err error
+				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+				return err
+			}))
+		}
+		refuseNMI(p.core, "critical-nmi-key")
+		a.clock.Advance(intents.LostSubmissionSettle)
+		verify()
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		require.NotEmpty(t, intents.EvidenceString(row, "submitted_at"))
+		require.Nil(t, row.BlockedBy)
+		require.Len(t, p.charges(), sales+1)
+
+		p.core.ClearIntercepts()
+		verify()
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		require.Len(t, p.charges(), sales+1)
+		same(t, billing.InvoicePaid, renewalInvoice(t, a, sub.ID, *sub.CurrentPeriodEndsAt).Status)
 	})
 }
 

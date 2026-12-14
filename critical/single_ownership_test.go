@@ -79,7 +79,7 @@ func checkoutPath(session billing.CheckoutSession) string {
 func startHosted(t *testing.T, a *authorityWorld, session billing.CheckoutSession, key string) string {
 	t.Helper()
 	status, raw := a.request(t, http.MethodPost, checkoutPath(session)+"/pay", a.aliceToken,
-		billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
+		billing.PayParams{ExpectedTotal: session.AmountDue, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	awaiting := readCheckout(t, raw)
 	require.Equal(t, billing.PaymentIntentRequiresAction, awaiting.Payment.Status)

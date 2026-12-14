@@ -45,12 +45,14 @@ WITH windows AS (
     ) book ON true
     CROSS JOIN LATERAL (
         SELECT
-            billing.derive_sub_item_window_start(
+            CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                 THEN GREATEST(book.as_of, s.started_at)
+                 ELSE billing.derive_sub_item_window_start(
                 s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                 s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                 pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
-            ) AS w_start,
+                 ) END AS w_start,
             billing.derive_sub_item_window_end(
                 s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                 s.end_reason, s.ended_at, s.provider_read_at,
@@ -93,6 +95,10 @@ WITH windows AS (
                 $5::boolean,
                 $2::timestamptz
             ) AS w_end
+    ) raw
+    CROSS JOIN LATERAL (
+        SELECT raw.w_start,
+               CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
     ) d
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE si.merchant_id = $3::uuid

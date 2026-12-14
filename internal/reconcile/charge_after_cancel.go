@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // One rule for a provider's charge after a subscription ended, on every rail
@@ -157,6 +158,9 @@ func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscr
 	}
 	if _, ok := intents.ProviderCancelType(sub); !ok {
 		return nil
+	}
+	if bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, database, sub, now); err != nil || bookOnly {
+		return err
 	}
 	err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return intents.NewProviderCancelScheduler(database.NewWithPgxTx(tx), intents.OriginSystem, "the member canceled; the provider charged it since").

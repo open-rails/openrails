@@ -390,6 +390,8 @@ type DisputeFact struct {
 type ImportBookFact struct {
 	ID                uuid.UUID
 	DeclaredAt        time.Time
+	FirstActiveAsOf   *time.Time
+	BookAccessEnd     *time.Time
 	Status            models.SubscriptionStatus
 	StartedAt         *time.Time
 	PeriodStartsAt    *time.Time
@@ -415,6 +417,9 @@ type ActionFact struct {
 	NextAttemptAt      *time.Time
 	CompletedAt        *time.Time
 	Pause              bool
+
+	CanceledAt            *time.Time
+	DiscardedRenewalDueAt time.Time
 }
 
 // PriceCadence holds the recurring cadence and access defaults for a price.
@@ -481,29 +486,32 @@ type PaidSpan struct {
 
 // DerivedDunningCase is the pure replayed dunning state for the current unpaid cycle.
 type DerivedDunningCase struct {
-	Open              bool
-	Due               time.Time
-	PeriodStart       time.Time
-	PeriodEnd         time.Time
-	Method            string
-	Declines          int
-	TransientDeclines int
-	DeclinedAt        *time.Time
-	AdvisedAt         *time.Time
-	NextAttemptAt     *time.Time
-	Wait              collection.Wait
-	EndsAt            *time.Time
-	ResumedAt         *time.Time
-	State             *models.DunningState
-	TerminalOutcome   collection.Outcome
-	TerminalAt        *time.Time
-	TerminalCertainty string
-	IssuerDeferred    bool
-	TriggerAttemptID  *uuid.UUID
-	TriggerAttempt    *AttemptFact
-	AdviceReason      billing.DeclineReason
-	WakeFactID        *uuid.UUID
-	UnknownCycle      bool
+	Open               bool
+	Due                time.Time
+	PeriodStart        time.Time
+	PeriodEnd          time.Time
+	Method             string
+	Declines           int
+	TransientDeclines  int
+	DeclinedAt         *time.Time
+	AdvisedAt          *time.Time
+	NextAttemptAt      *time.Time
+	Wait               collection.Wait
+	EndsAt             *time.Time
+	ResumedAt          *time.Time
+	State              *models.DunningState
+	TerminalOutcome    collection.Outcome
+	TerminalAt         *time.Time
+	TerminalCertainty  string
+	ConfirmedFailureAt *time.Time
+	IssuerDeferred     bool
+	TriggerAttemptID   *uuid.UUID
+	TriggerAttempt     *AttemptFact
+	AdviceReason       billing.DeclineReason
+	WakeFactID         *uuid.UUID
+	UnknownCycle       bool
+
+	DiscardedRetryResolved bool
 }
 
 // DerivedTerminalHold records a terminal outcome held by operator controls,
@@ -572,6 +580,7 @@ type DerivedSubscription struct {
 	StartedAt             *time.Time
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
+	GraceCutoffAt         *time.Time
 	UnpaidCycleDue        *time.Time
 	CanceledAt            *time.Time
 	EndedAt               *time.Time
@@ -589,4 +598,5 @@ type DerivedSubscription struct {
 	ChargeAfterCancelIDs []uuid.UUID
 	DesiredIntents       []DesiredIntent
 	DesiredNotifications []DesiredNotification
+	BookOnlyEnd          bool // The current end comes from the import book.
 }

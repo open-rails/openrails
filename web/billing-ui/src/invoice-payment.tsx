@@ -747,6 +747,9 @@ function CollectionPayment<T extends Payable>({
     payable.payment.status === "requires_payment_method"
   const checkoutSession =
     "invoice_id" in payable ? (payable as CheckoutSession) : undefined
+  const paysFromCredit =
+    !!checkoutSession && !recurring && isZeroDecimal(amountDue) &&
+    !!checkoutSession.credited_amount && !isZeroDecimal(checkoutSession.credited_amount)
   const showsShippingPicker =
     !!checkoutSession &&
     open &&
@@ -961,6 +964,15 @@ function CollectionPayment<T extends Payable>({
             </p>
           ) : null}
         </form>
+      ) : paysFromCredit && open ? (
+        <div className="grid gap-4">
+          <Button type="button" disabled={busy || shippingBusy} onClick={() => void pay(async () => ({}))}>
+            {m.t("checkout.confirm")}
+          </Button>
+          {error ? (
+            <p role="alert" className="text-sm text-destructive">{error}</p>
+          ) : null}
+        </div>
       ) : (
         <div className="grid gap-4">
           {!pendingSaved &&

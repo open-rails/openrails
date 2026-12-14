@@ -535,7 +535,7 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 		return subscriptions.ErrSubscriptionNotFound
 	}
 	sub = current
-	if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
+	if sub.Status == models.StatusEnded || (sub.CancelAtPeriodEnd && sub.CollectionPolicy != models.CollectionPolicyNMISchedule) {
 		return nil
 	}
 	if !sub.Status.Live() {
@@ -543,7 +543,11 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	}
 
 	ctx = db.WithPSPID(ctx, sub.PspID)
-	return s.cancelForCustomer(ctx, customer, sub, reason)
+	err = s.cancelForCustomer(ctx, customer, sub, reason)
+	if sub.CancelAtPeriodEnd && errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
+		return nil
+	}
+	return err
 }
 
 // cancelForCustomer records the cancel at once, admitted against the

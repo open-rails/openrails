@@ -249,8 +249,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	if customer, _ := billing.ParseCustomerID(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
 		return ErrSubscriptionNotFound
 	}
-	if !providerCancellable(subscription.Status) || subscription.CancelAtPeriodEnd {
-		return ErrSubscriptionNotActive
+	if err := checkCustomerCancel(ctx, s.SubscriptionRepo.Database(), subscription, s.now()); err != nil {
+		return err
 	}
 
 	// OpenRails collects these renewals itself: the local cancel stops them.
@@ -349,8 +349,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err != nil {
 			return fmt.Errorf("lock subscription: %w", err)
 		}
-		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
-			return ErrSubscriptionNotActive
+		if err := checkCustomerCancel(ctx, txdb, locked, now); err != nil {
+			return err
 		}
 		q := txdb.Gen(ctx)
 		by := subscriptionlog.By(ctx, "cancel")
@@ -457,6 +457,22 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	}
 	if held != nil {
 		return held
+	}
+	return nil
+}
+
+func checkCustomerCancel(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
+	if !providerCancellable(sub.Status) {
+		return ErrSubscriptionNotActive
+	}
+	if sub.CancelAtPeriodEnd {
+		bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, d, sub, now)
+		if err != nil {
+			return err
+		}
+		if !bookOnly {
+			return ErrSubscriptionNotActive
+		}
 	}
 	return nil
 }

@@ -46,12 +46,14 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    billing.derive_sub_item_window_start(
+                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                         THEN GREATEST(book.as_of, s.started_at)
+                         ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $3::timestamptz
-                    ) AS w_start,
+                         ) END AS w_start,
                     billing.derive_sub_item_window_end(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         s.end_reason, s.ended_at, s.provider_read_at,
@@ -94,6 +96,10 @@ CROSS JOIN LATERAL (
                         $4::boolean,
                         $3::timestamptz
                     ) AS w_end
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT raw.w_start,
+                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
             ) d
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = c.customer_id AND si.product_id = p.id
               AND si.removed_at IS NULL
@@ -275,12 +281,14 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    billing.derive_sub_item_window_start(
+                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                         THEN GREATEST(book.as_of, s.started_at)
+                         ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
-                    ) AS w_start,
+                         ) END AS w_start,
                     billing.derive_sub_item_window_end(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         s.end_reason, s.ended_at, s.provider_read_at,
@@ -323,6 +331,10 @@ CROSS JOIN LATERAL (
                         $4::boolean,
                         $2::timestamptz
                     ) AS w_end
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT raw.w_start,
+                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
             ) d
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = $3::uuid AND si.product_id = p.id
               AND si.removed_at IS NULL
@@ -517,12 +529,14 @@ CROSS JOIN LATERAL (
             ) book ON true
             CROSS JOIN LATERAL (
                 SELECT
-                    billing.derive_sub_item_window_start(
+                    CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                         THEN GREATEST(book.as_of, s.started_at)
+                         ELSE billing.derive_sub_item_window_start(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $3::timestamptz
-                    ) AS w_start,
+                         ) END AS w_start,
                     billing.derive_sub_item_window_end(
                         s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                         s.end_reason, s.ended_at, s.provider_read_at,
@@ -566,6 +580,10 @@ CROSS JOIN LATERAL (
                         $3::timestamptz
                     ) AS w_end
                 OFFSET 0
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT raw.w_start,
+                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
             ) d
             WHERE si.merchant_id = $1::uuid AND si.product_id = p.id AND si.customer_id = candidate.customer_id
               AND si.removed_at IS NULL
@@ -724,12 +742,14 @@ WITH owned AS MATERIALIZED (
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT
-                billing.derive_sub_item_window_start(
+                CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                     THEN GREATEST(book.as_of, s.started_at)
+                     ELSE billing.derive_sub_item_window_start(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                     s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                     pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $8::timestamptz
-                ) AS w_start,
+                     ) END AS w_start,
                 billing.derive_sub_item_window_end(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     s.end_reason, s.ended_at, s.provider_read_at,
@@ -772,6 +792,10 @@ WITH owned AS MATERIALIZED (
                     $9::boolean,
                     $8::timestamptz
                 ) AS w_end
+        ) raw
+        CROSS JOIN LATERAL (
+            SELECT raw.w_start,
+                   CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
         ) d
         WHERE si.merchant_id = $1::uuid AND si.customer_id = ANY ($7::uuid[])
           AND si.customer_id >= $3::uuid

@@ -41,6 +41,29 @@ func (s *Collector) ExpireLapsedPages(ctx context.Context, now time.Time, limit 
 
 func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingPaymentCollection, now time.Time) error {
 	id := railStateText(attempt.RailState, "checkout_session_id")
+	if id == "" && attempt.CheckoutSessionID != nil {
+		// Fence the unpublished page against a concurrent attempt to publish it.
+		err := s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.deps.db.NewWithPgxTx(tx)
+			q := d.Gen(ctx)
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: attempt.MerchantID, ID: attempt.CustomerID}); err != nil {
+				return err
+			}
+			current, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: attempt.MerchantID, ID: attempt.ID})
+			if err != nil {
+				return err
+			}
+			id = railStateText(current.RailState, "checkout_session_id")
+			if id != "" {
+				return nil
+			}
+			failure := &billing.PaymentFailure{Reason: billing.DeclinePaymentPageExpired, Message: "The payment page expired before you paid."}
+			return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attempt.ID, failure)
+		})
+		if err != nil || id == "" {
+			return err
+		}
+	}
 	if id == "" {
 		// No page reached the customer: nothing at Stripe can be paid.
 		return s.CloseInvoiceHosted(ctx, attempt.ID, false)

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -110,6 +111,9 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 			return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
 		}
 		if stripeHostedIncomplete(prior) {
+			if target.session != nil && target.session.Status != string(billing.CheckoutSessionOpen) {
+				return InvoiceCharge{}, ErrNotPayable
+			}
 			if err := s.requireProviderWrites(ctx); err != nil {
 				return InvoiceCharge{}, err
 			}
@@ -169,6 +173,9 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	}
 	session, err := s.createStripeHostedSession(ctx, mid, in, target, attemptID, option.PSPID, returnURL, target.currency, moneyutil.Cents(minor))
 	if err != nil {
+		if target.session != nil && rails.RequiresVerification(err) {
+			return InvoiceCharge{}, err
+		}
 		// No page to send the customer to: the invoice takes another payment.
 		failure := &billing.PaymentFailure{Reason: "processing_error", Message: "The payment page could not be opened. Try again."}
 		if derr := s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -178,7 +185,7 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 		}
 		return InvoiceCharge{Failed: true}, nil
 	}
-	return InvoiceCharge{}, s.persistStripeHostedSession(ctx, mid, attemptID, session)
+	return InvoiceCharge{}, s.persistStripeHostedSession(ctx, mid, target, attemptID, session)
 }
 
 // stripeHostedIncomplete reports a Stripe Checkout collection still waiting in
@@ -236,24 +243,44 @@ func (s *Collector) completeStripeHostedAttempt(ctx context.Context, mid billing
 	if err != nil {
 		return err
 	}
-	return s.persistStripeHostedSession(ctx, mid, prior.ID, session)
+	return s.persistStripeHostedSession(ctx, mid, target, prior.ID, session)
 }
 
-func (s *Collector) persistStripeHostedSession(ctx context.Context, mid billing.MerchantID, attemptID uuid.UUID, session stripeCheckoutSession) error {
+func (s *Collector) persistStripeHostedSession(ctx context.Context, mid billing.MerchantID, target payable, attemptID uuid.UUID, session stripeCheckoutSession) error {
 	state, err := json.Marshal(map[string]any{"checkout_session_id": session.ID, "checkout_url": session.URL})
 	if err != nil {
 		return err
 	}
-	_, err = s.deps.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now()})
-	return err
+	merge := func(ctx context.Context, q *gen.Queries) error {
+		_, err := q.MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now()})
+		return err
+	}
+	if target.session == nil {
+		return merge(ctx, s.deps.db.Gen(ctx))
+	}
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: target.customer}); err != nil {
+			return err
+		}
+		row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: target.id})
+		if err != nil {
+			return err
+		}
+		if row.Status != string(billing.CheckoutSessionOpen) || !row.ExpiresAt.After(s.now()) ||
+			row.PaymentStatus != string(billing.PaymentIntentRequiresAction) || !checkoutHasAttempt(row, attemptID) {
+			return ErrNotPayable
+		}
+		return merge(ctx, q)
+	})
 }
 
 func (s *Collector) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, id uuid.UUID, kind string, option InvoiceOption, state []byte, ttl time.Duration) error {
-	now := s.now()
-	p, err := s.lockPayable(ctx, d, merchantID, target, now)
+	p, err := s.lockPayable(ctx, d, merchantID, target, id)
 	if err != nil {
 		return err
 	}
+	now := p.Now
 	p.ID, p.Rail, p.CollectionType, p.PspID, p.RailState = id, option.Rail, kind, option.PSPID, state
 	if limit := now.Add(ttl); p.ExpiresAt.After(limit) {
 		p.ExpiresAt = limit
@@ -265,13 +292,14 @@ func (s *Collector) startHostedAttempt(ctx context.Context, d *db.DB, merchantID
 }
 
 // lockPayable verifies the frozen terms and ownership in the collection's
-// admission transaction, and returns them as the collection freezes them.
+// admission transaction and draws the checkout's credit for the attempt.
 // Invoice and checkout admissions take the customer lock first.
-func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, now time.Time) (gen.CreateCollectionParams, error) {
+func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attempt uuid.UUID) (gen.CreateCollectionParams, error) {
 	q := d.Gen(ctx)
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: target.customer}); err != nil {
 		return gen.CreateCollectionParams{}, err
 	}
+	now := s.now()
 	p := gen.CreateCollectionParams{
 		MerchantID: merchantID, CustomerID: target.customer, Amount: target.total, Currency: target.currency,
 		ExpiresAt: now.Add(collectionTTL), Now: now,
@@ -281,7 +309,7 @@ func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.U
 		if err != nil {
 			return p, err
 		}
-		if sessionCustomerUUID(current) != target.customer || sessionAmountDue(current) != target.total || models.DerefStr(current.Currency) != target.currency ||
+		if sessionCustomerUUID(current) != target.customer || models.DerefStr(current.Currency) != target.currency ||
 			current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
 			return p, ErrNotPayable
 		}
@@ -291,7 +319,13 @@ func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.U
 		if current.PaymentStatus == string(billing.PaymentIntentProcessing) || current.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 			return p, invoices.ErrInProgress
 		}
+		if current.Revision != target.session.Revision || sessionAmountDue(current) != target.total {
+			return p, invoices.ErrTotalChanged
+		}
 		if err := s.sessions.StillBuyable(ctx, q, target.session, now); err != nil {
+			return p, err
+		}
+		if err := freezeCheckoutCredit(ctx, d, current, target.session.Lines, ledger.CheckoutAttemptDraw(attempt), now); err != nil {
 			return p, err
 		}
 		p.CheckoutSessionID = &current.ID
@@ -447,6 +481,9 @@ func (s *Collector) confirmInvoiceHosted(ctx context.Context, attempt gen.Billin
 // abandonInvoiceHosted expires the Checkout Session of a closed invoice's
 // collection. A session paid first completes the invoice late instead.
 func (s *Collector) abandonInvoiceHosted(ctx context.Context, attempt gen.BillingPaymentCollection) error {
+	if attempt.CheckoutSessionID != nil {
+		return s.expireLapsedPage(ctx, attempt, s.now())
+	}
 	id := railStateText(attempt.RailState, "checkout_session_id")
 	if id == "" {
 		return nil
@@ -521,14 +558,14 @@ func (s *Collector) CloseInvoiceHosted(ctx context.Context, attemptID uuid.UUID,
 	}
 	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.deps.db.NewWithPgxTx(tx)
+		if attempt.CheckoutSessionID != nil && s.sessions != nil {
+			return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attemptID, failure)
+		}
 		// An expired page closes expired, as the expiry pass closes it.
 		if !failed {
 			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now()); err != nil {
 				return err
 			}
-		}
-		if attempt.CheckoutSessionID != nil && s.sessions != nil {
-			return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attemptID, failure)
 		}
 		if attempt.InvoiceID == nil {
 			return errors.New("collection payable is unavailable")

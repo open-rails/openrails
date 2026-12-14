@@ -49,6 +49,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
    already booked the refund. It never cancels the membership: renewal stays
    scheduled whatever access the refund revoked.
 
+The refunded charge's period stays in the renewal timeline after a partial or full refund, so the next renewal keeps its original due date (OR-J60-S57).
+
 A retry with the same key reuses the reservation and intent
 (`preparedRefundReplay`); other terms are `idempotency_key_reused`, whose
 `metadata.state` (`billing.RefundKeyState`) says what the key did and

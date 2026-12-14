@@ -21,7 +21,7 @@ const (
 	dunningEvAttempt
 	dunningEvCardAdvice
 	dunningEvMethodWakeup
-	dunningEvPassOverRejected
+	dunningEvPassOver
 )
 
 type dunningEvent struct {
@@ -35,6 +35,34 @@ type dunningEvent struct {
 // resolveStage3 replays all dunning-relevant attempts and facts for the
 // current unpaid cycle purely through collection.Decline.
 func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedDunningCase {
+	dunning := replayDunning(ci, st, s2)
+	if dunning == nil {
+		return nil
+	}
+	var discardedAt time.Time
+	for _, action := range ci.actions {
+		if action.DiscardedRenewalDueAt.Equal(dunning.Due) {
+			discardedAt = laterOf(discardedAt, *action.CanceledAt)
+		}
+	}
+	if discardedAt.IsZero() {
+		return dunning
+	}
+	if a := dunning.TriggerAttempt; a != nil && !a.Unrecorded && a.AttemptedAt.After(discardedAt) {
+		dunning.DiscardedRetryResolved = true
+		return dunning
+	}
+	// History can re-derive an old retry or the expiry of its wait. Neither
+	// can run once the unpaid period's retry was discarded.
+	dunning.Open = true
+	dunning.NextAttemptAt, dunning.EndsAt, dunning.TerminalAt = nil, nil, nil
+	dunning.Wait, dunning.TerminalOutcome, dunning.TerminalCertainty = collection.WaitNone, 0, ""
+	c := dunningToCollectionCase(*dunning)
+	dunning.State = collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
+	return dunning
+}
+
+func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedDunningCase {
 	// Provider-owned subscriptions mirror provider past_due; OpenRails never
 	// runs its own retry schedule or exhausts dunning locally.
 	if st.collectionPolicy == models.CollectionPolicyProvider {
@@ -139,8 +167,8 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				events = append(events, dunningEvent{at: at, kind: dunningEvMethodWakeup, id: f.ID, fact: f})
 			}
 		case FactNMIPassOver:
-			if s2.rejectedPassOverNext != nil {
-				events = append(events, dunningEvent{at: at, kind: dunningEvPassOverRejected, id: f.ID, fact: f})
+			if f.PassOver != nil && f.PassOver.FromDue.Equal(due) && f.PassOver.NextBillingAt.After(due) {
+				events = append(events, dunningEvent{at: at, kind: dunningEvPassOver, id: f.ID, fact: f})
 			}
 		}
 	}
@@ -329,10 +357,10 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			id := ev.id
 			out.WakeFactID = &id
 
-		case dunningEvPassOverRejected:
-			if out.Open && s2.rejectedPassOverNext != nil {
-				waitEnd := s2.rejectedPassOverNext.Add(PeriodGrace)
-				c.Close()
+		case dunningEvPassOver:
+			if out.Open && out.TerminalOutcome == 0 {
+				waitEnd := ev.fact.PassOver.NextBillingAt.Add(PeriodGrace)
+				c.NextAttemptAt, c.AdvisedAt = nil, nil
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}
@@ -722,6 +750,11 @@ func applyDunningAttempt(
 			out.TerminalCertainty = ""
 		}
 	}
+	if dec.Terminal() && out.TerminalCertainty != "" && out.ConfirmedFailureAt == nil &&
+		!a.Unrecorded && !a.ProviderSchedule &&
+		(st.collectionPolicy == models.CollectionPolicyEngine || !evAt.Before(ci.in.Controls.EvidenceFloor)) {
+		out.ConfirmedFailureAt = cloneTimePtr(out.TerminalAt)
+	}
 }
 
 type nmiResumedCase struct {
@@ -939,8 +972,8 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 				postEvents = append(postEvents, dunningEvent{at: at, kind: dunningEvMethodWakeup, id: f.ID, fact: f})
 			}
 		case FactNMIPassOver:
-			if s2.rejectedPassOverNext != nil {
-				postEvents = append(postEvents, dunningEvent{at: at, kind: dunningEvPassOverRejected, id: f.ID, fact: f})
+			if f.PassOver != nil && f.PassOver.FromDue.Equal(due) && f.PassOver.NextBillingAt.After(due) {
+				postEvents = append(postEvents, dunningEvent{at: at, kind: dunningEvPassOver, id: f.ID, fact: f})
 			}
 		}
 	}
@@ -1038,10 +1071,10 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			out.AdviceReason = ""
 			id := ev.id
 			out.WakeFactID = &id
-		case dunningEvPassOverRejected:
-			if out.Open && s2.rejectedPassOverNext != nil {
-				waitEnd := s2.rejectedPassOverNext.Add(PeriodGrace)
-				c.Close()
+		case dunningEvPassOver:
+			if out.Open && out.TerminalOutcome == 0 {
+				waitEnd := ev.fact.PassOver.NextBillingAt.Add(PeriodGrace)
+				c.NextAttemptAt, c.AdvisedAt = nil, nil
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}

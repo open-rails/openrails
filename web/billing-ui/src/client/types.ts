@@ -789,7 +789,8 @@ export type CheckoutPreview = z.infer<typeof checkoutPreviewSchema>
 /**
  * How to pay a checkout or an invoice: a saved card, a card just entered (the token of the
  * PSP's own fields, its `psp_id`), a Solana wallet (`token_symbol`, the
- * token it pays in) or the PSP's hosted page (`return_url`).
+ * token it pays in) or the PSP's hosted page (`return_url`). An empty object
+ * confirms a one-off checkout wholly funded by credit.
  */
 export type PaymentInput =
   | { payment_method_id: string }
@@ -800,6 +801,7 @@ export type PaymentInput =
     }
   | { token_symbol: string; psp_id?: string }
   | { return_url: string; psp_id?: string }
+  | Record<string, never>
 
 /** A price's state on one PSP; public routes carry the status only. */
 export const productSchema = z.object({

@@ -7,6 +7,11 @@
 SELECT * FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
+-- name: LockCheckoutCollection :one
+SELECT * FROM billing.payment_collections
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+FOR UPDATE;
+
 -- name: CreateCollection :exec
 -- A payment page or wallet collection: it waits on its customer from the
 -- start, until expires_at.
@@ -124,11 +129,11 @@ WHERE status = 'requires_action'
 );
 
 -- name: ListLapsedStripePages :many
--- Invoice collections on a Stripe Checkout page past their deadline, a
+-- Collections on a Stripe Checkout page past their deadline, a
 -- bounded batch, oldest first: each is asked of Stripe before it closes.
 SELECT * FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'requires_action' AND collection_type = 'stripe_checkout'
-  AND expires_at < sqlc.arg(now)::timestamptz AND checkout_session_id IS NULL
+  AND expires_at < sqlc.arg(now)::timestamptz
 ORDER BY expires_at, id
 LIMIT sqlc.arg(row_limit)::int;
 

@@ -493,8 +493,8 @@ SELECT merchant_id FROM (
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
     SELECT merchant_id FROM billing.payment_collections
-    WHERE status = 'requires_action' AND expires_at < sqlc.arg(now)::timestamptz AND checkout_session_id IS NULL
-      AND collection_type <> 'solana_pay'
+    WHERE status = 'requires_action' AND expires_at < sqlc.arg(now)::timestamptz
+      AND (collection_type = 'stripe_checkout' OR (checkout_session_id IS NULL AND collection_type <> 'solana_pay'))
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ) due
 ORDER BY merchant_id

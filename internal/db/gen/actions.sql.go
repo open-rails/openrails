@@ -677,17 +677,17 @@ const discardActions = `-- name: DiscardActions :many
 UPDATE billing.actions
 SET status = 'discarded',
     last_failure_reason = $1::text,
-    canceled_at = now(),
-    canceled_by = $2::text,
-    cancel_reason = $3::text,
+    canceled_at = $2::timestamptz,
+    canceled_by = $3::text,
+    cancel_reason = $4::text,
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE billing.actions.merchant_id = $4::uuid
-  AND id = ANY($5::uuid[])
+WHERE billing.actions.merchant_id = $5::uuid
+  AND id = ANY($6::uuid[])
   AND sent_attempt IS NULL
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| $6::text[])
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| $7::text[])
   AND intent_type NOT IN ('card_sale', 'initial_membership')
   AND billing.actions.collection_bound_at IS NULL
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
@@ -697,6 +697,7 @@ RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price
 
 type DiscardActionsParams struct {
 	Reason       string
+	CanceledAt   time.Time
 	CanceledBy   string
 	CancelReason string
 	MerchantID   uuid.UUID
@@ -711,6 +712,7 @@ type DiscardActionsParams struct {
 func (q *Queries) DiscardActions(ctx context.Context, arg DiscardActionsParams) ([]BillingAction, error) {
 	rows, err := q.db.Query(ctx, discardActions,
 		arg.Reason,
+		arg.CanceledAt,
 		arg.CanceledBy,
 		arg.CancelReason,
 		arg.MerchantID,
@@ -4407,6 +4409,85 @@ type SetActionInvoiceIDParams struct {
 func (q *Queries) SetActionInvoiceID(ctx context.Context, arg SetActionInvoiceIDParams) error {
 	_, err := q.db.Exec(ctx, setActionInvoiceID, arg.InvoiceID, arg.MerchantID, arg.ID)
 	return err
+}
+
+const stallDiscardedRenewals = `-- name: StallDiscardedRenewals :many
+WITH discarded AS (
+    SELECT a.id AS action_id, a.subscription_id,
+           CASE WHEN a.intent_type = 'subscription_collection' THEN (a.payload->>'previous_period_end')::timestamptz
+                ELSE (a.payload->'renewal'->>'period_start')::timestamptz END AS due_at
+      FROM billing.actions a
+     WHERE a.merchant_id = $1::uuid AND a.id = ANY($2::uuid[])
+       AND a.status = 'discarded' AND a.origin = 'system' AND a.subscription_id IS NOT NULL
+       AND a.intent_type IN ('subscription_collection', 'manual_rebill')
+), current_due AS (
+    SELECT s.id, s.status, s.collection_policy, d.due_at, d.action_id
+      FROM discarded d
+      JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = d.subscription_id
+     WHERE s.deleted_at IS NULL AND s.canceled_at IS NULL AND NOT s.cancel_at_period_end
+       AND s.status IN ('active', 'past_due') AND s.current_period_ends_at = d.due_at
+     ORDER BY s.id, d.action_id
+     FOR NO KEY UPDATE OF s
+), stalled AS (
+    SELECT DISTINCT ON (id) id, status, collection_policy, due_at, action_id
+      FROM current_due
+     ORDER BY id, action_id
+), cleared AS (
+    UPDATE billing.invoices i
+       SET next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = $3::timestamptz
+      FROM stalled st
+     WHERE i.merchant_id = $1::uuid AND i.subscription_id = st.id
+       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = st.collection_policy AND i.period_starts_at = st.due_at
+       AND i.status = 'open' AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL)
+    RETURNING i.id
+)
+SELECT st.id AS subscription_id, st.status, st.collection_policy, st.due_at::timestamptz AS due_at, st.action_id
+  FROM stalled st
+`
+
+type StallDiscardedRenewalsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+	Now        time.Time
+}
+
+type StallDiscardedRenewalsRow struct {
+	SubscriptionID   uuid.UUID
+	Status           string
+	CollectionPolicy string
+	DueAt            time.Time
+	ActionID         uuid.UUID
+}
+
+// Clears the next retry of each discarded system renewal still due and returns
+// those subscriptions. Lock them until their incident items are raised so a
+// verified outcome moving the period can clear them.
+// A data-modifying WITH runs whether or not the SELECT reads it.
+func (q *Queries) StallDiscardedRenewals(ctx context.Context, arg StallDiscardedRenewalsParams) ([]StallDiscardedRenewalsRow, error) {
+	rows, err := q.db.Query(ctx, stallDiscardedRenewals, arg.MerchantID, arg.Ids, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StallDiscardedRenewalsRow
+	for rows.Next() {
+		var i StallDiscardedRenewalsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.Status,
+			&i.CollectionPolicy,
+			&i.DueAt,
+			&i.ActionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const subscriptionNMIDeleteUnderway = `-- name: SubscriptionNMIDeleteUnderway :one

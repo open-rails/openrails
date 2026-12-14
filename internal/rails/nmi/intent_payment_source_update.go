@@ -164,6 +164,9 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 	readAt := h.now()
 	remote, found, err := client.GetSubscription(ctx, psid)
 	if err != nil {
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(intent, "provider read before update", err)
+		}
 		return intents.Retryable("provider read before update failed: " + err.Error())
 	}
 	if !found {
@@ -205,9 +208,11 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 }
 
 func (h *NMIPaymentSourceUpdateHandler) writeErrorOutcome(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, currentVault string, err error) intents.Outcome {
-	switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteNotDispatched|nmiWriteTransportAmbiguous) {
+	switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteCredentialsRejected|nmiWriteNotDispatched|nmiWriteTransportAmbiguous) {
 	case nmiWriteReadOnly:
 		return intents.Parked("nmi provider writes blocked (readonly write posture)")
+	case nmiWriteCredentialsRejected:
+		return nmiAuthDenialOutcome(intent, "payment-source update", err)
 	case nmiWriteNotDispatched:
 		return intents.Retryable("payment-source update not dispatched: " + err.Error())
 	case nmiWriteTransportAmbiguous:

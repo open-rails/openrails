@@ -76,11 +76,13 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingActio
 	// refund stays unsent, so a chargeback releases it.
 	if err := client.RequireWrite(ctx); err != nil {
 		var out intents.Outcome
-		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed) {
+		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed|nmiWriteCredentialsRejected) {
 		case nmiWriteReadOnly:
 			out = intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
 		case nmiWriteDisarmed:
 			out = intents.UnprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error())
+		case nmiWriteCredentialsRejected:
+			out = nmiAuthDenialOutcome(intent, "nmi refund", err)
 		default:
 			out = intents.ParkedBeforeEffect("nmi refund not ready: " + err.Error())
 		}
@@ -97,12 +99,13 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingAction, p in
 	client := prepared.(*nmiint.NMIClient)
 	result, err := client.Refund(ctx, nmiint.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
 	if err != nil {
-		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed) {
+		switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteDisarmed|nmiWriteCredentialsRejected) {
 		case nmiWriteReadOnly:
 			return a.Unsent(ctx, intent, intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)"))
 		case nmiWriteDisarmed:
-			// The posture gate refused before any bytes were sent.
 			return a.Unsent(ctx, intent, intents.UnprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error()))
+		case nmiWriteCredentialsRejected:
+			return a.Unsent(ctx, intent, nmiAuthDenialOutcome(intent, "nmi refund", err))
 		}
 		var refusal *nmiint.V5Error
 		if errors.As(err, &refusal) && refusal.Code != "" && refusal.Status >= 400 && refusal.Status < 500 {

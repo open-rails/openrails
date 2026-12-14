@@ -203,7 +203,7 @@ func TestStoreDiscardAndNoReviveOnReenqueue(t *testing.T) {
 		Filter: CancelFilter{IDs: []uuid.UUID{row.ID}},
 		By:     "alice",
 		Reason: "no longer wanted",
-	})
+	}, time.Now().UTC())
 	require.NoError(t, err)
 	require.Len(t, res.Discarded, 1)
 	require.Empty(t, res.Skipped)
@@ -253,7 +253,7 @@ func TestStoreDiscardAndNoReviveOnReenqueue(t *testing.T) {
 		Filter: CancelFilter{IDs: []uuid.UUID{sentRow.ID}},
 		By:     "alice",
 		Reason: "too late",
-	})
+	}, time.Now().UTC())
 	require.NoError(t, err)
 	require.Empty(t, refused.Discarded)
 	require.Len(t, refused.Skipped, 1)

@@ -50,6 +50,36 @@ RETURNING *;
 SELECT * FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
+-- name: CheckoutCreditStillHeld :one
+-- Sessions opened before credit moved to payment admission can still hold a draw.
+SELECT (EXISTS (
+    SELECT 1 FROM billing.credit_transactions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+      AND currency = sqlc.arg(currency)::text AND operation = 'order' AND source = 'checkout_credit'
+      AND source_id = 'checkout:' || sqlc.arg(id)::uuid::text AND type = 'spend'
+) AND NOT EXISTS (
+    SELECT 1 FROM billing.credit_grants
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+      AND source_id LIKE 'checkout_expire:' || sqlc.arg(id)::uuid::text || '/%'
+))::boolean AS held;
+
+-- name: ListCheckoutCreditToReconcile :many
+SELECT s.merchant_id, s.id, s.customer_id
+FROM billing.checkout_sessions s
+WHERE s.status = 'open' AND s.payment_status = 'requires_payment_method'
+  AND s.credited_amount > 0 AND s.customer_id IS NOT NULL
+  AND EXISTS (
+      SELECT 1 FROM billing.credit_transactions t
+      WHERE t.merchant_id = s.merchant_id AND t.customer_id = s.customer_id AND t.currency = s.currency
+        AND t.operation = 'order' AND t.source = 'checkout_credit' AND t.source_id = 'checkout:' || s.id::text AND t.type = 'spend'
+  ) AND NOT EXISTS (
+      SELECT 1 FROM billing.credit_grants g
+      WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
+        AND g.source_id LIKE 'checkout_expire:' || s.id::text || '/%'
+  )
+ORDER BY s.merchant_id, s.expires_at, s.id
+LIMIT sqlc.arg(row_limit)::integer;
+
 -- name: LockCheckoutSession :one
 SELECT * FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
@@ -166,9 +196,8 @@ SET status = 'expired', payment_status = 'requires_payment_method',
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'open' AND payment_status <> 'processing';
 
--- name: ExpireOwnedCheckoutSession :execrows
--- A payment settled a checkout whose every line its customer owned by then:
--- it closes expired, as a late payment then holds it.
+-- name: ExpirePaidCheckoutSession :execrows
+-- A checkout closes when a confirmed payment cannot fulfill it.
 UPDATE billing.checkout_sessions
 SET status = 'expired', payment_status = 'requires_payment_method',
     expired_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz

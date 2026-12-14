@@ -340,7 +340,7 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 		res, err := intents.NewStore(s.rt.DB).Discard(ctx, intents.DiscardRequest{
 			Filter: intents.CancelFilter{IDs: actionIDs},
 			Reason: reason,
-		})
+		}, s.now())
 		if err != nil {
 			return nil, err
 		}

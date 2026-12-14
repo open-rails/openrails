@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -109,9 +111,11 @@ func customerHasFiatCreditBalance(ctx context.Context, d *db.DB, customerID uuid
 	return found && row.Balance > 0, nil
 }
 
-// checkoutCreditDraw is where a checkout session draws credit.
-func checkoutCreditDraw(id uuid.UUID) ledger.Draw {
-	return ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "checkout_credit", SourceID: "checkout:" + id.String()}}
+func checkoutCreditLimit(total int64, lines []gen.BillingCheckoutSessionLine) int64 {
+	if slices.ContainsFunc(lines, func(line gen.BillingCheckoutSessionLine) bool { return len(line.CreditGrant) > 0 }) {
+		return 0
+	}
+	return total
 }
 
 // upgradeCreditDraw is where an upgrade paid partly by card draws credit.
@@ -134,21 +138,9 @@ func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, custom
 	q := d.Gen(ctx)
 	book := ledger.NewBook(q, mid.UUID(), clock.Now)
 	book.ExcludeRecurring()
-	row, found, err := book.Get(ctx, customerID, currency)
-	if err != nil {
-		return 0, err
-	}
-	if !found || row.Balance <= 0 {
-		return 0, nil
-	}
 	now := clock.Now().UTC()
-	if err := book.IssueCredit(ctx, customerID, currency, false); err != nil {
-		return 0, err
-	}
-	if _, err := book.SettleRunningCharges(ctx, customerID, currency, now); err != nil {
-		return 0, err
-	}
-	if _, err := book.ExpireLapsed(ctx, customerID, currency); err != nil {
+	live, err := settleBeforeFiatDraw(ctx, book, customerID, currency, now)
+	if err != nil || !live {
 		return 0, err
 	}
 	available, err := availableFiatCredit(ctx, q, mid.UUID(), customerID, currency, now)
@@ -167,6 +159,22 @@ func drawFiatCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, custom
 		return 0, nil
 	}
 	return apply, nil
+}
+
+// settleBeforeFiatDraw makes a payment quote and its debit use the same wallet facts.
+func settleBeforeFiatDraw(ctx context.Context, book *ledger.Book, customer uuid.UUID, currency string, now time.Time) (bool, error) {
+	row, found, err := book.Get(ctx, customer, currency)
+	if err != nil || !found || row.Balance <= 0 {
+		return false, err
+	}
+	if err := book.IssueCredit(ctx, customer, currency, false); err != nil {
+		return false, err
+	}
+	if _, err := book.SettleRunningCharges(ctx, customer, currency, now); err != nil {
+		return false, err
+	}
+	_, err = book.ExpireLapsed(ctx, customer, currency)
+	return err == nil, err
 }
 
 // restoreFiatCredit idempotently returns amount from the end of the fiat
@@ -193,4 +201,22 @@ func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 		return fmt.Errorf("restore fiat credit (%s): %w", key, err)
 	}
 	return nil
+}
+
+// freezeCheckoutCredit draws the live amount under the same locks as payment
+// admission. A changed amount rolls the entire admission back.
+func freezeCheckoutCredit(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, lines []gen.BillingCheckoutSessionLine, draw ledger.Draw, now time.Time) error {
+	if err := releaseCheckoutCredit(ctx, d.Gen(ctx), row, uuid.Nil, now); err != nil {
+		return err
+	}
+	limit := checkoutCreditLimit(models.DerefInt64(row.Total), lines)
+	drawn, err := drawFiatCredit(ctx, d, clockwork.NewFakeClockAt(now), sessionCustomerUUID(row), models.DerefStr(row.Currency), limit, "checkout", draw.Coord, nil)
+	if err == nil && drawn != row.CreditedAmount {
+		return invoices.ErrTotalChanged
+	}
+	return err
+}
+
+func releaseCheckoutCredit(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, attempt uuid.UUID, now time.Time) error {
+	return ledger.NewBook(q, row.MerchantID, func() time.Time { return now }).ReturnCheckoutCredit(ctx, row, attempt)
 }

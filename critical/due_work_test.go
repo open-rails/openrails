@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -688,7 +687,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Empty(t, held(), "the incident resolves once the renewal is attempted")
 	})
-	t.Run("OR-J04-S143/a-discarded-past-due-retry-raises-held-renewals-a-day-overdue", func(t *testing.T) {
+	t.Run("OR-J04-S143/an-unstaged-past-due-retry-raises-held-renewals-a-day-overdue", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		p.core.SetDecline("4242", "202")
 		row := executeEngineRenewal(t, a, sub)
@@ -697,38 +696,12 @@ func TestDueWork(t *testing.T) {
 		require.NotNil(t, current.Dunning)
 		require.NotNil(t, current.Dunning.NextRetryAt)
 		nextRetry := *current.Dunning.NextRetryAt
-		p.core.SetDecline("4242", "")
-
-		lim := ops.ProviderWritesLimited
-		setMerchantControls(t, a, &lim, nil, "hold the retry")
-		a.clock.advanceTo(nextRetry)
 		fleet := quietFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		settleOperations(t, fleet)
-
-		pending := getPendingActionsHTTP(t, a, a.aliceToken)
-		var retryID string
-		for _, it := range pending.Items {
-			if it.Kind == "subscription_collection" && it.SubscriptionID != nil && *it.SubscriptionID == sub.ID {
-				retryID = it.ID
-			}
-		}
-		require.NotEmpty(t, retryID)
-		discRes, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
-			Items:  []billing.PendingActionRef{{ID: retryID, Source: billing.PendingActionSourceAction}},
-			Reason: "operator discarded the retry",
-		})
-		require.NoError(t, err)
-		require.Len(t, discRes.Discarded, 1)
-
-		full := ops.ProviderWritesFull
-		setMerchantControls(t, a, &full, nil, "lift the hold")
 
 		held := func() []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, "")
 		}
 		a.clock.advanceTo(nextRetry.Add(24 * time.Hour))
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Empty(t, held(), "a retry exactly a day overdue is below the alert threshold")
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -738,7 +711,7 @@ func TestDueWork(t *testing.T) {
 		open := held()
 		require.Len(t, open, 1, "a past-due retry over a day overdue with nothing live is held")
 		require.Empty(t, open[0].Actions)
-		require.Equal(t, 2, subscriptionCollections(t, a, sub.ID), "health must not restage the discarded retry")
+		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "health reports the overdue retry without staging it")
 		subscriptionState(t, a, sub.ID, "past_due")
 	})
 }

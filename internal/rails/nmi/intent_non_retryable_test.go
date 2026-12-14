@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -128,9 +129,9 @@ func TestNMIWriteErrorOutcomes(t *testing.T) {
 		{"readonly not dispatched", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrProviderReadOnly), outcomes{parkedBeforeEffect, parkedBeforeEffect, parkedBeforeEffect, parkedBeforeEffect, parkedBeforeEffect, parkedBeforeEffect, parked}},
 		{"disarmed", providerposture.ErrDisarmed, outcomes{heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, terminal}},
 		{"disarmed not dispatched", errors.Join(nmiint.ErrNotDispatched, providerposture.ErrDisarmed), outcomes{heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, retry}},
-		{"credentials rejected", nmiint.ErrCredentialsRejected, outcomes{held, held, retry, retry, retry, retry, terminal}},
-		{"credentials rejected before dispatch", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrCredentialsRejected), outcomes{held, held, retry, retry, retry, retry, retry}},
-		{"v5 credentials rejected", errors.Join(nmiint.ErrCredentialsRejected, &nmiint.V5Error{Status: http.StatusUnauthorized, Code: "E_UNAUTHORIZED"}), outcomes{held, held, retry, retry, retry, retry, terminal}},
+		{"credentials rejected", nmiint.ErrCredentialsRejected, outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
+		{"credentials rejected before dispatch", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrCredentialsRejected), outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
+		{"v5 credentials rejected", errors.Join(nmiint.ErrCredentialsRejected, &nmiint.V5Error{Status: http.StatusUnauthorized, Code: "E_UNAUTHORIZED"}), outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
 		{"not dispatched", nmiint.ErrNotDispatched, preflight},
 		{"rate limited", nmiint.ErrRateLimited, fallback},
 		{"rate limited before dispatch", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrRateLimited), preflight},
@@ -171,7 +172,7 @@ func TestNMIWriteErrorOutcomes(t *testing.T) {
 
 	t.Run("credentials rejected at the retry limit", func(t *testing.T) {
 		intent.Attempts = nmiDenialMaxAttempts
-		want := outcomes{held, held, terminal, terminal, terminal, terminal, terminal}
+		want := outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}
 		for i, handler := range handlers {
 			out := handler.run(intent, nmiint.ErrCredentialsRejected)
 			require.Equal(t, want[i].class, out.Class, handler.name)
@@ -195,7 +196,7 @@ func TestNMIVaultDiscardNonRetryableRefusals(t *testing.T) {
 		Attempts:   1,
 	}
 
-	t.Run("pre-write 401 enforces bounded denial instead of unbounded Retryable", func(t *testing.T) {
+	t.Run("pre-write 401 holds on the PSP credentials", func(t *testing.T) {
 		client := newTestVaultDiscardClient(t, func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusUnauthorized,
@@ -206,13 +207,11 @@ func TestNMIVaultDiscardNonRetryableRefusals(t *testing.T) {
 		h := NewNMIVaultDiscardHandler(stubNMIResolver{client: client})
 
 		intent := baseIntent
-		intent.Attempts = 1
-		out := h.Execute(t.Context(), intent)
-		require.Equal(t, intents.OutcomeRetryable, out.Class)
-
 		intent.Attempts = nmiDenialMaxAttempts
-		out = h.Execute(t.Context(), intent)
-		require.Equal(t, intents.OutcomeTerminal, out.Class)
+		out := h.Execute(t.Context(), intent)
+		require.Equal(t, intents.OutcomeParked, out.Class)
+		require.Equal(t, incidents.HoldPSPCredentials, out.Hold.Type)
+		require.Equal(t, intent.PspID, out.Hold.PSP)
 	})
 
 	t.Run("DELETE 400 permanent refusal fails terminally when vault still present", func(t *testing.T) {
@@ -288,10 +287,26 @@ func TestNMIVaultDiscardNonRetryableRefusals(t *testing.T) {
 	})
 }
 
+func TestNMIDirectPostCredentialRefusal(t *testing.T) {
+	const denied = "response=3&response_code=300&responsetext=Authentication+Failed"
+	_, err := nmiint.ParseSaleResponse(denied, 100, "USD")
+	require.ErrorIs(t, err, nmiint.ErrCredentialsRejected)
+	require.ErrorIs(t, err, nmiint.ErrNotDispatched)
+
+	_, err = nmiint.ParseSaleResponse(denied+"&transactionid=123", 100, "USD")
+	require.NotErrorIs(t, err, nmiint.ErrCredentialsRejected)
+	require.True(t, nmiint.RequiresVerification(err))
+
+	client := newTestVaultDiscardClient(t, func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(denied)), Request: r}, nil
+	})
+	require.ErrorIs(t, client.UpdateSubscriptionPaymentSource(t.Context(), "sub_999", "vault_123"), nmiint.ErrCredentialsRejected)
+}
+
 func TestNMISchedulePauseDirectPostClassification(t *testing.T) {
 	payload := intents.NMISchedulePausePayload{RailSubscriptionID: "sub_999", Paused: true}
 
-	t.Run("Direct Post 300 Authentication Failed wraps ErrCredentialsRejected with bounded retries", func(t *testing.T) {
+	t.Run("Direct Post 300 Authentication Failed holds on the PSP", func(t *testing.T) {
 		client := newTestVaultDiscardClient(t, func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -303,11 +318,11 @@ func TestNMISchedulePauseDirectPostClassification(t *testing.T) {
 		require.ErrorIs(t, err, nmiint.ErrCredentialsRejected)
 
 		h := NewNMISchedulePauseHandler(nil, nil, nil)
-		out1 := h.classifyPauseWriteError(t.Context(), client, gen.BillingAction{ID: uuid.New(), Attempts: 1}, payload, err)
-		require.Equal(t, intents.OutcomeRetryable, out1.Class)
-
-		out3 := h.classifyPauseWriteError(t.Context(), client, gen.BillingAction{ID: uuid.New(), Attempts: nmiDenialMaxAttempts}, payload, err)
-		require.Equal(t, intents.OutcomeTerminal, out3.Class)
+		psp := uuid.New()
+		out := h.classifyPauseWriteError(t.Context(), client, gen.BillingAction{ID: uuid.New(), PspID: &psp}, payload, err)
+		require.Equal(t, intents.OutcomeParked, out.Class)
+		require.Equal(t, incidents.HoldPSPCredentials, out.Hold.Type)
+		require.Equal(t, &psp, out.Hold.PSP)
 	})
 
 	t.Run("Direct Post transient processor codes 400/410/440 stay Ambiguous", func(t *testing.T) {

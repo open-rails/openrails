@@ -1292,9 +1292,7 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	// First pass: detect refunded/chargebacked original charges that have no
-	// winning dispute_reversal undoing a chargeback.
-	refunded := make(map[uuid.UUID]bool)
+	// Only chargebacks without a won dispute reverse the original charge.
 	chargebacked := make(map[uuid.UUID]bool)
 	disputeWon := make(map[uuid.UUID]bool)
 	for i := range rows {
@@ -1303,8 +1301,6 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 			continue
 		}
 		switch *r.ReversalKind {
-		case "refund":
-			refunded[*r.RefundedPaymentID] = true
 		case "chargeback":
 			chargebacked[*r.RefundedPaymentID] = true
 		case "dispute_reversal":
@@ -1319,7 +1315,7 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 		if r.ReversalKind != nil {
 			continue
 		}
-		isReversed := refunded[r.ID] || (chargebacked[r.ID] && !disputeWon[r.ID])
+		isReversed := chargebacked[r.ID] && !disputeWon[r.ID]
 		if isReversed && r.InvoiceID != nil {
 			reversedInvoices[*r.InvoiceID] = true
 		}
@@ -1496,6 +1492,9 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			CreatedAt:      r.CreatedAt.UTC(),
 			NextAttemptAt:  nextAt,
 			CompletedAt:    cloneTimePtr(r.ExecutedAt),
+
+			CanceledAt:            cloneTimePtr(r.CanceledAt),
+			DiscardedRenewalDueAt: r.DiscardedRenewalDueAt,
 		})
 	}
 	return out
@@ -1517,8 +1516,10 @@ func shadowDecodeImports(rows []gen.ListSubscriptionImportsForDerivationRow) []I
 			declaredAt = r.OccurredAt.UTC()
 		}
 		ib := ImportBookFact{
-			ID:         r.ID,
-			DeclaredAt: declaredAt,
+			ID:              r.ID,
+			DeclaredAt:      declaredAt,
+			FirstActiveAsOf: r.FirstActiveAsOf,
+			BookAccessEnd:   r.BookAccessEnd,
 		}
 		switch r.State {
 		case "ended", "canceled":
