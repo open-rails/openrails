@@ -496,6 +496,7 @@ export const es: BillingUiMessageBundle = {
     unavailable:
       "El pago no está disponible en este momento. Inténtalo de nuevo en unos instantes.",
     back: "Volver",
+    poweredBy: "Con la tecnología de OpenRails",
     verification: "Verificación",
     verificationPrompt: "Confirma que no eres un robot para continuar.",
     challengeLoadError: "No se pudo cargar la verificación.",
@@ -584,6 +585,7 @@ export const es: BillingUiMessageBundle = {
     cardNumber: "Número de tarjeta",
     expiry: "Caducidad",
     cvc: "CVC",
+    expiryPlaceholder: "MM / AA",
     processing: "Procesando…",
     securedBy: "Protegido por",
     saveOptIn:

@@ -503,6 +503,7 @@ export const de: BillingUiMessageBundle = {
     unavailable:
       "Bezahlen ist gerade nicht möglich. Versuche es gleich noch einmal.",
     back: "Zurück",
+    poweredBy: "Bereitgestellt von OpenRails",
     verification: "Sicherheitsprüfung",
     verificationPrompt:
       "Bestätige, dass du kein Roboter bist, um fortzufahren.",
@@ -593,6 +594,7 @@ export const de: BillingUiMessageBundle = {
     cardNumber: "Kartennummer",
     expiry: "Gültig bis",
     cvc: "Prüfziffer",
+    expiryPlaceholder: "MM / JJ",
     processing: "Wird verarbeitet…",
     securedBy: "Gesichert durch",
     saveOptIn:

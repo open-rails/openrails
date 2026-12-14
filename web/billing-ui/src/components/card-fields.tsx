@@ -88,7 +88,7 @@ export function CardFields({
           </Label>
           {preview ? (
             <div id={ids.expiry} className={PREVIEW_FIELD}>
-              MM / YY
+              {t("cardForm.expiryPlaceholder")}
             </div>
           ) : (
             <div
@@ -207,7 +207,7 @@ export function NativeCardFields({
           </Label>
           {field(ids.expiry, "expiry", errors.expiry, {
             autoComplete: "cc-exp",
-            placeholder: "MM / YY",
+            placeholder: t("cardForm.expiryPlaceholder"),
             maxLength: 7,
           })}
         </div>

@@ -994,6 +994,13 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
             bundle.cardForm.securityCode,
           ]
         )
+        assert.deepEqual(
+          [
+            configured.fields.ccexp.placeholder,
+            configured.fields.cvv.placeholder,
+          ],
+          [bundle.cardForm.expiryPlaceholder, bundle.cardForm.cvc]
+        )
         await act(async () => {
           configured.validationCallback(
             "ccnumber",
