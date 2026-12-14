@@ -1,0 +1,852 @@
+package subscriptionlog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/causalgraph"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
+)
+
+const reprojectPageSize = 500
+
+// ErrReprojectNoTransaction refuses mutating reprojection outside a database
+// transaction.
+var ErrReprojectNoTransaction = errors.New("subscriptionlog: reproject writes require a transaction")
+
+// ReprojectResult captures the outcome of projecting one subscription from
+// primary-truth facts through the billing causal graph.
+type ReprojectResult struct {
+	SubscriptionID uuid.UUID
+	Changed        bool
+	Derived        subscriptionderive.DerivedSubscription
+	Explanation    causalgraph.Explanation
+	Actions        ReconcileActionsResult
+	InvariantErr   error
+}
+
+// ReprojectMerchantSummary summarizes a merchant-wide causal reprojection pass.
+type ReprojectMerchantSummary struct {
+	MerchantID        uuid.UUID `json:"merchant_id"`
+	CheckedAt         time.Time `json:"checked_at"`
+	DryRun            bool      `json:"dry_run"`
+	Checked           int       `json:"checked"`
+	Changed           int       `json:"changed"`
+	ActionsEnqueued   int       `json:"actions_enqueued"`
+	ActionsSuperseded int       `json:"actions_superseded"`
+	InvariantErrors   int       `json:"invariant_errors"`
+}
+
+type reprojectConfig struct {
+	dryRun                   bool
+	reconcileActions         bool
+	attribution              *Attribution
+	merchantCtx              *subscriptionderive.MerchantContext
+	continueOnInvariantError bool
+}
+
+// ReprojectOption configures Reproject and ReprojectInTx.
+type ReprojectOption func(*reprojectConfig)
+
+// WithDryRun evaluates causal derivation and computes shadow/action diffs
+// without acquiring write locks or mutating any table.
+func WithDryRun(dryRun bool) ReprojectOption {
+	return func(c *reprojectConfig) { c.dryRun = dryRun }
+}
+
+// WithReconcileActions enables level-triggered action reconciliation against
+// billing.actions (enabled by default).
+func WithReconcileActions() ReprojectOption {
+	return func(c *reprojectConfig) { c.reconcileActions = true }
+}
+
+// WithSkipActions disables level-triggered action reconciliation for the
+// reprojection call.
+func WithSkipActions() ReprojectOption {
+	return func(c *reprojectConfig) { c.reconcileActions = false }
+}
+
+// WithAttribution overrides the change-log attribution used when a shadow row
+// write runs.
+func WithAttribution(by Attribution) ReprojectOption {
+	return func(c *reprojectConfig) {
+		copyBy := by
+		c.attribution = &copyBy
+	}
+}
+
+// WithMerchantContext supplies a preloaded MerchantContext to avoid reloading
+// merchant controls, PSP freshness, and prices across batches.
+func WithMerchantContext(mc *subscriptionderive.MerchantContext) ReprojectOption {
+	return func(c *reprojectConfig) { c.merchantCtx = mc }
+}
+
+func withContinueOnInvariantError(v bool) ReprojectOption {
+	return func(c *reprojectConfig) { c.continueOnInvariantError = v }
+}
+
+func resolveReprojectConfig(opts []ReprojectOption) reprojectConfig {
+	cfg := reprojectConfig{
+		reconcileActions: true,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return cfg
+}
+
+// Reproject opens a merchant-scoped transaction (read-only when WithDryRun is
+// set) and projects the named subscriptions from immutable primary truth into
+// billing.subscriptions and billing.actions.
+func Reproject(
+	ctx context.Context,
+	d *db.DB,
+	merchantID uuid.UUID,
+	subIDs []uuid.UUID,
+	now time.Time,
+	opts ...ReprojectOption,
+) ([]ReprojectResult, error) {
+	if d == nil {
+		return nil, errors.New("subscriptionlog: reproject requires a database handle")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscriptionlog: reproject requires merchant_id")
+	}
+	ids := sortedUnique(subIDs)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	cfg := resolveReprojectConfig(opts)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+
+	var results []ReprojectResult
+	run := func(txCtx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		var err error
+		results, err = ReprojectInTx(txCtx, txdb, merchantID, ids, now, opts...)
+		return err
+	}
+
+	var err error
+	if cfg.dryRun {
+		err = d.ReadMerchantTx(mctx, run)
+	} else {
+		err = d.MerchantTx(mctx, run)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// ReprojectInTx projects subIDs inside an existing merchant transaction held by
+// txdb. It enforces canonical customers -> subscriptions lock order (sorted
+// customer_id via LockCustomerForSpend before sorted sub_id via
+// LockSubscriptionsForChange), validates every derived snapshot before writing,
+// writes minimal diffs under withSkipFactDualEmit, queues verification when
+// unverified, and optionally reconciles managed outbound actions.
+func ReprojectInTx(
+	ctx context.Context,
+	txdb *db.DB,
+	merchantID uuid.UUID,
+	subIDs []uuid.UUID,
+	now time.Time,
+	opts ...ReprojectOption,
+) ([]ReprojectResult, error) {
+	if txdb == nil {
+		return nil, errors.New("subscriptionlog: reproject requires a transaction db handle")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscriptionlog: reproject requires merchant_id")
+	}
+	ids := sortedUnique(subIDs)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	cfg := resolveReprojectConfig(opts)
+	q := txdb.Gen(ctx)
+	if !cfg.dryRun {
+		if _, ok := q.DBTX().(pgx.Tx); !ok {
+			return nil, ErrReprojectNoTransaction
+		}
+	}
+
+	// Discover current rows to determine distinct customers for canonical
+	// customers -> subscriptions lock order.
+	discovered, err := q.ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{
+		MerchantID: merchantID,
+		Ids:        ids,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reproject: list subscriptions: %w", err)
+	}
+	if len(discovered) == 0 {
+		return nil, nil
+	}
+
+	var subs []gen.BillingSubscription
+	if cfg.dryRun {
+		subs = make([]gen.BillingSubscription, 0, len(discovered))
+		byID := make(map[uuid.UUID]gen.BillingSubscription, len(discovered))
+		for i := range discovered {
+			if discovered[i].DeletedAt != nil {
+				continue
+			}
+			byID[discovered[i].ID] = discovered[i]
+		}
+		for _, id := range ids {
+			if s, ok := byID[id]; ok {
+				subs = append(subs, s)
+			}
+		}
+	} else {
+		custIDs := make([]uuid.UUID, 0, len(discovered))
+		for i := range discovered {
+			if discovered[i].CustomerID != uuid.Nil {
+				custIDs = append(custIDs, discovered[i].CustomerID)
+			}
+		}
+		for _, cid := range sortedUnique(custIDs) {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+				ID:         cid,
+				MerchantID: merchantID,
+			}); err != nil {
+				return nil, fmt.Errorf("reproject: lock customer %s: %w", cid, err)
+			}
+		}
+		locked, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{
+			MerchantID: merchantID,
+			Ids:        ids,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("reproject: lock subscriptions: %w", err)
+		}
+		subs = make([]gen.BillingSubscription, 0, len(locked))
+		for i := range locked {
+			if locked[i].DeletedAt != nil {
+				continue
+			}
+			subs = append(subs, locked[i])
+		}
+	}
+	if len(subs) == 0 {
+		return nil, nil
+	}
+
+	mc := cfg.merchantCtx
+	if mc == nil {
+		mc, err = subscriptionderive.LoadMerchantContext(ctx, q, merchantID, now)
+		if err != nil {
+			return nil, err
+		}
+		mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+		mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+	}
+
+	inputs, err := subscriptionderive.LoadBatchInputs(ctx, q, merchantID, subs, now, mc)
+	if err != nil {
+		return nil, err
+	}
+
+	by := By(ctx, "reproject")
+	if cfg.attribution != nil {
+		by = *cfg.attribution
+		if by.Decision == "" {
+			by.Decision = "reproject"
+		}
+	}
+
+	projCtx := withSkipFactDualEmit(ctx)
+	var flushMRR func(context.Context, *gen.Queries, uuid.UUID) error
+	if !cfg.dryRun && len(subs) > 1 {
+		projCtx, flushMRR = mrrhistory.WithDeferredRebuild(projCtx)
+	}
+
+	results := make([]ReprojectResult, 0, len(subs))
+	for i := range subs {
+		cur := subs[i]
+		derived, exp := subscriptionderive.DeriveWithExplanation(inputs[i])
+
+		if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
+			if !cfg.continueOnInvariantError {
+				return nil, fmt.Errorf("reproject: subscription %s failed invariant validation: %w", cur.ID, invErr)
+			}
+			results = append(results, ReprojectResult{
+				SubscriptionID: cur.ID,
+				Derived:        derived,
+				Explanation:    exp,
+				InvariantErr:   invErr,
+			})
+			continue
+		}
+
+		diff := applyDerivedToModel(cur, derived, now)
+		res := ReprojectResult{
+			SubscriptionID: cur.ID,
+			Changed:        diff.Changed(),
+			Derived:        derived,
+			Explanation:    exp,
+		}
+
+		if !cfg.dryRun && diff.Changed() {
+			cur, err = writeDerivedDiff(projCtx, q, cur, diff, by, now)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		if !cfg.dryRun && shouldQueueVerification(cur, derived) {
+			if _, err := QueueVerification(projCtx, q, cur.MerchantID, cur.ID, cur.PspID, now); err != nil {
+				return nil, fmt.Errorf("reproject: queue verification for %s: %w", cur.ID, err)
+			}
+		}
+
+		if cfg.reconcileActions {
+			actRes, err := reconcileActions(projCtx, q, cur, derived, now, cfg.dryRun)
+			if err != nil {
+				return nil, err
+			}
+			res.Actions = actRes
+		}
+
+		results = append(results, res)
+	}
+
+	if flushMRR != nil {
+		if err := flushMRR(projCtx, q, merchantID); err != nil {
+			return nil, fmt.Errorf("reproject: flush deferred mrr rebuild: %w", err)
+		}
+	}
+
+	return results, nil
+}
+
+// ReprojectMerchant keyset-paginates every subscription of merchantID in
+// chunks of 500 and runs causal reprojection on each chunk in its own
+// transaction.
+func ReprojectMerchant(
+	ctx context.Context,
+	d *db.DB,
+	merchantID uuid.UUID,
+	now time.Time,
+	dryRun bool,
+) (*ReprojectMerchantSummary, error) {
+	if d == nil {
+		return nil, errors.New("subscriptionlog: reproject merchant requires a database handle")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscriptionlog: reproject merchant requires merchant_id")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	summary := &ReprojectMerchantSummary{
+		MerchantID: merchantID,
+		CheckedAt:  now,
+		DryRun:     dryRun,
+	}
+
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	var mc *subscriptionderive.MerchantContext
+	if err := d.RunInMerchantConn(mctx, func(connCtx context.Context) error {
+		var err error
+		mc, err = subscriptionderive.LoadMerchantContext(connCtx, d.ReadGen(connCtx), merchantID, now)
+		if err != nil {
+			return err
+		}
+		mc.Policy = subscriptionderive.LoadDunningPolicy(connCtx, d)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	var afterID *uuid.UUID
+	for {
+		var page []gen.BillingSubscription
+		if err := d.RunInMerchantConn(mctx, func(connCtx context.Context) error {
+			var err error
+			page, err = d.ReadGen(connCtx).ListSubscriptionDerivationPage(connCtx, gen.ListSubscriptionDerivationPageParams{
+				MerchantID: merchantID,
+				AfterID:    afterID,
+				PageLimit:  reprojectPageSize,
+			})
+			return err
+		}); err != nil {
+			return summary, fmt.Errorf("reproject merchant: list page: %w", err)
+		}
+		if len(page) == 0 {
+			return summary, nil
+		}
+		lastID := page[len(page)-1].ID
+		afterID = &lastID
+
+		ids := make([]uuid.UUID, 0, len(page))
+		for i := range page {
+			if page[i].DeletedAt != nil {
+				continue
+			}
+			ids = append(ids, page[i].ID)
+		}
+		if len(ids) > 0 {
+			chunkRes, err := Reproject(
+				mctx,
+				d,
+				merchantID,
+				ids,
+				now,
+				WithDryRun(dryRun),
+				WithMerchantContext(mc),
+				withContinueOnInvariantError(true),
+			)
+			if err != nil {
+				return summary, err
+			}
+			for _, r := range chunkRes {
+				summary.Checked++
+				if r.InvariantErr != nil {
+					summary.InvariantErrors++
+					continue
+				}
+				if r.Changed {
+					summary.Changed++
+				}
+				summary.ActionsEnqueued += r.Actions.Enqueued
+				summary.ActionsSuperseded += r.Actions.Superseded
+			}
+		}
+		if len(page) < reprojectPageSize {
+			return summary, nil
+		}
+	}
+}
+
+type deferredReprojectKey struct{}
+
+type deferredReprojectCollector struct {
+	mu   sync.Mutex
+	subs map[uuid.UUID]struct{}
+}
+
+// WithDeferredReproject attaches a per-batch dirty subscription collector to
+// ctx. If ctx already carries one, it is reused without shadowing.
+func WithDeferredReproject(ctx context.Context) context.Context {
+	if existing, ok := ctx.Value(deferredReprojectKey{}).(*deferredReprojectCollector); ok && existing != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, deferredReprojectKey{}, &deferredReprojectCollector{
+		subs: make(map[uuid.UUID]struct{}),
+	})
+}
+
+// RecordDeferredReproject records subID into ctx's deferred reprojection
+// collector, reporting whether a collector was active on ctx.
+func RecordDeferredReproject(ctx context.Context, subID uuid.UUID) bool {
+	if subID == uuid.Nil {
+		return false
+	}
+	c, ok := ctx.Value(deferredReprojectKey{}).(*deferredReprojectCollector)
+	if !ok || c == nil {
+		return false
+	}
+	c.mu.Lock()
+	c.subs[subID] = struct{}{}
+	c.mu.Unlock()
+	return true
+}
+
+// FlushDeferredReproject drains all recorded subscription IDs from ctx and
+// reprojects them once in a single sorted batch inside txdb's transaction.
+func FlushDeferredReproject(
+	ctx context.Context,
+	txdb *db.DB,
+	merchantID uuid.UUID,
+	now time.Time,
+	opts ...ReprojectOption,
+) ([]ReprojectResult, error) {
+	c, ok := ctx.Value(deferredReprojectKey{}).(*deferredReprojectCollector)
+	if !ok || c == nil {
+		return nil, nil
+	}
+	c.mu.Lock()
+	ids := make([]uuid.UUID, 0, len(c.subs))
+	for id := range c.subs {
+		ids = append(ids, id)
+	}
+	clear(c.subs)
+	c.mu.Unlock()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return ReprojectInTx(ctx, txdb, merchantID, ids, now, opts...)
+}
+
+type derivedDiff struct {
+	CoreChanged         bool
+	ProviderReadChanged bool
+	PendingChanged      bool
+	TermsChanged        bool
+
+	UpdateParams   gen.UpdateSubscriptionAtParams
+	ProviderReadAt *time.Time
+	Pending        *models.ScheduledChange
+	Terms          *models.ProviderTerms
+}
+
+func (d derivedDiff) Changed() bool {
+	return d.CoreChanged || d.ProviderReadChanged || d.PendingChanged || d.TermsChanged
+}
+
+// applyDerivedToModel computes the exact minimal diff between a stored
+// billing.subscriptions shadow row and the pure derived snapshot.
+func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription, now time.Time) derivedDiff {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	targetStatus := string(d.Status)
+	if targetStatus == "" {
+		targetStatus = cur.Status
+	}
+
+	targetPriceID := cur.PriceID
+	if d.PriceID != uuid.Nil {
+		id := d.PriceID
+		targetPriceID = &id
+	}
+
+	targetProductID := cur.ProductID
+	if d.ProductID != uuid.Nil {
+		targetProductID = d.ProductID
+	}
+
+	targetRail := cur.Rail
+	if d.Rail != "" {
+		targetRail = string(d.Rail)
+	}
+
+	targetPspID := cur.PspID
+	if d.PspID != uuid.Nil {
+		targetPspID = d.PspID
+	}
+
+	targetRailSubID := derefStr(cur.RailSubscriptionID)
+	if d.RailSubscriptionID != "" {
+		targetRailSubID = d.RailSubscriptionID
+	} else if d.CollectionPolicy == models.CollectionPolicyEngine && cur.CollectionPolicy != string(models.CollectionPolicyEngine) {
+		targetRailSubID = ""
+	}
+
+	targetPaymentMethodID := cur.PaymentMethodID
+	if d.PaymentMethodID != nil {
+		id := *d.PaymentMethodID
+		targetPaymentMethodID = &id
+	}
+
+	targetEndReason := endReasonToStrPtr(d.EndReason)
+	targetQuantity := int32PtrFromIntPtr(d.Quantity)
+	targetAccessHours := int32PtrFromIntPtr(d.AccessDurationHoursSnapshot)
+	targetProviderAccessDefault := d.ProviderAccessDefaultSnapshot
+	targetCalendarAnchor := utcPtr(d.CalendarAnchorAt)
+	targetStartedAt := utcPtr(d.StartedAt)
+	targetPeriodStart := utcPtr(d.CurrentPeriodStartsAt)
+	targetPeriodEnd := utcPtr(d.CurrentPeriodEndsAt)
+	targetCanceledAt := utcPtr(d.CanceledAt)
+	targetEndedAt := utcPtr(d.EndedAt)
+	targetDeletionScheduledAt := utcPtr(d.DeletionScheduledAt)
+
+	coreChanged := cur.Status != targetStatus ||
+		cur.CancelAtPeriodEnd != d.CancelAtPeriodEnd ||
+		!sameTimeMicro(cur.CanceledAt, targetCanceledAt) ||
+		!sameTimeMicro(cur.EndedAt, targetEndedAt) ||
+		!sameText(cur.EndReason, targetEndReason) ||
+		!sameTimeMicro(cur.StartedAt, targetStartedAt) ||
+		!sameTimeMicro(cur.CurrentPeriodStartsAt, targetPeriodStart) ||
+		!sameTimeMicro(cur.CurrentPeriodEndsAt, targetPeriodEnd) ||
+		!sameTimeMicro(cur.DeletionScheduledAt, targetDeletionScheduledAt) ||
+		!sameID(cur.PriceID, targetPriceID) ||
+		cur.ProductID != targetProductID ||
+		!sameInt(cur.Quantity, targetQuantity) ||
+		!sameTimeMicro(cur.CalendarAnchorAt, targetCalendarAnchor) ||
+		!sameInt(cur.AccessDurationHoursSnapshot, targetAccessHours) ||
+		cur.ProviderAccessDefaultSnapshot != targetProviderAccessDefault
+
+	var providerReadChanged bool
+	var targetProviderReadAt *time.Time
+	if d.ProviderReadAt != nil && !d.ProviderReadAt.IsZero() {
+		pr := d.ProviderReadAt.UTC().Truncate(time.Microsecond)
+		if cur.ProviderReadAt == nil || pr.After(cur.ProviderReadAt.UTC().Truncate(time.Microsecond)) {
+			providerReadChanged = true
+			targetProviderReadAt = &pr
+		}
+	}
+
+	pendingChanged := pendingFieldsDiffer(cur, d.Pending)
+	termsChanged := termsFieldsDiffer(cur, d.ProviderTerms)
+
+	return derivedDiff{
+		CoreChanged:         coreChanged,
+		ProviderReadChanged: providerReadChanged,
+		PendingChanged:      pendingChanged,
+		TermsChanged:        termsChanged,
+		UpdateParams: gen.UpdateSubscriptionAtParams{
+			PriceID:                       targetPriceID,
+			ProductID:                     targetProductID,
+			AccessDurationHoursSnapshot:   targetAccessHours,
+			ProviderAccessDefaultSnapshot: targetProviderAccessDefault,
+			Status:                        targetStatus,
+			CancelAtPeriodEnd:             d.CancelAtPeriodEnd,
+			StartedAt:                     targetStartedAt,
+			EndedAt:                       targetEndedAt,
+			CurrentPeriodStartsAt:         targetPeriodStart,
+			CurrentPeriodEndsAt:           targetPeriodEnd,
+			Rail:                          targetRail,
+			PspID:                         targetPspID,
+			RailSubscriptionID:            targetRailSubID,
+			PaymentMethodID:               targetPaymentMethodID,
+			EndReason:                     targetEndReason,
+			CanceledAt:                    targetCanceledAt,
+			DeletionScheduledAt:           targetDeletionScheduledAt,
+			Quantity:                      targetQuantity,
+			CalendarAnchorAt:              targetCalendarAnchor,
+			UpdatedAt:                     now,
+			MerchantID:                    cur.MerchantID,
+			ID:                            cur.ID,
+			ExpectedVersion:               cur.RowVersion,
+		},
+		ProviderReadAt: targetProviderReadAt,
+		Pending:        d.Pending,
+		Terms:          d.ProviderTerms,
+	}
+}
+
+func writeDerivedDiff(
+	projCtx context.Context,
+	q *gen.Queries,
+	cur gen.BillingSubscription,
+	diff derivedDiff,
+	by Attribution,
+	now time.Time,
+) (gen.BillingSubscription, error) {
+	if diff.CoreChanged {
+		rows, err := UpdateAt(projCtx, q, by, diff.UpdateParams)
+		if err != nil {
+			return cur, fmt.Errorf("reproject: update subscription %s: %w", cur.ID, err)
+		}
+		if len(rows) == 0 {
+			return cur, fmt.Errorf("reproject: optimistic version conflict updating subscription %s", cur.ID)
+		}
+		cur = rows[0]
+	}
+
+	if diff.ProviderReadChanged && diff.ProviderReadAt != nil {
+		rows, err := StampProviderRead(projCtx, q, by, gen.StampProviderReadParams{
+			MerchantID: cur.MerchantID,
+			ID:         cur.ID,
+			ReadAt:     *diff.ProviderReadAt,
+		})
+		if err != nil {
+			return cur, fmt.Errorf("reproject: stamp provider_read_at on %s: %w", cur.ID, err)
+		}
+		if len(rows) > 0 {
+			cur = rows[0]
+		}
+	}
+
+	if diff.PendingChanged {
+		if err := applyPendingDiff(projCtx, q, cur, diff.Pending, by, now); err != nil {
+			return cur, err
+		}
+	}
+
+	if diff.TermsChanged && diff.Terms != nil {
+		anchorAt := now.UTC()
+		if cur.TermsAnchorAt != nil && !cur.TermsAnchorAt.IsZero() {
+			anchorAt = cur.TermsAnchorAt.UTC()
+		} else if cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.IsZero() {
+			anchorAt = cur.CurrentPeriodEndsAt.UTC()
+		}
+		dueAt := anchorAt
+		if cur.TermsDueAt != nil && !cur.TermsDueAt.IsZero() {
+			dueAt = cur.TermsDueAt.UTC()
+		} else if cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.IsZero() {
+			dueAt = cur.CurrentPeriodEndsAt.UTC()
+		}
+		if err := AcceptTerms(projCtx, q, gen.AcceptSubscriptionTermsParams{
+			Source:         diff.Terms.Source,
+			PriceID:        diff.Terms.PriceID,
+			Amount:         diff.Terms.Amount,
+			Currency:       diff.Terms.Currency,
+			CadenceHours:   clampInt32(diff.Terms.Hours),
+			CadenceMonths:  clampInt32(diff.Terms.Months),
+			AnchorAt:       anchorAt,
+			DueAt:          dueAt,
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+			Now:            now.UTC(),
+		}); err != nil {
+			return cur, fmt.Errorf("reproject: accept terms on %s: %w", cur.ID, err)
+		}
+	}
+
+	return cur, nil
+}
+
+func applyPendingDiff(
+	projCtx context.Context,
+	q *gen.Queries,
+	cur gen.BillingSubscription,
+	pending *models.ScheduledChange,
+	by Attribution,
+	now time.Time,
+) error {
+	if cur.PendingPriceID != nil {
+		if _, err := SetPendingChange(projCtx, q, gen.SetPendingChangeParams{
+			Now:            now.UTC(),
+			Decision:       "canceled",
+			Origin:         text(by.Origin),
+			Actor:          text(by.Actor),
+			Executor:       text(by.Executor),
+			OperationID:    by.OperationID,
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+		}); err != nil {
+			return fmt.Errorf("reproject: clear pending change on %s: %w", cur.ID, err)
+		}
+	}
+	if pending != nil && pending.PriceID != uuid.Nil {
+		priceID := pending.PriceID
+		effAt := pending.EffectiveAt.UTC()
+		if _, err := SetPendingChange(projCtx, q, gen.SetPendingChangeParams{
+			Now:            now.UTC(),
+			Decision:       "scheduled",
+			Origin:         text(by.Origin),
+			Actor:          text(by.Actor),
+			Executor:       text(by.Executor),
+			OperationID:    by.OperationID,
+			PriceID:        &priceID,
+			Quantity:       int32PtrFromIntPtr(pending.Quantity),
+			EffectiveAt:    &effAt,
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+		}); err != nil {
+			return fmt.Errorf("reproject: set pending change on %s: %w", cur.ID, err)
+		}
+	}
+	return nil
+}
+
+func shouldQueueVerification(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription) bool {
+	if cur.CollectionPolicy == string(models.CollectionPolicyEngine) || cur.RailSubscriptionID == nil || *cur.RailSubscriptionID == "" {
+		return false
+	}
+	if d.UnverifiedRisk {
+		return true
+	}
+	for _, intent := range d.DesiredIntents {
+		if intent.Kind == subscriptionderive.IntentPSPReadProbe {
+			return true
+		}
+	}
+	return false
+}
+
+func pendingFieldsDiffer(cur gen.BillingSubscription, p *models.ScheduledChange) bool {
+	if p == nil || p.PriceID == uuid.Nil {
+		return cur.PendingPriceID != nil
+	}
+	if cur.PendingPriceID == nil {
+		return true
+	}
+	pid := p.PriceID
+	eff := p.EffectiveAt.UTC()
+	return !sameID(cur.PendingPriceID, &pid) ||
+		!sameInt(cur.PendingQuantity, int32PtrFromIntPtr(p.Quantity)) ||
+		!sameTimeMicro(cur.PendingEffectiveAt, &eff)
+}
+
+func termsFieldsDiffer(cur gen.BillingSubscription, t *models.ProviderTerms) bool {
+	if t == nil || t.Source == "" || t.PriceID == uuid.Nil || t.Currency == "" {
+		return false
+	}
+	if cur.TermsSource == nil || *cur.TermsSource != t.Source {
+		return true
+	}
+	pid := t.PriceID
+	if !sameID(cur.TermsPriceID, &pid) {
+		return true
+	}
+	if cur.TermsAmount == nil || *cur.TermsAmount != t.Amount {
+		return true
+	}
+	if cur.TermsCurrency == nil || *cur.TermsCurrency != t.Currency {
+		return true
+	}
+	h := clampInt32(t.Hours)
+	m := clampInt32(t.Months)
+	return !sameInt(cur.TermsCadenceHours, &h) || !sameInt(cur.TermsCadenceMonths, &m)
+}
+
+func sameTimeMicro(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.UTC().Truncate(time.Microsecond).Equal(b.UTC().Truncate(time.Microsecond))
+}
+
+func endReasonToStrPtr(r *models.EndReason) *string {
+	if r == nil || *r == "" {
+		return nil
+	}
+	s := string(*r)
+	return &s
+}
+
+func int32PtrFromIntPtr(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	n := clampInt32(*v)
+	return &n
+}
+
+func clampInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
+}

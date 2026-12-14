@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/causalgraph"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -94,6 +95,53 @@ type shadowPSPFreshness struct {
 	historyCursor *time.Time
 }
 
+// MerchantContext holds preloaded merchant-wide derivation inputs shared
+// across batches (dunning policy, merchant controls, PSP freshness watermarks,
+// and an in-memory price cadence cache).
+type MerchantContext struct {
+	MerchantID   uuid.UUID
+	Policy       collection.Policy
+	Controls     MerchantControls
+	pspFreshness map[uuid.UUID]shadowPSPFreshness
+	PriceCache   map[uuid.UUID]PriceCadence
+}
+
+// LoadMerchantContext loads merchant controls and PSP freshness watermarks
+// once for reuse across batches. Policy defaults to collection.DefaultPolicy;
+// callers with a *db.DB handle may override it via LoadDunningPolicy.
+func LoadMerchantContext(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, _ time.Time) (*MerchantContext, error) {
+	if q == nil {
+		return nil, errors.New("subscription derive: queries handle is required")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscription derive: merchant_id is required")
+	}
+	baseControls, err := shadowLoadMerchantControls(ctx, q, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	pspFresh, err := shadowLoadPSPFreshness(ctx, q, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	return &MerchantContext{
+		MerchantID:   merchantID,
+		Policy:       collection.DefaultPolicy,
+		Controls:     baseControls,
+		pspFreshness: pspFresh,
+		PriceCache:   make(map[uuid.UUID]PriceCadence),
+	}, nil
+}
+
+// LoadDunningPolicy reads the merchant's configured collection policy from d,
+// falling back to collection.DefaultPolicy when unset or unavailable.
+func LoadDunningPolicy(ctx context.Context, d *db.DB) collection.Policy {
+	if d == nil {
+		return collection.DefaultPolicy
+	}
+	return shadowLoadDunningPolicy(ctx, d)
+}
+
 // CheckMerchantParity keyset-paginates billing.subscriptions for merchantID
 // read-only, loads primary-truth facts and observations in batches of 500, runs
 // Derive + ValidateDerivedInvariants, and reports field-level diffs against the
@@ -122,16 +170,11 @@ func CheckMerchantParity(ctx context.Context, d *db.DB, merchantID uuid.UUID, no
 	err := d.RunInMerchantConn(mctx, func(ctx context.Context) error {
 		q := d.ReadGen(ctx)
 
-		merchantPolicy := shadowLoadDunningPolicy(ctx, d)
-		baseControls, err := shadowLoadMerchantControls(ctx, q, merchantID)
+		mc, err := LoadMerchantContext(ctx, q, merchantID, now)
 		if err != nil {
 			return err
 		}
-		pspFresh, err := shadowLoadPSPFreshness(ctx, q, merchantID)
-		if err != nil {
-			return err
-		}
-		priceCache := make(map[uuid.UUID]PriceCadence)
+		mc.Policy = LoadDunningPolicy(ctx, d)
 
 		var afterID *uuid.UUID
 		for {
@@ -168,8 +211,14 @@ func CheckMerchantParity(ctx context.Context, d *db.DB, merchantID uuid.UUID, no
 				active = append(active, page[i])
 			}
 			if len(active) > 0 {
-				if err := shadowCheckBatch(ctx, q, merchantID, now, merchantPolicy, baseControls, pspFresh, priceCache, active, report); err != nil {
+				inputs, err := LoadBatchInputs(ctx, q, merchantID, active, now, mc)
+				if err != nil {
 					return err
+				}
+				for i := range active {
+					got := Derive(inputs[i])
+					invErr := ValidateDerivedInvariants(got)
+					shadowCompareSubscription(report, active[i], got, invErr)
 				}
 			}
 			if len(page) < int(pageLimit) {
@@ -181,6 +230,57 @@ func CheckMerchantParity(ctx context.Context, d *db.DB, merchantID uuid.UUID, no
 		return nil, err
 	}
 	return report, nil
+}
+
+// ExplainSubscription loads a single subscription and its primary-truth facts
+// read-only, evaluates the billing causal graph, and returns both the derived
+// subscription snapshot and its causal proof tree.
+func ExplainSubscription(ctx context.Context, d *db.DB, merchantID, subID uuid.UUID, now time.Time) (DerivedSubscription, causalgraph.Explanation, error) {
+	if d == nil {
+		return DerivedSubscription{}, causalgraph.Explanation{}, errors.New("subscription explain: database is required")
+	}
+	if merchantID == uuid.Nil {
+		return DerivedSubscription{}, causalgraph.Explanation{}, errors.New("subscription explain: merchant_id is required")
+	}
+	if subID == uuid.Nil {
+		return DerivedSubscription{}, causalgraph.Explanation{}, errors.New("subscription explain: subscription_id is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	var (
+		derived DerivedSubscription
+		exp     causalgraph.Explanation
+	)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	err := d.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		q := d.ReadGen(ctx)
+		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
+			ID:         subID,
+			MerchantID: merchantID,
+		})
+		if err != nil {
+			return fmt.Errorf("subscription explain: get subscription %s: %w", subID, err)
+		}
+		mc, err := LoadMerchantContext(ctx, q, merchantID, now)
+		if err != nil {
+			return err
+		}
+		mc.Policy = LoadDunningPolicy(ctx, d)
+		inputs, err := LoadBatchInputs(ctx, q, merchantID, []gen.BillingSubscription{sub}, now, mc)
+		if err != nil {
+			return err
+		}
+		derived, exp = DeriveWithExplanation(inputs[0])
+		return nil
+	})
+	if err != nil {
+		return DerivedSubscription{}, causalgraph.Explanation{}, err
+	}
+	return derived, exp, nil
 }
 
 func shadowLoadDunningPolicy(ctx context.Context, d *db.DB) collection.Policy {
@@ -244,18 +344,58 @@ type shadowObsKey struct {
 	key   string
 }
 
-func shadowCheckBatch(
+// LoadBatchInputs loads all primary-truth facts, provider schedule
+// observations, invoices, payments, attempts, disputes, actions, imports, and
+// price cadences for subs in set-based queries and returns one pure derivation
+// Input per subscription (preserving subs order).
+//
+// Pass a preloaded *MerchantContext to reuse merchant controls, PSP freshness,
+// dunning policy, and the price cadence cache across batches.
+func LoadBatchInputs(
 	ctx context.Context,
 	q *gen.Queries,
 	merchantID uuid.UUID,
-	now time.Time,
-	merchantPolicy collection.Policy,
-	baseControls MerchantControls,
-	pspFresh map[uuid.UUID]shadowPSPFreshness,
-	priceCache map[uuid.UUID]PriceCadence,
 	subs []gen.BillingSubscription,
-	report *ParityReport,
-) error {
+	now time.Time,
+	preloaded ...*MerchantContext,
+) ([]Input, error) {
+	if len(subs) == 0 {
+		return nil, nil
+	}
+	if q == nil {
+		return nil, errors.New("subscription derive: queries handle is required")
+	}
+	if merchantID == uuid.Nil {
+		return nil, errors.New("subscription derive: merchant_id is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	var mc *MerchantContext
+	if len(preloaded) > 0 {
+		mc = preloaded[0]
+	}
+	if mc == nil {
+		var err error
+		mc, err = LoadMerchantContext(ctx, q, merchantID, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if mc.PriceCache == nil {
+		mc.PriceCache = make(map[uuid.UUID]PriceCadence)
+	}
+	merchantPolicy := mc.Policy
+	if len(merchantPolicy.Tiers) == 0 {
+		merchantPolicy = collection.DefaultPolicy
+	}
+	baseControls := mc.Controls
+	pspFresh := mc.pspFreshness
+	priceCache := mc.PriceCache
+
 	subIDs := make([]uuid.UUID, 0, len(subs))
 	keysByPSP := make(map[uuid.UUID]map[string]struct{})
 	missingPrices := make(map[uuid.UUID]struct{})
@@ -283,7 +423,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list facts: %w", err)
+		return nil, fmt.Errorf("subscription derive: list facts: %w", err)
 	}
 	factsBySub := make(map[uuid.UUID][]gen.ListSubscriptionFactsBySubscriptionIDsRow, len(subs))
 	for i := range factRows {
@@ -309,7 +449,7 @@ func shadowCheckBatch(
 			RailSubscriptionKeys: keys,
 		})
 		if err != nil {
-			return fmt.Errorf("subscription parity: list schedule observations for psp %s: %w", pspID, err)
+			return nil, fmt.Errorf("subscription derive: list schedule observations for psp %s: %w", pspID, err)
 		}
 		for i := range obsRows {
 			r := obsRows[i]
@@ -326,7 +466,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list invoices: %w", err)
+		return nil, fmt.Errorf("subscription derive: list invoices: %w", err)
 	}
 	invsBySub := make(map[uuid.UUID][]gen.ListSubscriptionInvoicesForDerivationRow, len(subs))
 	for i := range invRows {
@@ -341,7 +481,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list payments: %w", err)
+		return nil, fmt.Errorf("subscription derive: list payments: %w", err)
 	}
 	paysBySub := make(map[uuid.UUID][]gen.ListSubscriptionPaymentsForDerivationRow, len(subs))
 	for i := range payRows {
@@ -356,7 +496,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list attempts: %w", err)
+		return nil, fmt.Errorf("subscription derive: list attempts: %w", err)
 	}
 	attsBySub := make(map[uuid.UUID][]gen.ListSubscriptionAttemptsForDerivationRow, len(subs))
 	for i := range attRows {
@@ -371,7 +511,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list disputes: %w", err)
+		return nil, fmt.Errorf("subscription derive: list disputes: %w", err)
 	}
 	dispsBySub := make(map[uuid.UUID][]gen.ListSubscriptionDisputesForDerivationRow, len(subs))
 	for i := range dispRows {
@@ -384,7 +524,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list actions: %w", err)
+		return nil, fmt.Errorf("subscription derive: list actions: %w", err)
 	}
 	actsBySub := make(map[uuid.UUID][]gen.ListSubscriptionActionsForDerivationRow, len(subs))
 	for i := range actRows {
@@ -399,7 +539,7 @@ func shadowCheckBatch(
 		SubscriptionIds: subIDs,
 	})
 	if err != nil {
-		return fmt.Errorf("subscription parity: list imports: %w", err)
+		return nil, fmt.Errorf("subscription derive: list imports: %w", err)
 	}
 	impsBySub := make(map[uuid.UUID][]gen.ListSubscriptionImportsForDerivationRow, len(subs))
 	for i := range impRows {
@@ -417,7 +557,7 @@ func shadowCheckBatch(
 			Ids:        ids,
 		})
 		if err != nil {
-			return fmt.Errorf("subscription parity: list prices: %w", err)
+			return nil, fmt.Errorf("subscription derive: list prices: %w", err)
 		}
 		for i := range prices {
 			p := prices[i]
@@ -432,13 +572,14 @@ func shadowCheckBatch(
 		}
 	}
 
+	inputs := make([]Input, len(subs))
 	for i := range subs {
 		s := subs[i]
 		var obsRows []gen.ListProviderScheduleObservationsByKeysRow
 		if s.RailSubscriptionKey != nil && *s.RailSubscriptionKey != "" {
 			obsRows = obsByKey[shadowObsKey{pspID: s.PspID, key: *s.RailSubscriptionKey}]
 		}
-		in := shadowBuildInput(
+		inputs[i] = shadowBuildInput(
 			s,
 			now,
 			merchantPolicy,
@@ -454,11 +595,8 @@ func shadowCheckBatch(
 			actsBySub[s.ID],
 			impsBySub[s.ID],
 		)
-		got := Derive(in)
-		invErr := ValidateDerivedInvariants(got)
-		shadowCompareSubscription(report, s, got, invErr)
 	}
-	return nil
+	return inputs, nil
 }
 
 func shadowBuildInput(
@@ -999,6 +1137,7 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			Kind:           DesiredIntentKind(r.IntentType),
 			IdempotencyKey: r.IdempotencyKey,
 			Status:         r.Status,
+			Origin:         r.Origin,
 			CreatedAt:      r.CreatedAt.UTC(),
 			CompletedAt:    cloneTimePtr(r.ExecutedAt),
 		})

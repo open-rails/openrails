@@ -56,6 +56,9 @@ func AcceptTerms(ctx context.Context, q *gen.Queries, p gen.AcceptSubscriptionTe
 		if err := q.AcceptSubscriptionTerms(ctx, p); err != nil {
 			return err
 		}
+		if shouldSkipFactDualEmit(ctx) {
+			return nil
+		}
 		eff := p.DueAt.UTC()
 		if eff.IsZero() {
 			eff = p.Now.UTC()

@@ -39,6 +39,7 @@ func newAuditCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit JSON output instead of a table")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any invariant violation, including medium/low")
 	cmd.AddCommand(newAuditSubscriptionParityCmd())
+	cmd.AddCommand(newAuditSubscriptionExplainCmd())
 	return cmd
 }
 

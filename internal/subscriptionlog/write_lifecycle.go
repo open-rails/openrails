@@ -74,6 +74,9 @@ func SetPendingChange(ctx context.Context, q *gen.Queries, p gen.SetPendingChang
 			return err
 		}
 		changeID = id
+		if shouldSkipFactDualEmit(ctx) {
+			return nil
+		}
 		factType := FactScheduledChangeCanceled
 		dedupeKey := "pending_cancel:" + id.String()
 		payload := map[string]any{

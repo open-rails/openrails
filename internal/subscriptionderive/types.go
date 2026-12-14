@@ -381,13 +381,18 @@ type ImportBookFact struct {
 
 // ActionFact is an already-recorded outbound intent/action execution state.
 type ActionFact struct {
-	ID             uuid.UUID
-	Kind           DesiredIntentKind
-	IdempotencyKey string
-	Status         string
-	CreatedAt      time.Time
-	CompletedAt    *time.Time
-	Pause          bool
+	ID                 uuid.UUID
+	Kind               DesiredIntentKind
+	IdempotencyKey     string
+	Status             string
+	Origin             string
+	SentAttempt        *int32
+	ClaimToken         int32
+	RailSubscriptionID string
+	Submitted          bool
+	CreatedAt          time.Time
+	CompletedAt        *time.Time
+	Pause              bool
 }
 
 // PriceCadence holds the recurring cadence and access defaults for a price.

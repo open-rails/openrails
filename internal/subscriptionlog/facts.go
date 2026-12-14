@@ -495,8 +495,21 @@ func marshalFactPayload(v any) ([]byte, error) {
 	return trimmed, nil
 }
 
+type skipFactDualEmitKey struct{}
+
+// withSkipFactDualEmit marks ctx so shadow-row projection writes skip
+// redundant dual-emit fact insertion into billing.subscription_facts.
+func withSkipFactDualEmit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipFactDualEmitKey{}, true)
+}
+
+func shouldSkipFactDualEmit(ctx context.Context) bool {
+	v, _ := ctx.Value(skipFactDualEmitKey{}).(bool)
+	return v
+}
+
 func emitFactsForChange(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
-	if s == nil {
+	if s == nil || shouldSkipFactDualEmit(ctx) {
 		return nil
 	}
 	sourceFallback := "system"

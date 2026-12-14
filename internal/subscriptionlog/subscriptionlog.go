@@ -256,8 +256,10 @@ func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.Billin
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record dunning phase change of %s: %w", s.ID, err)
 	}
-	if err := emitFactForDunningPhase(ctx, q, s, at, by); err != nil {
-		return fmt.Errorf("append dunning phase fact of %s: %w", s.ID, err)
+	if !shouldSkipFactDualEmit(ctx) {
+		if err := emitFactForDunningPhase(ctx, q, s, at, by); err != nil {
+			return fmt.Errorf("append dunning phase fact of %s: %w", s.ID, err)
+		}
 	}
 	dedupeKey := fmt.Sprintf("subscription.updated:%s:%d:dunning:%s:%s:%s", s.ID, s.RowVersion, fromDunning, toDunning, at.UTC().Format(time.RFC3339Nano))
 	return record(ctx, q, s, s, text(string(toDunning)), billing.HostEventSubscriptionUpdated, dedupeKey, at.UTC(), s.EndedAt)
