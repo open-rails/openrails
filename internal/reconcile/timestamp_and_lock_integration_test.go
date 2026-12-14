@@ -18,12 +18,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-func TestResolveHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
+func TestReprojectHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	pspID := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-hist-end", "nmi", "live", "gw-hist-end")
 	tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
@@ -43,6 +43,12 @@ func TestResolveHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
 		 VALUES ($1, $2, $3, 'pro-mo', 'price_pro_mo', 'fixed', 20000000, 'USD', 1, false, 1, 0)`,
 		mid.UUID(), priceID, prodID)
 	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("psp_sync_state")+` (merchant_id, psp_id, read_at) VALUES ($1, $2, $3)`,
+		mid.UUID(), pspID, ref)
+	require.NoError(t, err)
+
+	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(ref))
 
 	seedSub := func(refID string, canceledAt *time.Time) (uuid.UUID, *models.Subscription) {
 		t.Helper()
@@ -54,6 +60,25 @@ func TestResolveHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
 			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'active', $8, $9, $10, $11)`,
 			mid.UUID(), subID, custID, prodID, priceID, pspID, refID, started, futureEnd, canceledAt, ref)
 		require.NoError(t, err)
+		require.NoError(t, subscriptionlog.AppendFact(ctx, database.Gen(ctx), subscriptionlog.FactParams{
+			MerchantID:     mid.UUID(),
+			SubscriptionID: subID,
+			FactType:       subscriptionlog.FactImportDeclared,
+			EffectiveAt:    started,
+			ObservedAt:     started,
+			DedupeKey:      "import_declared:" + refID,
+			Source:         "import",
+			Payload: map[string]any{
+				"collection_policy":      string(models.CollectionPolicyNMISchedule),
+				"rail":                   string(models.RailNMI),
+				"rail_subscription_id":   refID,
+				"price_id":               priceID.String(),
+				"product_id":             prodID.String(),
+				"status":                 string(models.StatusActive),
+				"started_at":             started,
+				"current_period_ends_at": futureEnd,
+			},
+		}))
 		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 		require.NoError(t, err)
 		return custID, sub
@@ -74,10 +99,13 @@ func TestResolveHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
 			 VALUES ($1, $2, $3, 'rail', 'nmi', $4, $5, $6, 20000000, 'USD', $7, 'txn-hist-1')`,
 			mid.UUID(), uuid.New(), custID, pspID, sub.ID, invID, lastPay)
 		require.NoError(t, err)
+		require.NoError(t, MarkProviderScheduleCanceled(ctx, database.Gen(ctx), mid.UUID(), pspID, models.RailNMI, "sub-hist-charge", "deleted", nil, nil, ref, ObservationSourceProbe))
 
-		got, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, nil, ref)
+		res, err := lc.ReprojectAndSync(ctx, database, sub.ID, ref, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, got.Equal(want), "got %s want %s", got, want)
+		require.Equal(t, models.StatusEnded, res.After.Status)
+		require.NotNil(t, res.After.EndedAt)
+		require.True(t, res.After.EndedAt.Equal(want), "got %s want %s", res.After.EndedAt, want)
 	})
 
 	t.Run("uses latest paid bill period_ends_at over future-rolled current_period_ends_at", func(t *testing.T) {
@@ -89,23 +117,33 @@ func TestResolveHistoricalEndedAt_IgnoresFutureRolledPeriodEnd(t *testing.T) {
 			 VALUES ($1, $2, $3, 'subscription', 'paid', 'succeeded', 'USD', 20000000, 20000000, 101, $4, $4, 'charge_automatically', 'nmi_schedule', $5, $4, $6, $4)`,
 			mid.UUID(), uuid.New(), custID, billStart, sub.ID, billEnd)
 		require.NoError(t, err)
+		require.NoError(t, MarkProviderScheduleCanceled(ctx, database.Gen(ctx), mid.UUID(), pspID, models.RailNMI, "sub-hist-bill", "deleted", nil, nil, ref, ObservationSourceProbe))
 
-		got, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, nil, ref)
+		res, err := lc.ReprojectAndSync(ctx, database, sub.ID, ref, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, got.Equal(billEnd), "got %s want %s", got, billEnd)
+		require.Equal(t, models.StatusEnded, res.After.Status)
+		require.NotNil(t, res.After.EndedAt)
+		require.True(t, res.After.EndedAt.Equal(billEnd), "got %s want %s", res.After.EndedAt, billEnd)
 	})
 
-	t.Run("uses sub.CanceledAt over future-rolled current_period_ends_at when no earlier paid end exists", func(t *testing.T) {
+	t.Run("uses provider canceled_at over future-rolled current_period_ends_at when no earlier paid end exists", func(t *testing.T) {
 		canceledAt := time.Date(2026, 9, 15, 4, 0, 0, 0, time.UTC)
 		_, sub := seedSub("sub-hist-canceled", &canceledAt)
+		require.NoError(t, MirrorProviderSchedule(ctx, database.Gen(ctx), mid.UUID(), pspID, ProviderNMI, RemoteSubscription{
+			RailSubscriptionID: "sub-hist-canceled",
+			Status:             SubscriptionStatusCanceled,
+			CanceledAt:         &canceledAt,
+		}, ref, ObservationSourceProbe, nil))
 
-		got, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, nil, ref)
+		res, err := lc.ReprojectAndSync(ctx, database, sub.ID, ref, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, got.Equal(canceledAt), "got %s want %s", got, canceledAt)
+		require.Equal(t, models.StatusEnded, res.After.Status)
+		require.NotNil(t, res.After.EndedAt)
+		require.True(t, res.After.EndedAt.Equal(canceledAt), "got %s want %s", res.After.EndedAt, canceledAt)
 	})
 }
 
-func TestApplyDecision_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T) {
+func TestReprojectAndSync_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	ccbillPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "ccbill-ad", "ccbill", "live", "900000")
 	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-ad", "nmi", "live", "gw-ad")
@@ -140,23 +178,16 @@ func TestApplyDecision_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T
 			mid.UUID(), subID, custID, prodID, nmiPSP, started, periodStart, periodEnd, now)
 		require.NoError(t, err)
 
-		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
-		require.NoError(t, err)
+		require.NoError(t, MirrorProviderSchedule(ctx, database.Gen(ctx), mid.UUID(), nmiPSP, ProviderNMI, RemoteSubscription{
+			RailSubscriptionID: "nmi-cape-1",
+			Status:             SubscriptionStatusActive,
+			RawStatus:          "paused",
+			Paused:             true,
+		}, providerCancelAt, ObservationSourceProbe, nil))
 
-		applied, err := ApplyDecision(ctx, database, lc, sub, Decision{
-			Kind:               TransitionCancel,
-			KeepsPaidTime:      true,
-			PaidThrough:        &periodEnd,
-			Certainty:          collection.CertaintyProviderPaused,
-			EvidenceAt:         now,
-			ReadAt:             now,
-			DecidedStatus:      string(sub.Status),
-			DecidedPeriodEnd:   sub.CurrentPeriodEndsAt,
-			Reason:             "provider_schedule_paused",
-			ProviderCanceledAt: &providerCancelAt,
-		}, now)
+		res, err := lc.ReprojectAndSync(ctx, database, subID, now, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, applied)
+		require.True(t, res.Changed)
 
 		after, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 		require.NoError(t, err)
@@ -180,25 +211,18 @@ func TestApplyDecision_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T
 			mid.UUID(), subID, custID, prodID, ccbillPSP, started, periodStart, periodEnd, now)
 		require.NoError(t, err)
 
-		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
-		require.NoError(t, err)
+		require.NoError(t, MirrorProviderSchedule(ctx, database.Gen(ctx), mid.UUID(), ccbillPSP, ProviderCCBill, RemoteSubscription{
+			RailSubscriptionID: "cc-end-1",
+			Status:             SubscriptionStatusCanceled,
+			RawStatus:          "CANCELLATION",
+			EndReason:          string(lifecycle.EndUser),
+			CanceledAt:         &providerCancelAt,
+			NextBillingAt:      &periodEnd,
+		}, now, ObservationSourceProbe, nil))
 
-		applied, err := ApplyDecision(ctx, database, lc, sub, Decision{
-			Kind:               TransitionCancel,
-			RemoteGone:         true,
-			KeepsPaidTime:      true,
-			PaidThrough:        &periodEnd,
-			Certainty:          collection.CertaintyProviderConfirmedDead,
-			EvidenceAt:         now,
-			ReadAt:             now,
-			DecidedStatus:      string(sub.Status),
-			DecidedPeriodEnd:   sub.CurrentPeriodEndsAt,
-			Reason:             "provider_stopped_rebilling",
-			ProviderReason:     lifecycle.EndUser,
-			ProviderCanceledAt: &providerCancelAt,
-		}, now)
+		res, err := lc.ReprojectAndSync(ctx, database, subID, now, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, applied)
+		require.True(t, res.Changed)
 
 		after, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 		require.NoError(t, err)
@@ -207,7 +231,7 @@ func TestApplyDecision_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T
 		require.True(t, after.CanceledAt.Equal(providerCancelAt), "got %s want %s", after.CanceledAt, providerCancelAt)
 	})
 
-	t.Run("TransitionFirstPeriod with nil NewPeriodStart leaves current_period_starts_at NULL", func(t *testing.T) {
+	t.Run("first period from schedule with unknown cycle leaves current_period_starts_at NULL", func(t *testing.T) {
 		custID, subID := uuid.New(), uuid.New()
 		nextBill := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
 
@@ -219,20 +243,15 @@ func TestApplyDecision_PreservesProviderCanceledAtAndNilPeriodStart(t *testing.T
 			mid.UUID(), subID, custID, prodID, ccbillPSP, started, now)
 		require.NoError(t, err)
 
-		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
-		require.NoError(t, err)
+		require.NoError(t, MirrorProviderSchedule(ctx, database.Gen(ctx), mid.UUID(), ccbillPSP, ProviderCCBill, RemoteSubscription{
+			RailSubscriptionID: "cc-nil-start-1",
+			Status:             SubscriptionStatusActive,
+			NextBillingAt:      &nextBill,
+		}, now, ObservationSourceProbe, nil))
 
-		applied, err := ApplyDecision(ctx, database, lc, sub, Decision{
-			Kind:             TransitionFirstPeriod,
-			NewPeriodStart:   nil,
-			NewPeriodEnd:     &nextBill,
-			ReadAt:           now,
-			DecidedStatus:    string(sub.Status),
-			DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
-			Reason:           "ccbill_first_period_from_schedule",
-		}, now)
+		res, err := lc.ReprojectAndSync(ctx, database, subID, now, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 		require.NoError(t, err)
-		require.True(t, applied)
+		require.True(t, res.Changed)
 
 		after, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 		require.NoError(t, err)

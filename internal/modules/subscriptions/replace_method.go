@@ -12,6 +12,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ReplaceMethod decides a new card on a locked membership: one awaiting a
@@ -125,6 +127,69 @@ func wakeReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethod
 		}
 		// The query selected a wait or a retry not yet due on the old card.
 		if !collects || charged == nil || *charged != paymentMethodID {
+			continue
+		}
+		if sub.CollectionPolicy == models.CollectionPolicyEngine {
+			beforeVersion := sub.RowVersion
+			c, hasCase, err := LockCase(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			fromDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase)
+			if err := ReplaceMethod(ctx, d, sub, now); err != nil {
+				return err
+			}
+			q := d.Gen(ctx)
+			by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.MethodReplaced{}))
+			by.FromDunningState = string(fromDunning)
+			factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPaymentMethodUpdated)
+			if err != nil {
+				return err
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:      sub.MerchantID,
+				SubscriptionID:  sub.ID,
+				FactType:        subscriptionlog.FactPaymentMethodUpdated,
+				EffectiveAt:     factAt,
+				ObservedAt:      now.UTC(),
+				DedupeKey:       "wake_pm:" + uuidutil.NewV7().String(),
+				Source:          subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+				Actor:           by.Actor,
+				Executor:        by.Executor,
+				OperationID:     by.OperationID,
+				PaymentMethodID: sub.PaymentMethodID,
+				Payload: map[string]any{
+					"payment_method_id": sub.PaymentMethodID,
+					"replaced":          true,
+				},
+			}); err != nil {
+				return err
+			}
+			derived, err := ReprojectEngine(ctx, d, sub, maxTime(now, factAt), by)
+			if err != nil {
+				return err
+			}
+			if derived.Dunning != nil && derived.Dunning.Open && sub.Status == models.StatusPastDue {
+				c2, ok2, cerr := LockCase(ctx, d, sub)
+				if cerr != nil {
+					return cerr
+				}
+				if ok2 && dunningCaseDiffers(c2, *derived.Dunning) {
+					applyDerivedDunningToCase(&c2, *derived.Dunning)
+					if err := SaveCase(ctx, d, sub.MerchantID, c2, now); err != nil {
+						return err
+					}
+					sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c2, true)
+				}
+			}
+			if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
+				toDunning := dunningStateOf(sub)
+				if fromDunning != toDunning {
+					if err := RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
+						return err
+					}
+				}
+			}
 			continue
 		}
 		if err := ReplaceMethod(ctx, d, sub, now); err != nil {

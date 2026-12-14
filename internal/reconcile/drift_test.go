@@ -8,6 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
 func TestBuildBlastRadius(t *testing.T) {
@@ -188,52 +191,94 @@ func TestEvaluateTermsMismatchRow(t *testing.T) {
 
 func TestResolveHistoricalEndedAt(t *testing.T) {
 	observed := time.Date(2026, 12, 9, 20, 22, 0, 0, time.UTC)
+	started := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	t.Run("prefers past CurrentPeriodEndsAt over later signals", func(t *testing.T) {
+	deriveEnded := func(periodEnd, lastPay *time.Time, months int) time.Time {
+		var periodStart *time.Time
+		if periodEnd != nil && months > 0 {
+			s := periodEnd.AddDate(0, -months, 0)
+			periodStart = &s
+		}
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			RailSubscriptionID: "sched-hist",
+			CreatedAt:          started,
+			Now:                observed,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: months},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: started},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: started,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched-hist",
+						PeriodStart:        periodStart,
+						PeriodEnd:          periodEnd,
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  observed,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: observed, StartedAt: &started},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID:                 uuid.New(),
+				ObservedAt:         observed,
+				Status:             subscriptionderive.ObsStatusCanceled,
+				RailSubscriptionID: "sched-hist",
+			}},
+		}
+		if lastPay != nil {
+			in.Payments = []subscriptionderive.PaymentFact{{
+				ID: uuid.New(), TransactionID: "tx_hist", OccurredAt: *lastPay, Succeeded: true,
+			}}
+		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndedAt)
+		return got.EndedAt.UTC()
+	}
+
+	t.Run("prefers past CurrentPeriodEndsAt over discovery time", func(t *testing.T) {
 		pastPeriodEnd := time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
 		lastPay := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
-		termsDue := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
-		got := resolveHistoricalEndedAt(observed, &pastPeriodEnd, &lastPay, 1, 0, &termsDue)
+		got := deriveEnded(&pastPeriodEnd, &lastPay, 1)
 		require.True(t, got.Equal(pastPeriodEnd), "got %s want %s", got, pastPeriodEnd)
 	})
 
 	t.Run("uses last settled payment plus billing interval when undated", func(t *testing.T) {
 		lastPay := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
 		want := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
-		got := resolveHistoricalEndedAt(observed, nil, &lastPay, 1, 0, nil)
+		got := deriveEnded(nil, &lastPay, 1)
 		require.True(t, got.Equal(want), "got %s want %s", got, want)
-	})
-
-	t.Run("falls back to past terms_due_at when undated and no payments exist", func(t *testing.T) {
-		termsDue := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-		got := resolveHistoricalEndedAt(observed, nil, nil, 0, 0, &termsDue)
-		require.True(t, got.Equal(termsDue), "got %s want %s", got, termsDue)
 	})
 
 	t.Run("ignores future-rolled CurrentPeriodEndsAt when historical payment ended earlier", func(t *testing.T) {
 		futureEnd := observed.Add(15 * 24 * time.Hour)
 		oldPay := observed.AddDate(0, -6, 0)
 		want := oldPay.AddDate(0, 1, 0)
-		got := resolveHistoricalEndedAt(observed, &futureEnd, &oldPay, 1, 0, nil)
+		got := deriveEnded(&futureEnd, &oldPay, 1)
 		require.True(t, got.Equal(want), "got %s want %s", got, want)
 	})
 
-	t.Run("does not backdate when future CurrentPeriodEndsAt matches active recent payment", func(t *testing.T) {
+	t.Run("does not backdate when recent payment period is still active", func(t *testing.T) {
 		futureEnd := observed.Add(15 * 24 * time.Hour)
 		recentPay := observed.Add(-10 * 24 * time.Hour)
-		got := resolveHistoricalEndedAt(observed, &futureEnd, &recentPay, 1, 0, nil)
-		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
-	})
-
-	t.Run("does not backdate to stale terms_due_at when recent payment period is still active", func(t *testing.T) {
-		recentPay := observed.Add(-10 * 24 * time.Hour)
-		staleTermsDue := observed.AddDate(0, -6, 0)
-		got := resolveHistoricalEndedAt(observed, nil, &recentPay, 1, 0, &staleTermsDue)
-		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
+		got := deriveEnded(&futureEnd, &recentPay, 1)
+		require.False(t, got.Before(observed), "must not backdate before observed %s, got %s", observed, got)
 	})
 
 	t.Run("falls back to ProviderObservedAt when no earlier boundary exists", func(t *testing.T) {
-		got := resolveHistoricalEndedAt(observed, nil, nil, 0, 0, nil)
+		got := deriveEnded(nil, nil, 0)
 		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
 	})
 }

@@ -323,13 +323,51 @@ func (s *EntitlementService) revokeDerivedAccessByID(ctx context.Context, access
 			if err := servicelog.EndSubscriptionProductLines(ctx, q, command.MerchantID, subID, row.ProductID, at); err != nil {
 				return true, err
 			}
-			if _, err := subscriptionlog.EndCanceledAccess(ctx, q, subscriptionlog.By(ctx, "revoke_access"), gen.EndCanceledSubscriptionAccessParams{
+			lockedSub, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
 				MerchantID: command.MerchantID,
 				ID:         subID,
-				At:         at,
-				Now:        now,
-			}); err != nil {
+			})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return true, err
+			}
+			if err == nil && (lockedSub.CanceledAt != nil || lockedSub.Status == string(models.StatusEnded)) {
+				er := string(models.EndReasonMerchant)
+				if reason == models.AccessRevokeChargeback {
+					er = string(models.EndReasonChargeback)
+				} else if lockedSub.EndReason != nil && *lockedSub.EndReason != "" {
+					er = *lockedSub.EndReason
+				}
+				imm := true
+				by := subscriptionlog.By(ctx, "revoke_access")
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:     command.MerchantID,
+					SubscriptionID: subID,
+					FactType:       subscriptionlog.FactCancelRequested,
+					EffectiveAt:    at.UTC(),
+					ObservedAt:     now.UTC(),
+					DedupeKey:      "revoke_access:" + accessID.String() + ":" + at.UTC().Format(time.RFC3339Nano),
+					Source:         subscriptionlog.NormalizeFactSource(by.Origin, "staff"),
+					Actor:          by.Actor,
+					Executor:       by.Executor,
+					OperationID:    by.OperationID,
+					EndReason:      &er,
+					Immediate:      &imm,
+					Reason:         string(reason),
+					Payload: map[string]any{
+						"reason":    er,
+						"immediate": true,
+						"ended_at":  at.UTC(),
+					},
+				}); err != nil {
+					return true, err
+				}
+				reprojectAt := now
+				if at.After(reprojectAt) {
+					reprojectAt = at
+				}
+				if _, err := subscriptionlog.ReprojectInTx(ctx, txDB, command.MerchantID, []uuid.UUID{subID}, reprojectAt, subscriptionlog.WithSkipActions(), subscriptionlog.WithAttribution(by)); err != nil {
+					return true, err
+				}
 			}
 			if s.onAccessEnded != nil && !at.After(now) {
 				policy, perr := LoadDunningAccessPolicy(ctx, txDB)

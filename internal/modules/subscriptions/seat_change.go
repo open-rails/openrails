@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // SeatsChangeable reports whether a subscription's seats can change: an
@@ -87,12 +88,98 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 		return err
 	}
 	added := *terms.Quantity - terms.Adds.FromQuantity
-	sub.Quantity = CloneQuantity(terms.Quantity)
-	if err := NewSubscriptionRepo(txDB).UpdateAt(ctx, sub, s.now()); err != nil {
+	now := s.now()
+	sourceKey := terms.PaymentID.String()
+	if terms.PaymentID == uuid.Nil {
+		sourceKey = fmt.Sprintf("seats:%s:%d:%d", sub.ID, *terms.Quantity, terms.AcceptedAt.UnixMicro())
+	}
+	q := txDB.Gen(ctx)
+	by := subscriptionlog.By(ctx, "")
+	planAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPlanChanged)
+	if err != nil {
 		return err
 	}
-	if err := keepPendingPrice(ctx, txDB, sub, terms.AcceptedAt); err != nil {
+	priceID := sub.PriceID
+	productID := sub.ProductID
+	if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		FactType:       subscriptionlog.FactPlanChanged,
+		EffectiveAt:    planAt,
+		ObservedAt:     now.UTC(),
+		DedupeKey:      "seats:" + sourceKey,
+		Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		PriceID:        &priceID,
+		ProductID:      &productID,
+		Payload: map[string]any{
+			"price_id":                         sub.PriceID,
+			"product_id":                       sub.ProductID,
+			"quantity":                         CloneQuantity(terms.Quantity),
+			"calendar_anchor_at":               utcTimePtr(sub.CalendarAnchorAt),
+			"access_duration_hours_snapshot":   sub.AccessDurationHoursSnapshot,
+			"provider_access_default_snapshot": sub.ProviderAccessDefaultSnapshot,
+		},
+	}); err != nil {
 		return err
+	}
+	lastFactAt := planAt
+	if pending := sub.Pending; pending != nil && pending.Quantity != nil {
+		dropAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactScheduledChangeCanceled)
+		if err != nil {
+			return err
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactScheduledChangeCanceled,
+			EffectiveAt:    dropAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "seats_drop_pending:" + sourceKey + ":" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			Payload:        map[string]any{"decision": "canceled"},
+		}); err != nil {
+			return err
+		}
+		lastFactAt = maxTime(lastFactAt, dropAt)
+		if pending.PriceID != sub.PriceID {
+			setAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactScheduledChangeSet)
+			if err != nil {
+				return err
+			}
+			pendingPriceID := pending.PriceID
+			effAt := terms.AcceptedAt.UTC().Truncate(time.Microsecond)
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactScheduledChangeSet,
+				EffectiveAt:    setAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "seats_keep_pending:" + sourceKey + ":" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				PriceID:        &pendingPriceID,
+				Payload: map[string]any{
+					"from_price_id": sub.PriceID,
+					"price_id":      pending.PriceID,
+					"quantity":      nil,
+					"effective_at":  effAt,
+					"created_at":    effAt,
+					"source":        string(billing.ScheduledChangeChange),
+					"decision":      "scheduled",
+				},
+			}); err != nil {
+				return err
+			}
+			lastFactAt = maxTime(lastFactAt, setAt)
+		}
 	}
 	var payment *gen.BillingPayment
 	if terms.Amount > 0 {
@@ -109,9 +196,9 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 			Rail: payments.RailPtr(rail), PspID: &terms.PSPID, TransactionID: transaction,
 			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
 			Metadata:   meta,
-			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
+			OccurredAt: terms.AcceptedAt, CreatedAt: now,
 		}
-		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
+		if err := payments.SetMethodCard(ctx, q, sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
 			return err
 		}
 	}
@@ -128,10 +215,6 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 			settlementSource = "mixed"
 		}
 	}
-	sourceKey := terms.PaymentID.String()
-	if terms.PaymentID == uuid.Nil {
-		sourceKey = fmt.Sprintf("seats:%s:%d:%d", sub.ID, *terms.Quantity, terms.AcceptedAt.UnixMicro())
-	}
 	if _, err := observed.Record(ctx, txDB, observed.Bill{
 		PSPID: terms.PSPID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 		Owner: observed.OwnerEngine, Kind: "adjustment", SourceKind: "accepted_seat_change", SourceKey: sourceKey,
@@ -140,8 +223,11 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 		Lines: []observed.Line{{PriceID: &terms.PriceID, ProductID: &terms.ProductID, Description: description,
 			Quantity: &added, UnitAmount: grossTotal / int64(added), Amount: grossTotal,
 			BillingIntervalHours: terms.RecurringIntervalHours, AccessDurationHours: terms.AccessDurationHours}},
-	}, s.now()); err != nil {
+	}, now); err != nil {
 		return fmt.Errorf("record seat increase invoice: %w", err)
+	}
+	if _, err := ReprojectEngine(ctx, txDB, sub, maxTime(now, lastFactAt), by); err != nil {
+		return err
 	}
 	if err := s.resizeAccess(ctx, txDB, sub, terms.PeriodStart); err != nil || staff == nil {
 		return err

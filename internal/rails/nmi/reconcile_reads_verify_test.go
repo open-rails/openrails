@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
 func TestVerifyReadsV5ForDelayedStartWithAcceptedTermsAndNoPeriodEnd(t *testing.T) {
@@ -100,20 +101,51 @@ func TestVerifyReadsV5ForDelayedStartWithAcceptedTermsAndNoPeriodEnd(t *testing.
 	require.NotNil(t, delayedRead.Snapshot.Subscriptions[0].StartedAt)
 	require.True(t, delayedRead.Snapshot.Subscriptions[0].StartedAt.Equal(futureStart))
 
-	// Passing the Verify snapshot to Decide settles the delayed-start schedule's
-	// initial period to next_billing_at instead of returning first_read_no_attempt.
-	decision := reconcile.Decide(reconcile.SubscriptionState{
+	// Passing the Verify snapshot observation to subscriptionderive.Derive settles
+	// the delayed-start schedule's initial period to next_billing_at instead of
+	// leaving it undated.
+	rs := delayedRead.Snapshot.Subscriptions[0]
+	derived := subscriptionderive.Derive(subscriptionderive.Input{
+		SubscriptionID:     delayedSub.ID,
+		CustomerID:         uuid.New(),
+		Rail:               models.RailNMI,
 		CollectionPolicy:   models.CollectionPolicyNMISchedule,
-		Status:             string(models.StatusActive),
-		Rail:               string(models.RailNMI),
 		RailSubscriptionID: delayedSched,
-		CycleMonths:        1,
-	}, reconcile.EvidenceBundle{
-		Snapshot:      delayedRead.Snapshot,
-		EvidenceFloor: now,
-	}, now, 0)
-	require.Equal(t, reconcile.TransitionFirstPeriod, decision.Kind)
-	require.Equal(t, "first_read_delayed_start", decision.Reason)
-	require.NotNil(t, decision.NewPeriodEnd)
-	require.True(t, decision.NewPeriodEnd.Equal(futureStart), "got %s want %s", decision.NewPeriodEnd, futureStart)
+		CreatedAt:          now.Add(-time.Hour),
+		Now:                now,
+		Policy:             collection.DefaultPolicy,
+		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
+		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now},
+		Facts: []subscriptionderive.Fact{
+			{
+				ID:          uuid.New(),
+				Type:        subscriptionderive.FactOpeningAgreement,
+				EffectiveAt: now.Add(-time.Hour),
+				Opening: &subscriptionderive.OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: delayedSched,
+				},
+			},
+			{
+				ID:           uuid.New(),
+				Type:         subscriptionderive.FactProviderReadSettled,
+				EffectiveAt:  now,
+				ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now},
+			},
+		},
+		Observations: []subscriptionderive.ObservationFact{{
+			ID:                 uuid.New(),
+			ObservedAt:         delayedRead.Snapshot.FetchedAt,
+			Status:             subscriptionderive.ObsStatusActive,
+			NextBillingAt:      rs.NextBillingAt,
+			StartedAt:          rs.StartedAt,
+			IntervalDays:       rs.IntervalDays,
+			IntervalMonths:     rs.IntervalMonths,
+			RailSubscriptionID: rs.RailSubscriptionID,
+		}},
+	})
+	require.Equal(t, models.StatusActive, derived.Status)
+	require.NotNil(t, derived.CurrentPeriodEndsAt)
+	require.True(t, derived.CurrentPeriodEndsAt.Equal(futureStart), "got %s want %s", derived.CurrentPeriodEndsAt, futureStart)
 }

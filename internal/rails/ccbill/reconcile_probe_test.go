@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	railccbill "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
 func newCCBillProber(t *testing.T, body string) *railccbill.SubscriptionProber {
@@ -62,35 +63,65 @@ func TestSubscriptionProberNotFoundVsWrongAccount(t *testing.T) {
 			require.True(t, snap.Capabilities.Subscriptions)
 			require.Empty(t, snap.Subscriptions)
 
-			ev := reconcile.EvidenceBundle{Snapshot: snap, EvidenceFloor: now.Add(-24 * time.Hour)}
-			for _, sub := range []reconcile.SubscriptionState{
-				{
-					CollectionPolicy:   models.CollectionPolicyProvider,
-					Status:             string(models.StatusActive),
-					Rail:               string(models.RailCCBill),
-					RailSubscriptionID: "0223344556600000001",
-					PeriodEnd:          &lapsed,
-				},
-				{
-					CollectionPolicy:   models.CollectionPolicyProvider,
-					Status:             string(models.StatusActive),
-					Unread:             true,
-					Rail:               string(models.RailCCBill),
-					RailSubscriptionID: "0223344556600000001",
-				},
-				{
-					CollectionPolicy:   models.CollectionPolicyProvider,
-					Status:             string(models.StatusPastDue),
-					Rail:               string(models.RailCCBill),
-					RailSubscriptionID: "0223344556600000001",
-					PeriodEnd:          &lapsed,
-				},
+			obs := subscriptionderive.ObservationFact{
+				ID:                 uuid.New(),
+				ObservedAt:         snap.FetchedAt,
+				Status:             subscriptionderive.ObsStatusAbsent,
+				ExhaustiveRoster:   snap.Coverage.SubscriptionsExhaustive,
+				RailSubscriptionID: "0223344556600000001",
+			}
+			for _, tc := range []struct {
+				name      string
+				periodEnd *time.Time
+				readAt    *time.Time
+				declined  bool
+			}{
+				{name: "active lapsed", periodEnd: &lapsed, readAt: &lapsed},
+				{name: "active unread", periodEnd: nil, readAt: nil},
+				{name: "past_due lapsed", periodEnd: &lapsed, readAt: &lapsed, declined: true},
 			} {
-				d := reconcile.Decide(sub, ev, now, 0)
-				require.Equal(t, reconcile.TransitionCancel, d.Kind)
-				require.True(t, d.RemoteGone)
-				require.Equal(t, collection.CertaintyProviderConfirmedDead, d.Certainty)
-				require.Equal(t, "absent_from_exhaustive_roster", d.Reason)
+				facts := []subscriptionderive.Fact{{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: lapsed.Add(-30 * 24 * time.Hour),
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyProvider,
+						Rail:               models.RailCCBill,
+						RailSubscriptionID: "0223344556600000001",
+						PeriodEnd:          tc.periodEnd,
+					},
+				}}
+				if tc.readAt != nil {
+					facts = append(facts, subscriptionderive.Fact{
+						ID:           uuid.New(),
+						Type:         subscriptionderive.FactProviderReadSettled,
+						EffectiveAt:  *tc.readAt,
+						ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: *tc.readAt},
+					})
+				}
+				var attempts []subscriptionderive.AttemptFact
+				if tc.declined {
+					attempts = append(attempts, subscriptionderive.AttemptFact{
+						ID: uuid.New(), AttemptedAt: lapsed.Add(time.Hour), Kind: "rebill", Outcome: "declined", Rail: "ccbill", FailureCode: "declined",
+					})
+				}
+				got := subscriptionderive.Derive(subscriptionderive.Input{
+					SubscriptionID:     uuid.New(),
+					CustomerID:         uuid.New(),
+					Rail:               models.RailCCBill,
+					CollectionPolicy:   models.CollectionPolicyProvider,
+					RailSubscriptionID: "0223344556600000001",
+					CreatedAt:          lapsed.Add(-30 * 24 * time.Hour),
+					Now:                now,
+					Policy:             collection.DefaultPolicy,
+					Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now.Add(-24 * time.Hour)},
+					Facts:              facts,
+					Observations:       []subscriptionderive.ObservationFact{obs},
+					Attempts:           attempts,
+				})
+				require.Equal(t, models.StatusEnded, got.Status, tc.name)
+				require.NotNil(t, got.EndReason, tc.name)
+				require.Equal(t, models.EndReasonProviderEnded, *got.EndReason, tc.name)
 			}
 		})
 	}

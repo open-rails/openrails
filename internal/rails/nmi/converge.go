@@ -82,7 +82,7 @@ func convergeContext(ctx context.Context, eventType string) context.Context {
 //  1. activation leg: a pending row (signup awaiting settlement) activates
 //     only off a fetched settled charge; a fetched decline fails it. The
 //     decider does not own pending.
-//  2. decider convergence: reconcile.Decide/ApplyDecision over the probe
+//  2. lifecycle convergence: ReprojectAndSync over the probe
 //     snapshot for active/past_due/unknown rows. NMI's E_NOT_FOUND or a
 //     tombstone is provider-confirmed gone; any other refusal retries.
 type NMIConvergeService struct {
@@ -169,7 +169,7 @@ func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub 
 	if err != nil {
 		return sub.CustomerID, fmt.Errorf("nmi converge: %w", err)
 	}
-	s.Log.InfoContext(ctx, "nmi converge: decided from fetched truth", "rail", rail, "rail_subscription_id", sub.RailSubscriptionID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied, "backfilled", res.Backfilled, "period_end", periodEnd, "fetched_transactions", fetched)
+	s.Log.InfoContext(ctx, "nmi converge: converged from fetched truth", "rail", rail, "rail_subscription_id", sub.RailSubscriptionID, "status", res.Status, "conclusive", res.Conclusive, "applied", res.Applied, "backfilled", res.Backfilled, "period_end", periodEnd, "fetched_transactions", fetched)
 
 	// Held now: an orphan record left from before it landed is done.
 	return sub.CustomerID, webhooks.ForgetUnplacedSubscription(ctx, s.DB, rail, sub.RailSubscriptionID)

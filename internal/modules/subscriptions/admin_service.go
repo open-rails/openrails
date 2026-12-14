@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Additional sentinel errors for admin operations
@@ -418,32 +419,108 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if subscription.PspID != observedPSP || subscription.Rail != observedRail || subscription.RailSubscriptionID != observedReference {
 				return apperr.Conflictf("subscription provider binding changed before cancellation")
 			}
-			if _, err := Transition(subscription, lifecycle.Cancel{Reason: reasonKind, Immediate: revokeAccess, At: now}, now); err != nil {
-				return fmt.Errorf("cancel subscription %s: %w", subscription.ID, err)
-			}
-			subscription.SetCancelReason(reason)
-
-			changed = true
-			if remote {
-				subscription.DeletionScheduledAt = nil // a merchant's cancel is due now
-				if err := s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now); err != nil {
-					return fmt.Errorf("queue provider cancel: %w", err)
+			if subscription.CollectionPolicy == models.CollectionPolicyEngine {
+				changed = true
+				q := txdb.Gen(ctx)
+				if err := incidents.Applied(ctx, q, subscription.MerchantID); err != nil {
+					return fmt.Errorf("record cancel approval: %w", err)
 				}
-			} else if err := incidents.Applied(ctx, txdb.Gen(ctx), subscription.MerchantID); err != nil {
-				return fmt.Errorf("record cancel approval: %w", err)
-			}
-			if err := dropPendingChange(ctx, txdb, subscription, now); err != nil {
-				return fmt.Errorf("failed to clear pending change: %w", err)
-			}
-			if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
-				MerchantID:     subscription.MerchantID,
-				SubscriptionID: subscription.ID,
-				UpdatedAt:      now,
-			}); err != nil {
-				return fmt.Errorf("failed to clear pending subscription items: %w", err)
-			}
-			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
-				return fmt.Errorf("failed to update subscription: %w", err)
+				by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Cancel{}))
+				by.CancelReason = reason
+				if subscription.Pending != nil {
+					dropAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactScheduledChangeCanceled)
+					if err != nil {
+						return fmt.Errorf("order pending cancel: %w", err)
+					}
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:     subscription.MerchantID,
+						SubscriptionID: subscription.ID,
+						FactType:       subscriptionlog.FactScheduledChangeCanceled,
+						EffectiveAt:    dropAt,
+						ObservedAt:     now.UTC(),
+						DedupeKey:      "cancel_drop_pending:" + uuidutil.NewV7().String(),
+						Source:         subscriptionlog.NormalizeFactSource(by.Origin, "admin"),
+						Actor:          by.Actor,
+						Executor:       by.Executor,
+						OperationID:    by.OperationID,
+						Payload:        map[string]any{"decision": "canceled"},
+					}); err != nil {
+						return fmt.Errorf("failed to append pending cancel: %w", err)
+					}
+				}
+				if err := q.ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+					MerchantID:     subscription.MerchantID,
+					SubscriptionID: subscription.ID,
+					UpdatedAt:      now,
+				}); err != nil {
+					return fmt.Errorf("failed to clear pending subscription items: %w", err)
+				}
+				factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactCancelRequested)
+				if err != nil {
+					return fmt.Errorf("order cancel fact: %w", err)
+				}
+				er := string(endReason)
+				imm := revokeAccess
+				payload := map[string]any{
+					"reason":        er,
+					"immediate":     imm,
+					"cancel_reason": reason,
+					"canceled_at":   now.UTC(),
+				}
+				if subscription.Status == models.StatusActive && !imm && subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(now) {
+					payload["cancel_at_period_end"] = true
+				} else {
+					payload["ended_at"] = now.UTC()
+				}
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:     subscription.MerchantID,
+					SubscriptionID: subscription.ID,
+					FactType:       subscriptionlog.FactCancelRequested,
+					EffectiveAt:    factAt,
+					ObservedAt:     now.UTC(),
+					DedupeKey:      "cancel_admin:" + uuidutil.NewV7().String(),
+					Source:         subscriptionlog.NormalizeFactSource(by.Origin, "admin"),
+					Actor:          by.Actor,
+					Executor:       by.Executor,
+					OperationID:    by.OperationID,
+					EndReason:      &er,
+					Immediate:      &imm,
+					Reason:         reason,
+					Payload:        payload,
+				}); err != nil {
+					return fmt.Errorf("failed to append cancel fact: %w", err)
+				}
+				if _, err := ReprojectEngine(ctx, txdb, subscription, maxTime(now, factAt), by); err != nil {
+					return fmt.Errorf("failed to reproject subscription: %w", err)
+				}
+			} else {
+				if _, err := Transition(subscription, lifecycle.Cancel{Reason: reasonKind, Immediate: revokeAccess, At: now}, now); err != nil {
+					return fmt.Errorf("cancel subscription %s: %w", subscription.ID, err)
+				}
+				subscription.SetCancelReason(reason)
+
+				changed = true
+				if remote {
+					subscription.DeletionScheduledAt = nil // a merchant's cancel is due now
+					if err := s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now); err != nil {
+						return fmt.Errorf("queue provider cancel: %w", err)
+					}
+				} else if err := incidents.Applied(ctx, txdb.Gen(ctx), subscription.MerchantID); err != nil {
+					return fmt.Errorf("record cancel approval: %w", err)
+				}
+				if err := dropPendingChange(ctx, txdb, subscription, now); err != nil {
+					return fmt.Errorf("failed to clear pending change: %w", err)
+				}
+				if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+					MerchantID:     subscription.MerchantID,
+					SubscriptionID: subscription.ID,
+					UpdatedAt:      now,
+				}); err != nil {
+					return fmt.Errorf("failed to clear pending subscription items: %w", err)
+				}
+				if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
+					return fmt.Errorf("failed to update subscription: %w", err)
+				}
 			}
 			noticeType := models.NotificationSubscriptionEnded
 			noticeData := models.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}

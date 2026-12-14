@@ -67,10 +67,14 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		PaidSpans:                     slices.Clone(s2.spans),
 	}
 
-	// Unread import baseline (status / cancel_at_period_end).
+	// Import baseline (status / cancel_at_period_end). An imported ended
+	// subscription remains ended after provider reads settle unless explicitly
+	// reinstated or revived by a revivable post-end payment.
+	endedFromImportOnly := false
 	if st.hasImport {
-		if st.providerReadAt == nil && st.importStatus == models.StatusEnded {
+		if st.importStatus == models.StatusEnded {
 			out.Status = models.StatusEnded
+			endedFromImportOnly = true
 			r := models.EndReasonUnknown
 			if st.importReason != nil && *st.importReason != "" {
 				r = *st.importReason
@@ -194,19 +198,32 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				continue
 			}
 			// Subscription is Ended or CancelAtPeriodEnd.
+			cancelBoundary := out.CanceledAt
+			if cancelBoundary == nil {
+				cancelBoundary = out.EndedAt
+			}
 			if !sp.FromPayment {
 				// Non-payment spans (e.g. provider observation or reanchor) do
 				// not revive a canceled subscription, except pre-cancel spans
 				// that date the period before the cancellation.
-				if out.CanceledAt == nil || !sp.EvidenceAt.After(*out.CanceledAt) {
+				if out.Status == models.StatusEnded && cancelBoundary == nil {
+					continue
+				}
+				if cancelBoundary == nil || !sp.EvidenceAt.After(*cancelBoundary) {
 					if out.CancelAtPeriodEnd || (out.EndedAt == nil || !out.EndedAt.Before(sp.End)) {
 						adoptSpan(&out, *sp)
 					}
 				}
 				continue
 			}
-			// Payment occurred before or at cancellation: pre-cancel paid period.
-			if out.CanceledAt != nil && !sp.EvidenceAt.After(*out.CanceledAt) {
+			// Undated imported end: historical charges date ended_at at the
+			// last settled payment in clampInvariants rather than extending a
+			// paid period or raising charge-after-cancel.
+			if out.Status == models.StatusEnded && cancelBoundary == nil {
+				continue
+			}
+			// Payment occurred before or at cancellation/end: pre-cancel paid period.
+			if cancelBoundary != nil && !sp.EvidenceAt.After(*cancelBoundary) {
 				if out.CancelAtPeriodEnd || out.EndedAt == nil || !out.EndedAt.Before(sp.End) {
 					adoptSpan(&out, *sp)
 				}
@@ -237,6 +254,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.EndedAt = nil
 				out.DeletionScheduledAt = nil
 				providerConfirmedGone = false
+				endedFromImportOnly = false
 				adoptSpan(&out, *sp)
 				continue
 			}
@@ -262,9 +280,11 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
 			}
 			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough)
+			endedFromImportOnly = false
 
 		case lcEvDispute:
 			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil)
+			endedFromImportOnly = false
 
 		case lcEvResume:
 			if canResume(out, ev.at) {
@@ -275,6 +295,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 				out.EndedAt = nil
 				out.DeletionScheduledAt = nil
 				providerConfirmedGone = false
+				endedFromImportOnly = false
 			}
 
 		case lcEvReinstate:
@@ -286,6 +307,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			out.EndedAt = nil
 			out.DeletionScheduledAt = nil
 			providerConfirmedGone = false
+			endedFromImportOnly = false
 			s := p.PeriodStart.UTC()
 			e := p.PeriodEnd.UTC()
 			out.CurrentPeriodStartsAt = &s
@@ -506,7 +528,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	}
 
 	// Final invariant clamps so ValidateDerivedInvariants holds by construction.
-	clampInvariants(ci, st, &out, providerConfirmedGone)
+	clampInvariants(ci, st, &out, s2.latestSettledPaymentAt, providerConfirmedGone, endedFromImportOnly)
 
 	return out
 }
@@ -519,9 +541,13 @@ func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunni
 		if hold != nil {
 			out.TerminalHold = hold
 			out.Status = models.StatusPastDue
-			if out.CurrentPeriodEndsAt == nil {
+			if out.CurrentPeriodEndsAt == nil || (dc.ResumedAt != nil && dc.Due.After(*out.CurrentPeriodEndsAt)) {
 				d := dc.Due
 				out.CurrentPeriodEndsAt = &d
+			}
+			if dc.ResumedAt != nil && (out.UnpaidCycleDue == nil || dc.Due.After(*out.UnpaidCycleDue)) {
+				d := dc.Due
+				out.UnpaidCycleDue = &d
 			}
 			if floored {
 				out.EvidenceFloored = true
@@ -574,6 +600,13 @@ func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunni
 		out.CurrentPeriodEndsAt = &d
 		// Never-paid delayed-start decline has Start = nil, End = Due.
 		out.CurrentPeriodStartsAt = nil
+	} else if dc.ResumedAt != nil && dc.Due.After(*out.CurrentPeriodEndsAt) {
+		d := dc.Due
+		out.CurrentPeriodEndsAt = &d
+	}
+	if dc.ResumedAt != nil && (out.UnpaidCycleDue == nil || dc.Due.After(*out.UnpaidCycleDue)) {
+		d := dc.Due
+		out.UnpaidCycleDue = &d
 	}
 	if dc.UnknownCycle {
 		out.UnverifiedRisk = true
@@ -933,7 +966,7 @@ func adoptSpan(out *DerivedSubscription, sp PaidSpan) {
 	}
 }
 
-func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, providerConfirmedGone bool) {
+func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, latestSettledPaymentAt time.Time, providerConfirmedGone, endedFromImportOnly bool) {
 	// Ensure valid period (Start < End).
 	if out.CurrentPeriodStartsAt != nil && out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodStartsAt.Before(*out.CurrentPeriodEndsAt) {
 		out.CurrentPeriodStartsAt = nil
@@ -948,7 +981,12 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 	// Ensure Ended has EndedAt whenever ProviderReadAt != nil or engine.
 	if out.Status == models.StatusEnded && out.EndedAt == nil && (out.ProviderReadAt != nil || out.CollectionPolicy == models.CollectionPolicyEngine) {
 		var fallback time.Time
-		for _, cand := range []*time.Time{out.CurrentPeriodEndsAt, out.CanceledAt, out.StartedAt} {
+		cands := []*time.Time{out.CurrentPeriodEndsAt, out.CanceledAt, out.StartedAt}
+		if !latestSettledPaymentAt.IsZero() {
+			t := latestSettledPaymentAt.UTC()
+			cands = append(cands, &t)
+		}
+		for _, cand := range cands {
 			if cand != nil && !cand.IsZero() && cand.After(fallback) {
 				fallback = cand.UTC()
 			}
@@ -1050,7 +1088,8 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 		out.Rail == models.RailNMI &&
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
-		!providerConfirmedGone {
+		!providerConfirmedGone &&
+		!endedFromImportOnly {
 		var anchor time.Time
 		switch {
 		case out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil:

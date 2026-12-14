@@ -18,10 +18,12 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // RecurringVerifier runs a customer-present $0 verification declaring a
@@ -369,6 +371,135 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 	if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), payments.MandateAgreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: methodID, PSPID: sub.PspID, Rail: string(sub.Rail),
 		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: now}, now); err != nil {
 		return err
+	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine {
+		q := d.Gen(ctx)
+		curRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
+		if err != nil {
+			return err
+		}
+		beforeVersion := sub.RowVersion
+		var fromDunning models.DunningState
+		if sub.Status == models.StatusPastDue {
+			c, hasCase, cerr := LockCase(ctx, d, sub)
+			if cerr != nil {
+				return cerr
+			}
+			fromDunning = collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, hasCase)
+		}
+		decision := ""
+		if paidEnrollment {
+			decision = lifecycle.Name(lifecycle.Reinstate{})
+		} else if resumeDunning {
+			decision = lifecycle.Name(lifecycle.MethodReplaced{})
+		}
+		by := subscriptionlog.By(ctx, decision)
+		by.FromDunningState = string(fromDunning)
+		lastFactAt := now.UTC()
+		if curRow.PspID != sub.PspID {
+			bindAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactScheduleBound)
+			if err != nil {
+				return err
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactScheduleBound,
+				EffectiveAt:    bindAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "pm_psp:" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				Payload: map[string]any{
+					"psp_id": sub.PspID,
+				},
+			}); err != nil {
+				return err
+			}
+			lastFactAt = maxTime(lastFactAt, bindAt)
+		}
+		pmAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactPaymentMethodUpdated)
+		if err != nil {
+			return err
+		}
+		replaced := resumeDunning && !paidEnrollment
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      sub.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactPaymentMethodUpdated,
+			EffectiveAt:     pmAt,
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "pm_move:" + uuidutil.NewV7().String(),
+			Source:          subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:           by.Actor,
+			Executor:        by.Executor,
+			OperationID:     by.OperationID,
+			PaymentMethodID: sub.PaymentMethodID,
+			Payload: map[string]any{
+				"payment_method_id": sub.PaymentMethodID,
+				"replaced":          replaced,
+			},
+		}); err != nil {
+			return err
+		}
+		lastFactAt = maxTime(lastFactAt, pmAt)
+		if paidEnrollment {
+			reinAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactReinstateRequested)
+			if err != nil {
+				return err
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactReinstateRequested,
+				EffectiveAt:    reinAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "paid_enrollment:" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				Payload: map[string]any{
+					"period_start": utcTimePtr(sub.CurrentPeriodStartsAt),
+					"period_end":   utcTimePtr(sub.CurrentPeriodEndsAt),
+				},
+			}); err != nil {
+				return err
+			}
+			lastFactAt = maxTime(lastFactAt, reinAt)
+		} else if resumeDunning && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) {
+			if err := ReplaceMethod(ctx, d, sub, now); err != nil {
+				return err
+			}
+		}
+		derived, err := ReprojectEngine(ctx, d, sub, maxTime(now, lastFactAt), by)
+		if err != nil {
+			return err
+		}
+		if derived.Dunning != nil && derived.Dunning.Open && sub.Status == models.StatusPastDue {
+			c, hasCase, cerr := LockCase(ctx, d, sub)
+			if cerr != nil {
+				return cerr
+			}
+			if hasCase && dunningCaseDiffers(c, *derived.Dunning) {
+				applyDerivedDunningToCase(&c, *derived.Dunning)
+				if err := SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+					return err
+				}
+				sub.DunningState = collection.DeriveDunningStatePtr(sub.Status, sub.CollectionPolicy, c, true)
+			}
+		}
+		if sub.RowVersion == beforeVersion && sub.Status == models.StatusPastDue {
+			toDunning := dunningStateOf(sub)
+			if fromDunning != toDunning {
+				if err := RecordCasePhaseChange(ctx, d, sub, fromDunning, toDunning, now, by); err != nil {
+					return err
+				}
+			}
+		}
+		return ResolveMethodNotice(ctx, d, sub, now)
 	}
 	if paidEnrollment {
 		// The invoice paid, but card storage failed before its first agreement.

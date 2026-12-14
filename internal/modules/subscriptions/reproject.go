@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	publiccatalog "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -28,6 +29,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -92,7 +95,7 @@ func (s *SubscriptionLifecycleService) ReprojectAndSync(
 		if s != nil {
 			now = s.now().UTC()
 		} else {
-			now = time.Now().UTC()
+			now = timeutil.FirstClock().Now().UTC()
 		}
 	} else {
 		now = now.UTC()
@@ -244,6 +247,64 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: invariant validation failed for %s: %w", before.ID, invErr)
 	}
 
+	// Apply a due scheduled tier change on a provider-run NMI renewal before
+	// ReprojectInTx projects the row, so the renewed period adopts the new
+	// tier/price and the renewal notice names the tier change.
+	var scheduledFrom, scheduledTo *models.Product
+	if before.Pending != nil &&
+		before.CollectionPolicy != models.CollectionPolicyEngine &&
+		rails.IsNMI(before.Rail) &&
+		preDerived.Status.Live() &&
+		preDerived.CurrentPeriodStartsAt != nil &&
+		preDerived.CurrentPeriodEndsAt != nil &&
+		before.CurrentPeriodEndsAt != nil &&
+		preDerived.CurrentPeriodEndsAt.After(*before.CurrentPeriodEndsAt) &&
+		before.Pending.IsDue(*preDerived.CurrentPeriodStartsAt) &&
+		before.Pending.FromPriceID == before.PriceID {
+		newPrice, perr := catalog.NewPriceService(txdb).GetByID(ctx, before.Pending.PriceID)
+		if perr != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: scheduled tier price %s: %w", before.ID, perr)
+		}
+		toProd, perr := catalog.NewProductService(txdb).GetByID(ctx, newPrice.ProductID)
+		if perr != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: scheduled tier product %s: %w", before.ID, perr)
+		}
+		fromProd, perr := catalog.NewProductService(txdb).GetByID(ctx, before.ProductID)
+		if perr != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: scheduled tier previous product %s: %w", before.ID, perr)
+		}
+		scheduledFrom, scheduledTo = fromProd, toProd
+		appAt, merr := monotonicFactTime(ctx, q, before.MerchantID, before.ID, now, subscriptionlog.FactScheduledChangeApplied)
+		if merr != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: scheduled change fact time %s: %w", before.ID, merr)
+		}
+		pid := newPrice.ID
+		prodID := toProd.ID
+		if aerr := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     before.MerchantID,
+			SubscriptionID: before.ID,
+			FactType:       subscriptionlog.FactScheduledChangeApplied,
+			EffectiveAt:    appAt,
+			ObservedAt:     now,
+			DedupeKey:      "scheduled_tier_apply:" + before.Pending.PriceID.String() + ":" + preDerived.CurrentPeriodStartsAt.UTC().Format(time.RFC3339Nano),
+			Source:         "provider",
+			PriceID:        &pid,
+			ProductID:      &prodID,
+			Payload: map[string]any{
+				"from_price_id":                    before.Pending.FromPriceID,
+				"price_id":                         newPrice.ID,
+				"product_id":                       toProd.ID,
+				"quantity":                         before.Pending.Quantity,
+				"effective_at":                     preDerived.CurrentPeriodStartsAt.UTC(),
+				"access_duration_hours_snapshot":   newPrice.AccessDurationHours,
+				"provider_access_default_snapshot": newPrice.ProviderAccessDefault,
+				"decision":                         "applied",
+			},
+		}); aerr != nil {
+			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: append scheduled_change_applied %s: %w", before.ID, aerr)
+		}
+	}
+
 	// 1. Sync open renewal invoice dunning case BEFORE UpdateAt.
 	var (
 		savedCase   collection.Case
@@ -281,6 +342,9 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}
 	}
 	by.FromDunningState = string(fromDunning)
+	if preDerived.Status == models.StatusEnded && preDerived.EndReason != nil && *preDerived.EndReason == models.EndReasonUnpaidCutoff && by.CancelReason == "" {
+		by.CancelReason = CancelResumeCutoff
+	}
 
 	repOpts := []subscriptionlog.ReprojectOption{
 		subscriptionlog.WithMerchantContext(mc),
@@ -361,7 +425,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	}
 
 	// 5. Sync customer notices, inbox resolutions, and declined card refreshes.
-	if err := s.syncDerivedNotices(ctx, tx, txdb, before, after, fromDunning, toDunning, derived, savedCase, hasCase, caseChanged, mc.Policy, hadLiveAccess, accessPolicy, opts, now); err != nil {
+	if err := s.syncDerivedNotices(ctx, tx, txdb, before, after, fromDunning, toDunning, derived, savedCase, hasCase, caseChanged, mc.Policy, hadLiveAccess, accessPolicy, scheduledFrom, scheduledTo, opts, now); err != nil {
 		return ReprojectOutcome{}, err
 	}
 
@@ -437,8 +501,8 @@ func (s *SubscriptionLifecycleService) syncDerivedIntents(
 	if s != nil {
 		sched = s.providerCancel
 	}
-	log := slog.Default()
-	if s != nil && s.Log != nil {
+	var log *slog.Logger
+	if s != nil {
 		log = s.Log
 	}
 
@@ -450,7 +514,9 @@ func (s *SubscriptionLifecycleService) syncDerivedIntents(
 				continue
 			}
 			if sched == nil {
-				log.WarnContext(ctx, "no provider-cancel scheduler wired: provider_cancel NOT queued", "subscription_id", after.ID, "rail", after.Rail)
+				if log != nil {
+					log.WarnContext(ctx, "no provider-cancel scheduler wired: provider_cancel NOT queued", "subscription_id", after.ID, "rail", after.Rail)
+				}
 				continue
 			}
 			if err := sched.WithTx(tx).ScheduleProviderCancel(ctx, after, now); err != nil {
@@ -499,6 +565,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	policy collection.Policy,
 	hadLiveAccess bool,
 	accessPolicy entitlements.DunningAccessPolicy,
+	scheduledFrom, scheduledTo *models.Product,
 	opts ReprojectOptions,
 	now time.Time,
 ) error {
@@ -540,7 +607,26 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			}
 			end := latest.End.UTC()
 			granted := &lifecycle.GrantPeriod{Start: start, End: end}
-			n := NoticeOf(after, lifecycle.NoticeRenewed, granted, EffectOptions{}, now)
+			noticeOpts := EffectOptions{}
+			if amt, curr, aerr := renewalNoticeAmount(ctx, q, after.MerchantID, latest); aerr != nil {
+				return fmt.Errorf("reproject and sync: load renewal amount %s: %w", after.ID, aerr)
+			} else if amt > 0 && curr != "" {
+				noticeOpts.Notice.Amount = &amt
+				noticeOpts.Notice.Currency = publiccatalog.Currency(curr)
+			}
+			if scheduledFrom != nil && scheduledTo != nil {
+				noticeOpts.Notice.DowngradeApplied = true
+				noticeOpts.Notice.NewProduct = scheduledTo.DisplayName
+				noticeOpts.Notice.FromProductID = billing.ProductID(scheduledFrom.ID)
+				noticeOpts.Notice.FromProductName = scheduledFrom.DisplayName
+				noticeOpts.Notice.ToProductID = billing.ProductID(scheduledTo.ID)
+				noticeOpts.Notice.ToProductName = scheduledTo.DisplayName
+				if after.CurrentPeriodStartsAt != nil {
+					at := after.CurrentPeriodStartsAt.UTC()
+					noticeOpts.Notice.EffectiveAt = &at
+				}
+			}
+			n := NoticeOf(after, lifecycle.NoticeRenewed, granted, noticeOpts, now)
 			if err := CreateNotificationIfAbsent(ctx, txdb, n); err != nil {
 				return fmt.Errorf("reproject and sync: queue renewed notice %s: %w", after.ID, err)
 			}
@@ -743,44 +829,43 @@ func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 		}
 	}
 
-	for _, payID := range derived.ChargeAfterCancelIDs {
-		pay, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: after.MerchantID, ID: payID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("reproject and sync: load charge-after-cancel payment %s: %w", payID, err)
-		}
-		if !incidents.WithinRefundWindow(pay.OccurredAt, now) {
-			continue
-		}
-		endReason := ""
-		if after.EndReason != nil {
-			endReason = string(*after.EndReason)
-		}
-		action := incidents.ChargeAfterCancelAction(pay.Amount, pay.Currency, pay.OccurredAt, after.CanceledAt, endReason, nil)
-		ev, err := json.Marshal(map[string]any{
-			"subscription_id": billing.SubscriptionID(after.ID).String(),
-			"payment_id":      billing.PaymentID(pay.ID).String(),
-			"transaction_id":  pay.TransactionID,
-			"amount":          pay.Amount,
-			"currency":        pay.Currency,
-			"occurred_at":     pay.OccurredAt.UTC(),
-			"canceled_at":     after.CanceledAt,
-			"end_reason":      endReason,
-		})
-		if err != nil {
-			return err
-		}
-		if _, err := incidents.Raise(ctx, q, incidents.Incident{
-			Merchant: after.MerchantID,
-			PSP:      &after.PspID,
-			Type:     incidents.PullChargeAfterCancel,
-			Subject:  "payment:" + pay.ID.String(),
-			Action:   action,
-			Evidence: ev,
-		}); err != nil {
-			return fmt.Errorf("reproject and sync: raise charge-after-cancel %s: %w", payID, err)
+	if after.EndReason != nil && (after.EndReason.Terminal() || *after.EndReason == models.EndReasonUpgrade) {
+		for _, payID := range derived.ChargeAfterCancelIDs {
+			pay, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: after.MerchantID, ID: payID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("reproject and sync: load charge-after-cancel payment %s: %w", payID, err)
+			}
+			if !incidents.WithinRefundWindow(pay.OccurredAt, now) {
+				continue
+			}
+			endReason := string(*after.EndReason)
+			action := incidents.ChargeAfterCancelAction(pay.Amount, pay.Currency, pay.OccurredAt, after.CanceledAt, endReason, nil)
+			ev, err := json.Marshal(map[string]any{
+				"subscription_id": billing.SubscriptionID(after.ID).String(),
+				"payment_id":      billing.PaymentID(pay.ID).String(),
+				"transaction_id":  pay.TransactionID,
+				"amount":          pay.Amount,
+				"currency":        pay.Currency,
+				"occurred_at":     pay.OccurredAt.UTC(),
+				"canceled_at":     after.CanceledAt,
+				"end_reason":      endReason,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := incidents.Raise(ctx, q, incidents.Incident{
+				Merchant: after.MerchantID,
+				PSP:      &after.PspID,
+				Type:     incidents.PullChargeAfterCancel,
+				Subject:  "payment:" + pay.ID.String(),
+				Action:   action,
+				Evidence: ev,
+			}); err != nil {
+				return fmt.Errorf("reproject and sync: raise charge-after-cancel %s: %w", payID, err)
+			}
 		}
 	}
 
@@ -905,6 +990,31 @@ func latestPaymentSpan(spans []subscriptionderive.PaidSpan) *subscriptionderive.
 	return best
 }
 
+func renewalNoticeAmount(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, span *subscriptionderive.PaidSpan) (int64, string, error) {
+	if span == nil {
+		return 0, "", nil
+	}
+	if span.InvoiceID != nil && *span.InvoiceID != uuid.Nil {
+		inv, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: merchantID, ID: *span.InvoiceID})
+		if err == nil && inv.Total > 0 {
+			return inv.Total, inv.Currency, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", err
+		}
+	}
+	if span.PaymentID != nil && *span.PaymentID != uuid.Nil {
+		pay, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: *span.PaymentID})
+		if err == nil && pay.Amount > 0 {
+			return pay.Amount, pay.Currency, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, "", err
+		}
+	}
+	return 0, "", nil
+}
+
 func endReasonToNoticeReason(er *models.EndReason) SubscriptionEndReason {
 	if er == nil {
 		return SubscriptionEndReasonUnknown
@@ -931,4 +1041,253 @@ func strPtrIfNonEmpty(s string) *string {
 	}
 	cp := s
 	return &cp
+}
+
+// ReprojectEngine projects an engine-owned subscription inside the caller's
+// transaction from immutable facts, refreshes sub in place from the returned
+// row and row_version, and runs post-projection hooks (inbox notice resolution,
+// terminal-hold clearing, left-case closing, and customer convergence).
+func ReprojectEngine(
+	ctx context.Context,
+	txdb *db.DB,
+	sub *models.Subscription,
+	now time.Time,
+	by subscriptionlog.Attribution,
+	extraOpts ...subscriptionlog.ReprojectOption,
+) (subscriptionderive.DerivedSubscription, error) {
+	derived, _, err := reprojectEngineWithPending(ctx, txdb, sub, now, by, extraOpts...)
+	return derived, err
+}
+
+func reprojectEngineWithPending(
+	ctx context.Context,
+	txdb *db.DB,
+	sub *models.Subscription,
+	now time.Time,
+	by subscriptionlog.Attribution,
+	extraOpts ...subscriptionlog.ReprojectOption,
+) (subscriptionderive.DerivedSubscription, uuid.UUID, error) {
+	if txdb == nil || sub == nil {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, errors.New("reproject engine: transaction db and subscription are required")
+	}
+	if now.IsZero() {
+		now = timeutil.FirstClock().Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if by.FromDunningState == "" {
+		by.FromDunningState = string(sub.LoadedDunningState())
+		if by.FromDunningState == "" {
+			by.FromDunningState = string(dunningStateOf(sub))
+		}
+	}
+
+	opts := make([]subscriptionlog.ReprojectOption, 0, 2+len(extraOpts))
+	opts = append(opts, subscriptionlog.WithSkipActions(), subscriptionlog.WithAttribution(by))
+	opts = append(opts, extraOpts...)
+
+	results, err := subscriptionlog.ReprojectInTx(ctx, txdb, sub.MerchantID, []uuid.UUID{sub.ID}, now, opts...)
+	if err != nil {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+	}
+	if len(results) == 0 {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, ErrSubscriptionNotFound
+	}
+	res := results[0]
+
+	refreshed, err := models.SubscriptionFromGen(res.Row)
+	if err != nil {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: decode subscription %s: %w", sub.ID, err)
+	}
+	refreshed.DunningState = res.Derived.DunningState
+	if refreshed.Status == models.StatusPastDue && refreshed.DunningState == nil {
+		c, hasCase, cerr := LockCase(ctx, txdb, refreshed)
+		if cerr != nil {
+			return subscriptionderive.DerivedSubscription{}, uuid.Nil, cerr
+		}
+		refreshed.DunningState = collection.DeriveDunningStatePtr(refreshed.Status, refreshed.CollectionPolicy, c, hasCase)
+	}
+
+	// Copy projected fields onto sub while preserving sub's pre-write Loaded*
+	// snapshot so subscriptionNoticesCleared, closeLeftCase, and StoppedBilling
+	// evaluate against the pre-mutation state.
+	copyProjectedSubscriptionFields(sub, refreshed)
+
+	cleared, err := subscriptionNoticesCleared(ctx, txdb, sub)
+	if err != nil {
+		return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+	}
+	if len(cleared) > 0 {
+		if err := notificationinbox.Resolve(ctx, txdb.Gen(ctx), sub.CustomerID, sub.UpdatedAt, cleared...); err != nil {
+			return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+		}
+	}
+
+	if sub.LifecycleChanged() || res.Changed {
+		periodMoved := sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(sub.LoadedPeriodEnd())
+		if (sub.LoadedStatus() == models.StatusPastDue || periodMoved || sub.Status == models.StatusEnded) &&
+			(sub.Status == models.StatusActive || sub.Status == models.StatusEnded) {
+			if _, err := incidents.ClearSubject(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.RenewalStalled, TerminalHeld, sub.ID.String()); err != nil {
+				return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: resolve held terminal outcome for %s: %w", sub.ID, err)
+			}
+			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
+				if _, err := incidents.ClearSubject(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.HoldControls, control, heldSubject(sub.ID)); err != nil {
+					return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: resolve held outcome of %s: %w", sub.ID, err)
+				}
+			}
+		}
+		if err := closeLeftCase(ctx, txdb, sub); err != nil {
+			return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+		}
+		stopped := sub.StoppedBilling()
+		sub.RememberLifecycle()
+		if err := jobargs.QueueCustomerConverge(ctx, txdb, billing.MerchantID(sub.MerchantID), sub.CustomerID); err != nil {
+			return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+		}
+		if stopped {
+			if err := jobargs.QueueCustomerConvergeEmailSharers(ctx, txdb, billing.MerchantID(sub.MerchantID), sub.CustomerID); err != nil {
+				return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
+			}
+		}
+	} else {
+		sub.RememberDunningState()
+		sub.RecordHistoryDecision("")
+		sub.SetCancelReason("")
+	}
+
+	return res.Derived, res.PendingChangeID, nil
+}
+
+func copyProjectedSubscriptionFields(dst, src *models.Subscription) {
+	dst.ProductID = src.ProductID
+	dst.PriceID = src.PriceID
+	dst.AccessDurationHoursSnapshot = src.AccessDurationHoursSnapshot
+	dst.ProviderAccessDefaultSnapshot = src.ProviderAccessDefaultSnapshot
+	dst.Status = src.Status
+	dst.DunningState = src.DunningState
+	dst.CancelAtPeriodEnd = src.CancelAtPeriodEnd
+	dst.StartedAt = src.StartedAt
+	dst.EndedAt = src.EndedAt
+	dst.CurrentPeriodStartsAt = src.CurrentPeriodStartsAt
+	dst.CurrentPeriodEndsAt = src.CurrentPeriodEndsAt
+	dst.CalendarAnchorAt = src.CalendarAnchorAt
+	dst.Rail = src.Rail
+	dst.PspID = src.PspID
+	dst.RailSubscriptionID = src.RailSubscriptionID
+	dst.PaymentMethodID = src.PaymentMethodID
+	dst.EndReason = src.EndReason
+	dst.CanceledAt = src.CanceledAt
+	dst.DeletionScheduledAt = src.DeletionScheduledAt
+	dst.Quantity = src.Quantity
+	dst.CollectionPolicy = src.CollectionPolicy
+	dst.Pending = src.Pending
+	dst.ProviderTerms = src.ProviderTerms
+	dst.ProviderReadAt = src.ProviderReadAt
+	dst.RowVersion = src.RowVersion
+	dst.UpdatedAt = src.UpdatedAt
+	if dst.Price != nil && dst.Price.ID != src.PriceID {
+		dst.Price = nil
+	}
+}
+
+func engineFactPriority(factType string) int {
+	switch factType {
+	case subscriptionlog.FactOpeningAgreement:
+		return 10
+	case subscriptionlog.FactImportDeclared:
+		return 11
+	case subscriptionlog.FactScheduleBound:
+		return 15
+	case subscriptionlog.FactTakeoverCompleted:
+		return 16
+	case subscriptionlog.FactProviderReadSettled:
+		return 20
+	case subscriptionlog.FactProviderTermsObserved:
+		return 21
+	case subscriptionlog.FactPlanChanged:
+		return 30
+	case subscriptionlog.FactScheduledChangeSet:
+		return 31
+	case subscriptionlog.FactScheduledChangeApplied:
+		return 32
+	case subscriptionlog.FactScheduledChangeCanceled:
+		return 33
+	case subscriptionlog.FactRenewalReanchored:
+		return 35
+	case subscriptionlog.FactNMIPassOver:
+		return 36
+	case subscriptionlog.FactRenewalSkipped:
+		return 37
+	case subscriptionlog.FactCollectionResumed:
+		return 38
+	case subscriptionlog.FactRenewalMissed:
+		return 39
+	case subscriptionlog.FactCardAdviceObserved:
+		return 40
+	case subscriptionlog.FactPaymentMethodUpdated:
+		return 41
+	case subscriptionlog.FactRecurringAgreementRestored:
+		return 42
+	case subscriptionlog.FactCancelRequested:
+		return 50
+	case subscriptionlog.FactNoticeDisputed:
+		return 51
+	case subscriptionlog.FactResumeRequested:
+		return 55
+	case subscriptionlog.FactReinstateRequested:
+		return 60
+	case subscriptionlog.FactTerminalHoldRecorded:
+		return 70
+	case subscriptionlog.FactPruned:
+		return 80
+	default:
+		return 90
+	}
+}
+
+// monotonicFactTime ensures a newly appended fact sorts strictly after any
+// already-recorded fact on the locked subscription whose causal priority would
+// otherwise tie or outrank factType at the same timestamp (such as repeated
+// mutations under a frozen clock).
+func monotonicFactTime(ctx context.Context, q *gen.Queries, merchantID, subID uuid.UUID, at time.Time, factType string) (time.Time, error) {
+	eff := at.UTC().Truncate(time.Microsecond)
+	rows, err := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+		MerchantID:      merchantID,
+		SubscriptionIds: []uuid.UUID{subID},
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	newPrio := engineFactPriority(factType)
+	for i := range rows {
+		existingAt := rows[i].EffectiveAt.UTC().Truncate(time.Microsecond)
+		if existingAt.After(eff) {
+			eff = existingAt.Add(time.Microsecond)
+		} else if existingAt.Equal(eff) && engineFactPriority(rows[i].FactType) >= newPrio {
+			eff = existingAt.Add(time.Microsecond)
+		}
+	}
+	return eff, nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func utcTimePtr(t *time.Time) *time.Time {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func sameIntPtrVal(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

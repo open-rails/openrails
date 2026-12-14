@@ -789,6 +789,7 @@ func stage1Eq(a, b stage1State) bool {
 		a.providerAccessDefaultSnapshot == b.providerAccessDefaultSnapshot &&
 		reflect.DeepEqual(a.pending, b.pending) &&
 		reflect.DeepEqual(a.providerTerms, b.providerTerms) &&
+		equalTimePtr(a.termsAnchorAt, b.termsAnchorAt) &&
 		equalTimePtr(a.termsDueAt, b.termsDueAt) &&
 		a.awaitingMethodOpening == b.awaitingMethodOpening &&
 		a.cycle == b.cycle &&
@@ -891,6 +892,7 @@ func attemptPtrEq(a, b *AttemptFact) bool {
 		a.ActionOverride == b.ActionOverride &&
 		a.RetryAfter == b.RetryAfter &&
 		a.CustomerAttempt == b.CustomerAttempt &&
+		a.ProviderSchedule == b.ProviderSchedule &&
 		a.Terminal == b.Terminal &&
 		a.Unrecorded == b.Unrecorded &&
 		equalTimePtr(a.PeriodStartsAt, b.PeriodStartsAt) &&

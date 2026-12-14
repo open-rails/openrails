@@ -785,19 +785,20 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 		if change == nil || !change.CreatedAt.Equal(*terms.ScheduledChangeAt) || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID {
 			return false, errors.New("scheduled change no longer matches the accepted renewal")
 		}
-		if err := ApplyChange(ctx, d, sub, terms.PeriodStart); err != nil {
-			return false, fmt.Errorf("apply accepted renewal change: %w", err)
+		if sub.CollectionPolicy != models.CollectionPolicyEngine {
+			if err := ApplyChange(ctx, d, sub, terms.PeriodStart); err != nil {
+				return false, fmt.Errorf("apply accepted renewal change: %w", err)
+			}
 		}
 	}
 	if err := blockedRenewalMove(ctx, d, sub, terms); err != nil {
 		return false, err
 	}
-	sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
-	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		sub.CalendarAnchorAt = terms.CalendarAnchor
+	if sub.CollectionPolicy != models.CollectionPolicyEngine {
+		sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
+		sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
+		sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
 	}
-	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
-	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
 	if !alreadyAdvanced {
 		if err := applyNonPrimaryRenewalItemChanges(ctx, d, sub, terms); err != nil {
 			return false, err

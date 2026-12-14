@@ -83,7 +83,7 @@ func TestSelectAndResolveScheduleAttemptsUnverified(t *testing.T) {
 func TestSelectAndResolveScheduleAttemptsVerifiedPreCutoff(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	due := now.Add(20 * 24 * time.Hour)
-	cutoff := due.Add(-renewalAlignmentSlack)
+	cutoff := due.Add(-AlignmentSlack(nil, nil))
 	olderCycle := due.Add(-3 * 720 * time.Hour) // ~70 days before now (Phase 2b)
 	placedCycleStart := due.Add(-720 * time.Hour)
 
@@ -142,7 +142,7 @@ func TestSelectAndResolveScheduleAttemptsVerifiedPreCutoff(t *testing.T) {
 func TestSelectScheduleAttemptsDropsPlacedNonRenewalsAfterCutoff(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	due := now.Add(20 * 24 * time.Hour)
-	cutoff := due.Add(-renewalAlignmentSlack)
+	cutoff := due.Add(-AlignmentSlack(nil, nil))
 	initInv, unkInv, adjInv := uuid.New(), uuid.New(), uuid.New()
 
 	txns := []RemoteTransaction{

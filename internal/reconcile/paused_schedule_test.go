@@ -4,15 +4,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
-func TestDecidePausedScheduleReconciliation(t *testing.T) {
+func TestDerivePausedScheduleReconciliation(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	day := 24 * time.Hour
 	rollingNext := now.Add(90 * day)
@@ -20,380 +21,252 @@ func TestDecidePausedScheduleReconciliation(t *testing.T) {
 	recentSale := now.Add(-10 * day)
 	priorDecline := now.Add(-10 * day)
 
-	pausedSnap := func(txns ...RemoteTransaction) *RemoteSnapshot {
-		return &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sub_paused",
-				Status:             SubscriptionStatusUnknown,
-				RawStatus:          "paused",
-				Paused:             true,
-				NextBillingAt:      &rollingNext,
-				Amount:             "23.00",
-				IntervalDays:       30,
-			}},
-			Transactions: txns,
+	pausedObs := func(hasTxnCov bool, windowSince *time.Time) subscriptionderive.ObservationFact {
+		return subscriptionderive.ObservationFact{
+			ID:                     uuid.New(),
+			ObservedAt:             now,
+			Status:                 subscriptionderive.ObsStatusActive,
+			Paused:                 true,
+			NextBillingAt:          &rollingNext,
+			IntervalDays:           30,
+			ExhaustiveRoster:       true,
+			HasTransactionCoverage: hasTxnCov,
+			TransactionWindowSince: windowSince,
+			RailSubscriptionID:     "sub_paused",
+		}
+	}
+
+	baseNMI := func(periodStart, periodEnd *time.Time) subscriptionderive.Input {
+		created := now.Add(-90 * day)
+		return subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			RailSubscriptionID: "sub_paused",
+			CreatedAt:          created,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now.Add(-day)},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: created,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sub_paused",
+						PeriodStart:        periodStart,
+						PeriodEnd:          periodEnd,
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now, StartedAt: &created},
+				},
+			},
 		}
 	}
 
 	t.Run("past_due_awaiting_method_paused_schedule_stays_untouched", func(t *testing.T) {
 		start := now.Add(-40 * day)
 		end := now.Add(-10 * day)
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusPastDue),
-			DunningState:       string(models.DunningStateAwaitingMethod),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &end,
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap(RemoteTransaction{
-			TransactionID:  "t_declined",
-			SubscriptionID: "sub_paused",
-			Type:           TransactionTypeDecline,
-			Success:        false,
-			AmountCents:    2300,
-			Currency:       "USD",
-			OccurredAt:     priorDecline,
-		})}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind, "OpenRails dunning pause must stay untouched (reason=%s)", d.Reason)
-		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+		in := baseNMI(&start, &end)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		in.Attempts = []subscriptionderive.AttemptFact{{
+			ID: uuid.New(), TransactionID: "t_declined", AttemptedAt: priorDecline,
+			Kind: "rebill", Outcome: "declined", Rail: "nmi", FailureCode: "223", FailureText: "Expired card",
+		}}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusPastDue, got.Status, "OpenRails dunning pause must stay untouched")
+		require.NotNil(t, got.DunningState)
+		require.Equal(t, models.DunningStateAwaitingMethod, *got.DunningState)
+		require.False(t, got.CancelAtPeriodEnd)
 	})
 
 	t.Run("advised_card_paused_schedule_waits_then_enters_awaiting_method", func(t *testing.T) {
 		start := now.Add(-15 * day)
 		futureEnd := now.Add(15 * day)
-		subBefore := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &futureEnd,
-			CardAdvice:         billing.DeclineInvalidAccount,
-		}
-		d := Decide(subBefore, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind)
-		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+		inBefore := baseNMI(&start, &futureEnd)
+		inBefore.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		inBefore.Facts = append(inBefore.Facts, subscriptionderive.Fact{
+			ID: uuid.New(), Type: subscriptionderive.FactCardAdviceObserved, EffectiveAt: start.Add(day),
+			CardAdvice: &subscriptionderive.CardAdvicePayload{Reason: billing.DeclineInvalidAccount},
+		})
+		gotBefore := subscriptionderive.Derive(inBefore)
+		require.Equal(t, models.StatusActive, gotBefore.Status)
+		require.False(t, gotBefore.CancelAtPeriodEnd)
 
 		pastStart := now.Add(-32 * day)
 		pastEnd := now.Add(-2 * day)
-		subAfter := subBefore
-		subAfter.PeriodStart = &pastStart
-		subAfter.PeriodEnd = &pastEnd
-		d = Decide(subAfter, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionAwaitMethod, d.Kind, "advised card past rebill deadline must enter awaiting_method, not cancel")
-		require.Equal(t, billing.DeclineInvalidAccount, d.CardAdvice)
+		inAfter := baseNMI(&pastStart, &pastEnd)
+		inAfter.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		inAfter.Facts = append(inAfter.Facts, subscriptionderive.Fact{
+			ID: uuid.New(), Type: subscriptionderive.FactCardAdviceObserved, EffectiveAt: pastStart.Add(day),
+			CardAdvice: &subscriptionderive.CardAdvicePayload{Reason: billing.DeclineInvalidAccount},
+		})
+		gotAfter := subscriptionderive.Derive(inAfter)
+		require.Equal(t, models.StatusPastDue, gotAfter.Status, "advised card past rebill deadline must enter awaiting_method, not cancel")
+		require.NotNil(t, gotAfter.DunningState)
+		require.Equal(t, models.DunningStateAwaitingMethod, *gotAfter.DunningState)
 	})
 
 	t.Run("externally_paused_undated_with_paid_through_gt_now_schedules_period_end_cancel", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		snap := pausedSnap(RemoteTransaction{
-			TransactionID:  "t_recent",
-			SubscriptionID: "sub_paused",
-			Type:           TransactionTypeSale,
-			Success:        true,
-			AmountCents:    2300,
-			Currency:       "USD",
-			OccurredAt:     recentSale,
-		})
-		d := Decide(sub, EvidenceBundle{Snapshot: snap, EvidenceFloor: now.Add(-day)}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind, "reason=%s", d.Reason)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.RemoteGone, "dead paused schedule still exists on NMI so provider_cancel is queued")
-		require.True(t, d.KeepsPaidTime)
-		require.Equal(t, lifecycle.EndProviderEnded, d.ProviderReason)
-		require.NotNil(t, d.NewPeriodStart)
-		require.True(t, d.NewPeriodStart.Equal(recentSale))
-		require.NotNil(t, d.PaidThrough)
+		in := baseNMI(nil, nil)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		in.Payments = []subscriptionderive.PaymentFact{{
+			ID: uuid.New(), TransactionID: "t_recent", OccurredAt: recentSale, AmountCents: 2300, Currency: "USD", Succeeded: true,
+		}}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonProviderEnded, *got.EndReason)
+		require.NotNil(t, got.CurrentPeriodStartsAt)
+		require.True(t, got.CurrentPeriodStartsAt.Equal(recentSale))
 		wantPaidThrough := recentSale.Add(30 * day)
-		require.True(t, d.PaidThrough.Equal(wantPaidThrough), "must use paid_through %v, not rolling next_billing_at %v (got %v)", wantPaidThrough, rollingNext, d.PaidThrough)
-		require.Equal(t, reasonProviderSchedulePausedPeriodEnd, d.Reason)
-
-		row := &models.Subscription{
-			Status:              models.StatusActive,
-			CancelAtPeriodEnd:   true,
-			CurrentPeriodEndsAt: &wantPaidThrough,
-		}
-		require.True(t, decisionConclusive(row, SubscriptionConvergence{Decision: d}))
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(wantPaidThrough), "must use paid_through %v, not rolling next_billing_at %v (got %v)", wantPaidThrough, rollingNext, got.CurrentPeriodEndsAt)
 	})
 
 	t.Run("externally_paused_dated_with_future_period_end_keeps_local_paid_through", func(t *testing.T) {
 		start := now.Add(-15 * day)
 		end := now.Add(15 * day)
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &end,
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.RemoteGone)
-		require.True(t, d.KeepsPaidTime)
-		require.NotNil(t, d.PaidThrough)
-		require.True(t, d.PaidThrough.Equal(end), "must keep local paid_through %v, never rolling %v", end, rollingNext)
-		require.Equal(t, reasonProviderSchedulePausedPeriodEnd, d.Reason)
+		in := baseNMI(&start, &end)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(end), "must keep local paid_through %v, never rolling %v", end, rollingNext)
 	})
 
 	t.Run("externally_paused_already_cancel_at_period_end_waits_for_period_end", func(t *testing.T) {
 		start := now.Add(-15 * day)
 		end := now.Add(15 * day)
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			CancelAtPeriodEnd:  true,
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &end,
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind)
-		require.Equal(t, "cancel_at_period_end_scheduled", d.Reason)
+		cAt := now.Add(-5 * day)
+		in := baseNMI(&start, &end)
+		in.Facts = append(in.Facts, subscriptionderive.Fact{
+			ID: uuid.New(), Type: subscriptionderive.FactCancelRequested, EffectiveAt: cAt,
+			Cancel: &subscriptionderive.CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, CanceledAt: &cAt},
+		})
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.CancelAtPeriodEnd)
+		require.NotNil(t, got.CanceledAt)
+		require.True(t, got.CanceledAt.Equal(cAt))
 	})
 
 	t.Run("externally_paused_undated_with_paid_through_lte_now_ends", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		snap := pausedSnap(RemoteTransaction{
-			TransactionID:  "t_approved",
-			SubscriptionID: "sub_paused",
-			Type:           TransactionTypeSale,
-			Success:        true,
-			AmountCents:    2300,
-			Currency:       "USD",
-			OccurredAt:     priorSale,
-		})
-		d := Decide(sub, EvidenceBundle{Snapshot: snap, EvidenceFloor: now.Add(-day)}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind, "reason=%s", d.Reason)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.RemoteGone)
-		require.False(t, d.KeepsPaidTime)
-		require.Equal(t, lifecycle.EndProviderEnded, d.ProviderReason)
-		require.NotNil(t, d.PaidThrough)
-		require.True(t, d.PaidThrough.Equal(priorSale.Add(30*day)))
-		require.True(t, d.EvidenceAt.Equal(now), "roster read this pass proves paused status now")
-		require.Equal(t, reasonProviderSchedulePausedExpired, d.Reason)
+		in := baseNMI(nil, nil)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		in.Payments = []subscriptionderive.PaymentFact{{
+			ID: uuid.New(), TransactionID: "t_approved", OccurredAt: priorSale, AmountCents: 2300, Currency: "USD", Succeeded: true,
+		}}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonProviderEnded, *got.EndReason)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(priorSale.Add(30*day)))
 	})
 
 	t.Run("externally_paused_with_old_sale_and_decline_ends_without_dunning_or_resume", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		snap := pausedSnap(
-			RemoteTransaction{
-				TransactionID:  "t_approved",
-				SubscriptionID: "sub_paused",
-				Type:           TransactionTypeSale,
-				Success:        true,
-				AmountCents:    2300,
-				Currency:       "USD",
-				OccurredAt:     priorSale,
-			},
-			RemoteTransaction{
-				TransactionID:  "t_declined",
-				SubscriptionID: "sub_paused",
-				Type:           TransactionTypeDecline,
-				Success:        false,
-				AmountCents:    2300,
-				Currency:       "USD",
-				OccurredAt:     priorDecline,
-			},
-		)
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.KeepsPaidTime)
-		require.NotNil(t, d.PaidThrough)
-		require.True(t, d.PaidThrough.Equal(priorSale.Add(30*day)))
+		in := baseNMI(nil, nil)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		in.Payments = []subscriptionderive.PaymentFact{{
+			ID: uuid.New(), TransactionID: "t_approved", OccurredAt: priorSale, AmountCents: 2300, Currency: "USD", Succeeded: true,
+		}}
+		in.Attempts = []subscriptionderive.AttemptFact{{
+			ID: uuid.New(), TransactionID: "t_declined", AttemptedAt: priorDecline, Kind: "rebill", Outcome: "declined", Rail: "nmi", FailureCode: "200",
+		}}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(priorSale.Add(30*day)))
 	})
 
 	t.Run("externally_paused_dated_past_period_end_ends", func(t *testing.T) {
 		start := now.Add(-40 * day)
 		end := now.Add(-10 * day)
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &end,
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.RemoteGone)
-		require.False(t, d.KeepsPaidTime)
-		require.NotNil(t, d.PaidThrough)
-		require.True(t, d.PaidThrough.Equal(end))
-		require.Equal(t, reasonProviderSchedulePausedExpired, d.Reason)
+		in := baseNMI(&start, &end)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(end))
 	})
 
 	t.Run("externally_paused_never_paid_with_txn_coverage_ends", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.RemoteGone)
-		require.False(t, d.KeepsPaidTime)
-		require.Nil(t, d.PaidThrough)
-		require.Equal(t, reasonProviderSchedulePausedExpired, d.Reason)
+		in := baseNMI(nil, nil)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonProviderEnded, *got.EndReason)
 	})
 
 	t.Run("externally_paused_refunded_recent_sale_does_not_keep_paid_time", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		snap := pausedSnap(
-			RemoteTransaction{
-				TransactionID:  "t_sale",
-				SubscriptionID: "sub_paused",
-				Type:           TransactionTypeSale,
-				Success:        true,
-				AmountCents:    2300,
-				Currency:       "USD",
-				OccurredAt:     recentSale,
-			},
-			RemoteTransaction{
-				TransactionID:  "t_refund",
-				SubscriptionID: "sub_paused",
-				Type:           TransactionTypeRefund,
-				Success:        true,
-				AmountCents:    2300,
-				Currency:       "USD",
-				OccurredAt:     recentSale.Add(time.Hour),
-			},
-		)
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind)
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
-		require.False(t, d.KeepsPaidTime)
-		require.Nil(t, d.PaidThrough)
+		in := baseNMI(nil, nil)
+		in.Observations = []subscriptionderive.ObservationFact{pausedObs(true, nil)}
+		in.Payments = []subscriptionderive.PaymentFact{{
+			ID: uuid.New(), TransactionID: "t_sale", OccurredAt: recentSale, AmountCents: 2300, Currency: "USD", Succeeded: true, Reversed: true,
+		}}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
 	})
 
 	t.Run("externally_paused_without_txn_coverage_waits_for_history_or_verify", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-		}
-		noTxns := pausedSnap()
-		noTxns.Capabilities.Transactions = false
-		d := Decide(sub, EvidenceBundle{Snapshot: noTxns}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind)
-		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+		inNoCov := baseNMI(nil, nil)
+		inNoCov.Observations = []subscriptionderive.ObservationFact{pausedObs(false, nil)}
+		gotNoCov := subscriptionderive.Derive(inNoCov)
+		require.Equal(t, models.StatusActive, gotNoCov.Status)
+		require.True(t, gotNoCov.UnverifiedRisk)
 
 		narrowSince := now.Add(-day)
-		narrow := pausedSnap()
-		narrow.Coverage.TransactionWindowSince = &narrowSince
-		d = Decide(sub, EvidenceBundle{Snapshot: narrow}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind, "24h window cannot rule out a 30d paid period")
-		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+		inNarrow := baseNMI(nil, nil)
+		inNarrow.Observations = []subscriptionderive.ObservationFact{pausedObs(true, &narrowSince)}
+		gotNarrow := subscriptionderive.Derive(inNarrow)
+		require.Equal(t, models.StatusActive, gotNarrow.Status, "24h window cannot rule out a 30d paid period")
+		require.True(t, gotNarrow.UnverifiedRisk)
 
 		wideSince := now.Add(-35 * day)
-		wide := pausedSnap()
-		wide.Coverage.TransactionWindowSince = &wideSince
-		d = Decide(sub, EvidenceBundle{Snapshot: wide}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionCancel, d.Kind, "35d window covers full 30d cycle")
-		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
+		inWide := baseNMI(nil, nil)
+		inWide.Observations = []subscriptionderive.ObservationFact{pausedObs(true, &wideSince)}
+		gotWide := subscriptionderive.Derive(inWide)
+		require.Equal(t, models.StatusEnded, gotWide.Status, "35d window covers full 30d cycle")
 	})
 
 	t.Run("stripe_paused_schedule_stays_paused_untouched", func(t *testing.T) {
-		snap := &RemoteSnapshot{
-			Provider:     ProviderStripe,
-			FetchedAt:    now,
-			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sub_stripe_paused",
-				Status:             SubscriptionStatusActive,
-				RawStatus:          "paused",
-				Paused:             true,
+		created := now.Add(-30 * day)
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailStripe,
+			CollectionPolicy:   models.CollectionPolicyProvider,
+			RailSubscriptionID: "sub_stripe_paused",
+			CreatedAt:          created,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+			Facts: []subscriptionderive.Fact{{
+				ID: uuid.New(), Type: subscriptionderive.FactOpeningAgreement, EffectiveAt: created,
+				Opening: &subscriptionderive.OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyProvider, Rail: models.RailStripe, RailSubscriptionID: "sub_stripe_paused",
+				},
+			}},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID: uuid.New(), ObservedAt: now, Status: subscriptionderive.ObsStatusActive, Paused: true, ExhaustiveRoster: true, HasTransactionCoverage: true, RailSubscriptionID: "sub_stripe_paused",
 			}},
 		}
-		sub := SubscriptionState{
-			CollectionPolicy:   models.CollectionPolicyProvider,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailStripe),
-			RailSubscriptionID: "sub_stripe_paused",
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		require.Equal(t, TransitionNone, d.Kind)
-		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
-	})
-
-	t.Run("paused_schedule_never_resumes_or_supplies_paid_period_next_billing", func(t *testing.T) {
-		start := now.Add(-40 * day)
-		end := now.Add(-10 * day)
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sub_paused",
-			PeriodStart:        &start,
-			PeriodEnd:          &end,
-		}
-		_, ok := ResumeDecision(sub, pausedSnap(), now)
-		require.False(t, ok, "ResumeDecision must never fire for a paused schedule")
-
-		pausedRemote := &RemoteSubscription{
-			RailSubscriptionID: "sub_paused",
-			Status:             SubscriptionStatusUnknown,
-			Paused:             true,
-			NextBillingAt:      &rollingNext,
-		}
-		require.Nil(t, remoteNextEnd(pausedRemote), "remoteNextEnd must ignore next_billing_at on paused schedule")
-
-		txns := []RemoteTransaction{{
-			TransactionID:  "t_sale",
-			SubscriptionID: "sub_paused",
-			Type:           TransactionTypeSale,
-			Success:        true,
-			OccurredAt:     end,
-		}}
-		_, to := paidPeriod(txns, end.Add(-day), &end, billingCycle{hours: 720}, pausedRemote)
-		require.NotNil(t, to)
-		require.True(t, to.Equal(end.Add(720*time.Hour)), "paidPeriod must derive end from cycle, not paused next_billing_at %v (got %v)", rollingNext, to)
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
 	})
 }

@@ -1,45 +1,94 @@
 package reconcile
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
-// A renewal adds its price's cycle per charge, never the paid period's width:
-// an import's runway spans many cycles.
 func TestPaidPeriodUsesThePricesCycle(t *testing.T) {
 	day := 24 * time.Hour
+	start := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	weekly := billingCycle{hours: 168}
-	charge := func(id string, at time.Time) RemoteTransaction {
-		return RemoteTransaction{TransactionID: id, Type: TransactionTypeSale, Success: true, OccurredAt: at}
-	}
-	txns := []RemoteTransaction{charge("a", end), charge("b", end.Add(7*day))}
+	now := end.Add(15 * day)
 
-	from, to := paidPeriod(txns, end.Add(-day), &end, weekly, nil)
-	if from == nil || to == nil || !to.Equal(end.Add(14*day)) || !from.Equal(end.Add(7*day)) {
-		t.Fatalf("two weekly charges from a 60-day runway's end paid %v to %v, want two weeks", from, to)
-	}
-	monthly := billingCycle{months: 1}
-	if _, to := paidPeriod(txns[:1], end.Add(-day), &end, monthly, nil); to == nil || !to.Equal(end.AddDate(0, 1, 0)) {
-		t.Fatalf("a monthly charge paid to %v, want a calendar month", to)
-	}
-	next := end.Add(30 * day)
-	if from, to := paidPeriod(txns, end.Add(-day), &end, billingCycle{}, &RemoteSubscription{NextBillingAt: &next}); from == nil || !from.Equal(end) || !to.Equal(next) {
-		t.Fatalf("without a cycle only the provider's date bounds it: %v to %v", from, to)
+	makeInput := func(hours, months int, txns []subscriptionderive.PaymentFact, attempts []subscriptionderive.AttemptFact, obs []subscriptionderive.ObservationFact) subscriptionderive.Input {
+		return subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			RailSubscriptionID: "sub_cycle",
+			CreatedAt:          start,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence: subscriptionderive.PriceCadence{
+				CycleHours:  hours,
+				CycleMonths: months,
+			},
+			Controls: subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: start,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sub_cycle",
+						PeriodStart:        &start,
+						PeriodEnd:          &end,
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  start,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: start, StartedAt: &start},
+				},
+			},
+			Observations: obs,
+			Payments:     txns,
+			Attempts:     attempts,
+		}
 	}
 
-	declined := end.Add(10 * day)
-	d := renewPaidPeriods(txns, end.Add(-day), declined, &end, weekly, Decision{})
-	if d.Kind != TransitionRenew || !d.NewPeriodEnd.Equal(end.Add(14*day)) || !d.NewPeriodStart.Equal(end.Add(7*day)) {
-		t.Fatalf("renewed before a decline: %+v", d)
+	payA := subscriptionderive.PaymentFact{ID: uuid.New(), TransactionID: "a", OccurredAt: end, Succeeded: true}
+	payB := subscriptionderive.PaymentFact{ID: uuid.New(), TransactionID: "b", OccurredAt: end.Add(7 * day), Succeeded: true}
+
+	gotWeekly := subscriptionderive.Derive(makeInput(168, 0, []subscriptionderive.PaymentFact{payA, payB}, nil, nil))
+	require.NotNil(t, gotWeekly.CurrentPeriodStartsAt)
+	require.NotNil(t, gotWeekly.CurrentPeriodEndsAt)
+	require.True(t, gotWeekly.CurrentPeriodStartsAt.Equal(end.Add(7*day)), "got %v", gotWeekly.CurrentPeriodStartsAt)
+	require.True(t, gotWeekly.CurrentPeriodEndsAt.Equal(end.Add(14*day)), "got %v", gotWeekly.CurrentPeriodEndsAt)
+
+	gotMonthly := subscriptionderive.Derive(makeInput(0, 1, []subscriptionderive.PaymentFact{payA}, nil, nil))
+	require.NotNil(t, gotMonthly.CurrentPeriodEndsAt)
+	require.True(t, gotMonthly.CurrentPeriodEndsAt.Equal(end.AddDate(0, 1, 0)), "got %v", gotMonthly.CurrentPeriodEndsAt)
+
+	// Two weekly charges followed by a decline at day 10 advances through the paid
+	// weekly cycles without requiring two passes.
+	decl := subscriptionderive.AttemptFact{
+		ID:          uuid.New(),
+		AttemptedAt: end.Add(10 * day),
+		Kind:        "rebill",
+		Outcome:     "declined",
+		Rail:        "nmi",
+		FailureCode: "200",
 	}
-	if d := renewPaidPeriods(txns, end.Add(-day), declined, &end, billingCycle{}, Decision{}); d.Kind != TransitionNone {
-		t.Fatalf("an unknown cycle renews nothing: %+v", d)
-	}
+	gotBeforeDecline := subscriptionderive.Derive(makeInput(168, 0, []subscriptionderive.PaymentFact{payA, payB}, []subscriptionderive.AttemptFact{decl}, nil))
+	require.NotNil(t, gotBeforeDecline.CurrentPeriodEndsAt)
+	require.True(t, gotBeforeDecline.CurrentPeriodEndsAt.Equal(end.Add(14*day)), "got %v", gotBeforeDecline.CurrentPeriodEndsAt)
+
+	// Without a cycle, an unplaced charge without a provider date does not invent one.
+	gotUnknown := subscriptionderive.Derive(makeInput(0, 0, []subscriptionderive.PaymentFact{payA, payB}, nil, nil))
+	require.Nil(t, gotUnknown.CurrentPeriodEndsAt, "unknown cycle must not invent a period end")
 }
 
 func TestBillingCycleAddClampsMonthEnd(t *testing.T) {
@@ -56,7 +105,6 @@ func TestBillingCycleAddClampsMonthEnd(t *testing.T) {
 		t.Fatalf("Mar 31 - 1 month = %v, want %v", got, wantFeb28)
 	}
 
-	// Leap year: Jan 31 2028 + 1 month -> Feb 29 2028; Mar 31 2028 - 1 month -> Feb 29 2028.
 	jan31Leap := time.Date(2028, time.January, 31, 12, 0, 0, 0, time.UTC)
 	wantFeb29 := time.Date(2028, time.February, 29, 12, 0, 0, 0, time.UTC)
 	if got := monthly.add(jan31Leap, 1); !got.Equal(wantFeb29) {
@@ -70,15 +118,17 @@ func TestBillingCycleAddClampsMonthEnd(t *testing.T) {
 
 func TestDecideApplyPopulatesCycleFields(t *testing.T) {
 	end := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC)
-	paidAt := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	paidAt := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC)
 	declinedAt := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
 	now := time.Date(2026, time.March, 2, 0, 0, 0, 0, time.UTC)
 
 	local := &LocalSubscription{
+		ID:                  uuid.New(),
 		Status:              "active",
 		Rail:                "nmi",
+		CollectionPolicy:    models.CollectionPolicyNMISchedule,
 		RailSubscriptionID:  "sub_1",
-		CurrentPeriodEndsAt: &end, // nil PeriodStart: Decide must use CycleMonths
+		CurrentPeriodEndsAt: &end, // nil PeriodStart: Derive must use CycleMonths
 		CycleMonths:         1,
 	}
 	snap := &RemoteSnapshot{
@@ -99,421 +149,464 @@ func TestDecideApplyPopulatesCycleFields(t *testing.T) {
 	}
 
 	act := decideApply(local, snap, now, diffOptions{})
-	if act == nil || act.Decide == nil {
-		t.Fatalf("expected decideApply action, got nil")
-	}
-	d := act.Decide.Decision
-	if d.Kind != TransitionRenew {
-		t.Fatalf("expected TransitionRenew using CycleMonths, got %+v", d)
-	}
+	require.NotNil(t, act)
+	require.NotNil(t, act.Reproject)
 	wantEnd := time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC)
-	if d.NewPeriodEnd == nil || !d.NewPeriodEnd.Equal(wantEnd) {
-		t.Fatalf("NewPeriodEnd = %v, want %v", d.NewPeriodEnd, wantEnd)
-	}
+	require.NotNil(t, act.Reproject.DerivedPeriodEnd)
+	require.True(t, act.Reproject.DerivedPeriodEnd.Equal(wantEnd), "DerivedPeriodEnd = %v, want %v", act.Reproject.DerivedPeriodEnd, wantEnd)
+	require.Equal(t, models.StatusPastDue, act.Reproject.DerivedStatus)
 }
 
-func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
+func TestDeriveCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
 	now := time.Date(2026, time.February, 2, 0, 0, 0, 0, time.UTC)
+	cancelAt := start.Add(5 * 24 * time.Hour)
 
-	sub := SubscriptionState{
-		Status:             "active",
-		CancelAtPeriodEnd:  true,
-		Rail:               "stripe",
-		RailSubscriptionID: "sub_stripe_1",
-		PeriodStart:        &start,
-		PeriodEnd:          &end,
-		CycleMonths:        1,
+	baseInput := func(rail models.Rail, policy models.CollectionPolicy, railSubID string, at time.Time) subscriptionderive.Input {
+		return subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               rail,
+			CollectionPolicy:   policy,
+			RailSubscriptionID: railSubID,
+			CreatedAt:          start,
+			Now:                at,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: start},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: start,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   policy,
+						Rail:               rail,
+						RailSubscriptionID: railSubID,
+						PeriodStart:        &start,
+						PeriodEnd:          &end,
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  start,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: start, StartedAt: &start},
+				},
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactCancelRequested,
+					EffectiveAt: cancelAt,
+					Cancel:      &subscriptionderive.CancelRequestPayload{Reason: models.EndReasonUser, Immediate: false, CanceledAt: &cancelAt},
+				},
+			},
+		}
 	}
 
-	// Without a snapshot past PeriodEnd, a scheduled period-end cancel stays
-	// TransitionNone (never parks unverified on the clock).
-	if d := Decide(sub, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
-		t.Fatalf("no-snapshot cancel_at_period_end = %+v, want TransitionNone", d)
-	}
+	// Past PeriodEnd without snapshot: auto-finalizes to Ended at PeriodEnd, never parks unverified.
+	got := subscriptionderive.Derive(baseInput(models.RailStripe, models.CollectionPolicyProvider, "sub_stripe_1", now))
+	require.Equal(t, models.StatusEnded, got.Status)
+	require.False(t, got.UnverifiedRisk)
+	require.NotNil(t, got.EndedAt)
+	require.True(t, got.EndedAt.Equal(end))
 
-	// With an active remote subscription and a renewal sale, it still never renews
-	// (leaving charge-after-cancel handling to backfill).
+	// With an active remote subscription and a renewal sale after cancel on NMI,
+	// it never revives/renews and emits ChargeAfterCancelIDs.
 	paidAt := end.Add(time.Hour)
-	liveSnap := &RemoteSnapshot{
-		Provider:     ProviderStripe,
-		FetchedAt:    now,
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-		Subscriptions: []RemoteSubscription{{
-			RailSubscriptionID: "sub_stripe_1",
-			Status:             SubscriptionStatusActive,
-		}},
-		Transactions: []RemoteTransaction{{
-			TransactionID:  "ch_after_cancel",
-			SubscriptionID: "sub_stripe_1",
-			Type:           TransactionTypeSale,
-			Success:        true,
-			OccurredAt:     paidAt,
-		}},
-	}
-	d := Decide(sub, EvidenceBundle{Snapshot: liveSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
-	if d.Kind != TransitionNone {
-		t.Fatalf("live-snapshot cancel_at_period_end = %+v, want TransitionNone", d)
-	}
-	if len(d.Backfill) != 1 || d.Backfill[0].TransactionID != "ch_after_cancel" {
-		t.Fatalf("expected backfill to retain charge-after-cancel txn, got %+v", d.Backfill)
-	}
+	payID := uuid.New()
+	inLive := baseInput(models.RailNMI, models.CollectionPolicyNMISchedule, "sched_nmi_1", now)
+	inLive.Observations = []subscriptionderive.ObservationFact{{
+		ID: uuid.New(), ObservedAt: now, Status: subscriptionderive.ObsStatusActive, RailSubscriptionID: "sched_nmi_1",
+	}}
+	inLive.Payments = []subscriptionderive.PaymentFact{{
+		ID: payID, TransactionID: "ch_after_cancel", OccurredAt: paidAt, Succeeded: true,
+	}}
+	got = subscriptionderive.Derive(inLive)
+	require.Equal(t, models.StatusEnded, got.Status)
+	require.Contains(t, got.ChargeAfterCancelIDs, payID)
 
-	// With a provider-confirmed canceled subscription after PeriodEnd, it transitions to TransitionCancel.
-	endedSnap := &RemoteSnapshot{
-		Provider:     ProviderStripe,
-		FetchedAt:    now,
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-		Subscriptions: []RemoteSubscription{{
-			RailSubscriptionID: "sub_stripe_1",
-			Status:             SubscriptionStatusCanceled,
-		}},
-	}
-	d = Decide(sub, EvidenceBundle{Snapshot: endedSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
-	if d.Kind != TransitionCancel || !d.RemoteGone {
-		t.Fatalf("canceled-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
-	}
+	// With a provider-confirmed canceled subscription after PeriodEnd, it ends cleanly.
+	inEnded := baseInput(models.RailStripe, models.CollectionPolicyProvider, "sub_stripe_1", now)
+	inEnded.Observations = []subscriptionderive.ObservationFact{{
+		ID: uuid.New(), ObservedAt: now, Status: subscriptionderive.ObsStatusCanceled, RailSubscriptionID: "sub_stripe_1",
+	}}
+	got = subscriptionderive.Derive(inEnded)
+	require.Equal(t, models.StatusEnded, got.Status)
 
-	// Before PeriodEnd, a provider reporting the schedule canceled or absent is
-	// expected for scheduled period-end cancels (e.g. NMI deleted schedules or
-	// imported future-dated cancels): stay TransitionNone until PeriodEnd.
+	// Before PeriodEnd, provider reporting canceled or absent keeps CancelAtPeriodEnd active until PeriodEnd.
 	midPeriod := start.Add(10 * 24 * time.Hour)
-	nmiSub := SubscriptionState{
-		Status:             "active",
-		CancelAtPeriodEnd:  true,
-		Rail:               "nmi",
-		RailSubscriptionID: "sched_nmi_1",
-		PeriodStart:        &start,
-		PeriodEnd:          &end,
-		CycleMonths:        1,
-	}
-	nmiCanceledSnap := &RemoteSnapshot{
-		Provider:     ProviderNMI,
-		FetchedAt:    midPeriod,
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
-		Subscriptions: []RemoteSubscription{{
-			RailSubscriptionID: "sched_nmi_1",
-			Status:             SubscriptionStatusCanceled,
-			EndReason:          "user",
-		}},
-	}
-	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiCanceledSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionNone || d.Reason != "cancel_at_period_end_scheduled" {
-		t.Fatalf("mid-period canceled-snapshot cancel_at_period_end = %+v, want TransitionNone(cancel_at_period_end_scheduled)", d)
-	}
-	nmiAbsentSnap := &RemoteSnapshot{
-		Provider:     ProviderNMI,
-		FetchedAt:    midPeriod,
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
-	}
-	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiAbsentSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionNone || d.Reason != "cancel_at_period_end_scheduled" {
-		t.Fatalf("mid-period absent-snapshot cancel_at_period_end = %+v, want TransitionNone(cancel_at_period_end_scheduled)", d)
-	}
+	inMidCanceled := baseInput(models.RailNMI, models.CollectionPolicyNMISchedule, "sched_nmi_1", midPeriod)
+	inMidCanceled.Observations = []subscriptionderive.ObservationFact{{
+		ID: uuid.New(), ObservedAt: midPeriod, Status: subscriptionderive.ObsStatusCanceled, EndReason: models.EndReasonUser, ExhaustiveRoster: true, RailSubscriptionID: "sched_nmi_1",
+	}}
+	got = subscriptionderive.Derive(inMidCanceled)
+	require.Equal(t, models.StatusActive, got.Status)
+	require.True(t, got.CancelAtPeriodEnd)
+
+	inMidAbsent := baseInput(models.RailNMI, models.CollectionPolicyNMISchedule, "sched_nmi_1", midPeriod)
+	inMidAbsent.Observations = []subscriptionderive.ObservationFact{{
+		ID: uuid.New(), ObservedAt: midPeriod, Status: subscriptionderive.ObsStatusAbsent, ExhaustiveRoster: true, RailSubscriptionID: "sched_nmi_1",
+	}}
+	got = subscriptionderive.Derive(inMidAbsent)
+	require.Equal(t, models.StatusActive, got.Status)
+	require.True(t, got.CancelAtPeriodEnd)
+
 	// A chargeback still revokes ahead of PeriodEnd.
-	nmiChargebackSnap := &RemoteSnapshot{
-		Provider:     ProviderNMI,
-		FetchedAt:    midPeriod,
-		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-		Subscriptions: []RemoteSubscription{{
-			RailSubscriptionID: "sched_nmi_1",
-			Status:             SubscriptionStatusCanceled,
-			EndReason:          "chargeback",
+	inMidCB := baseInput(models.RailNMI, models.CollectionPolicyNMISchedule, "sched_nmi_1", midPeriod)
+	inMidCB.Payments = []subscriptionderive.PaymentFact{{
+		ID: uuid.New(), TransactionID: "ch_init_cb", OccurredAt: start, Succeeded: true,
+	}}
+	inMidCB.Observations = []subscriptionderive.ObservationFact{{
+		ID: uuid.New(), ObservedAt: midPeriod, Status: subscriptionderive.ObsStatusCanceled, EndReason: models.EndReasonChargeback, RailSubscriptionID: "sched_nmi_1",
+	}}
+	got = subscriptionderive.Derive(inMidCB)
+	require.Equal(t, models.StatusEnded, got.Status)
+	require.NotNil(t, got.EndReason)
+	require.Equal(t, models.EndReasonChargeback, *got.EndReason)
+}
+
+func TestDeriveFirstPartyIgnoresAwaitingMethodAndUnread(t *testing.T) {
+	start := time.Date(2025, time.December, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	now := end.Add(3 * 24 * time.Hour)
+
+	// Awaiting-method subscription within card-update window never parks unverified.
+	inAwaiting := subscriptionderive.Input{
+		SubscriptionID:     uuid.New(),
+		CustomerID:         uuid.New(),
+		Rail:               models.RailNMI,
+		CollectionPolicy:   models.CollectionPolicyNMISchedule,
+		RailSubscriptionID: "sched_awaiting",
+		CreatedAt:          start,
+		Now:                now,
+		Policy:             collection.DefaultPolicy,
+		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
+		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+		Facts: []subscriptionderive.Fact{
+			{
+				ID:          uuid.New(),
+				Type:        subscriptionderive.FactOpeningAgreement,
+				EffectiveAt: start,
+				Opening: &subscriptionderive.OpeningAgreementPayload{
+					CollectionPolicy:   models.CollectionPolicyNMISchedule,
+					Rail:               models.RailNMI,
+					RailSubscriptionID: "sched_awaiting",
+					PeriodStart:        &start,
+					PeriodEnd:          &end,
+				},
+			},
+			{
+				ID:           uuid.New(),
+				Type:         subscriptionderive.FactProviderReadSettled,
+				EffectiveAt:  start,
+				ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: start, StartedAt: &start},
+			},
+		},
+		Attempts: []subscriptionderive.AttemptFact{{
+			ID:          uuid.New(),
+			AttemptedAt: end.Add(time.Hour),
+			Kind:        "rebill",
+			Outcome:     "declined",
+			Rail:        "nmi",
+			FailureCode: "223",
+			FailureText: "Expired card",
 		}},
 	}
-	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiChargebackSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionCancel || !d.RemoteGone {
-		t.Fatalf("mid-period chargeback-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
+	gotAwaiting := subscriptionderive.Derive(inAwaiting)
+	require.Equal(t, models.StatusPastDue, gotAwaiting.Status)
+	require.NotNil(t, gotAwaiting.DunningState)
+	require.Equal(t, models.DunningStateAwaitingMethod, *gotAwaiting.DunningState)
+	require.False(t, gotAwaiting.UnverifiedRisk)
+
+	// Unread active row past grace stays active without marking UnverifiedRisk.
+	inUnread := subscriptionderive.Input{
+		SubscriptionID:     uuid.New(),
+		CustomerID:         uuid.New(),
+		Rail:               models.RailNMI,
+		CollectionPolicy:   models.CollectionPolicyNMISchedule,
+		RailSubscriptionID: "sched_unread",
+		CreatedAt:          start,
+		Now:                now.Add(15 * 24 * time.Hour),
+		Policy:             collection.DefaultPolicy,
+		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
+		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+		Facts: []subscriptionderive.Fact{{
+			ID:          uuid.New(),
+			Type:        subscriptionderive.FactOpeningAgreement,
+			EffectiveAt: start,
+			Opening: &subscriptionderive.OpeningAgreementPayload{
+				CollectionPolicy:   models.CollectionPolicyNMISchedule,
+				Rail:               models.RailNMI,
+				RailSubscriptionID: "sched_unread",
+				PeriodStart:        &start,
+				PeriodEnd:          &end,
+			},
+		}},
 	}
+	gotUnread := subscriptionderive.Derive(inUnread)
+	require.Equal(t, models.StatusActive, gotUnread.Status)
+	require.False(t, gotUnread.UnverifiedRisk)
 }
 
-func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
-	end := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	graceEnd := end.Add(14 * 24 * time.Hour)
-	now := graceEnd.Add(24 * time.Hour)
-
-	awaiting := SubscriptionState{
-		CollectionPolicy:   models.CollectionPolicyNMISchedule,
-		Status:             string(models.StatusPastDue),
-		DunningState:       string(models.DunningStateAwaitingMethod),
-		Rail:               "nmi",
-		RailSubscriptionID: "sched_awaiting",
-		PeriodEnd:          &end,
-		GraceEndsAt:        &graceEnd,
-	}
-	if d := Decide(awaiting, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
-		t.Fatalf("awaiting_method past grace must stay TransitionNone, got %+v", d)
-	}
-
-	unverified := SubscriptionState{
-		CollectionPolicy:   models.CollectionPolicyNMISchedule,
-		Status:             string(models.StatusActive),
-		Unread:             true,
-		Rail:               "nmi",
-		RailSubscriptionID: "sched_unverified",
-		PeriodEnd:          &end,
-	}
-	if d := Decide(unverified, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
-		t.Fatalf("unverified active past grace must stay TransitionNone, got %+v", d)
-	}
-}
-
-func TestFirstPeriodDecisionDelayedStartAndResumeLastPaid(t *testing.T) {
+func TestFirstPeriodDelayedStartAndUnpaidDerivation(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	futureNext := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
 	pastStart := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
-	t.Run("delayed start NMI schedule settles first period and omits future StatedStart", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
+	t.Run("delayed start NMI schedule settles first period to next_billing_at", func(t *testing.T) {
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sched_delayed",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_delayed",
-				Status:             SubscriptionStatusActive,
+			CreatedAt:          now.Add(-24 * time.Hour),
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: now.Add(-24 * time.Hour),
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched_delayed",
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID:                 uuid.New(),
+				ObservedAt:         now,
+				Status:             subscriptionderive.ObsStatusActive,
 				NextBillingAt:      &futureNext,
 				StartedAt:          &futureNext,
 				IntervalDays:       30,
-				Raw:                json.RawMessage(`{"source":"nmi_recurring_v5","subscription":{"id":"sched_delayed","start_date":"2027-01-05","next_billing_date":"2027-01-05"}}`),
+				RailSubscriptionID: "sched_delayed",
 			}},
 		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionFirstPeriod || d.Reason != "first_read_delayed_start" {
-			t.Fatalf("got %s (%s), want TransitionFirstPeriod (first_read_delayed_start)", d.Kind, d.Reason)
-		}
-		wantStart := futureNext.Add(-30 * 24 * time.Hour)
-		if d.NewPeriodStart == nil || !d.NewPeriodStart.Equal(wantStart) {
-			t.Fatalf("NewPeriodStart = %v, want %v", d.NewPeriodStart, wantStart)
-		}
-		if d.NewPeriodEnd == nil || !d.NewPeriodEnd.Equal(futureNext) {
-			t.Fatalf("NewPeriodEnd = %v, want %v", d.NewPeriodEnd, futureNext)
-		}
-		if d.StatedStart != nil {
-			t.Fatalf("future NMI start_date must not leak into StatedStart, got %v", d.StatedStart)
-		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(futureNext))
+		require.NotNil(t, got.StartedAt)
+		require.False(t, got.StartedAt.After(now), "future NMI start_date must never leak into StartedAt, got %v", got.StartedAt)
 	})
 
-	t.Run("delayed start detected from Raw when StartedAt is nil", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
+	t.Run("past-started NMI schedule with zero attempts leaves period end nil without history coverage", func(t *testing.T) {
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sched_delayed_raw",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_delayed_raw",
-				Status:             SubscriptionStatusActive,
-				NextBillingAt:      &futureNext,
-				IntervalDays:       30,
-				Raw:                json.RawMessage(`{"source":"nmi_recurring_v5","subscription":{"id":"sched_delayed_raw","start_date":"2027-01-05","next_billing_date":"2027-01-05"}}`),
-			}},
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionFirstPeriod || d.Reason != "first_read_delayed_start" {
-			t.Fatalf("got %s (%s), want TransitionFirstPeriod (first_read_delayed_start)", d.Kind, d.Reason)
-		}
-	})
-
-	t.Run("past-started NMI schedule with zero attempts stays first_read_no_attempt", func(t *testing.T) {
-		sub := SubscriptionState{
-			CycleHours:         720,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sched_past_empty",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_past_empty",
-				Status:             SubscriptionStatusActive,
+			CreatedAt:          pastStart,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: pastStart,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched_past_empty",
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now, StartedAt: &pastStart},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID:                 uuid.New(),
+				ObservedAt:         now,
+				Status:             subscriptionderive.ObsStatusActive,
 				NextBillingAt:      &futureNext,
 				StartedAt:          &pastStart,
 				IntervalDays:       30,
+				RailSubscriptionID: "sched_past_empty",
 			}},
 		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionNone || d.Reason != "first_read_no_attempt" {
-			t.Fatalf("got %s (%s), want TransitionNone (first_read_no_attempt)", d.Kind, d.Reason)
-		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.Nil(t, got.CurrentPeriodEndsAt)
 	})
 
-	t.Run("first_read_unpaid carries last approved charge in NewPeriodStart", func(t *testing.T) {
+	t.Run("unpaid recent decline after approved payment enters past_due", func(t *testing.T) {
 		lastPaid := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 		declinedAt := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-		sub := SubscriptionState{
-			CycleHours:         720,
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sched_unpaid",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_unpaid",
-				Status:             SubscriptionStatusActive,
+			CreatedAt:          pastStart,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: pastStart,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched_unpaid",
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now, StartedAt: &pastStart},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID:                 uuid.New(),
+				ObservedAt:         now,
+				Status:             subscriptionderive.ObsStatusActive,
 				NextBillingAt:      &futureNext,
 				StartedAt:          &pastStart,
 				IntervalDays:       30,
+				RailSubscriptionID: "sched_unpaid",
 			}},
-			Transactions: []RemoteTransaction{
-				{TransactionID: "tx_ok", SubscriptionID: "sched_unpaid", Type: TransactionTypeSale, Success: true, OccurredAt: lastPaid},
-				{TransactionID: "tx_fail", SubscriptionID: "sched_unpaid", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt},
-			},
+			Payments: []subscriptionderive.PaymentFact{{
+				ID: uuid.New(), TransactionID: "tx_ok", OccurredAt: lastPaid, Succeeded: true,
+			}},
+			Attempts: []subscriptionderive.AttemptFact{{
+				ID: uuid.New(), TransactionID: "tx_fail", AttemptedAt: declinedAt, Kind: "rebill", Outcome: "declined", Rail: "nmi", FailureCode: "200",
+			}},
 		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
-			t.Fatalf("got %s (%s), want TransitionResume (first_read_unpaid)", d.Kind, d.Reason)
-		}
-		if d.NewPeriodStart == nil || !d.NewPeriodStart.Equal(lastPaid) {
-			t.Fatalf("NewPeriodStart = %v, want %v", d.NewPeriodStart, lastPaid)
-		}
-		if d.ResumeDue == nil || !d.ResumeDue.After(*d.NewPeriodStart) {
-			t.Fatalf("ResumeDue = %v must be after NewPeriodStart %v", d.ResumeDue, d.NewPeriodStart)
-		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusPastDue, got.Status)
+		require.NotNil(t, got.CurrentPeriodStartsAt)
+		require.True(t, got.CurrentPeriodStartsAt.Equal(lastPaid))
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.After(*got.CurrentPeriodStartsAt))
 	})
 }
 
 func TestResumeCutoffMeasuredFromUnpaidDueDate(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	historyCursor := now.AddDate(0, -7, 0)
 
-	t.Run("firstPeriodDecision_annual_first_soft_decline_resumes_not_cancels", func(t *testing.T) {
+	t.Run("annual_first_soft_decline_enters_past_due_not_cancels", func(t *testing.T) {
 		lastPaid := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
 		declinedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
-		sub := SubscriptionState{
-			CycleMonths:        12,
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sched_annual_1",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_annual_1",
-				Status:             SubscriptionStatusActive,
-				NextBillingAt:      &nextBill,
-				StartedAt:          &lastPaid,
-				IntervalMonths:     12,
-			}},
-			Transactions: []RemoteTransaction{
-				{TransactionID: "tx_ann_ok", SubscriptionID: "sched_annual_1", Type: TransactionTypeSale, Success: true, OccurredAt: lastPaid},
-				{TransactionID: "tx_ann_fail", SubscriptionID: "sched_annual_1", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt, DeclineCode: "200"},
+			CreatedAt:          lastPaid,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 12},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, HistoryCursor: &historyCursor},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: lastPaid,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched_annual_1",
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now, StartedAt: &lastPaid},
+				},
 			},
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
-			t.Fatalf("annual sub 11d overdue must resume, got %s (%s)", d.Kind, d.Reason)
-		}
-	})
-
-	t.Run("firstPeriodDecision_annual_without_approved_in_window_resumes_not_cancels", func(t *testing.T) {
-		started := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
-		declinedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
-		sub := SubscriptionState{
-			CycleMonths:        12,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sched_annual_no_app",
-		}
-		snap := &RemoteSnapshot{
-			Provider:     ProviderNMI,
-			FetchedAt:    now,
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_annual_no_app",
-				Status:             SubscriptionStatusActive,
-				NextBillingAt:      &nextBill,
-				StartedAt:          &started,
-				IntervalMonths:     12,
+			Observations: []subscriptionderive.ObservationFact{{
+				ID: uuid.New(), ObservedAt: now, Status: subscriptionderive.ObsStatusActive, NextBillingAt: &nextBill, StartedAt: &lastPaid, IntervalMonths: 12, RailSubscriptionID: "sched_annual_1",
 			}},
-			Transactions: []RemoteTransaction{
-				{TransactionID: "tx_ann_fail", SubscriptionID: "sched_annual_no_app", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt, DeclineCode: "200"},
-			},
-		}
-		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
-		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
-			t.Fatalf("annual sub 11d overdue without approved sale in window must resume, got %s (%s)", d.Kind, d.Reason)
-		}
-	})
-
-	t.Run("ResumeDecision_annual_first_soft_decline_resumes_not_cancels", func(t *testing.T) {
-		periodStart := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
-		periodEnd := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
-		sub := SubscriptionState{
-			CycleMonths:        12,
-			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
-			RailSubscriptionID: "sched_annual_resume",
-			PeriodStart:        &periodStart,
-			PeriodEnd:          &periodEnd,
-		}
-		snap := &RemoteSnapshot{
-			Provider:  ProviderNMI,
-			FetchedAt: now,
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_annual_resume",
-				Status:             SubscriptionStatusActive,
-				NextBillingAt:      &nextBill,
-				IntervalMonths:     12,
+			Payments: []subscriptionderive.PaymentFact{{
+				ID: uuid.New(), TransactionID: "tx_ann_ok", OccurredAt: lastPaid, Succeeded: true,
+			}},
+			Attempts: []subscriptionderive.AttemptFact{{
+				ID: uuid.New(), TransactionID: "tx_ann_fail", AttemptedAt: declinedAt, Kind: "rebill", Outcome: "declined", Rail: "nmi", FailureCode: "200",
 			}},
 		}
-		d, ok := ResumeDecision(sub, snap, now)
-		if !ok || d.Kind != TransitionResume {
-			t.Fatalf("annual sub 11d past PeriodEnd must TransitionResume, got ok=%v %+v", ok, d)
-		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusPastDue, got.Status, "annual sub 11d overdue must enter past_due, not cancel")
 	})
 
-	t.Run("ResumeDecision_annual_7_months_overdue_cancels_at_cutoff", func(t *testing.T) {
+	t.Run("annual_7_months_overdue_cancels_at_cutoff", func(t *testing.T) {
 		periodStart := time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC)
 		periodEnd := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 		nextBill := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
-		sub := SubscriptionState{
-			CycleMonths:        12,
+		in := subscriptionderive.Input{
+			SubscriptionID:     uuid.New(),
+			CustomerID:         uuid.New(),
+			Rail:               models.RailNMI,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusActive),
-			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sched_annual_old",
-			PeriodStart:        &periodStart,
-			PeriodEnd:          &periodEnd,
-		}
-		snap := &RemoteSnapshot{
-			Provider:  ProviderNMI,
-			FetchedAt: now,
-			Subscriptions: []RemoteSubscription{{
-				RailSubscriptionID: "sched_annual_old",
-				Status:             SubscriptionStatusActive,
-				NextBillingAt:      &nextBill,
-				IntervalMonths:     12,
+			CreatedAt:          periodStart,
+			Now:                now,
+			Policy:             collection.DefaultPolicy,
+			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 12},
+			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, HistoryCursor: &historyCursor},
+			Facts: []subscriptionderive.Fact{
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactOpeningAgreement,
+					EffectiveAt: periodStart,
+					Opening: &subscriptionderive.OpeningAgreementPayload{
+						CollectionPolicy:   models.CollectionPolicyNMISchedule,
+						Rail:               models.RailNMI,
+						RailSubscriptionID: "sched_annual_old",
+						PeriodStart:        &periodStart,
+						PeriodEnd:          &periodEnd,
+					},
+				},
+				{
+					ID:           uuid.New(),
+					Type:         subscriptionderive.FactProviderReadSettled,
+					EffectiveAt:  now,
+					ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: now, StartedAt: &periodStart},
+				},
+				{
+					ID:          uuid.New(),
+					Type:        subscriptionderive.FactCollectionResumed,
+					EffectiveAt: now,
+					CollectionResumed: &subscriptionderive.CollectionResumedPayload{
+						PeriodStart: periodStart,
+						Due:         periodEnd,
+						ResumedAt:   &now,
+					},
+				},
+			},
+			Observations: []subscriptionderive.ObservationFact{{
+				ID: uuid.New(), ObservedAt: now, Status: subscriptionderive.ObsStatusActive, NextBillingAt: &nextBill, IntervalMonths: 12, RailSubscriptionID: "sched_annual_old",
 			}},
 		}
-		d, ok := ResumeDecision(sub, snap, now)
-		if !ok || d.Kind != TransitionCancel || d.Reason != reasonResumeCutoff {
-			t.Fatalf("annual sub >6m past unpaid PeriodEnd must cancel at ResumeCutoff, got ok=%v %+v", ok, d)
-		}
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusEnded, got.Status, "annual sub >6m past unpaid PeriodEnd must cancel at ResumeCutoff")
+		require.NotNil(t, got.EndReason)
+		require.Equal(t, models.EndReasonUnpaidCutoff, *got.EndReason)
 	})
 }

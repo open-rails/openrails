@@ -71,7 +71,7 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 //     webhook payload;
 //  2. mirror facts: fetch-sourced row facts outside the decider's vocabulary
 //     (price remap, scheduled-cancel/resume marks);
-//  3. decider convergence: reconcile.Decide/ApplyDecision over the fetched
+//  3. lifecycle convergence: ReprojectAndSync over the fetched
 //     snapshot (renewals, failures, provider-confirmed gone), with payment
 //     backfill as the money record.
 type StripeConvergeService struct {
@@ -170,7 +170,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 	if err != nil {
 		return sub.CustomerID, fmt.Errorf("stripe converge: %w", err)
 	}
-	s.Log.InfoContext(ctx, "stripe converge: decided from fetched truth", "rail_subscription_id", railSubID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied, "backfilled", res.Backfilled)
+	s.Log.InfoContext(ctx, "stripe converge: converged from fetched truth", "rail_subscription_id", railSubID, "status", res.Status, "conclusive", res.Conclusive, "applied", res.Applied, "backfilled", res.Backfilled)
 
 	return sub.CustomerID, nil
 }

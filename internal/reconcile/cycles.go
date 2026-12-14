@@ -85,3 +85,12 @@ func addCycle(anchor time.Time, n, hours, months int) time.Time {
 	}
 	return anchor.Add(time.Duration(n*hours) * time.Hour)
 }
+
+// billingCycle is a price's billing cycle: hours, or calendar months.
+type billingCycle struct{ hours, months int }
+
+func (c billingCycle) known() bool { return c.hours > 0 || c.months > 0 }
+
+func (c billingCycle) add(t time.Time, n int) time.Time {
+	return addCycle(t, n, c.hours, c.months)
+}

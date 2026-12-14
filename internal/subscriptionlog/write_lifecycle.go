@@ -10,6 +10,13 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
+// WithSkipFactDualEmit marks ctx so subscriptionlog.Create skips dual-emitting
+// an opening_agreement fact when the caller appends explicit opening facts
+// before reprojecting.
+func WithSkipFactDualEmit(ctx context.Context) context.Context {
+	return withSkipFactDualEmit(ctx)
+}
+
 // Create inserts a new subscription row and records its creation through Changed.
 func Create(ctx context.Context, q *gen.Queries, by Attribution, p gen.CreateSubscriptionParams) (gen.BillingSubscription, error) {
 	rows, err := writeLocked(ctx, q, p.MerchantID, nil, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
@@ -46,15 +53,6 @@ func SettleBookEnd(ctx context.Context, q *gen.Queries, by Attribution, p gen.Se
 func MarkProviderEnded(ctx context.Context, q *gen.Queries, by Attribution, p gen.MarkSubscriptionProviderEndedParams) ([]gen.BillingSubscription, error) {
 	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.MarkSubscriptionProviderEnded(ctx, p)
-	})
-}
-
-// EndCanceledAccess immediately ends an already-canceled subscription when
-// staff revokes its remaining access window.
-func EndCanceledAccess(ctx context.Context, q *gen.Queries, by Attribution, p gen.EndCanceledSubscriptionAccessParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "end_canceled_access"
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.EndCanceledSubscriptionAccess(ctx, p)
 	})
 }
 

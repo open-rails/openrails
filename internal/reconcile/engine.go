@@ -19,7 +19,9 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
 // Engine is the pull-plane engine: it fetches each provider's declared state,
@@ -36,9 +38,9 @@ type Engine struct {
 	// Writer applies enforce-mode local mirror writes. May be nil for
 	// advisory-only engines.
 	Writer *PGLocalWriter
-	// Decisions applies decider transitions (PS-2/PS-3). May be nil for
-	// advisory-only engines.
-	Decisions *LifecycleDecisionApplier
+	// Lifecycle applies subscription state convergence via ReprojectAndSync
+	// (PS-2/PS-3). May be nil for advisory-only engines.
+	Lifecycle *subscriptions.SubscriptionLifecycleService
 
 	// RecoverUsagePayment qualifies an observed NMI receipt of a usage invoice
 	// through its canonical financial writer before the generic subscription
@@ -686,7 +688,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 				}
 				continue
 			}
-			if destRunID != uuid.Nil && f.Apply.Decide != nil {
+			if destRunID != uuid.Nil && f.Apply.Reproject != nil {
 				runAffected["subscriptions"]++
 			}
 			appliedChanges = append(appliedChanges, mutationRecordsForFinding(provider, f, evidence, "applied")...)
@@ -830,7 +832,7 @@ func narrowToReversals(snap *RemoteSnapshot) {
 func countStateOverwrites(findings []*Finding) int {
 	n := 0
 	for _, f := range findings {
-		if f.Apply != nil && f.Apply.Decide != nil {
+		if f.Apply != nil && f.Apply.Reproject != nil {
 			n++
 		}
 	}
@@ -898,22 +900,28 @@ func (e *Engine) applyFinding(ctx context.Context, f *Finding) (map[string]any, 
 	now := e.now()
 	evidence := map[string]any{"applied_at": now.Format(time.RFC3339)}
 	switch {
-	case a.Decide != nil:
-		// Subscription state transitions route through the one decider
-		// applier (park + resolve via the shared lifecycle).
-		if e.Decisions == nil {
-			return nil, false, fmt.Errorf("no decision applier wired (enforce with subscription transitions requires Engine.Decisions)")
+	case a.Reproject != nil:
+		// Subscription state transitions route through ReprojectAndSync.
+		if e.Lifecycle == nil {
+			return nil, false, fmt.Errorf("no lifecycle service wired (enforce with subscription transitions requires Engine.Lifecycle)")
 		}
-		e.Decisions.SetClock(clockwork.NewFakeClockAt(now))
-		changed, err := e.Decisions.ApplyDecision(ctx, a.Decide.SubscriptionID, a.Decide.Decision)
+		e.Lifecycle.SetClock(clockwork.NewFakeClockAt(now))
+		opts := subscriptions.ReprojectOptions{
+			CheckAccess: true,
+		}
+		if a.Reproject.ProviderReadAt != nil && !a.Reproject.ProviderReadAt.IsZero() {
+			opts.ProviderRead = &subscriptionderive.ProviderReadPayload{ReadAt: a.Reproject.ProviderReadAt.UTC()}
+			opts.IgnorePSPStale = true
+		}
+		out, err := e.Lifecycle.ReprojectAndSync(ctx, nil, a.Reproject.SubscriptionID, now, opts)
 		if err != nil {
 			return nil, false, err
 		}
-		evidence["transition"] = a.Decide.Decision.Kind.String()
-		if a.Decide.Decision.Reason != "" {
-			evidence["transition_reason"] = a.Decide.Decision.Reason
+		evidence["transition"] = string(out.Derived.Status)
+		if a.Reproject.Reason != "" {
+			evidence["transition_reason"] = a.Reproject.Reason
 		}
-		return evidence, changed, nil
+		return evidence, out.Changed, nil
 
 	case a.BackfillPayment != nil:
 		changed, err := e.Writer.BackfillPayment(ctx, *a.BackfillPayment)

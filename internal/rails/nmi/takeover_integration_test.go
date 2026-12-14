@@ -154,15 +154,23 @@ func TestNMIScheduleTakeoverDeleteBeforeFlipAndSuppression(t *testing.T) {
 	require.NoError(t, whSvc.markDirtyFromRecurringEvent(whCtx))
 	require.Equal(t, int32(0), enq.calls.Load(), "NMI delete webhook must be suppressed while nmi_schedule_takeover is active")
 
-	// 4. While takeover action is active, reconcile ApplyDecision(TransitionCancel / provider_ended) is suppressed!
-	subModel, err := subscriptions.NewSubscriptionRepo(database).GetByID(mctx, subID)
-	require.NoError(t, err)
-	applied, err := reconcile.ApplyDecision(mctx, database, lc, subModel, reconcile.Decision{
-		Kind:   reconcile.TransitionCancel,
-		Reason: "provider_ended",
-	}, now)
-	require.NoError(t, err)
-	require.False(t, applied, "reconcile provider_ended must be suppressed while nmi_schedule_takeover is active")
+	// 4. While takeover action is active, reconcile ConvergeSubscriptionFromSnapshot (exhaustive absence / provider_ended) is suppressed!
+	var conv reconcile.SubscriptionConvergence
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		subModel, getErr := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+		if getErr != nil {
+			return getErr
+		}
+		var cerr error
+		conv, cerr = reconcile.ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, subModel, &reconcile.RemoteSnapshot{
+			Provider:     reconcile.ProviderNMI,
+			FetchedAt:    now,
+			Coverage:     reconcile.SnapshotCoverage{SubscriptionsExhaustive: true},
+			Capabilities: reconcile.Capabilities{Subscriptions: true},
+		}, now, 0)
+		return cerr
+	}))
+	require.False(t, conv.Applied, "reconcile provider_ended must be suppressed while nmi_schedule_takeover is active")
 	subRow, err := database.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subID})
 	require.NoError(t, err)
 	require.Equal(t, "active", subRow.Status)

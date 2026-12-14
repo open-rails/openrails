@@ -40,8 +40,8 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			failed[sub.ID] = err
 			continue
 		}
-		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
-		if decisionConclusive(sub, res) {
+		database.Log.DebugContext(ctx, "verify: converged from the provider read", "subscription_id", sub.ID, "status", res.Status, "conclusive", res.Conclusive, "applied", res.Applied)
+		if res.Conclusive {
 			conclusive[sub.ID] = true
 		}
 		// A cycle without its price is no obligation OpenRails collects.
@@ -72,32 +72,6 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	return conclusive, failed, nil
-}
-
-func decisionConclusive(sub *models.Subscription, res SubscriptionConvergence) bool {
-	switch res.Decision.Kind {
-	case TransitionParkUnknown:
-		return false
-	case TransitionNone:
-		switch res.Decision.Reason {
-		case "cancel_at_period_end_scheduled",
-			"terminal_or_pending_status",
-			"engine_collection_owned",
-			"roster_past_due_within_paid_period":
-			return true
-		case reasonProviderSchedulePaused:
-			return sub.CurrentPeriodEndsAt != nil
-		}
-		return false
-	case TransitionPastDue:
-		return sub.Status == models.StatusPastDue
-	case TransitionCancel:
-		return sub.Status == models.StatusEnded || (res.Decision.KeepsPaidTime && sub.CancelAtPeriodEnd)
-	case TransitionRenew, TransitionFirstPeriod:
-		return res.Applied
-	default:
-		return true
-	}
 }
 
 func sameTimePtr(a, b *time.Time) bool {

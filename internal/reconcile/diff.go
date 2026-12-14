@@ -5,10 +5,14 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
 // diffOptions carries per-run diff behavior switches.
@@ -79,27 +83,27 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 	return findings
 }
 
-// evidenceFlooredFindings raises the operator record for each decision the
-// staleness floor downgraded from a terminal cancel to a park.
+// evidenceFlooredFindings raises the operator record for each derived change
+// the staleness floor downgraded from a terminal cancel to unverified.
 func evidenceFlooredFindings(provider Provider, findings []Finding) []Finding {
 	var out []Finding
 	for i := range findings {
 		a := findings[i].Apply
-		if a == nil || a.Decide == nil || !a.Decide.Decision.EvidenceFloored {
+		if a == nil || a.Reproject == nil || !a.Reproject.EvidenceFloored {
 			continue
 		}
 		out = append(out, Finding{
 			Provider:      provider,
 			Type:          FindingEvidenceStale,
-			SubjectKey:    evidenceStaleSubjectKey(provider, a.Decide.SubscriptionID.String()),
+			SubjectKey:    evidenceStaleSubjectKey(provider, a.Reproject.SubscriptionID.String()),
 			Severity:      SeverityHigh,
 			Status:        FindingStatusRequiresReview,
 			RequiresAdmin: true,
 			LocalEvidence: map[string]any{
-				"subscription_id": billing.SubscriptionID(a.Decide.SubscriptionID).String(),
-				"withheld_cause":  a.Decide.Decision.Reason,
+				"subscription_id": billing.SubscriptionID(a.Reproject.SubscriptionID).String(),
+				"withheld_cause":  a.Reproject.Reason,
 			},
-			RecommendedAction: evidenceStaleAction(a.Decide.Decision.Reason),
+			RecommendedAction: evidenceStaleAction(a.Reproject.Reason),
 		})
 	}
 	return out
@@ -128,33 +132,251 @@ func perSubscriptionSnapshot(snap *RemoteSnapshot, rail, psid string) *RemoteSna
 	return out
 }
 
-// decideApply wraps the decider transition for one local subscription,
-// computed from its per-subscription snapshot slice, as the finding's apply
-// action. Nil when the decider has no evidence-justified move.
+// decideApply derives the expected subscription state from its per-subscription
+// snapshot slice via subscriptionderive.Derive and returns a ReprojectAction
+// when the derived state differs from the stored row. Nil when already converged.
 func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts diffOptions) *ApplyAction {
-	state := SubscriptionState{
-		CycleHours:         s.CycleHours,
-		CycleMonths:        s.CycleMonths,
-		Status:             s.Status,
-		DunningState:       s.DunningState,
-		Unread:             s.IsUnread(),
-		CancelAtPeriodEnd:  s.CancelAtPeriodEnd,
-		Rail:               s.Rail,
-		CollectionPolicy:   s.CollectionPolicy,
-		RailSubscriptionID: s.RailSubscriptionID,
-		PeriodStart:        s.CurrentPeriodStartsAt,
-		PeriodEnd:          s.CurrentPeriodEndsAt,
-		NextRetryScheduled: s.NextRetryAt != nil,
-	}
-	window := windowOf(policyFor(s.CollectionPolicy, opts.Dunning), s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt)
-	d := Decide(state, EvidenceBundle{Snapshot: perSubscriptionSnapshot(snap, s.Rail, s.RailSubscriptionID), EvidenceFloor: opts.EvidenceFloor}, now, window)
-	if d.Kind == TransitionNone {
+	subSnap := perSubscriptionSnapshot(snap, s.Rail, s.RailSubscriptionID)
+	in := buildDiffDeriveInput(s, subSnap, now, opts)
+	derived := subscriptionderive.Derive(in)
+	if !derivedDiffersFromLocal(s, derived) && !derived.EvidenceFloored {
 		return nil
 	}
-	// The pull path never imports charges through the decider — PS-4 owns
-	// charge backfill with full correlation.
-	d.Backfill = nil
-	return &ApplyAction{Decide: &DecideAction{SubscriptionID: s.ID, Decision: d}}
+	var readAt *time.Time
+	if snap != nil && !snap.FetchedAt.IsZero() {
+		t := snap.FetchedAt.UTC()
+		readAt = &t
+	}
+	reason := string(derived.Status)
+	if derived.EvidenceFloored {
+		reason = "evidence_predates_first_pull"
+	} else if derived.EndReason != nil && *derived.EndReason != "" {
+		reason = string(*derived.EndReason)
+	}
+	return &ApplyAction{
+		Reproject: &ReprojectAction{
+			SubscriptionID:   s.ID,
+			ProviderReadAt:   readAt,
+			DerivedStatus:    derived.Status,
+			DerivedPeriodEnd: derived.CurrentPeriodEndsAt,
+			EvidenceFloored:  derived.EvidenceFloored,
+			Reason:           reason,
+		},
+	}
+}
+
+func buildDiffDeriveInput(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts diffOptions) subscriptionderive.Input {
+	nowUTC := now.UTC()
+	var priceID uuid.UUID
+	if s.PriceID != nil {
+		priceID = *s.PriceID
+	}
+	policy := policyFor(s.CollectionPolicy, opts.Dunning)
+	if len(policy.Tiers) == 0 {
+		policy = collection.DefaultPolicy
+	}
+	ctrl := subscriptionderive.MerchantControls{
+		TerminalCancelsArmed: true,
+		EvidenceFloor:        opts.EvidenceFloor.UTC(),
+	}
+	if ctrl.EvidenceFloor.IsZero() && snap != nil && !snap.FetchedAt.IsZero() {
+		ctrl.EvidenceFloor = snap.FetchedAt.UTC()
+	}
+
+	openAt := nowUTC
+	if s.StartedAt != nil && !s.StartedAt.IsZero() {
+		openAt = s.StartedAt.UTC()
+	} else if s.CurrentPeriodStartsAt != nil && !s.CurrentPeriodStartsAt.IsZero() {
+		openAt = s.CurrentPeriodStartsAt.UTC()
+	} else if s.CurrentPeriodEndsAt != nil && !s.CurrentPeriodEndsAt.IsZero() {
+		openAt = s.CurrentPeriodEndsAt.UTC()
+	}
+
+	facts := []subscriptionderive.Fact{{
+		ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_open:"+s.ID.String())),
+		Type:        subscriptionderive.FactOpeningAgreement,
+		EffectiveAt: openAt,
+		ObservedAt:  openAt,
+		Source:      "system",
+		Opening: &subscriptionderive.OpeningAgreementPayload{
+			CollectionPolicy:              s.CollectionPolicy,
+			Rail:                          models.Rail(s.Rail),
+			RailSubscriptionID:            s.RailSubscriptionID,
+			PriceID:                       priceID,
+			ProductID:                     s.ProductID,
+			PeriodStart:                   s.CurrentPeriodStartsAt,
+			PeriodEnd:                     s.CurrentPeriodEndsAt,
+			AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
+			ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
+			PaymentMethodID:               s.PaymentMethodID,
+		},
+	}}
+	if s.ProviderReadAt != nil && !s.ProviderReadAt.IsZero() {
+		pr := s.ProviderReadAt.UTC()
+		facts = append(facts, subscriptionderive.Fact{
+			ID:           uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_read:"+s.ID.String())),
+			Type:         subscriptionderive.FactProviderReadSettled,
+			EffectiveAt:  pr,
+			ObservedAt:   pr,
+			Source:       "provider",
+			ProviderRead: &subscriptionderive.ProviderReadPayload{ReadAt: pr, StartedAt: s.StartedAt},
+		})
+	}
+	if s.CancelAtPeriodEnd || s.Status == string(models.StatusEnded) {
+		cAt := nowUTC
+		if s.CanceledAt != nil && !s.CanceledAt.IsZero() {
+			cAt = s.CanceledAt.UTC()
+		} else if s.EndedAt != nil && !s.EndedAt.IsZero() {
+			cAt = s.EndedAt.UTC()
+		}
+		er := models.EndReason(s.EndReason)
+		if er == "" {
+			er = models.EndReasonUser
+		}
+		facts = append(facts, subscriptionderive.Fact{
+			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_cancel:"+s.ID.String())),
+			Type:        subscriptionderive.FactCancelRequested,
+			EffectiveAt: cAt,
+			ObservedAt:  cAt,
+			Source:      "system",
+			Cancel: &subscriptionderive.CancelRequestPayload{
+				Reason:     er,
+				Immediate:  !s.CancelAtPeriodEnd,
+				CanceledAt: s.CanceledAt,
+				EndedAt:    s.EndedAt,
+			},
+		})
+	}
+
+	var observations []subscriptionderive.ObservationFact
+	var payments []subscriptionderive.PaymentFact
+	var attempts []subscriptionderive.AttemptFact
+	if snap != nil {
+		obsAt := snap.FetchedAt.UTC()
+		if obsAt.IsZero() {
+			obsAt = nowUTC
+		}
+		for i := range snap.Subscriptions {
+			rs := &snap.Subscriptions[i]
+			status := subscriptionderive.ObsStatusActive
+			switch rs.Status {
+			case SubscriptionStatusPastDue:
+				status = subscriptionderive.ObsStatusPastDue
+			case SubscriptionStatusCanceled:
+				status = subscriptionderive.ObsStatusCanceled
+			case SubscriptionStatusExpired:
+				status = subscriptionderive.ObsStatusExpired
+			}
+			observations = append(observations, subscriptionderive.ObservationFact{
+				ID:                     uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_obs:"+rs.RailSubscriptionID+":"+strconv.Itoa(i))),
+				ObservedAt:             obsAt,
+				Status:                 status,
+				Paused:                 rs.Paused,
+				NextBillingAt:          rs.NextBillingAt,
+				PeriodStartsAt:         rs.PeriodStart,
+				StartedAt:              rs.StartedAt,
+				CanceledAt:             rs.CanceledAt,
+				EndReason:              models.EndReason(rs.EndReason),
+				KeepsPaidTime:          stoppedRebillingOnly(snap.Provider, rs),
+				IntervalDays:           rs.IntervalDays,
+				IntervalMonths:         rs.IntervalMonths,
+				Source:                 string(ObservationSourceRoster),
+				ExhaustiveRoster:       snap.Coverage.SubscriptionsExhaustive,
+				HasTransactionCoverage: snap.Capabilities.Transactions,
+				TransactionWindowSince: snap.Coverage.TransactionWindowSince,
+				RailSubscriptionID:     rs.RailSubscriptionID,
+			})
+		}
+		if len(snap.Subscriptions) == 0 && snap.Coverage.SubscriptionsExhaustive {
+			observations = append(observations, subscriptionderive.ObservationFact{
+				ID:                     uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_absent:"+s.RailSubscriptionID)),
+				ObservedAt:             obsAt,
+				Status:                 subscriptionderive.ObsStatusAbsent,
+				Source:                 string(ObservationSourceRoster),
+				ExhaustiveRoster:       true,
+				HasTransactionCoverage: snap.Capabilities.Transactions,
+				TransactionWindowSince: snap.Coverage.TransactionWindowSince,
+				RailSubscriptionID:     s.RailSubscriptionID,
+			})
+		}
+		reversed := map[string]bool{}
+		for i := range snap.Transactions {
+			t := &snap.Transactions[i]
+			if t.Success && (t.Type == TransactionTypeRefund || t.Type == TransactionTypeChargeback) {
+				if t.OriginalTransactionID != "" {
+					reversed[t.OriginalTransactionID] = true
+				}
+			}
+		}
+		for i := range snap.Transactions {
+			t := &snap.Transactions[i]
+			switch {
+			case t.Success && (t.Type == TransactionTypeSale || t.Type == TransactionTypeSettlement):
+				payments = append(payments, subscriptionderive.PaymentFact{
+					ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_pay:"+t.TransactionID)),
+					TransactionID: t.TransactionID,
+					OccurredAt:    t.OccurredAt.UTC(),
+					AmountCents:   t.AmountCents,
+					Currency:      t.Currency,
+					Succeeded:     true,
+					Reversed:      reversed[t.TransactionID],
+					Source:        "rail",
+				})
+			case t.Type == TransactionTypeDecline || (t.Type == TransactionTypeSale && !t.Success):
+				attempts = append(attempts, subscriptionderive.AttemptFact{
+					ID:            uuid.NewSHA1(uuid.NameSpaceOID, []byte("diff_att:"+t.TransactionID)),
+					AttemptedAt:   t.OccurredAt.UTC(),
+					Kind:          "rebill",
+					Outcome:       "declined",
+					Rail:          s.Rail,
+					TransactionID: t.TransactionID,
+					FailureCode:   t.DeclineCode,
+					FailureText:   t.DeclineReason,
+				})
+			}
+		}
+	}
+
+	return subscriptionderive.Input{
+		SubscriptionID:     s.ID,
+		CustomerID:         s.CustomerID,
+		Rail:               models.Rail(s.Rail),
+		CollectionPolicy:   s.CollectionPolicy,
+		RailSubscriptionID: s.RailSubscriptionID,
+		CreatedAt:          openAt,
+		Now:                nowUTC,
+		Policy:             policy,
+		PriceCadence: subscriptionderive.PriceCadence{
+			PriceID:               priceID,
+			ProductID:             s.ProductID,
+			CycleHours:            s.CycleHours,
+			CycleMonths:           s.CycleMonths,
+			AccessDurationHours:   s.AccessDurationHoursSnapshot,
+			ProviderAccessDefault: s.ProviderAccessDefaultSnapshot,
+		},
+		Controls:     ctrl,
+		Facts:        facts,
+		Observations: observations,
+		Payments:     payments,
+		Attempts:     attempts,
+	}
+}
+
+func derivedDiffersFromLocal(s *LocalSubscription, d subscriptionderive.DerivedSubscription) bool {
+	if string(d.Status) != s.Status {
+		return true
+	}
+	if d.CancelAtPeriodEnd != s.CancelAtPeriodEnd {
+		return true
+	}
+	if !sameTimePtr(d.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) {
+		return true
+	}
+	derivedDunning := ""
+	if d.DunningState != nil {
+		derivedDunning = string(*d.DunningState)
+	}
+	return derivedDunning != s.DunningState
 }
 
 func localSubEvidence(s *LocalSubscription) map[string]any {

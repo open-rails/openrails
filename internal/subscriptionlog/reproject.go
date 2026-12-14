@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,12 +31,14 @@ var ErrReprojectNoTransaction = errors.New("subscriptionlog: reproject writes re
 // ReprojectResult captures the outcome of projecting one subscription from
 // primary-truth facts through the billing causal graph.
 type ReprojectResult struct {
-	SubscriptionID uuid.UUID
-	Changed        bool
-	Derived        subscriptionderive.DerivedSubscription
-	Explanation    causalgraph.Explanation
-	Actions        ReconcileActionsResult
-	InvariantErr   error
+	SubscriptionID  uuid.UUID
+	Changed         bool
+	Derived         subscriptionderive.DerivedSubscription
+	Explanation     causalgraph.Explanation
+	Actions         ReconcileActionsResult
+	InvariantErr    error
+	Row             gen.BillingSubscription
+	PendingChangeID uuid.UUID
 }
 
 // ReprojectMerchantSummary summarizes a merchant-wide causal reprojection pass.
@@ -56,6 +59,9 @@ type reprojectConfig struct {
 	attribution              *Attribution
 	merchantCtx              *subscriptionderive.MerchantContext
 	continueOnInvariantError bool
+	keepCanceledStart        *time.Time
+	keepCanceledEnd          *time.Time
+	inputMutator             func(*subscriptionderive.Input)
 }
 
 // ReprojectOption configures Reproject and ReprojectInTx.
@@ -92,6 +98,25 @@ func WithAttribution(by Attribution) ReprojectOption {
 // merchant controls, PSP freshness, and prices across batches.
 func WithMerchantContext(mc *subscriptionderive.MerchantContext) ReprojectOption {
 	return func(c *reprojectConfig) { c.merchantCtx = mc }
+}
+
+// WithKeepCanceledPeriod marks payment and invoice spans matching [start, end)
+// as KeepCanceled during derivation so an in-flight engine charge settling
+// after a non-revoking user or merchant cancel extends paid-through while
+// preserving the cancellation.
+func WithKeepCanceledPeriod(start, end time.Time) ReprojectOption {
+	return func(c *reprojectConfig) {
+		s := start.UTC()
+		e := end.UTC()
+		c.keepCanceledStart = &s
+		c.keepCanceledEnd = &e
+	}
+}
+
+// WithInputMutator applies fn to each loaded subscriptionderive.Input before
+// DeriveWithExplanation runs.
+func WithInputMutator(fn func(*subscriptionderive.Input)) ReprojectOption {
+	return func(c *reprojectConfig) { c.inputMutator = fn }
 }
 
 func withContinueOnInvariantError(v bool) ReprojectOption {
@@ -292,6 +317,7 @@ func ReprojectInTx(
 	results := make([]ReprojectResult, 0, len(subs))
 	for i := range subs {
 		cur := subs[i]
+		normalizeReprojectInput(&inputs[i], cfg)
 		derived, exp := subscriptionderive.DeriveWithExplanation(inputs[i])
 
 		if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
@@ -303,23 +329,28 @@ func ReprojectInTx(
 				Derived:        derived,
 				Explanation:    exp,
 				InvariantErr:   invErr,
+				Row:            cur,
 			})
 			continue
 		}
 
-		diff := applyDerivedToModel(cur, derived, now)
+		diff := applyDerivedToModelWithInput(cur, inputs[i], derived, by, now)
 		res := ReprojectResult{
 			SubscriptionID: cur.ID,
 			Changed:        diff.Changed(),
 			Derived:        derived,
 			Explanation:    exp,
+			Row:            cur,
 		}
 
 		if !cfg.dryRun && diff.Changed() {
-			cur, err = writeDerivedDiff(projCtx, q, cur, diff, by, now)
+			var pendingChangeID uuid.UUID
+			cur, pendingChangeID, err = writeDerivedDiff(projCtx, q, cur, diff, by, now)
 			if err != nil {
 				return nil, err
 			}
+			res.Row = cur
+			res.PendingChangeID = pendingChangeID
 		}
 
 		if !cfg.dryRun && shouldQueueVerification(cur, derived) {
@@ -511,10 +542,12 @@ func FlushDeferredReproject(
 }
 
 type derivedDiff struct {
-	CoreChanged         bool
-	ProviderReadChanged bool
-	PendingChanged      bool
-	TermsChanged        bool
+	CoreChanged          bool
+	TakeoverToEngine     bool
+	ProviderReadChanged  bool
+	PendingChanged       bool
+	PendingClearDecision string
+	TermsChanged         bool
 
 	UpdateParams   gen.UpdateSubscriptionAtParams
 	ProviderReadAt *time.Time
@@ -523,17 +556,151 @@ type derivedDiff struct {
 }
 
 func (d derivedDiff) Changed() bool {
-	return d.CoreChanged || d.ProviderReadChanged || d.PendingChanged || d.TermsChanged
+	return d.CoreChanged || d.TakeoverToEngine || d.ProviderReadChanged || d.PendingChanged || d.TermsChanged
+}
+
+func normalizeReprojectInput(in *subscriptionderive.Input, cfg reprojectConfig) {
+	if in == nil {
+		return
+	}
+	invByID := make(map[uuid.UUID]*subscriptionderive.InvoiceFact, len(in.Invoices))
+	baseStartByEnd := make(map[int64]time.Time)
+	for i := range in.Invoices {
+		inv := &in.Invoices[i]
+		invByID[inv.ID] = inv
+		if inv.BillKind != "adjustment" && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() && inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {
+			endKey := inv.PeriodEndsAt.UTC().Truncate(time.Microsecond).UnixMicro()
+			st := inv.PeriodStartsAt.UTC()
+			if prev, ok := baseStartByEnd[endKey]; !ok || st.Before(prev) {
+				baseStartByEnd[endKey] = st
+			}
+		}
+	}
+	for i := range in.Facts {
+		f := in.Facts[i]
+		if f.Type == subscriptionderive.FactOpeningAgreement && f.Opening != nil && f.Opening.PeriodEnd != nil && f.Opening.PeriodStart != nil {
+			endKey := f.Opening.PeriodEnd.UTC().Truncate(time.Microsecond).UnixMicro()
+			st := f.Opening.PeriodStart.UTC()
+			if prev, ok := baseStartByEnd[endKey]; !ok || st.Before(prev) {
+				baseStartByEnd[endKey] = st
+			}
+		}
+	}
+	// Mid-period adjustment invoices (seat additions, item adjustments) share
+	// the cycle's existing PeriodEndsAt; keep the cycle's original PeriodStartsAt
+	// so reprojection never moves current_period_starts_at forward mid-cycle.
+	for i := range in.Invoices {
+		inv := &in.Invoices[i]
+		if inv.BillKind == "adjustment" && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
+			endKey := inv.PeriodEndsAt.UTC().Truncate(time.Microsecond).UnixMicro()
+			if baseStart, ok := baseStartByEnd[endKey]; ok && (inv.PeriodStartsAt == nil || baseStart.Before(inv.PeriodStartsAt.UTC())) {
+				s := baseStart
+				inv.PeriodStartsAt = &s
+			}
+		}
+		if cfg.keepCanceledEnd != nil && inv.PeriodEndsAt != nil && sameTimeMicro(inv.PeriodEndsAt, cfg.keepCanceledEnd) {
+			inv.KeepCanceled = true
+		}
+	}
+	for i := range in.Payments {
+		p := &in.Payments[i]
+		if p.InvoiceID != nil && p.PeriodEndsAt == nil {
+			if inv, ok := invByID[*p.InvoiceID]; ok && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
+				e := inv.PeriodEndsAt.UTC()
+				p.PeriodEndsAt = &e
+				if inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {
+					s := inv.PeriodStartsAt.UTC()
+					p.PeriodStartsAt = &s
+				}
+			}
+		}
+		if cfg.keepCanceledEnd != nil && p.PeriodEndsAt != nil && sameTimeMicro(p.PeriodEndsAt, cfg.keepCanceledEnd) {
+			p.KeepCanceled = true
+		}
+	}
+	if cfg.inputMutator != nil {
+		cfg.inputMutator(in)
+	}
+}
+
+func sortFactsCanonical(facts []subscriptionderive.Fact) []subscriptionderive.Fact {
+	sorted := slices.Clone(facts)
+	slices.SortFunc(sorted, func(a, b subscriptionderive.Fact) int {
+		au, bu := a.EffectiveAt.UTC(), b.EffectiveAt.UTC()
+		if au.Before(bu) {
+			return -1
+		}
+		if au.After(bu) {
+			return 1
+		}
+		for i := range a.ID {
+			if a.ID[i] < b.ID[i] {
+				return -1
+			}
+			if a.ID[i] > b.ID[i] {
+				return 1
+			}
+		}
+		return 0
+	})
+	return sorted
 }
 
 // applyDerivedToModel computes the exact minimal diff between a stored
 // billing.subscriptions shadow row and the pure derived snapshot.
 func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription, now time.Time) derivedDiff {
+	return applyDerivedToModelWithInput(cur, subscriptionderive.Input{}, d, Attribution{}, now)
+}
+
+func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionderive.Input, d subscriptionderive.DerivedSubscription, by Attribution, now time.Time) derivedDiff {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
 		now = now.UTC()
 	}
+
+	sortedFacts := sortFactsCanonical(in.Facts)
+	hasExplicitPMClear := false
+	hasExplicitQuantityClear := false
+	pendingClearDecision := "canceled"
+	for _, f := range sortedFacts {
+		switch f.Type {
+		case subscriptionderive.FactOpeningAgreement:
+			if f.Opening != nil && f.Opening.PaymentMethodID != nil {
+				hasExplicitPMClear = false
+			}
+		case subscriptionderive.FactTakeoverCompleted:
+			if f.Takeover != nil && f.Takeover.PaymentMethodID != nil {
+				hasExplicitPMClear = false
+			}
+		case subscriptionderive.FactPaymentMethodUpdated:
+			if f.PaymentMethod != nil {
+				if f.PaymentMethod.PaymentMethodID != nil {
+					hasExplicitPMClear = false
+				} else {
+					hasExplicitPMClear = true
+				}
+			}
+		case subscriptionderive.FactPlanChanged:
+			if f.PlanChange != nil && f.PlanChange.PriceID != uuid.Nil {
+				hasExplicitQuantityClear = f.PlanChange.Quantity == nil
+			}
+		case subscriptionderive.FactScheduledChangeApplied:
+			pendingClearDecision = "applied"
+			if f.ScheduledChange != nil && f.ScheduledChange.PriceID != uuid.Nil {
+				hasExplicitQuantityClear = f.ScheduledChange.Quantity == nil
+			}
+		case subscriptionderive.FactScheduledChangeCanceled:
+			pendingClearDecision = "canceled"
+		case subscriptionderive.FactScheduledChangeSet:
+			pendingClearDecision = "canceled"
+		}
+	}
+	if by.Decision == "applied" {
+		pendingClearDecision = "applied"
+	}
+
+	takeoverToEngine := cur.CollectionPolicy != string(models.CollectionPolicyEngine) && d.CollectionPolicy == models.CollectionPolicyEngine
 
 	targetStatus := string(d.Status)
 	if targetStatus == "" {
@@ -564,21 +731,31 @@ func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.Deriv
 	targetRailSubID := derefStr(cur.RailSubscriptionID)
 	if d.RailSubscriptionID != "" {
 		targetRailSubID = d.RailSubscriptionID
-	} else if d.CollectionPolicy == models.CollectionPolicyEngine && cur.CollectionPolicy != string(models.CollectionPolicyEngine) {
+	} else if takeoverToEngine {
 		targetRailSubID = ""
 	}
 
 	targetPaymentMethodID := cur.PaymentMethodID
-	if d.PaymentMethodID != nil {
+	if hasExplicitPMClear && d.CollectionPolicy == models.CollectionPolicyEngine {
+		targetPaymentMethodID = nil
+	} else if d.PaymentMethodID != nil {
 		id := *d.PaymentMethodID
 		targetPaymentMethodID = &id
 	}
 
 	targetEndReason := endReasonToStrPtr(d.EndReason)
 	targetQuantity := int32PtrFromIntPtr(d.Quantity)
+	if hasExplicitQuantityClear && d.CollectionPolicy == models.CollectionPolicyEngine {
+		targetQuantity = nil
+	}
 	targetAccessHours := int32PtrFromIntPtr(d.AccessDurationHoursSnapshot)
 	targetProviderAccessDefault := d.ProviderAccessDefaultSnapshot
 	targetCalendarAnchor := utcPtr(d.CalendarAnchorAt)
+	if targetPriceID != nil && in.PriceCadences != nil {
+		if pc, ok := in.PriceCadences[*targetPriceID]; ok && pc.CycleMonths == 0 && pc.CycleHours > 0 {
+			targetCalendarAnchor = nil
+		}
+	}
 	targetStartedAt := utcPtr(d.StartedAt)
 	targetPeriodStart := utcPtr(d.CurrentPeriodStartsAt)
 	targetPeriodEnd := utcPtr(d.CurrentPeriodEndsAt)
@@ -586,6 +763,7 @@ func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.Deriv
 	targetEndedAt := utcPtr(d.EndedAt)
 	targetDeletionScheduledAt := utcPtr(d.DeletionScheduledAt)
 
+	railSubChanged := !takeoverToEngine && derefStr(cur.RailSubscriptionID) != targetRailSubID
 	coreChanged := cur.Status != targetStatus ||
 		cur.CancelAtPeriodEnd != d.CancelAtPeriodEnd ||
 		!sameTimeMicro(cur.CanceledAt, targetCanceledAt) ||
@@ -600,7 +778,11 @@ func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.Deriv
 		!sameInt(cur.Quantity, targetQuantity) ||
 		!sameTimeMicro(cur.CalendarAnchorAt, targetCalendarAnchor) ||
 		!sameInt(cur.AccessDurationHoursSnapshot, targetAccessHours) ||
-		cur.ProviderAccessDefaultSnapshot != targetProviderAccessDefault
+		cur.ProviderAccessDefaultSnapshot != targetProviderAccessDefault ||
+		cur.Rail != targetRail ||
+		cur.PspID != targetPspID ||
+		railSubChanged ||
+		!sameID(cur.PaymentMethodID, targetPaymentMethodID)
 
 	var providerReadChanged bool
 	var targetProviderReadAt *time.Time
@@ -616,10 +798,12 @@ func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.Deriv
 	termsChanged := termsFieldsDiffer(cur, d.ProviderTerms)
 
 	return derivedDiff{
-		CoreChanged:         coreChanged,
-		ProviderReadChanged: providerReadChanged,
-		PendingChanged:      pendingChanged,
-		TermsChanged:        termsChanged,
+		CoreChanged:          coreChanged,
+		TakeoverToEngine:     takeoverToEngine,
+		ProviderReadChanged:  providerReadChanged,
+		PendingChanged:       pendingChanged,
+		PendingClearDecision: pendingClearDecision,
+		TermsChanged:         termsChanged,
 		UpdateParams: gen.UpdateSubscriptionAtParams{
 			PriceID:                       targetPriceID,
 			ProductID:                     targetProductID,
@@ -658,36 +842,102 @@ func writeDerivedDiff(
 	diff derivedDiff,
 	by Attribution,
 	now time.Time,
-) (gen.BillingSubscription, error) {
-	if diff.CoreChanged {
-		rows, err := UpdateAt(projCtx, q, by, diff.UpdateParams)
+) (gen.BillingSubscription, uuid.UUID, error) {
+	var pendingChangeID uuid.UUID
+
+	// Clear any existing pending change before CoreChanged so the
+	// subscription_changes ('pending_change') row records the pre-move price_id
+	// as from_price_id.
+	if diff.PendingChanged && cur.PendingPriceID != nil {
+		clearDecision := diff.PendingClearDecision
+		if clearDecision == "" {
+			clearDecision = "canceled"
+		}
+		id, err := q.SetPendingChange(projCtx, gen.SetPendingChangeParams{
+			Now:            now.UTC(),
+			Decision:       clearDecision,
+			Origin:         text(by.Origin),
+			Actor:          text(by.Actor),
+			Executor:       text(by.Executor),
+			OperationID:    by.OperationID,
+			Reason:         text(by.CancelReason),
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+		})
 		if err != nil {
-			return cur, fmt.Errorf("reproject: update subscription %s: %w", cur.ID, err)
+			return cur, uuid.Nil, fmt.Errorf("reproject: clear pending change on %s: %w", cur.ID, err)
+		}
+		pendingChangeID = id
+	}
+
+	if diff.TakeoverToEngine {
+		rows, err := writeLocked(projCtx, q, cur.MerchantID, []uuid.UUID{cur.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.TakeoverSubscriptionToEngine(projCtx, gen.TakeoverSubscriptionToEngineParams{
+				MerchantID: cur.MerchantID,
+				ID:         cur.ID,
+				Now:        now.UTC(),
+			})
+		})
+		if err != nil {
+			return cur, uuid.Nil, fmt.Errorf("reproject: takeover subscription %s to engine: %w", cur.ID, err)
 		}
 		if len(rows) == 0 {
-			return cur, fmt.Errorf("reproject: optimistic version conflict updating subscription %s", cur.ID)
+			return cur, uuid.Nil, fmt.Errorf("reproject: takeover to engine rejected for subscription %s", cur.ID)
+		}
+		cur = rows[0]
+		diff.UpdateParams.ExpectedVersion = cur.RowVersion
+	}
+
+	if diff.CoreChanged {
+		rows, err := writeLocked(projCtx, q, cur.MerchantID, []uuid.UUID{cur.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.UpdateSubscriptionAt(projCtx, diff.UpdateParams)
+		})
+		if err != nil {
+			return cur, uuid.Nil, fmt.Errorf("reproject: update subscription %s: %w", cur.ID, err)
+		}
+		if len(rows) == 0 {
+			return cur, uuid.Nil, fmt.Errorf("reproject: optimistic version conflict updating subscription %s", cur.ID)
 		}
 		cur = rows[0]
 	}
 
 	if diff.ProviderReadChanged && diff.ProviderReadAt != nil {
-		rows, err := StampProviderRead(projCtx, q, by, gen.StampProviderReadParams{
-			MerchantID: cur.MerchantID,
-			ID:         cur.ID,
-			ReadAt:     *diff.ProviderReadAt,
+		rows, err := writeLocked(projCtx, q, cur.MerchantID, []uuid.UUID{cur.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.StampProviderRead(projCtx, gen.StampProviderReadParams{
+				MerchantID: cur.MerchantID,
+				ID:         cur.ID,
+				ReadAt:     *diff.ProviderReadAt,
+			})
 		})
 		if err != nil {
-			return cur, fmt.Errorf("reproject: stamp provider_read_at on %s: %w", cur.ID, err)
+			return cur, uuid.Nil, fmt.Errorf("reproject: stamp provider_read_at on %s: %w", cur.ID, err)
 		}
 		if len(rows) > 0 {
 			cur = rows[0]
 		}
 	}
 
-	if diff.PendingChanged {
-		if err := applyPendingDiff(projCtx, q, cur, diff.Pending, by, now); err != nil {
-			return cur, err
+	if diff.PendingChanged && diff.Pending != nil && diff.Pending.PriceID != uuid.Nil {
+		priceID := diff.Pending.PriceID
+		effAt := diff.Pending.EffectiveAt.UTC()
+		id, err := q.SetPendingChange(projCtx, gen.SetPendingChangeParams{
+			Now:            now.UTC(),
+			Decision:       "scheduled",
+			Origin:         text(by.Origin),
+			Actor:          text(by.Actor),
+			Executor:       text(by.Executor),
+			OperationID:    by.OperationID,
+			Reason:         text(by.CancelReason),
+			PriceID:        &priceID,
+			Quantity:       int32PtrFromIntPtr(diff.Pending.Quantity),
+			EffectiveAt:    &effAt,
+			MerchantID:     cur.MerchantID,
+			SubscriptionID: cur.ID,
+		})
+		if err != nil {
+			return cur, uuid.Nil, fmt.Errorf("reproject: set pending change on %s: %w", cur.ID, err)
 		}
+		pendingChangeID = id
 	}
 
 	if diff.TermsChanged && diff.Terms != nil {
@@ -703,7 +953,7 @@ func writeDerivedDiff(
 		} else if cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.IsZero() {
 			dueAt = cur.CurrentPeriodEndsAt.UTC()
 		}
-		if err := AcceptTerms(projCtx, q, gen.AcceptSubscriptionTermsParams{
+		if err := q.AcceptSubscriptionTerms(projCtx, gen.AcceptSubscriptionTermsParams{
 			Source:         diff.Terms.Source,
 			PriceID:        diff.Terms.PriceID,
 			Amount:         diff.Terms.Amount,
@@ -716,55 +966,22 @@ func writeDerivedDiff(
 			SubscriptionID: cur.ID,
 			Now:            now.UTC(),
 		}); err != nil {
-			return cur, fmt.Errorf("reproject: accept terms on %s: %w", cur.ID, err)
+			return cur, uuid.Nil, fmt.Errorf("reproject: accept terms on %s: %w", cur.ID, err)
 		}
 	}
 
-	return cur, nil
-}
+	if diff.PendingChanged || diff.TermsChanged {
+		reloaded, err := q.GetSubscriptionByID(projCtx, gen.GetSubscriptionByIDParams{
+			MerchantID: cur.MerchantID,
+			ID:         cur.ID,
+		})
+		if err != nil {
+			return cur, pendingChangeID, fmt.Errorf("reproject: reload subscription %s: %w", cur.ID, err)
+		}
+		cur = reloaded
+	}
 
-func applyPendingDiff(
-	projCtx context.Context,
-	q *gen.Queries,
-	cur gen.BillingSubscription,
-	pending *models.ScheduledChange,
-	by Attribution,
-	now time.Time,
-) error {
-	if cur.PendingPriceID != nil {
-		if _, err := SetPendingChange(projCtx, q, gen.SetPendingChangeParams{
-			Now:            now.UTC(),
-			Decision:       "canceled",
-			Origin:         text(by.Origin),
-			Actor:          text(by.Actor),
-			Executor:       text(by.Executor),
-			OperationID:    by.OperationID,
-			MerchantID:     cur.MerchantID,
-			SubscriptionID: cur.ID,
-		}); err != nil {
-			return fmt.Errorf("reproject: clear pending change on %s: %w", cur.ID, err)
-		}
-	}
-	if pending != nil && pending.PriceID != uuid.Nil {
-		priceID := pending.PriceID
-		effAt := pending.EffectiveAt.UTC()
-		if _, err := SetPendingChange(projCtx, q, gen.SetPendingChangeParams{
-			Now:            now.UTC(),
-			Decision:       "scheduled",
-			Origin:         text(by.Origin),
-			Actor:          text(by.Actor),
-			Executor:       text(by.Executor),
-			OperationID:    by.OperationID,
-			PriceID:        &priceID,
-			Quantity:       int32PtrFromIntPtr(pending.Quantity),
-			EffectiveAt:    &effAt,
-			MerchantID:     cur.MerchantID,
-			SubscriptionID: cur.ID,
-		}); err != nil {
-			return fmt.Errorf("reproject: set pending change on %s: %w", cur.ID, err)
-		}
-	}
-	return nil
+	return cur, pendingChangeID, nil
 }
 
 func shouldQueueVerification(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription) bool {

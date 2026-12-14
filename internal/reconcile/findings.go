@@ -147,22 +147,25 @@ type Finding struct {
 // ApplyAction is one idempotent local write the enforce mode performs for a
 // finding. Exactly one field is set; none ever touches a rail. Mirror writes
 // (payments, refunds, vault metadata, subscription materialization) are direct
-// appliers; subscription state transitions are a Decide action, since only the
-// decider moves lifecycle state.
+// appliers; subscription state convergence runs through ReprojectAndSync.
 type ApplyAction struct {
-	Decide             *DecideAction
+	Reproject          *ReprojectAction
 	BackfillPayment    *BackfillPaymentAction
 	RecordRefund       *RecordRefundAction
 	AdoptPaymentMethod *AdoptPaymentMethodAction
 	Materialize        *MaterializeSubscriptionAction
 }
 
-// DecideAction carries a decider transition computed at diff time from the
-// snapshot evidence, applied through the engine's Decisions applier under the
-// mutation-policy gate.
-type DecideAction struct {
-	SubscriptionID uuid.UUID
-	Decision       Decision
+// ReprojectAction carries a derived subscription state divergence computed at
+// diff time from the snapshot evidence, applied through Engine.Lifecycle's
+// ReprojectAndSync under the mutation-policy gate.
+type ReprojectAction struct {
+	SubscriptionID   uuid.UUID
+	ProviderReadAt   *time.Time
+	DerivedStatus    models.SubscriptionStatus
+	DerivedPeriodEnd *time.Time
+	EvidenceFloored  bool
+	Reason           string
 }
 
 // MaterializeSubscriptionAction creates the local subscription for a PS-1

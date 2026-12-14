@@ -18,6 +18,8 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ResumeFailpointKind names a resume's transaction (failpoint.BeforeLock).
@@ -113,11 +115,37 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		default:
 			return fmt.Errorf("resume membership: canceled subscription %s records no cancel", subscription.ID)
 		}
-		if _, err := Transition(subscription, lifecycle.Resume{At: now}, now); err != nil {
-			return fmt.Errorf("resume membership %s: %w", subscription.ID, err)
-		}
-		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
-			return fmt.Errorf("resume membership: update subscription: %w", err)
+		if subscription.CollectionPolicy == models.CollectionPolicyEngine {
+			q := txdb.Gen(ctx)
+			by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Resume{}))
+			factAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactResumeRequested)
+			if err != nil {
+				return fmt.Errorf("resume membership: order resume fact: %w", err)
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     subscription.MerchantID,
+				SubscriptionID: subscription.ID,
+				FactType:       subscriptionlog.FactResumeRequested,
+				EffectiveAt:    factAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "resume:" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+			}); err != nil {
+				return fmt.Errorf("resume membership: append resume fact: %w", err)
+			}
+			if _, err := ReprojectEngine(ctx, txdb, subscription, maxTime(now, factAt), by); err != nil {
+				return fmt.Errorf("resume membership: reproject subscription: %w", err)
+			}
+		} else {
+			if _, err := Transition(subscription, lifecycle.Resume{At: now}, now); err != nil {
+				return fmt.Errorf("resume membership %s: %w", subscription.ID, err)
+			}
+			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
+				return fmt.Errorf("resume membership: update subscription: %w", err)
+			}
 		}
 		// The cranker pulls a resumed Solana subscription's next period.
 		if subscription.Rail == models.RailSolana {

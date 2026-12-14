@@ -125,7 +125,8 @@ func TestExplainBuildSubscriptionExplanationInSync(t *testing.T) {
 		require.Len(t, resp.DesiredIntents, 1)
 		require.Equal(t, "psp_read_probe", resp.DesiredIntents[0].Kind)
 		require.Equal(t, "probe:1", resp.DesiredIntents[0].IdempotencyKey)
-		require.Equal(t, &dueAt, resp.DesiredIntents[0].DueAt)
+		require.NotNil(t, resp.DesiredIntents[0].DueAt)
+		require.True(t, dueAt.Equal(*resp.DesiredIntents[0].DueAt))
 		require.Equal(t, "refresh schedule", resp.DesiredIntents[0].Reason)
 	})
 

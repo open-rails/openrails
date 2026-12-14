@@ -19,6 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -336,26 +338,25 @@ func cycleWindowStart(sub *models.Subscription, now time.Time) time.Time {
 // transaction (the outbox executor holds any external charge parked while
 // writes are readonly/limited); one skipped while OpenRails was not collecting
 // (older than its dunning window) resumes collection on the schedule's current
-// renewal (reconcile.ResumeDecision).
+// renewal via FactCollectionResumed + ReprojectAndSync.
 func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *reconcile.RemoteSnapshot, reason string, held []nmiint.CycleTransaction, now time.Time) error {
 	due := sub.CurrentPeriodEndsAt.UTC()
 	collect := reason == missProviderSkipped
-	var resume *reconcile.Decision
+	var resumeDue *time.Time
+	var resumePeriodStart time.Time
 	if collect {
 		window, err := reconcile.DunningWindowOf(ctx, database, sub)
 		if err != nil {
 			return err
 		}
 		if now.Sub(due) > window {
-			state, err := reconcile.StateOf(ctx, database, sub)
-			if err != nil {
-				return err
+			rDue, rStart, ok, rerr := missedResumeTarget(ctx, database, sub, snap, due, now)
+			if rerr != nil {
+				return rerr
 			}
-			d, ok := reconcile.ResumeDecision(state, snap, now)
 			if ok {
-				d = reconcile.GateCancelCertainty(d, reconcile.EvidenceBundle{Snapshot: snap, EvidenceFloor: reconcile.EvidenceFloorFor(ctx, database, sub.MerchantID)})
-				d.DecidedPeriodEnd = sub.CurrentPeriodEndsAt
-				resume = &d
+				resumeDue = &rDue
+				resumePeriodStart = rStart
 			}
 			collect = ok
 		}
@@ -363,6 +364,11 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
+		if sub.CustomerID != uuid.Nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && err != pgx.ErrNoRows {
+				return err
+			}
+		}
 		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return err
@@ -381,8 +387,8 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "renewal_id": renewal, "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
 		action := fmt.Sprintf("subscription %s was due to rebill at %s and no attempt happened (%s). Check the provider's schedule; the member keeps access until the rebill is resolved.", sub.ID, due.Format(time.RFC3339), reason)
 		switch {
-		case resume != nil:
-			action = fmt.Sprintf("NMI's schedule passed subscription %s's rebill due at %s without charging it while OpenRails was not collecting. OpenRails resumes collection on the schedule's current renewal (%s); check the schedule at NMI.", sub.ID, due.Format(time.RFC3339), resume.Kind)
+		case resumeDue != nil:
+			action = fmt.Sprintf("NMI's schedule passed subscription %s's rebill due at %s without charging it while OpenRails was not collecting. OpenRails resumes collection on the schedule's current renewal (%s); check the schedule at NMI.", sub.ID, due.Format(time.RFC3339), resumeDue.Format(time.RFC3339))
 		case collect:
 			action = fmt.Sprintf("NMI's schedule passed subscription %s's rebill due at %s without charging it. OpenRails charges the period now and duns a decline on the merchant's schedule; check the schedule at NMI.", sub.ID, due.Format(time.RFC3339))
 		case len(held) > 0:
@@ -392,11 +398,113 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 			Action: action, Evidence: evidence}, incidents.Item{Key: renewal.String(), Body: evidence}); err != nil || !collect {
 			return err
 		}
-		if resume != nil {
-			_, err = reconcile.ApplyDecision(ctx, txdb, lc, sub, *resume, now)
-			return err
+		nowUTC := now.UTC()
+		opts := subscriptions.ReprojectOptions{
+			CheckAccess:           true,
+			IgnorePSPStale:        true,
+			ReconcileManualRebill: true,
 		}
-		_, err = lc.CollectSkippedRenewal(ctx, txdb, sub)
+		if resumeDue != nil {
+			if snap != nil && !snap.FetchedAt.IsZero() {
+				opts.ProviderRead = &subscriptionderive.ProviderReadPayload{ReadAt: snap.FetchedAt.UTC()}
+			}
+			payload := map[string]any{
+				"due":        resumeDue.UTC().Format(time.RFC3339Nano),
+				"resumed_at": nowUTC.Format(time.RFC3339Nano),
+			}
+			if !resumePeriodStart.IsZero() {
+				payload["period_start"] = resumePeriodStart.UTC().Format(time.RFC3339Nano)
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactCollectionResumed,
+				EffectiveAt:    nowUTC,
+				ObservedAt:     nowUTC,
+				DedupeKey:      fmt.Sprintf("missed_resume:%s:%s", sub.ID, resumeDue.UTC().Format(time.RFC3339)),
+				Source:         "system",
+				Payload:        payload,
+			}); err != nil {
+				return err
+			}
+		} else {
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactRenewalSkipped,
+				EffectiveAt:    nowUTC,
+				ObservedAt:     nowUTC,
+				DedupeKey:      fmt.Sprintf("renewal_skipped:%s:%s", sub.ID, due.UTC().Format(time.RFC3339)),
+				Source:         "system",
+				Payload: map[string]any{
+					"period_start": due.UTC().Format(time.RFC3339Nano),
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		_, err = lc.ReprojectAndSync(ctx, txdb, sub.ID, now, opts)
 		return err
 	})
+}
+
+func missedResumeTarget(ctx context.Context, database *db.DB, sub *models.Subscription, snap *reconcile.RemoteSnapshot, paid, now time.Time) (resumeDue, periodStart time.Time, ok bool, err error) {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	var remote *reconcile.RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(string(sub.Rail), snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote == nil || remote.Status != reconcile.SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	var hours, months int
+	if p := sub.Price; p != nil {
+		switch {
+		case p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
+			months = *p.BillingIntervalMonths
+		case p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
+			hours = *p.BillingIntervalHours
+		}
+	}
+	if hours <= 0 && months <= 0 && sub.ProviderTerms != nil {
+		hours, months = sub.ProviderTerms.Hours, sub.ProviderTerms.Months
+	}
+	if hours <= 0 && months <= 0 {
+		hours, months = remote.IntervalDays*24, remote.IntervalMonths
+	}
+	if hours <= 0 && months <= 0 {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	stepBack := func(t time.Time) time.Time {
+		if months > 0 {
+			return calendarutil.AddMonths(t, -months)
+		}
+		return t.Add(-time.Duration(hours) * time.Hour)
+	}
+	due := stepBack(remote.NextBillingAt.UTC())
+	if due.After(now) {
+		due = now.UTC()
+	}
+	if due.Before(paid) {
+		due = paid
+	}
+	if due.Equal(paid) {
+		c, hasCase, cerr := subscriptions.CaseFor(ctx, database, sub)
+		if cerr != nil {
+			return time.Time{}, time.Time{}, false, cerr
+		}
+		if hasCase && c.DeclinedAt != nil && !c.DeclinedAt.Before(paid) {
+			return time.Time{}, time.Time{}, false, nil
+		}
+	}
+	last := stepBack(paid)
+	if sub.CurrentPeriodStartsAt != nil {
+		last = sub.CurrentPeriodStartsAt.UTC()
+	}
+	return due, last, true, nil
 }

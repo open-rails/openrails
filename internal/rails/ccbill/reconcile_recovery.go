@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -162,8 +163,10 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 }
 
 // settleEndedBookPeriods settles the ended_at and projected access of ended
-// CCBill subscriptions whose DataLink rows date their paid-through.
+// CCBill subscriptions whose DataLink rows shorten their recorded end to a
+// proven earlier paid-through.
 func settleEndedBookPeriods(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID, psp uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
+	charged := map[string]*time.Time{}
 	stated := map[string]*time.Time{}
 	seen := map[string]struct{}{}
 	for _, row := range rows {
@@ -173,8 +176,9 @@ func settleEndedBookPeriods(ctx context.Context, d *db.DB, lc *subscriptions.Sub
 		}
 		switch row.TransactionType {
 		case ccbillint.DataLinkTxnRebill:
-			if dayThrough(row.Timestamp()) != nil {
+			if at := dayThrough(row.Timestamp()); at != nil {
 				seen[key] = struct{}{}
+				charged[key] = laterTime(charged[key], at)
 			}
 		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
 			if at := dayThrough(row.ExpireDate()); at != nil {
@@ -197,39 +201,177 @@ func settleEndedBookPeriods(ctx context.Context, d *db.DB, lc *subscriptions.Sub
 	var errs error
 	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, h := range held {
-		statedEnd := stated[models.DerefStr(h.RailSubscriptionKey)]
-		if statedEnd != nil {
-			sub, gerr := repo.GetByID(ctx, h.ID)
-			if gerr != nil {
-				errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), gerr))
+		key := models.DerefStr(h.RailSubscriptionKey)
+		sub, gerr := repo.GetByID(ctx, h.ID)
+		if gerr != nil {
+			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), gerr))
+			continue
+		}
+		statedEnd := stated[key]
+		shouldShorten, serr := ccbillBookEndShouldShorten(ctx, d.Gen(ctx), sub, charged[key], statedEnd)
+		if serr != nil {
+			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), serr))
+			continue
+		}
+		if !shouldShorten {
+			continue
+		}
+		if statedEnd != nil && sub.RailSubscriptionID != "" {
+			var endReasonPtr *string
+			if sub.EndReason != nil && *sub.EndReason != "" {
+				er := string(*sub.EndReason)
+				endReasonPtr = &er
+			}
+			if oerr := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return subscriptionlog.RecordScheduleObservation(ctx, d.NewWithPgxTx(tx).Gen(ctx), subscriptionlog.ScheduleObservationParams{
+					MerchantID:         merchantID,
+					PspID:              psp,
+					Rail:               string(models.RailCCBill),
+					RailSubscriptionID: sub.RailSubscriptionID,
+					Status:             "canceled",
+					NextBillingAt:      statedEnd,
+					CanceledAt:         sub.CanceledAt,
+					EndReason:          endReasonPtr,
+					ObservedAt:         now.UTC(),
+					ObservationSource:  "history",
+				})
+			}); oerr != nil {
+				errs = errors.Join(errs, fmt.Errorf("record stated expiry for %s: %w", billing.SubscriptionID(h.ID), oerr))
 				continue
 			}
-			if sub.RailSubscriptionID != "" {
-				if oerr := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return subscriptionlog.RecordScheduleObservation(ctx, d.NewWithPgxTx(tx).Gen(ctx), subscriptionlog.ScheduleObservationParams{
-						MerchantID:         merchantID,
-						PspID:              psp,
-						Rail:               string(models.RailCCBill),
-						RailSubscriptionID: sub.RailSubscriptionID,
-						Status:             "canceled",
-						NextBillingAt:      statedEnd,
-						ObservedAt:         now.UTC(),
-						ObservationSource:  "history",
-					})
-				}); oerr != nil {
-					errs = errors.Join(errs, fmt.Errorf("record stated expiry for %s: %w", billing.SubscriptionID(h.ID), oerr))
-					continue
-				}
-			}
 		}
-		if _, rerr := lc.ReprojectAndSync(ctx, d, h.ID, now, subscriptions.ReprojectOptions{
+		res, rerr := lc.ReprojectAndSync(ctx, d, h.ID, now, subscriptions.ReprojectOptions{
 			SuppressEndedNotice:    true,
 			SuppressCanceledNotice: true,
-		}); rerr != nil {
+		})
+		if rerr != nil {
 			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), rerr))
+			continue
+		}
+		if sub.Status == models.StatusEnded && sub.EndReason != nil && *sub.EndReason == models.EndReasonUser &&
+			res.After != nil && res.After.Status == models.StatusEnded &&
+			(res.After.EndReason == nil || *res.After.EndReason == models.EndReasonUnknown) {
+			if recErr := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return reconcile.RecoverCCBillEndReason(ctx, d.NewWithPgxTx(tx), sub.ID, models.EndReasonUser, sub.CanceledAt, "CCBill's DataLink lists the member's cancel", now)
+			}); recErr != nil {
+				errs = errors.Join(errs, fmt.Errorf("preserve member cancel reason for %s: %w", billing.SubscriptionID(h.ID), recErr))
+			}
 		}
 	}
 	return errs
+}
+
+func ccbillBookEndShouldShorten(ctx context.Context, q *gen.Queries, sub *models.Subscription, charged, stated *time.Time) (bool, error) {
+	if sub == nil {
+		return false, nil
+	}
+	var oldEnd time.Time
+	scheduledCancel := false
+	switch {
+	case sub.Status == models.StatusEnded && sub.EndedAt != nil:
+		oldEnd = sub.EndedAt.UTC()
+	case sub.Status == models.StatusActive && sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil:
+		oldEnd = sub.CurrentPeriodEndsAt.UTC()
+		scheduledCancel = true
+	default:
+		return false, nil
+	}
+
+	var price *models.Price
+	if sub.PriceID != uuid.Nil {
+		row, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
+		if err == nil {
+			p, perr := models.PriceFromGen(row)
+			if perr != nil {
+				return false, perr
+			}
+			price = p
+		} else if !db.IsNotFound(err) {
+			return false, err
+		}
+	}
+
+	var through *time.Time
+	later := func(t *time.Time) {
+		if t != nil && (through == nil || t.After(*through)) {
+			at := t.UTC()
+			through = &at
+		}
+	}
+
+	bill, err := q.GetLatestPaidBill(ctx, gen.GetLatestPaidBillParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	switch {
+	case err == nil:
+		later(&bill.PeriodEndsAt)
+		later(ccbillChargePaysThrough(sub, price, bill.PeriodStartsAt))
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, err
+	}
+	pay, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+	})
+	switch {
+	case err == nil:
+		later(ccbillChargePaysThrough(sub, price, pay.OccurredAt.UTC()))
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, err
+	}
+	if charged != nil {
+		later(ccbillChargePaysThrough(sub, price, *charged))
+	}
+	later(stated)
+	if through == nil {
+		return false, nil
+	}
+	if !scheduledCancel {
+		later(sub.CurrentPeriodEndsAt)
+	}
+
+	newEnd := through.UTC()
+	discoveryEnded := sub.Status == models.StatusEnded && sub.EndReason != nil &&
+		(*sub.EndReason == models.EndReasonProviderEnded || *sub.EndReason == models.EndReasonUnpaidCutoff) &&
+		(sub.CanceledAt == nil || sub.CanceledAt.UTC().Equal(sub.EndedAt.UTC()))
+	if discoveryEnded {
+		if sub.StartedAt != nil && sub.StartedAt.UTC().After(newEnd) {
+			newEnd = sub.StartedAt.UTC()
+		}
+	} else if sub.CanceledAt != nil && sub.CanceledAt.UTC().After(newEnd) {
+		newEnd = sub.CanceledAt.UTC()
+	}
+	return newEnd.Before(oldEnd), nil
+}
+
+func ccbillChargePaysThrough(sub *models.Subscription, price *models.Price, start time.Time) *time.Time {
+	var end *time.Time
+	if price != nil {
+		months, hours := price.ProviderBillingMonths(), price.ProviderBillingInterval()
+		switch {
+		case months != nil && *months > 0:
+			at := calendarutil.AddMonths(start, *months).UTC()
+			end = &at
+		case hours != nil && *hours > 0:
+			at := start.Add(time.Duration(*hours) * time.Hour).UTC()
+			end = &at
+		}
+	}
+	if end == nil && sub.ProviderTerms != nil {
+		switch {
+		case sub.ProviderTerms.Months > 0:
+			at := calendarutil.AddMonths(start, sub.ProviderTerms.Months).UTC()
+			end = &at
+		case sub.ProviderTerms.Hours > 0:
+			at := start.Add(time.Duration(sub.ProviderTerms.Hours) * time.Hour).UTC()
+			end = &at
+		}
+	}
+	if !sub.ProviderAccessDefaultSnapshot && sub.AccessDurationHoursSnapshot != nil {
+		at := start.Add(time.Duration(*sub.AccessDurationHoursSnapshot) * time.Hour).UTC()
+		if end == nil || at.After(*end) {
+			end = &at
+		}
+	}
+	return end
 }
 
 // dayThrough is the last instant a CCBill date names (its day's end, so no
@@ -1038,7 +1180,7 @@ func recordCCBillRebillAttempt(ctx context.Context, q *gen.Queries, sub *models.
 
 // advanceCCBillPaidPeriod advances an active CCBill subscription's current
 // billing period from an observed paid invoice covering a live period (> now).
-func advanceCCBillPaidPeriod(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, inv *gen.BillingInvoice, bill *observed.Bill, now time.Time) (bool, error) {
+func advanceCCBillPaidPeriod(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, inv *gen.BillingInvoice, _ *observed.Bill, now time.Time) (bool, error) {
 	if lc == nil || inv == nil || inv.Status != "paid" || inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
 		return false, nil
 	}
@@ -1057,40 +1199,13 @@ func advanceCCBillPaidPeriod(ctx context.Context, database *db.DB, lc *subscript
 	if sub.CurrentPeriodEndsAt != nil && !periodEnd.After(*sub.CurrentPeriodEndsAt) {
 		return false, nil
 	}
-	if sub.CurrentPeriodEndsAt == nil {
-		return reconcile.ApplyDecision(ctx, database, lc, sub, reconcile.Decision{
-			Kind:             reconcile.TransitionFirstPeriod,
-			NewPeriodStart:   &periodStart,
-			NewPeriodEnd:     &periodEnd,
-			DecidedStatus:    string(sub.Status),
-			DecidedPeriodEnd: nil,
-			Reason:           "ccbill_history_paid_period",
-		}, now)
+	out, err := lc.ReprojectAndSync(ctx, database, sub.ID, now, subscriptions.ReprojectOptions{
+		IgnorePSPStale: true,
+	})
+	if err != nil {
+		return false, err
 	}
-	renewalBill := bill
-	if renewalBill == nil || !renewalBill.Settled || renewalBill.PeriodEnd.IsZero() {
-		kind := models.DerefStr(inv.SubscriptionBillKind)
-		if kind == "" {
-			kind = "renewal"
-		}
-		renewalBill = &observed.Bill{
-			Kind:        kind,
-			Settled:     true,
-			Total:       inv.Total,
-			Currency:    inv.Currency,
-			PeriodStart: periodStart,
-			PeriodEnd:   periodEnd,
-		}
-	}
-	return reconcile.ApplyDecision(ctx, database, lc, sub, reconcile.Decision{
-		Kind:             reconcile.TransitionRenew,
-		Backfill:         []reconcile.RemoteTransaction{{ObservedBill: renewalBill}},
-		NewPeriodStart:   &periodStart,
-		NewPeriodEnd:     &periodEnd,
-		DecidedStatus:    string(sub.Status),
-		DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
-		Reason:           "ccbill_history_paid_renewal",
-	}, now)
+	return out.Changed, nil
 }
 
 func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
@@ -1321,15 +1436,14 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	if readAt.IsZero() {
 		readAt = now.UTC()
 	}
-	return reconcile.ApplyDecision(ctx, database, lc, sub, reconcile.Decision{
-		Kind:             reconcile.TransitionFirstPeriod,
-		NewPeriodStart:   &from,
-		NewPeriodEnd:     &to,
-		ReadAt:           readAt,
-		DecidedStatus:    string(sub.Status),
-		DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
-		Reason:           "ccbill_provider_schedule_period",
-	}, now)
+	out, err := lc.ReprojectAndSync(ctx, database, sub.ID, now, subscriptions.ReprojectOptions{
+		ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: readAt},
+		IgnorePSPStale: true,
+	})
+	if err != nil {
+		return false, err
+	}
+	return out.Changed, nil
 }
 
 // ApplyActiveMembers hydrates local CCBill subscriptions from a single

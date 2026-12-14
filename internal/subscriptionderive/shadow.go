@@ -705,6 +705,7 @@ func shadowBuildInput(
 	importBooks := shadowDecodeImports(impRows)
 
 	facts = appendSynthesizedRawRowBaseline(sub, facts, invoices, attempts)
+	facts = appendSynthesizedPendingChange(sub, facts)
 
 	return Input{
 		SubscriptionID:     sub.ID,
@@ -908,6 +909,50 @@ func appendSynthesizedRawRowBaseline(
 	}
 
 	out = append(out, facts...)
+	return out
+}
+
+// appendSynthesizedPendingChange preserves a pending_* scheduled change written
+// directly on the subscription row when no scheduled-change fact exists at or
+// after pending_at.
+func appendSynthesizedPendingChange(sub gen.BillingSubscription, facts []Fact) []Fact {
+	if sub.PendingPriceID == nil || sub.PendingEffectiveAt == nil {
+		return facts
+	}
+	pendingAt := sub.UpdatedAt.UTC()
+	if sub.PendingAt != nil && !sub.PendingAt.IsZero() {
+		pendingAt = sub.PendingAt.UTC()
+	}
+	for i := range facts {
+		switch facts[i].Type {
+		case FactScheduledChangeSet, FactScheduledChangeApplied, FactScheduledChangeCanceled:
+			if !facts[i].EffectiveAt.UTC().Before(pendingAt) {
+				return facts
+			}
+		}
+	}
+	var fromPrice uuid.UUID
+	if sub.PendingFromPriceID != nil {
+		fromPrice = *sub.PendingFromPriceID
+	} else if sub.PriceID != nil {
+		fromPrice = *sub.PriceID
+	}
+	out := make([]Fact, 0, len(facts)+1)
+	out = append(out, facts...)
+	out = append(out, Fact{
+		ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_pending:"+sub.ID.String()+":"+pendingAt.Format(time.RFC3339Nano))),
+		Type:        FactScheduledChangeSet,
+		EffectiveAt: pendingAt,
+		ObservedAt:  pendingAt,
+		Source:      "system",
+		ScheduledChange: &ScheduledChangePayload{
+			FromPriceID: fromPrice,
+			PriceID:     *sub.PendingPriceID,
+			Quantity:    shadowIntPtrFromInt32(sub.PendingQuantity),
+			EffectiveAt: sub.PendingEffectiveAt.UTC(),
+			CreatedAt:   pendingAt,
+		},
+	})
 	return out
 }
 
@@ -1289,6 +1334,7 @@ func shadowDecodeInvoices(rows []gen.ListSubscriptionInvoicesForDerivationRow, r
 			CollectionMethod:   r.CollectionMethod,
 			DunningWait:        shadowStrVal(r.DunningWait),
 			DunningResumedAt:   cloneTimePtr(r.DunningResumedAt),
+			NextAttemptAt:      cloneTimePtr(r.NextCollectionAttemptAt),
 		})
 	}
 	return out
@@ -1320,26 +1366,27 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 			failureText = shadowStrVal(r.Reason)
 		}
 		out = append(out, AttemptFact{
-			ID:              r.ID,
-			InvoiceID:       cloneUUIDPtr(r.InvoiceID),
-			AttemptedAt:     r.AttemptedAt.UTC(),
-			Kind:            r.Kind,
-			Outcome:         r.Outcome,
-			Rail:            r.Rail,
-			TransactionID:   shadowStrVal(r.TransactionID),
-			FailureCode:     shadowStrVal(r.ResponseCode),
-			FailureText:     failureText,
-			IssuerCode:      shadowStrVal(r.IssuerCode),
-			IssuerText:      shadowStrVal(r.IssuerText),
-			AVS:             shadowStrVal(r.AvsResult),
-			CVV:             shadowStrVal(r.CvvResult),
-			Advice:          shadowStrVal(r.AdviceCode),
-			NetworkAdvice:   shadowStrVal(r.NetworkAdviceCode),
-			Classified:      classified,
-			ActionOverride:  actionOverride,
-			CustomerAttempt: r.Source == "customer" || r.Owner == "customer",
-			Terminal:        terminal,
-			PeriodStartsAt:  cloneTimePtr(r.RenewalDueAt),
+			ID:               r.ID,
+			InvoiceID:        cloneUUIDPtr(r.InvoiceID),
+			AttemptedAt:      r.AttemptedAt.UTC(),
+			Kind:             r.Kind,
+			Outcome:          r.Outcome,
+			Rail:             r.Rail,
+			TransactionID:    shadowStrVal(r.TransactionID),
+			FailureCode:      shadowStrVal(r.ResponseCode),
+			FailureText:      failureText,
+			IssuerCode:       shadowStrVal(r.IssuerCode),
+			IssuerText:       shadowStrVal(r.IssuerText),
+			AVS:              shadowStrVal(r.AvsResult),
+			CVV:              shadowStrVal(r.CvvResult),
+			Advice:           shadowStrVal(r.AdviceCode),
+			NetworkAdvice:    shadowStrVal(r.NetworkAdviceCode),
+			Classified:       classified,
+			ActionOverride:   actionOverride,
+			CustomerAttempt:  r.Source == "customer" || r.Owner == "customer",
+			ProviderSchedule: r.Source == "provider_schedule",
+			Terminal:         terminal,
+			PeriodStartsAt:   cloneTimePtr(r.RenewalDueAt),
 		})
 	}
 	return out

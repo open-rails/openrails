@@ -17,11 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -451,9 +449,10 @@ func DiffProviderEnded(
 
 // ConvergeProviderEnded auto-converges confirmed post-EvidenceFloor
 // provider_schedules.status = 'canceled' subscriptions locally to ended via
-// ApplyDecision (never blocked by writes=readonly or destructive_armed; guarded
-// by EvidenceFloor and StaleRecord). Non-auto-convergeable rows (paused,
-// absent, pre-floor, or held by StaleRecord) are returned in remaining.
+// ReprojectAndSync (never blocked by writes=readonly or destructive_armed;
+// guarded by EvidenceFloor and PSP staleness). Non-auto-convergeable rows
+// (paused, absent, pre-floor, or held by PSP staleness) are returned in
+// remaining.
 func ConvergeProviderEnded(
 	ctx context.Context,
 	database *db.DB,
@@ -467,7 +466,8 @@ func ConvergeProviderEnded(
 		return 0, nil, errors.New("converge provider ended: db and lifecycle are required")
 	}
 	now = now.UTC()
-	policy, err := entitlements.LoadDunningAccessPolicy(merchant.WithID(ctx, billing.MerchantID(merchantID)), database)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	policy, err := entitlements.LoadDunningAccessPolicy(mctx, database)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -479,283 +479,27 @@ func ConvergeProviderEnded(
 		return 0, nil, nil
 	}
 	floor := EvidenceFloorFor(ctx, database, merchantID)
-	repo := subscriptions.NewSubscriptionRepo(database)
 	for _, d := range rows {
 		if !d.AutoConvergeable(floor) {
 			remaining = append(remaining, d)
 			continue
 		}
-		sub, gerr := repo.GetByID(ctx, d.SubscriptionID)
-		if gerr != nil {
-			if db.IsNotFound(gerr) {
-				continue
-			}
-			return converged, remaining, fmt.Errorf("load subscription %s for provider-ended converge: %w", d.SubscriptionID, gerr)
-		}
-		if !sub.Status.Live() {
+		out, aerr := lc.ReprojectAndSync(mctx, database, d.SubscriptionID, now, subscriptions.ReprojectOptions{
+			CheckAccess: true,
+		})
+		if errors.Is(aerr, subscriptions.ErrSubscriptionNotFound) {
 			continue
 		}
-		endedAt, eerr := providerEndedAt(ctx, database.Gen(ctx), sub, d, now)
-		if eerr != nil {
-			return converged, remaining, fmt.Errorf("resolve provider-ended timestamp for %s: %w", d.SubscriptionID, eerr)
-		}
-		dec := Decision{
-			Kind:               TransitionCancel,
-			RemoteGone:         true,
-			Certainty:          collection.CertaintyProviderConfirmedDead,
-			EvidenceAt:         endedAt,
-			ReadAt:             d.ProviderObservedAt,
-			DecidedStatus:      string(sub.Status),
-			DecidedPeriodEnd:   sub.CurrentPeriodEndsAt,
-			Reason:             "provider_schedule_canceled",
-			ProviderReason:     lifecycle.EndReason(d.ProviderEndReason),
-			ProviderCanceledAt: d.ProviderCanceledAt,
-		}
-		if stoppedRebillingOnly(Provider(d.Rail), &RemoteSubscription{Status: SubscriptionStatusCanceled, RawStatus: d.ProviderRawStatus}) {
-			dec.KeepsPaidTime = true
-			dec.PaidThrough = d.ProviderNextBillAt
-			dec.Reason = "provider_stopped_rebilling"
-		}
-		applied, aerr := ApplyDecision(ctx, database, lc, sub, dec, now)
 		if aerr != nil {
 			return converged, remaining, fmt.Errorf("converge provider-ended subscription %s: %w", d.SubscriptionID, aerr)
 		}
-		if applied && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
+		if out.After != nil && (out.After.Status == models.StatusEnded || out.After.CancelAtPeriodEnd) {
 			converged++
 		} else {
 			remaining = append(remaining, d)
 		}
 	}
 	return converged, remaining, nil
-}
-
-// providerEndedAt computes the real historical end instant when
-// ConvergeProviderEnded ends a subscription whose provider schedule is already
-// canceled or absent: prefer sub.CurrentPeriodEndsAt (if in the past), else
-// last settled payment occurred_at + billing_interval (if in the past), else
-// sub.terms_due_at (if in the past), falling back to d.ProviderObservedAt only
-// when no earlier payment or period boundary exists.
-func providerEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscription, d ProviderEndedDrift, now time.Time) (time.Time, error) {
-	ref := d.ProviderObservedAt.UTC()
-	if !now.IsZero() && now.UTC().Before(ref) {
-		ref = now.UTC()
-	}
-	return resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, ref)
-}
-
-// resolveSubscriptionHistoricalEndedAt resolves the historical end instant for
-// a discovery-ended subscription (provider_ended or unpaid_cutoff) so ending a
-// stale subscription months after its last paid period never stamps an
-// artificial MRR cliff at discovery time ref.
-func resolveSubscriptionHistoricalEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction, ref time.Time) (time.Time, error) {
-	ref = ref.UTC()
-	clampStart := func(at time.Time) time.Time {
-		if sub != nil && sub.StartedAt != nil {
-			start := sub.StartedAt.UTC()
-			if at.Before(start) {
-				if start.Before(ref) {
-					return start
-				}
-				return ref
-			}
-		}
-		return at
-	}
-	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.UTC().Before(ref) {
-		return clampStart(sub.CurrentPeriodEndsAt.UTC()), nil
-	}
-	var lastChargeAt *time.Time
-	if at := latestCharge(txns); at != nil && !at.IsZero() {
-		u := at.UTC()
-		lastChargeAt = &u
-	}
-	pay, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-	})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, err
-	}
-	if err == nil {
-		at := pay.OccurredAt.UTC()
-		if lastChargeAt == nil || at.After(*lastChargeAt) {
-			lastChargeAt = &at
-		}
-	}
-	var paidBillEnd *time.Time
-	bill, berr := q.GetLatestPaidBill(ctx, gen.GetLatestPaidBillParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-	})
-	if berr != nil && !errors.Is(berr, pgx.ErrNoRows) {
-		return time.Time{}, berr
-	}
-	if berr == nil {
-		at := bill.PeriodEndsAt.UTC()
-		paidBillEnd = &at
-	}
-	if lastChargeAt != nil {
-		intervalMonths, intervalHours, ierr := subscriptionBillingInterval(ctx, q, sub)
-		if ierr != nil {
-			return time.Time{}, ierr
-		}
-		paidEnd := addBillingInterval(*lastChargeAt, intervalMonths, intervalHours)
-		if paidBillEnd != nil && paidBillEnd.After(paidEnd) {
-			paidEnd = *paidBillEnd
-		}
-		if paidEnd.Before(ref) {
-			return clampStart(paidEnd), nil
-		}
-		if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
-			return clampStart(sub.CanceledAt.UTC()), nil
-		}
-		return ref, nil
-	}
-	if paidBillEnd != nil {
-		if paidBillEnd.Before(ref) {
-			return clampStart(*paidBillEnd), nil
-		}
-		if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
-			return clampStart(sub.CanceledAt.UTC()), nil
-		}
-		return ref, nil
-	}
-	if sub.CanceledAt != nil && sub.CanceledAt.UTC().Before(ref) {
-		return clampStart(sub.CanceledAt.UTC()), nil
-	}
-	var termsDueAt *time.Time
-	if sub.ProviderTerms != nil {
-		row, rerr := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
-			MerchantID: sub.MerchantID,
-			ID:         sub.ID,
-		})
-		if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
-			return time.Time{}, rerr
-		}
-		if rerr == nil && row.TermsDueAt != nil {
-			at := row.TermsDueAt.UTC()
-			termsDueAt = &at
-		}
-	}
-	return clampStart(resolveHistoricalEndedAt(ref, nil, nil, 0, 0, termsDueAt)), nil
-}
-
-// resolveDecisionHistoricalEndedAt backdates d.EvidenceAt on discovery-ended
-// cancels (provider_ended / unpaid_cutoff / externally paused NMI) after Decide
-// has passed the staleness gate, so ApplyDecision stamps the last paid period
-// end rather than discovery time.
-func resolveDecisionHistoricalEndedAt(ctx context.Context, database *db.DB, sub *models.Subscription, d *Decision, now time.Time) error {
-	if d == nil || d.Kind != TransitionCancel {
-		return nil
-	}
-	pausedExpired := d.Certainty == collection.CertaintyProviderPaused && !d.KeepsPaidTime
-	if !((d.RemoteGone && !d.KeepsPaidTime) || d.Certainty == collection.CertaintyResumeCutoff || pausedExpired) {
-		return nil
-	}
-	ref := d.EvidenceAt
-	if ref.IsZero() {
-		ref = now
-	}
-	ref = ref.UTC()
-	endedAt, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, d.Backfill, ref)
-	if err != nil {
-		return err
-	}
-	if pausedExpired {
-		clamp := func(at time.Time) time.Time {
-			if sub != nil && sub.StartedAt != nil {
-				start := sub.StartedAt.UTC()
-				if at.Before(start) {
-					if start.Before(ref) {
-						return start
-					}
-					return ref
-				}
-			}
-			return at
-		}
-		if d.PaidThrough != nil && !d.PaidThrough.After(ref) {
-			pt := d.PaidThrough.UTC()
-			if endedAt.Equal(ref) || (sub.CurrentPeriodEndsAt != nil && endedAt.Equal(sub.CurrentPeriodEndsAt.UTC()) && pt.After(endedAt)) {
-				endedAt = clamp(pt)
-			}
-		} else if d.PaidThrough == nil && endedAt.Equal(ref) {
-			if sub != nil && sub.StartedAt != nil && sub.StartedAt.Before(ref) {
-				endedAt = sub.StartedAt.UTC()
-			} else if d.StatedStart != nil && d.StatedStart.Before(ref) {
-				endedAt = d.StatedStart.UTC()
-			}
-		}
-	}
-	d.EvidenceAt = endedAt
-	return nil
-}
-
-func subscriptionBillingInterval(ctx context.Context, q *gen.Queries, sub *models.Subscription) (months, hours int, err error) {
-	if t := sub.ProviderTerms; t != nil {
-		if t.Months > 0 {
-			return t.Months, 0, nil
-		}
-		if t.Hours > 0 {
-			return 0, t.Hours, nil
-		}
-	}
-	if sub.PriceID != uuid.Nil {
-		pr, perr := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
-		if perr != nil && !errors.Is(perr, pgx.ErrNoRows) {
-			return 0, 0, fmt.Errorf("load price %s for provider-ended interval: %w", sub.PriceID, perr)
-		}
-		if perr == nil {
-			if pr.BillingIntervalMonths != nil && *pr.BillingIntervalMonths > 0 {
-				return int(*pr.BillingIntervalMonths), 0, nil
-			}
-			if pr.BillingIntervalHours != nil && *pr.BillingIntervalHours > 0 {
-				return 0, int(*pr.BillingIntervalHours), nil
-			}
-		}
-	}
-	if sub.AccessDurationHoursSnapshot != nil && *sub.AccessDurationHoursSnapshot > 0 {
-		return 0, *sub.AccessDurationHoursSnapshot, nil
-	}
-	return 0, 0, nil
-}
-
-func resolveHistoricalEndedAt(
-	ref time.Time,
-	currentPeriodEndsAt *time.Time,
-	lastChargeAt *time.Time,
-	intervalMonths, intervalHours int,
-	termsDueAt *time.Time,
-) time.Time {
-	ref = ref.UTC()
-	if currentPeriodEndsAt != nil {
-		end := currentPeriodEndsAt.UTC()
-		if end.Before(ref) {
-			return end
-		}
-	}
-	if lastChargeAt != nil && !lastChargeAt.IsZero() {
-		paidEnd := addBillingInterval(lastChargeAt.UTC(), intervalMonths, intervalHours)
-		if paidEnd.Before(ref) {
-			return paidEnd
-		}
-		return ref
-	}
-	if termsDueAt != nil && termsDueAt.UTC().Before(ref) {
-		return termsDueAt.UTC()
-	}
-	return ref
-}
-
-func addBillingInterval(start time.Time, months, hours int) time.Time {
-	switch {
-	case months > 0:
-		return calendarutil.AddMonths(start, months)
-	case hours > 0:
-		return start.Add(time.Duration(hours) * time.Hour)
-	default:
-		return start.Add(stillBillingFallbackCycle)
-	}
 }
 
 // UnlinkedScheduleDrift describes a live mirrored provider schedule with no

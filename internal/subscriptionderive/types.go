@@ -311,6 +311,7 @@ type InvoiceFact struct {
 	CollectionMethod   string
 	DunningWait        string
 	DunningResumedAt   *time.Time
+	NextAttemptAt      *time.Time
 	PriceID            uuid.UUID
 	ProductID          uuid.UUID
 	Quantity           *int
@@ -334,26 +335,27 @@ type PaymentFact struct {
 
 // AttemptFact is a charge attempt recorded for the subscription.
 type AttemptFact struct {
-	ID              uuid.UUID
-	InvoiceID       *uuid.UUID
-	AttemptedAt     time.Time
-	Kind            string
-	Outcome         string
-	Rail            string
-	TransactionID   string
-	FailureCode     string
-	FailureText     string
-	IssuerCode      string
-	IssuerText      string
-	AVS             string
-	CVV             string
-	Advice          string
-	NetworkAdvice   string
-	Classified      *decline.Result
-	ActionOverride  decline.Action
-	RetryAfter      time.Duration
-	CustomerAttempt bool
-	Terminal        bool
+	ID               uuid.UUID
+	InvoiceID        *uuid.UUID
+	AttemptedAt      time.Time
+	Kind             string
+	Outcome          string
+	Rail             string
+	TransactionID    string
+	FailureCode      string
+	FailureText      string
+	IssuerCode       string
+	IssuerText       string
+	AVS              string
+	CVV              string
+	Advice           string
+	NetworkAdvice    string
+	Classified       *decline.Result
+	ActionOverride   decline.Action
+	RetryAfter       time.Duration
+	CustomerAttempt  bool
+	ProviderSchedule bool
+	Terminal         bool
 	// Unrecorded marks an attempt skipped for missing data rather than a real
 	// processor refusal; skipped attempts never confer exhaustion certainty.
 	Unrecorded     bool

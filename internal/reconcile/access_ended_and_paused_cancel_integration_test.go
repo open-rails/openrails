@@ -26,10 +26,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
-	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/rails"
@@ -166,32 +164,29 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 		mid.UUID(), importID, custB, subBPaused, started)
 	require.NoError(t, err)
 
-	repo := subscriptions.NewSubscriptionRepo(database)
 	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(now))
 	lc.SetProviderCancelScheduler(intents.NewProviderCancelScheduler(database, intents.OriginSystem, "paused schedule ended"))
 
-	decisionFor := func(sub *models.Subscription) Decision {
-		return Decision{
-			Kind:             TransitionCancel,
-			RemoteGone:       false,
-			KeepsPaidTime:    false,
-			ProviderReason:   lifecycle.EndProviderEnded,
-			Certainty:        collection.CertaintyProviderPaused,
-			EvidenceAt:       started,
-			ReadAt:           readAt,
-			DecidedStatus:    string(sub.Status),
-			DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
-			Reason:           reasonProviderSchedulePausedExpired,
-		}
+	require.NoError(t, database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+		MerchantID:  mid.UUID(),
+		PspID:       pspID,
+		EventDomain: HistoryCursor,
+		WatermarkAt: started,
+	}))
+	for _, ref := range []string{"sched-paused-a", "sched-paused-b"} {
+		require.NoError(t, MirrorProviderSchedule(ctx, database.Gen(ctx), mid.UUID(), pspID, ProviderNMI, RemoteSubscription{
+			RailSubscriptionID: ref,
+			Status:             SubscriptionStatusActive,
+			RawStatus:          "paused",
+			Paused:             true,
+		}, readAt, ObservationSourceProbe, nil))
 	}
 
 	// Apply for Customer A: transitions to ended, revokes access, emits and holds subscription_ended.
-	loadedA, err := repo.GetByID(ctx, subA)
+	resA, err := lc.ReprojectAndSync(ctx, database, subA, now, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 	require.NoError(t, err)
-	appliedA, err := ApplyDecision(ctx, database, lc, loadedA, decisionFor(loadedA), now)
-	require.NoError(t, err)
-	require.True(t, appliedA)
-	require.Equal(t, models.StatusEnded, loadedA.Status)
+	require.True(t, resA.Changed)
+	require.Equal(t, models.StatusEnded, resA.After.Status)
 
 	hasAccessA, err := database.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
 		MerchantID: mid.UUID(), CustomerID: custA, ProductID: prodID, AtTime: now,
@@ -230,12 +225,10 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 	require.Equal(t, 1, totalNotifsA, "notify dedupe must prevent duplicate subscription_ended notices")
 
 	// Apply for Customer B: transitions paused sub to ended, retains live access via subBActive, emits ZERO notices.
-	loadedB, err := repo.GetByID(ctx, subBPaused)
+	resB, err := lc.ReprojectAndSync(ctx, database, subBPaused, now, subscriptions.ReprojectOptions{CheckAccess: true, IgnorePSPStale: true})
 	require.NoError(t, err)
-	appliedB, err := ApplyDecision(ctx, database, lc, loadedB, decisionFor(loadedB), now)
-	require.NoError(t, err)
-	require.True(t, appliedB)
-	require.Equal(t, models.StatusEnded, loadedB.Status)
+	require.True(t, resB.Changed)
+	require.Equal(t, models.StatusEnded, resB.After.Status)
 
 	hasAccessB, err := database.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
 		MerchantID: mid.UUID(), CustomerID: custB, ProductID: prodID, AtTime: now,

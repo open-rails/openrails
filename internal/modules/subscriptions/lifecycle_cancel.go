@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DecisionProviderPaidThrough names a read's shortening of an ended book
@@ -135,12 +136,14 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	now := s.now()
 	endAt := now
 	if params.RevokeAccess {
-		if subscription.CurrentPeriodEndsAt == nil || subscription.CurrentPeriodEndsAt.After(now) {
-			subscription.CurrentPeriodEndsAt = &now
-		}
-		if subscription.CurrentPeriodStartsAt != nil && !subscription.CurrentPeriodStartsAt.Before(now) {
-			adjustedStart := now.Add(-time.Second)
-			subscription.CurrentPeriodStartsAt = &adjustedStart
+		if subscription.CollectionPolicy != models.CollectionPolicyEngine {
+			if subscription.CurrentPeriodEndsAt == nil || subscription.CurrentPeriodEndsAt.After(now) {
+				subscription.CurrentPeriodEndsAt = &now
+			}
+			if subscription.CurrentPeriodStartsAt != nil && !subscription.CurrentPeriodStartsAt.Before(now) {
+				adjustedStart := now.Add(-time.Second)
+				subscription.CurrentPeriodStartsAt = &adjustedStart
+			}
 		}
 	} else if subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(now) {
 		endAt = *subscription.CurrentPeriodEndsAt
@@ -290,6 +293,88 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	if wasCanceled && sub.EndedAt != nil && sub.EndedAt.Before(endedAt) {
 		endedAt = *sub.EndedAt
 	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine {
+		immediate := !endedAt.After(now) || endReason == models.EndReasonChargeback
+		if wasCanceled {
+			if !immediate {
+				return nil // the first decided cancellation stands
+			}
+			if sub.Status == models.StatusEnded && (sub.EndedAt == nil || !sub.EndedAt.After(endedAt)) && (sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback || endReason != models.EndReasonChargeback) {
+				return nil
+			}
+		}
+		q := dbb.Gen(ctx)
+		cancelReason := normalize.FromPtr(c.Reason)
+		by := subscriptionlog.By(ctx, lifecycle.Name(lifecycle.Cancel{}))
+		by.CancelReason = cancelReason
+		if sub.Pending != nil {
+			dropAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactScheduledChangeCanceled)
+			if err != nil {
+				return fmt.Errorf("apply local cancellation: order pending cancel %s: %w", sub.ID, err)
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactScheduledChangeCanceled,
+				EffectiveAt:    dropAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "cancel_drop_pending:" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				Payload:        map[string]any{"decision": "canceled"},
+			}); err != nil {
+				return fmt.Errorf("apply local cancellation: append pending cancel %s: %w", sub.ID, err)
+			}
+		}
+		if err := q.ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			UpdatedAt:      now,
+		}); err != nil {
+			return fmt.Errorf("apply local cancellation: clear pending items %s: %w", sub.ID, err)
+		}
+		factAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactCancelRequested)
+		if err != nil {
+			return fmt.Errorf("apply local cancellation: order cancel fact %s: %w", sub.ID, err)
+		}
+		er := string(endReason)
+		periodEndCancel := sub.Status == models.StatusActive && !immediate && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now)
+		payload := map[string]any{
+			"reason":        er,
+			"immediate":     immediate,
+			"cancel_reason": cancelReason,
+			"canceled_at":   canceledAt.UTC(),
+		}
+		if periodEndCancel {
+			payload["cancel_at_period_end"] = true
+		} else {
+			payload["ended_at"] = endedAt.UTC()
+		}
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactCancelRequested,
+			EffectiveAt:    factAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "cancel:" + uuidutil.NewV7().String(),
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			EndReason:      &er,
+			Immediate:      &immediate,
+			Reason:         cancelReason,
+			Payload:        payload,
+		}); err != nil {
+			return fmt.Errorf("apply local cancellation: append cancel fact %s: %w", sub.ID, err)
+		}
+		if _, err := ReprojectEngine(ctx, dbb, sub, maxTime(now, factAt), by); err != nil {
+			return fmt.Errorf("apply local cancellation: reproject subscription %s: %w", sub.ID, err)
+		}
+		return nil
+	}
 	applied, err := Transition(sub, lifecycle.Cancel{Reason: endReasonOf(endReason), Immediate: !endedAt.After(now), At: now}, now)
 	if err != nil {
 		return fmt.Errorf("apply local cancellation %s: %w", sub.ID, err)
@@ -360,15 +445,28 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 			}
 			return fmt.Errorf("finalize period-end cancel: lock subscription %s: %w", subscriptionID, err)
 		}
-		effects, err := Transition(sub, lifecycle.PeriodEnded{At: now}, now)
-		if err != nil {
-			return fmt.Errorf("finalize period-end cancel %s: %w", sub.ID, err)
-		}
-		if len(effects) == 0 {
-			return nil
-		}
-		if err := NewSubscriptionRepo(txdb, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
-			return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
+		if sub.CollectionPolicy == models.CollectionPolicyEngine {
+			if !sub.CancelAtPeriodEnd || sub.Status != models.StatusActive ||
+				sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.After(now) {
+				return nil
+			}
+			if _, err := ReprojectEngine(ctx, txdb, sub, now, subscriptionlog.By(ctx, lifecycle.Name(lifecycle.PeriodEnded{}))); err != nil {
+				return fmt.Errorf("finalize period-end cancel: reproject subscription %s: %w", sub.ID, err)
+			}
+			if sub.Status != models.StatusEnded {
+				return nil
+			}
+		} else {
+			effects, err := Transition(sub, lifecycle.PeriodEnded{At: now}, now)
+			if err != nil {
+				return fmt.Errorf("finalize period-end cancel %s: %w", sub.ID, err)
+			}
+			if len(effects) == 0 {
+				return nil
+			}
+			if err := NewSubscriptionRepo(txdb, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
+				return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
+			}
 		}
 		reason := SubscriptionEndReasonUnknown
 		if sub.EndReason != nil {

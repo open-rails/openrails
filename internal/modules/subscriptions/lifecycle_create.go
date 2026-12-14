@@ -292,13 +292,219 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 			return nil, nil, err
 		}
+	}
+
+	isEngine := subscription.CollectionPolicy == models.CollectionPolicyEngine
+	if isEngine {
+		// Engine creation inserts the clean opening skeleton row (skipping
+		// dual-emit), appends explicit immutable opening/cancel facts, records
+		// the initial bill/payment, and projects derived state through
+		// ReprojectEngine.
+		if err := subRepo.Create(subscriptionlog.WithSkipFactDualEmit(ctx), subscription); err != nil {
+			return nil, nil, fmt.Errorf("failed to create subscription: %w", err)
+		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		subscription.MerchantID = mid.UUID()
+		if from := params.succeeds(); from != nil {
+			if _, err := subscriptionlog.InheritCheckout(ctx, dbb.Gen(ctx), subscriptionlog.By(ctx, ""), gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from}); err != nil {
+				return nil, nil, err
+			}
+		}
+		s.Log.DebugContext(ctx, "Created new subscription record for membership", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "price_id", subscription.PriceID, "rail", subscription.Rail, "rail_subscription_id", subscription.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
+
+		subscription.Price = price
+
+		q := dbb.Gen(ctx)
+		openBy := subscriptionlog.By(ctx, "created")
+		openEff := periodStartsAt.UTC()
+		if subscription.StartedAt != nil && subscription.StartedAt.Before(openEff) {
+			openEff = subscription.StartedAt.UTC()
+		}
+		awaitingMethod := params.Prepared != nil && params.Prepared.AwaitingMethod
+		priceID := subscription.PriceID
+		productID := subscription.ProductID
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      subscription.MerchantID,
+			SubscriptionID:  subscription.ID,
+			FactType:        subscriptionlog.FactOpeningAgreement,
+			EffectiveAt:     openEff,
+			ObservedAt:      now.UTC(),
+			DedupeKey:       "create:" + subscription.ID.String(),
+			Source:          subscriptionlog.NormalizeFactSource(openBy.Origin, "checkout"),
+			Actor:           openBy.Actor,
+			Executor:        openBy.Executor,
+			OperationID:     openBy.OperationID,
+			PriceID:         &priceID,
+			ProductID:       &productID,
+			PaymentMethodID: subscription.PaymentMethodID,
+			Payload: map[string]any{
+				"collection_policy":                string(subscription.CollectionPolicy),
+				"rail":                             string(subscription.Rail),
+				"rail_subscription_id":             optional(subscription.RailSubscriptionID),
+				"price_id":                         subscription.PriceID,
+				"product_id":                       subscription.ProductID,
+				"quantity":                         subscription.Quantity,
+				"started_at":                       utcTimePtr(subscription.StartedAt),
+				"current_period_starts_at":         periodStartsAt.UTC(),
+				"current_period_ends_at":           periodEndsAt.UTC(),
+				"calendar_anchor_at":               utcTimePtr(subscription.CalendarAnchorAt),
+				"access_duration_hours_snapshot":   subscription.AccessDurationHoursSnapshot,
+				"provider_access_default_snapshot": subscription.ProviderAccessDefaultSnapshot,
+				"payment_method_id":                subscription.PaymentMethodID,
+				"awaiting_method":                  awaitingMethod,
+			},
+		}); err != nil {
+			return nil, nil, fmt.Errorf("append opening agreement fact: %w", err)
+		}
+
+		reprojectAt := now.UTC()
+		if params.Prepared != nil && params.Prepared.CancelAfterInitial {
+			cancelAt := params.Prepared.AcceptedAt.UTC()
+			er := string(models.EndReasonUser)
+			imm := false
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     subscription.MerchantID,
+				SubscriptionID: subscription.ID,
+				FactType:       subscriptionlog.FactCancelRequested,
+				EffectiveAt:    cancelAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "create_cancel:" + subscription.ID.String(),
+				Source:         subscriptionlog.NormalizeFactSource(openBy.Origin, "checkout"),
+				Actor:          openBy.Actor,
+				Executor:       openBy.Executor,
+				OperationID:    openBy.OperationID,
+				EndReason:      &er,
+				Immediate:      &imm,
+				Payload: map[string]any{
+					"reason":               er,
+					"immediate":            false,
+					"canceled_at":          cancelAt,
+					"cancel_at_period_end": true,
+				},
+			}); err != nil {
+				return nil, nil, fmt.Errorf("append cancel-after-initial fact: %w", err)
+			}
+			reprojectAt = maxTime(reprojectAt, cancelAt)
+		}
+		if params.InitialPaymentReversal != "" {
+			at := s.now().UTC()
+			reason := models.EndReasonMerchant
+			switch params.InitialPaymentReversal {
+			case "dispute":
+				reason = models.EndReasonChargeback
+			case "refund":
+				reason = models.EndReasonRefund
+			}
+			er := string(reason)
+			imm := true
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     subscription.MerchantID,
+				SubscriptionID: subscription.ID,
+				FactType:       subscriptionlog.FactCancelRequested,
+				EffectiveAt:    at,
+				ObservedAt:     at,
+				DedupeKey:      "create_reversal:" + subscription.ID.String(),
+				Source:         "provider",
+				EndReason:      &er,
+				Immediate:      &imm,
+				Payload: map[string]any{
+					"reason":      er,
+					"immediate":   true,
+					"canceled_at": at,
+					"ended_at":    at,
+				},
+			}); err != nil {
+				return nil, nil, fmt.Errorf("append initial reversal cancel fact: %w", err)
+			}
+			reprojectAt = maxTime(reprojectAt, at)
+		}
+
+		if params.Prepared != nil && params.Prepared.Amount == 0 && params.ExistingInvoiceID == nil {
+			if _, err := initialBill(ctx, dbb, params, subscription, nil, now); err != nil {
+				return nil, nil, err
+			}
+		}
+		if params.TransactionID != "" && paymentService != nil && !paymentRecorded {
+			amount, currency := membershipCharge(params, price)
+			if !params.AmountProvided && params.Amount == 0 {
+				s.Log.WarnContext(ctx, "no charged amount supplied for membership payment; recording catalog list price", "price_id", price.ID, "transaction_id", params.TransactionID, "user_id", subscription.CustomerID.String())
+			}
+			purchasedAt := now
+			if params.PurchasedAt != nil && !params.PurchasedAt.IsZero() {
+				purchasedAt = params.PurchasedAt.UTC()
+			}
+			meta, err := models.ToJSONB(params.PaymentMetadata)
+			if err != nil {
+				return nil, nil, err
+			}
+			payment := &gen.BillingPayment{
+				ID:             uuidutil.NewV7(),
+				CustomerID:     subscription.CustomerID,
+				SubscriptionID: &subscription.ID,
+				Rail:           payments.RailPtr(params.Rail),
+				PspID:          pspIDOf(subscription),
+				TransactionID:  params.TransactionID,
+				Amount:         amount,
+				Currency:       currency,
+				Metadata:       meta,
+				OccurredAt:     purchasedAt,
+				CreatedAt:      now,
+			}
+			if params.Prepared != nil {
+				payment.ID = params.Prepared.PaymentID
+				token := charge.TokenTypePSPToken
+				if params.PaymentCustodian != "" {
+					token = payments.DefaultTokenType(string(params.Rail), params.PaymentCustodian)
+				}
+				payment.TokenType = &token
+			}
+			if _, err := initialBill(ctx, dbb, params, subscription, payment, now); err != nil {
+				s.Log.ErrorContext(ctx, "failed to create payment record for new membership", logx.Err(err), "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
+				return nil, nil, fmt.Errorf("failed to create payment record for new membership: %w", err)
+			}
+			s.Log.DebugContext(ctx, "Recorded payment for membership creation", "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "amount", moneyutil.FormatAmount(amount, currency))
+		}
+
+		if _, err := ReprojectEngine(ctx, dbb, subscription, reprojectAt, openBy); err != nil {
+			return nil, nil, fmt.Errorf("reproject new engine subscription: %w", err)
+		}
+
+		notifications := make([]*models.NotificationEvent, 0, 1)
+		if params.InitialPaymentReversal == "" && !params.StartUnknown && (params.StartedAt == nil || !params.StartedAt.Before(periodStartsAt)) {
+			start, end := periodStartsAt.UTC(), periodEndsAt.UTC()
+			data := models.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
+			amount, currency := membershipCharge(params, price)
+			if params.Paid != nil {
+				amount, currency = params.Paid.Amount, params.Paid.Currency
+			} else if params.TransactionID == "" {
+				amount = 0
+			}
+			if amount > 0 {
+				data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
+			}
+			notification := &models.NotificationEvent{
+				ID:         uuidutil.ChildV7(subscription.ID, "premium_started"),
+				CustomerID: subscription.CustomerID,
+				EventType:  models.NotificationSubscriptionStarted,
+				Data:       data,
+			}
+			if err := CreateNotificationIfAbsent(ctx, dbb, notification); err != nil {
+				return nil, nil, fmt.Errorf("record membership started notification: %w", err)
+			}
+			notifications = append(notifications, notification)
+		}
+		return subscription, notifications, nil
+	}
+
+	if terms := params.Prepared; terms != nil && terms.AwaitingMethod {
 		// A card not stored waits for one; at the period's end the due pass
 		// opens the renewal invoice waiting for it, with the window's end.
-		if terms.AwaitingMethod {
-			subscription.Status = models.StatusPastDue
-			ds := models.DunningStateAwaitingMethod
-			subscription.DunningState = &ds
-		}
+		subscription.Status = models.StatusPastDue
+		ds := models.DunningStateAwaitingMethod
+		subscription.DunningState = &ds
 	}
 	if params.Prepared != nil && params.Prepared.CancelAfterInitial {
 		if _, err := Transition(subscription, lifecycle.Cancel{Reason: lifecycle.EndUser, At: params.Prepared.AcceptedAt}, params.Prepared.AcceptedAt); err != nil {

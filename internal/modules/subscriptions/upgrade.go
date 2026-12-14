@@ -17,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/servicelog"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ErrUpgradeRenewalDue refuses an engine upgrade while the membership it would
@@ -175,44 +177,70 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	// the customer's authentication may delay.
 	now := s.now()
 	var prior models.Subscription
+	var lastFactAt time.Time
 	if !ended {
-		at := terms.PeriodStart.UTC()
-		end := terms.PeriodEnd.UTC()
-		if err := dropPendingChange(ctx, txDB, sub, now); err != nil {
-			return nil, err
-		}
+		q := txDB.Gen(ctx)
+		by := subscriptionlog.By(ctx, "tier_change_paid")
 		prior = *sub
-		sub.PriceID = terms.PriceID
-		sub.ProductID = terms.ProductID
-		sub.Quantity = CloneQuantity(terms.Quantity)
-		sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
-		sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
-		sub.CurrentPeriodStartsAt = &at
-		sub.CurrentPeriodEndsAt = &end
-		if terms.CalendarAnchor != nil {
-			anchor := terms.CalendarAnchor.UTC()
-			sub.CalendarAnchorAt = &anchor
-		} else {
-			sub.CalendarAnchorAt = nil
+		if sub.Pending != nil {
+			dropAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactScheduledChangeCanceled)
+			if err != nil {
+				return nil, err
+			}
+			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+				FactType:       subscriptionlog.FactScheduledChangeCanceled,
+				EffectiveAt:    dropAt,
+				ObservedAt:     now.UTC(),
+				DedupeKey:      "upgrade_drop_pending:" + sourceKey + ":" + uuidutil.NewV7().String(),
+				Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+				Actor:          by.Actor,
+				Executor:       by.Executor,
+				OperationID:    by.OperationID,
+				Payload:        map[string]any{"decision": "canceled"},
+			}); err != nil {
+				return nil, err
+			}
+			lastFactAt = maxTime(lastFactAt, dropAt)
 		}
-		if !sub.CancelAtPeriodEnd {
-			sub.Status = models.StatusActive
-			sub.DunningState = nil
-			sub.CancelAtPeriodEnd = false
-			sub.EndReason = nil
-			sub.CanceledAt = nil
-			sub.EndedAt = nil
-			sub.DeletionScheduledAt = nil
-		}
-		sub.MarkLifecycleDecision("tier_change_paid")
-		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+		effAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPlanChanged)
+		if err != nil {
 			return nil, err
 		}
-		if prior.ProductID != uuid.Nil && prior.ProductID != terms.ProductID {
-			if err := servicelog.EndSubscriptionProductLines(ctx, txDB.Gen(ctx), sub.MerchantID, sub.ID, prior.ProductID, now); err != nil {
-				return nil, fmt.Errorf("end replaced tier invoice lines: %w", err)
-			}
+		if sub.CancelAtPeriodEnd && sub.CanceledAt != nil && !terms.PeriodStart.UTC().After(*sub.CanceledAt) {
+			effAt = terms.PeriodStart.UTC()
 		}
+		priceID := terms.PriceID
+		productID := terms.ProductID
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			FactType:       subscriptionlog.FactPlanChanged,
+			EffectiveAt:    effAt,
+			ObservedAt:     now.UTC(),
+			DedupeKey:      "upgrade:" + sourceKey,
+			Source:         subscriptionlog.NormalizeFactSource(by.Origin, "api"),
+			Actor:          by.Actor,
+			Executor:       by.Executor,
+			OperationID:    by.OperationID,
+			PriceID:        &priceID,
+			ProductID:      &productID,
+			Payload: map[string]any{
+				"price_id":                         terms.PriceID,
+				"product_id":                       terms.ProductID,
+				"quantity":                         CloneQuantity(terms.Quantity),
+				"calendar_anchor_at":               utcTimePtr(terms.CalendarAnchor),
+				"access_duration_hours_snapshot":   terms.AccessDurationHours,
+				"provider_access_default_snapshot": terms.ProviderAccessDefault,
+				"prorated":                         true,
+				"period_start":                     terms.PeriodStart.UTC(),
+				"period_end":                       terms.PeriodEnd.UTC(),
+			},
+		}); err != nil {
+			return nil, err
+		}
+		lastFactAt = maxTime(lastFactAt, effAt)
 	}
 	var payment *gen.BillingPayment
 	if terms.Amount > 0 {
@@ -279,6 +307,16 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		}},
 	}, now); err != nil {
 		return nil, fmt.Errorf("record upgrade invoice: %w", err)
+	}
+	if !ended {
+		if _, err := ReprojectEngine(ctx, txDB, sub, maxTime(now, lastFactAt), subscriptionlog.By(ctx, "tier_change_paid")); err != nil {
+			return nil, err
+		}
+		if prior.ProductID != uuid.Nil && prior.ProductID != terms.ProductID {
+			if err := servicelog.EndSubscriptionProductLines(ctx, txDB.Gen(ctx), sub.MerchantID, sub.ID, prior.ProductID, now); err != nil {
+				return nil, fmt.Errorf("end replaced tier invoice lines: %w", err)
+			}
+		}
 	}
 	if staff != nil && !ended {
 		if _, err := QueueStaffChangeNotice(ctx, txDB, &prior, StaffChangeNotice{

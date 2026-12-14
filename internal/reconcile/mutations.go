@@ -76,8 +76,8 @@ func mutationRecordsForFinding(provider Provider, f *Finding, evidence map[strin
 	a := f.Apply
 	var out []MutationRecord
 	switch {
-	case a.Decide != nil:
-		out = add(out, "subscriptions", "update", a.Decide.SubscriptionID.String(), "", "transition", 1)
+	case a.Reproject != nil:
+		out = add(out, "subscriptions", "update", a.Reproject.SubscriptionID.String(), "", "transition", 1)
 	case a.BackfillPayment != nil:
 		out = add(out, "payments", "insert", "", a.BackfillPayment.TransactionID, "payment_backfilled", 1)
 		if a.BackfillPayment.Grant != nil {

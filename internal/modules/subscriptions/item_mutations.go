@@ -24,6 +24,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 var (
@@ -273,16 +275,108 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		}
 		priceID := terms.PriceID
 		if existing.IsPrimary {
-			sub.PriceID = terms.PriceID
-			sub.ProductID = terms.ProductID
-			sub.Quantity = CloneQuantity(terms.Quantity)
-			sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
-			sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
-			if err := NewSubscriptionRepo(txDB, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
-				return zero, err
-			}
-			if err := keepPendingPrice(ctx, txDB, sub, now); err != nil {
-				return zero, err
+			if sub.CollectionPolicy == models.CollectionPolicyEngine {
+				attr := subscriptionlog.By(ctx, "")
+				planAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactPlanChanged)
+				if err != nil {
+					return zero, err
+				}
+				productID := terms.ProductID
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:     sub.MerchantID,
+					SubscriptionID: sub.ID,
+					FactType:       subscriptionlog.FactPlanChanged,
+					EffectiveAt:    planAt,
+					ObservedAt:     now.UTC(),
+					DedupeKey:      "item_update:" + key,
+					Source:         subscriptionlog.NormalizeFactSource(attr.Origin, "api"),
+					Actor:          actor,
+					Executor:       attr.Executor,
+					OperationID:    attr.OperationID,
+					PriceID:        &priceID,
+					ProductID:      &productID,
+					Payload: map[string]any{
+						"price_id":                         terms.PriceID,
+						"product_id":                       terms.ProductID,
+						"quantity":                         CloneQuantity(terms.Quantity),
+						"calendar_anchor_at":               utcTimePtr(sub.CalendarAnchorAt),
+						"access_duration_hours_snapshot":   terms.AccessDurationHours,
+						"provider_access_default_snapshot": terms.ProviderAccessDefault,
+					},
+				}); err != nil {
+					return zero, err
+				}
+				lastFactAt := planAt
+				if pending := sub.Pending; pending != nil && pending.Quantity != nil {
+					dropAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactScheduledChangeCanceled)
+					if err != nil {
+						return zero, err
+					}
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:     sub.MerchantID,
+						SubscriptionID: sub.ID,
+						FactType:       subscriptionlog.FactScheduledChangeCanceled,
+						EffectiveAt:    dropAt,
+						ObservedAt:     now.UTC(),
+						DedupeKey:      "item_drop_pending:" + key + ":" + uuidutil.NewV7().String(),
+						Source:         subscriptionlog.NormalizeFactSource(attr.Origin, "api"),
+						Actor:          actor,
+						Executor:       attr.Executor,
+						OperationID:    attr.OperationID,
+						Payload:        map[string]any{"decision": "canceled"},
+					}); err != nil {
+						return zero, err
+					}
+					lastFactAt = maxTime(lastFactAt, dropAt)
+					if pending.PriceID != terms.PriceID {
+						setAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, lastFactAt), subscriptionlog.FactScheduledChangeSet)
+						if err != nil {
+							return zero, err
+						}
+						pendingPriceID := pending.PriceID
+						effAt := now.UTC().Truncate(time.Microsecond)
+						if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+							MerchantID:     sub.MerchantID,
+							SubscriptionID: sub.ID,
+							FactType:       subscriptionlog.FactScheduledChangeSet,
+							EffectiveAt:    setAt,
+							ObservedAt:     now.UTC(),
+							DedupeKey:      "item_keep_pending:" + key + ":" + uuidutil.NewV7().String(),
+							Source:         subscriptionlog.NormalizeFactSource(attr.Origin, "api"),
+							Actor:          actor,
+							Executor:       attr.Executor,
+							OperationID:    attr.OperationID,
+							PriceID:        &pendingPriceID,
+							Payload: map[string]any{
+								"from_price_id": terms.PriceID,
+								"price_id":      pending.PriceID,
+								"quantity":      nil,
+								"effective_at":  effAt,
+								"created_at":    effAt,
+								"source":        string(billing.ScheduledChangeChange),
+								"decision":      "scheduled",
+							},
+						}); err != nil {
+							return zero, err
+						}
+						lastFactAt = maxTime(lastFactAt, setAt)
+					}
+				}
+				if _, err := ReprojectEngine(ctx, txDB, sub, maxTime(now, lastFactAt), attr); err != nil {
+					return zero, err
+				}
+			} else {
+				sub.PriceID = terms.PriceID
+				sub.ProductID = terms.ProductID
+				sub.Quantity = CloneQuantity(terms.Quantity)
+				sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
+				sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
+				if err := NewSubscriptionRepo(txDB, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
+					return zero, err
+				}
+				if err := keepPendingPrice(ctx, txDB, sub, now); err != nil {
+					return zero, err
+				}
 			}
 			saved, err = q.GetSubscriptionItem(ctx, gen.GetSubscriptionItemParams{
 				MerchantID:     sub.MerchantID,

@@ -24,6 +24,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
@@ -784,19 +786,17 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		}))
 		subModelAVS, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subAVS)
 		require.NoError(t, err)
-		applied, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelAVS, Decision{
-			Kind:             TransitionPastDue,
-			ReadAt:           now,
-			DecidedStatus:    string(models.StatusActive),
-			DecidedPeriodEnd: &dueAVS,
-			GraceEndsAt:      now.Add(PeriodGrace),
-			Decline: &RemoteTransaction{
-				TransactionID: "tx_avs_zip_201",
-				Type:          TransactionTypeDecline,
-				Success:       false,
-				OccurredAt:    dueAVS.Add(9 * time.Hour),
-				DeclineCode:   "201",
-				DeclineReason: "Do Not Honor",
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), subModelAVS, []RemoteTransaction{{
+				TransactionID:  "tx_avs_zip_201",
+				SubscriptionID: "nmi_avs_zip",
+				Type:           TransactionTypeDecline,
+				Success:        false,
+				AmountCents:    2300,
+				Currency:       "USD",
+				OccurredAt:     dueAVS.Add(9 * time.Hour),
+				DeclineCode:    "201",
+				DeclineReason:  "Do Not Honor",
 				Answer: decline.Evidence{
 					Rail:       "nmi",
 					Code:       "201",
@@ -805,11 +805,20 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 					IssuerText: "DECLINE",
 					AVS:        "N",
 				},
-			},
-			Reason: "observed_decline",
-		}, now)
+				ObservedBill: &observed.Bill{
+					Kind:        "renewal",
+					SourceKind:  observed.SourceCycle,
+					PeriodStart: dueAVS,
+					PeriodEnd:   dueAVS.Add(30 * 24 * time.Hour),
+				},
+			}})
+		}))
+		resAVS, err := lc.ReprojectAndSync(env.mctx, env.database, subAVS, now, subscriptions.ReprojectOptions{
+			ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: now},
+			IgnorePSPStale: true,
+		})
 		require.NoError(t, err)
-		require.True(t, applied)
+		require.True(t, resAVS.Changed)
 
 		var status string
 		var dunningState *string
@@ -875,17 +884,27 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 				Hours:          720,
 			}, now)
 		}))
-		subModelRes, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subRes)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptionlog.AppendFact(ctx, gen.New(tx), subscriptionlog.FactParams{
+				MerchantID:     env.mid.UUID(),
+				SubscriptionID: subRes,
+				FactType:       subscriptionlog.FactCollectionResumed,
+				EffectiveAt:    now,
+				ObservedAt:     now,
+				DedupeKey:      "collection_resumed:nmi_resumed_222",
+				Source:         "reconcile",
+				Payload: map[string]any{
+					"due":        resumeDue,
+					"resumed_at": now,
+				},
+			})
+		}))
+		resRes, err := lc.ReprojectAndSync(env.mctx, env.database, subRes, now, subscriptions.ReprojectOptions{
+			ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: now},
+			IgnorePSPStale: true,
+		})
 		require.NoError(t, err)
-		appliedRes, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelRes, Decision{
-			Kind:          TransitionResume,
-			ResumeDue:     &resumeDue,
-			ReadAt:        now,
-			DecidedStatus: string(models.StatusActive),
-			Reason:        "hot_window_unpaid",
-		}, now)
-		require.NoError(t, err)
-		require.True(t, appliedRes)
+		require.True(t, resRes.Changed)
 
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
 			`SELECT s.status,
@@ -962,18 +981,28 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 				Hours:          720,
 			}, now)
 		}))
-		subModelResPaid, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(env.mctx, subResPaid)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptionlog.AppendFact(ctx, gen.New(tx), subscriptionlog.FactParams{
+				MerchantID:     env.mid.UUID(),
+				SubscriptionID: subResPaid,
+				FactType:       subscriptionlog.FactCollectionResumed,
+				EffectiveAt:    now,
+				ObservedAt:     now,
+				DedupeKey:      "collection_resumed:nmi_resumed_after_paid",
+				Source:         "reconcile",
+				Payload: map[string]any{
+					"period_start": lastPaidAt,
+					"due":          resumePaidDue,
+					"resumed_at":   now,
+				},
+			})
+		}))
+		resPaid, err := lc.ReprojectAndSync(env.mctx, env.database, subResPaid, now, subscriptions.ReprojectOptions{
+			ProviderRead:   &subscriptionderive.ProviderReadPayload{ReadAt: now},
+			IgnorePSPStale: true,
+		})
 		require.NoError(t, err)
-		appliedPaid, err := ApplyDecision(subscriptions.WithProviderRead(env.mctx, env.pspID, now), env.database, lc, subModelResPaid, Decision{
-			Kind:           TransitionResume,
-			ResumeDue:      &resumePaidDue,
-			NewPeriodStart: &lastPaidAt,
-			ReadAt:         now,
-			DecidedStatus:  string(models.StatusActive),
-			Reason:         "first_read_unpaid",
-		}, now)
-		require.NoError(t, err)
-		require.True(t, appliedPaid)
+		require.True(t, resPaid.Changed)
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
 			`SELECT s.status,
 			        `+env.schema+`.derive_dunning_state(s.status, s.collection_policy, dc.id IS NOT NULL, dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines)

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionderive"
 )
 
@@ -38,10 +39,7 @@ func ExplainSubscription(r *httprequest.Request) {
 		r.InternalError("subscription could not be read", err)
 		return
 	}
-	now := time.Now().UTC()
-	if r.State.Clock != nil {
-		now = r.State.Clock.Now().UTC()
-	}
+	now := timeutil.FirstClock(r.State.Clock, r.Clock).Now().UTC()
 	derived, exp, err := subscriptionderive.ExplainSubscription(ctx, r.State.DB, mid, id.UUID(), now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.APIError(api.Coded(billing.CodeResourceNotFound, "subscription not found").WithParam("subscription"))

@@ -17,11 +17,13 @@ func resolveStage5(ci canonicalInput, st stage1State, s2 stage2Result, out Deriv
 	var intents []DesiredIntent
 
 	// 1. provider_cancel: stop the remote schedule when canceled/ended and not
-	// already confirmed gone at the provider.
+	// already confirmed gone at the provider. Subscriptions imported already
+	// ended are reconciled via operator drift actions, never auto-canceled.
 	if (out.Status == models.StatusEnded || out.CancelAtPeriodEnd) &&
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
-		!providerAlreadyGone(st) {
+		!providerAlreadyGone(st) &&
+		!isEndedFromImportOnly(ci, st, out) {
 		anchor := cancelAnchorTime(ci, out)
 		key := fmt.Sprintf("provider_cancel:%s:%s:%s", out.SubscriptionID, out.RailSubscriptionID, anchor.UTC().Format(time.RFC3339))
 		if !actionSucceededByKindOrKey(ci.actions, IntentProviderCancel, key) {
@@ -270,6 +272,22 @@ func providerAlreadyGone(st stage1State) bool {
 	}
 	o := st.latestObs
 	return o.Status == ObsStatusCanceled || o.Status == ObsStatusExpired || (o.Status == ObsStatusAbsent && o.ExhaustiveRoster)
+}
+
+func isEndedFromImportOnly(ci canonicalInput, st stage1State, out DerivedSubscription) bool {
+	if out.Status != models.StatusEnded || out.CancelAtPeriodEnd || !st.hasImport || st.importStatus != models.StatusEnded {
+		return false
+	}
+	if out.Dunning != nil && out.Dunning.TerminalOutcome != 0 {
+		return false
+	}
+	for _, f := range ci.facts {
+		switch f.Type {
+		case FactCancelRequested, FactReinstateRequested, FactResumeRequested:
+			return false
+		}
+	}
+	return true
 }
 
 func actionSucceeded(actions []ActionFact, kind DesiredIntentKind, key string) bool {

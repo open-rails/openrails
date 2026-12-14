@@ -299,13 +299,15 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			price = &models.Price{ID: planPrice, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
 			newProduct = &models.Product{ID: *plan.ProductID, DisplayName: plan.Description}
-			subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
-			subscription.Quantity = CloneQuantity(plan.Quantity)
+			if subscription.CollectionPolicy != models.CollectionPolicyEngine {
+				subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
+				subscription.Quantity = CloneQuantity(plan.Quantity)
+			}
 		} else {
 			return errors.New("renewal has neither accepted terms nor a provider bill")
 		}
 
-		if params.Prepared == nil {
+		if params.Prepared == nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
 			subscription.AccessDurationHoursSnapshot = price.AccessDurationHours
 			subscription.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
 		}
@@ -408,6 +410,136 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 		}
 
+		// For engine renewals, append scheduled-change / plan-term facts AFTER
+		// renewalBill so ReprojectEngine projects the new period and plan terms
+		// atomically from primary truth.
+		var renewFactAt time.Time
+		if subscription.CollectionPolicy == models.CollectionPolicyEngine && !preserveLifecycle {
+			q := db.Gen(ctx)
+			now := s.now()
+			by := subscriptionlog.By(ctx, "renewal_paid")
+			if terms := params.Prepared; terms != nil {
+				if terms.ScheduledChangeAt != nil {
+					appAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactScheduledChangeApplied)
+					if err != nil {
+						return err
+					}
+					pid := terms.PriceID
+					prodID := terms.ProductID
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:     subscription.MerchantID,
+						SubscriptionID: subscription.ID,
+						FactType:       subscriptionlog.FactScheduledChangeApplied,
+						EffectiveAt:    appAt,
+						ObservedAt:     now.UTC(),
+						DedupeKey:      "renewal_sched_apply:" + terms.SubscriptionID.String() + ":" + terms.PeriodStart.UTC().Format(time.RFC3339Nano),
+						Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+						Actor:          by.Actor,
+						Executor:       by.Executor,
+						OperationID:    by.OperationID,
+						PriceID:        &pid,
+						ProductID:      &prodID,
+						Payload: map[string]any{
+							"from_price_id":                    terms.FromPriceID,
+							"price_id":                         terms.PriceID,
+							"product_id":                       terms.ProductID,
+							"quantity":                         CloneQuantity(terms.Quantity),
+							"calendar_anchor_at":               utcTimePtr(terms.CalendarAnchor),
+							"access_duration_hours_snapshot":   terms.AccessDurationHours,
+							"provider_access_default_snapshot": terms.ProviderAccessDefault,
+							"decision":                         "applied",
+						},
+					}); err != nil {
+						return err
+					}
+					renewFactAt = maxTime(renewFactAt, appAt)
+				}
+				termsChanged := terms.PriceID != subscription.PriceID ||
+					terms.ProductID != subscription.ProductID ||
+					!SameQuantity(terms.Quantity, subscription.Quantity) ||
+					!sameTimePtrMicro(terms.CalendarAnchor, subscription.CalendarAnchorAt) ||
+					!sameIntPtrVal(terms.AccessDurationHours, subscription.AccessDurationHoursSnapshot) ||
+					terms.ProviderAccessDefault != subscription.ProviderAccessDefaultSnapshot
+				needsZeroSpan := params.TransactionID == "" && !params.KeepCanceled
+				if (termsChanged && terms.ScheduledChangeAt == nil) || needsZeroSpan {
+					planAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, maxTime(now, renewFactAt), subscriptionlog.FactPlanChanged)
+					if err != nil {
+						return err
+					}
+					pid := terms.PriceID
+					prodID := terms.ProductID
+					payload := map[string]any{
+						"price_id":                         terms.PriceID,
+						"product_id":                       terms.ProductID,
+						"quantity":                         CloneQuantity(terms.Quantity),
+						"calendar_anchor_at":               utcTimePtr(terms.CalendarAnchor),
+						"access_duration_hours_snapshot":   terms.AccessDurationHours,
+						"provider_access_default_snapshot": terms.ProviderAccessDefault,
+					}
+					if !params.KeepCanceled {
+						payload["period_start"] = terms.PeriodStart.UTC()
+						payload["period_end"] = terms.PeriodEnd.UTC()
+					}
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:     subscription.MerchantID,
+						SubscriptionID: subscription.ID,
+						FactType:       subscriptionlog.FactPlanChanged,
+						EffectiveAt:    planAt,
+						ObservedAt:     now.UTC(),
+						DedupeKey:      "renewal_terms:" + terms.SubscriptionID.String() + ":" + terms.PeriodStart.UTC().Format(time.RFC3339Nano),
+						Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+						Actor:          by.Actor,
+						Executor:       by.Executor,
+						OperationID:    by.OperationID,
+						PriceID:        &pid,
+						ProductID:      &prodID,
+						Payload:        payload,
+					}); err != nil {
+						return err
+					}
+					renewFactAt = maxTime(renewFactAt, planAt)
+				}
+			} else if params.ProviderBill != nil {
+				termsChanged := price.ID != subscription.PriceID ||
+					price.ProductID != subscription.ProductID ||
+					!sameIntPtrVal(price.AccessDurationHours, subscription.AccessDurationHoursSnapshot) ||
+					price.ProviderAccessDefault != subscription.ProviderAccessDefaultSnapshot
+				if termsChanged {
+					planAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, now, subscriptionlog.FactPlanChanged)
+					if err != nil {
+						return err
+					}
+					pid := price.ID
+					prodID := price.ProductID
+					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+						MerchantID:     subscription.MerchantID,
+						SubscriptionID: subscription.ID,
+						FactType:       subscriptionlog.FactPlanChanged,
+						EffectiveAt:    planAt,
+						ObservedAt:     now.UTC(),
+						DedupeKey:      "renewal_terms:" + subscription.ID.String() + ":" + periodStartsAt.UTC().Format(time.RFC3339Nano),
+						Source:         subscriptionlog.NormalizeFactSource(by.Origin, "system"),
+						Actor:          by.Actor,
+						Executor:       by.Executor,
+						OperationID:    by.OperationID,
+						PriceID:        &pid,
+						ProductID:      &prodID,
+						Payload: map[string]any{
+							"price_id":                         price.ID,
+							"product_id":                       price.ProductID,
+							"quantity":                         CloneQuantity(subscription.Quantity),
+							"calendar_anchor_at":               utcTimePtr(subscription.CalendarAnchorAt),
+							"access_duration_hours_snapshot":   price.AccessDurationHours,
+							"provider_access_default_snapshot": price.ProviderAccessDefault,
+						},
+					}); err != nil {
+						return err
+					}
+					renewFactAt = maxTime(renewFactAt, planAt)
+				}
+			}
+		}
+
 		// Both observed and accepted inputs share one local effect writer.
 		// A payment row alone does not finish an accepted renewal.
 		productName := newProduct.DisplayName
@@ -441,6 +573,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			PreserveLifecycle: preserveLifecycle, Reinstate: params.AllowTerminalReactivation, KeepCanceled: params.KeepCanceled,
 			SeatsChanged:      !SameQuantity(subscription.Quantity, fromQuantity),
 			ResizedProductIDs: resizedProductIDs,
+			FactAt:            renewFactAt,
 		})
 		if err != nil {
 			return err

@@ -16,15 +16,18 @@ import (
 // CLI) supplies the system-origin scheduler. The caller supplies a
 // merchant-scoped context at Run time.
 func NewEngine(d *db.DB, cfg *billing.Config, contacts identity.Directory, fetchers map[Provider]RailFetcher, cancels subscriptions.ProviderCancelScheduler) *Engine {
-	decisions := NewDecisionApplier(d, cancels)
-	decisions.LC.SetConfig(cfg)
+	lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, nil)
+	lc.SetConfig(cfg)
+	if cancels != nil {
+		lc.SetProviderCancelScheduler(cancels)
+	}
 	e := &Engine{
 		Fetchers: fetchers,
 		Store:    &PGStore{DB: d},
 		Local:    &PGLocalStateLoader{DB: d, Contacts: contacts},
 		Writer:   &PGLocalWriter{DB: d},
-		// Subscription transitions route through the decider.
-		Decisions: decisions,
+		// Subscription transitions route through ReprojectAndSync.
+		Lifecycle: lc,
 		// Evidence-staleness floor, read per run from the destructive policy.
 		Policy: destructive.New(d),
 		// Enforced subscription changes retain a maintenance record.

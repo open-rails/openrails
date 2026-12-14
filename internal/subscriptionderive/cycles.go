@@ -27,6 +27,18 @@ func (c billingCycle) add(t time.Time, n int) time.Time {
 	return t.Add(time.Duration(n*c.hours) * time.Hour)
 }
 
+func (c billingCycle) addAnchored(anchor *time.Time, t time.Time, n int) time.Time {
+	t = t.UTC()
+	if c.months > 0 && anchor != nil && !anchor.IsZero() && n != 0 {
+		au := anchor.UTC()
+		delta := (t.Year()-au.Year())*12 + int(t.Month()-au.Month())
+		if delta >= 0 && delta%c.months == 0 && calendarutil.AddMonths(au, delta).Equal(t) {
+			return calendarutil.AddMonths(au, delta+n*c.months)
+		}
+	}
+	return c.add(t, n)
+}
+
 func (c billingCycle) hoursAt(start time.Time) int {
 	if c.months > 0 {
 		if !start.IsZero() {
@@ -283,6 +295,7 @@ type stage1State struct {
 	providerAccessDefaultSnapshot bool
 	pending                       *models.ScheduledChange
 	providerTerms                 *models.ProviderTerms
+	termsAnchorAt                 *time.Time
 	termsDueAt                    *time.Time
 	awaitingMethodOpening         bool
 	cycle                         billingCycle
@@ -455,6 +468,10 @@ func resolveStage1(ci canonicalInput) stage1State {
 				}
 				if st.priceID == uuid.Nil && p.PriceID != uuid.Nil {
 					st.priceID = p.PriceID
+				}
+				if !p.AnchorAt.IsZero() {
+					a := p.AnchorAt.UTC()
+					st.termsAnchorAt = &a
 				}
 				if !p.DueAt.IsZero() {
 					d := p.DueAt.UTC()
@@ -690,6 +707,16 @@ func resolveStage1(ci canonicalInput) stage1State {
 }
 
 func resolveCycle(ci canonicalInput, st stage1State) billingCycle {
+	// Accepted provider terms govern recurring cadence on provider-billed
+	// schedules even when catalog price metadata still reflects an older or
+	// introductory interval.
+	if st.collectionPolicy != models.CollectionPolicyEngine && st.providerTerms != nil &&
+		(st.providerTerms.PriceID == uuid.Nil || st.priceID == uuid.Nil || st.providerTerms.PriceID == st.priceID) {
+		c := billingCycle{hours: st.providerTerms.Hours, months: st.providerTerms.Months}
+		if c.known() {
+			return c
+		}
+	}
 	if ci.in.PriceCadences != nil && st.priceID != uuid.Nil {
 		if pc, ok := ci.in.PriceCadences[st.priceID]; ok {
 			c := billingCycle{hours: pc.CycleHours, months: pc.CycleMonths}
@@ -718,6 +745,13 @@ func resolveCycle(ci canonicalInput, st stage1State) billingCycle {
 		}
 	}
 	return billingCycle{}
+}
+
+func cycleAnchorOf(st stage1State) *time.Time {
+	if st.collectionPolicy == models.CollectionPolicyEngine {
+		return st.calendarAnchorAt
+	}
+	return st.termsAnchorAt
 }
 
 func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, effective *time.Time) {
@@ -864,6 +898,7 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 
 	// 1. Paid unreversed invoices (all policies; covers $0 and full prepaid credit).
 	paidInvoiceIDs := make(map[uuid.UUID]bool)
+	paidInvoiceByID := make(map[uuid.UUID]InvoiceFact)
 	for _, inv := range ci.invoices {
 		if inv.Status != "paid" || inv.Reversed {
 			continue
@@ -878,6 +913,7 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		if inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
 			id := inv.ID
 			paidInvoiceIDs[id] = true
+			paidInvoiceByID[id] = inv
 			addSpan(PaidSpan{
 				Start:        cloneTimePtr(inv.PeriodStartsAt),
 				End:          inv.PeriodEndsAt.UTC(),
@@ -890,10 +926,11 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		} else if !evAt.IsZero() && st.cycle.known() {
 			id := inv.ID
 			paidInvoiceIDs[id] = true
+			paidInvoiceByID[id] = inv
 			s := evAt
 			addSpan(PaidSpan{
 				Start:        &s,
-				End:          st.cycle.add(s, 1),
+				End:          st.cycle.addAnchored(cycleAnchorOf(st), s, 1),
 				Source:       "paid_invoice_cycle",
 				EvidenceAt:   evAt,
 				InvoiceID:    &id,
@@ -919,11 +956,26 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			})
 			continue
 		}
+		if p.InvoiceID != nil {
+			if inv, ok := paidInvoiceByID[*p.InvoiceID]; ok && inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
+				addSpan(PaidSpan{
+					Start:        cloneTimePtr(inv.PeriodStartsAt),
+					End:          inv.PeriodEndsAt.UTC(),
+					Source:       "settled_payment_invoice",
+					EvidenceAt:   p.OccurredAt.UTC(),
+					PaymentID:    &pid,
+					InvoiceID:    cloneUUIDPtr(p.InvoiceID),
+					KeepCanceled: p.KeepCanceled || inv.KeepCanceled,
+					FromPayment:  true,
+				})
+				continue
+			}
+		}
 		if !st.cycle.known() {
 			continue
 		}
 		s := p.OccurredAt.UTC()
-		e := st.cycle.add(s, 1)
+		e := st.cycle.addAnchored(cycleAnchorOf(st), s, 1)
 
 		// Safe NMI intro-alignment on the latest settled payment ONLY when:
 		//   - zero non-verify declines occurred after p.OccurredAt, AND
@@ -1077,6 +1129,14 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 
 		// Verified nmi_pass_over: only when prior cycle paid & no multi-cycle unpaid decline streak.
 		hasResumed := hasFactType(ci.facts, FactCollectionResumed)
+		if !hasResumed {
+			for _, inv := range ci.invoices {
+				if inv.BillKind == "renewal" && inv.DunningResumedAt != nil {
+					hasResumed = true
+					break
+				}
+			}
+		}
 		for _, f := range ci.facts {
 			if f.Type != FactNMIPassOver || f.PassOver == nil {
 				continue
@@ -1085,7 +1145,23 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			if !po.NextBillingAt.After(po.FromDue) {
 				continue
 			}
-			if canPassOverToActive(po.FromDue.UTC(), st.cycle, settledPayments, res.spans, failedAttempts, hasResumed) {
+			passOverResumed := hasResumed
+			if !passOverResumed {
+				if _, latest := latestValidSpan(res.spans); latest != nil && po.FromDue.UTC().After(latest.End) {
+					ownAttemptOnPaid := false
+					paidFloor := latest.End.Add(-AlignmentSlack(latest.Start, &latest.End))
+					for _, a := range failedAttempts {
+						if !a.ProviderSchedule && !a.AttemptedAt.UTC().Before(paidFloor) && a.AttemptedAt.UTC().Before(po.FromDue.UTC()) {
+							ownAttemptOnPaid = true
+							break
+						}
+					}
+					if !ownAttemptOnPaid {
+						passOverResumed = true
+					}
+				}
+			}
+			if canPassOverToActive(po.FromDue.UTC(), st.cycle, settledPayments, res.spans, failedAttempts, passOverResumed) {
 				var priorStart *time.Time
 				if _, latest := latestValidSpan(res.spans); latest != nil && latest.Start != nil && latest.Start.Before(po.NextBillingAt.UTC()) {
 					priorStart = cloneTimePtr(latest.Start)
@@ -1305,15 +1381,6 @@ func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []Pa
 		}
 	}
 
-	// Reject if a multi-cycle unpaid decline streak exists before this due cycle.
-	earlierCutoff := due.Add(-DefaultAlignmentSlack)
-	for _, a := range failedAttempts {
-		at := a.AttemptedAt.UTC()
-		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
-			return false
-		}
-	}
-
 	if !latestPaid.IsZero() {
 		if hasResumed {
 			return true
@@ -1330,6 +1397,15 @@ func canPassOverToActive(due time.Time, cycle billingCycle, settledPayments []Pa
 			return true
 		}
 		if latest.Start.Before(priorFloor) {
+			return false
+		}
+	}
+
+	// Reject if a multi-cycle unpaid decline streak exists before this due cycle.
+	earlierCutoff := due.Add(-DefaultAlignmentSlack)
+	for _, a := range failedAttempts {
+		at := a.AttemptedAt.UTC()
+		if at.Before(earlierCutoff) && (latestPaid.IsZero() || at.After(latestPaid)) {
 			return false
 		}
 	}

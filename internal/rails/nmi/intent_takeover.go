@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
@@ -220,23 +221,45 @@ func (h *NMIScheduleTakeoverHandler) finalizeTakeover(ctx context.Context, inten
 		if sub.MerchantID != intent.MerchantID || sub.PspID != target.PSPID || strings.TrimSpace(sub.RailSubscriptionID) != target.RailSubscriptionID {
 			return errors.New("subscription provider binding changed during takeover")
 		}
+		if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.Rail != models.RailNMI || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return errors.New("subscription could not be transitioned to engine collection policy")
+		}
+		if err := reconcile.MarkProviderScheduleCanceled(ctx, q, intent.MerchantID, target.PSPID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction); err != nil {
+			return err
+		}
 		by := subscriptionlog.Attribution{
 			Origin:   "admin",
 			Actor:    models.DerefStr(intent.Actor),
 			Decision: "nmi_schedule_takeover",
 		}
-		rows, err := subscriptionlog.TakeoverToEngine(ctx, q, by, gen.TakeoverSubscriptionToEngineParams{
-			MerchantID: intent.MerchantID,
-			ID:         sub.ID,
-			Now:        now,
-		})
+		if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+			MerchantID:      intent.MerchantID,
+			SubscriptionID:  sub.ID,
+			FactType:        subscriptionlog.FactTakeoverCompleted,
+			EffectiveAt:     now,
+			ObservedAt:      now,
+			DedupeKey:       "takeover:" + intent.ID.String(),
+			Source:          "action",
+			Actor:           by.Actor,
+			ActionID:        &intent.ID,
+			PaymentMethodID: sub.PaymentMethodID,
+			Payload: map[string]any{
+				"old_rail_subscription_id": target.RailSubscriptionID,
+				"new_collection_policy":    string(models.CollectionPolicyEngine),
+				"payment_method_id":        sub.PaymentMethodID,
+				"open":                     false,
+			},
+		}); err != nil {
+			return err
+		}
+		results, err := subscriptionlog.ReprojectInTx(ctx, d, intent.MerchantID, []uuid.UUID{sub.ID}, now, subscriptionlog.WithSkipActions(), subscriptionlog.WithAttribution(by))
 		if err != nil {
 			return err
 		}
-		if len(rows) != 1 {
+		if len(results) != 1 || results[0].Row.CollectionPolicy != string(models.CollectionPolicyEngine) || results[0].Row.RailSubscriptionID != nil {
 			return errors.New("subscription could not be transitioned to engine collection policy")
 		}
-		return reconcile.MarkProviderScheduleCanceled(ctx, q, intent.MerchantID, target.PSPID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction)
+		return nil
 	})
 }
 

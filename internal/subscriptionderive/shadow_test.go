@@ -141,3 +141,30 @@ func TestShadowCompareSubscription_ToleranceAndSampleCap(t *testing.T) {
 	require.Len(t, rep.Categories[ParityCategoryStatusDiff].Samples, shadowMaxSamples)
 	require.Equal(t, 1, rep.CategoryCounts[ParityCategoryInvariantError])
 }
+
+func TestAppendSynthesizedPendingChange(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	priceID := uuid.New()
+	sub := gen.BillingSubscription{
+		ID:                 uuid.New(),
+		PriceID:            &priceID,
+		PendingFromPriceID: &priceID,
+		PendingPriceID:     &priceID,
+		PendingEffectiveAt: &now,
+		PendingAt:          &now,
+		UpdatedAt:          now,
+	}
+
+	got := appendSynthesizedPendingChange(sub, nil)
+	require.Len(t, got, 1)
+	require.Equal(t, FactScheduledChangeSet, got[0].Type)
+	require.NotNil(t, got[0].ScheduledChange)
+	require.Equal(t, priceID, got[0].ScheduledChange.PriceID)
+	require.True(t, got[0].ScheduledChange.EffectiveAt.Equal(now))
+
+	// A scheduled change applied at or after pending_at prevents re-synthesizing.
+	applied := []Fact{{ID: uuid.New(), Type: FactScheduledChangeApplied, EffectiveAt: now.Add(time.Minute)}}
+	gotApplied := appendSynthesizedPendingChange(sub, applied)
+	require.Len(t, gotApplied, 1)
+	require.Equal(t, FactScheduledChangeApplied, gotApplied[0].Type)
+}
