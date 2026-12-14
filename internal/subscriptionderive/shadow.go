@@ -1115,6 +1115,7 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				EndedAt:             shadowJSONTimePtr(raw, "ended_at"),
 				ReasonOnly:          shadowJSONBool(raw, "reason_only"),
 				OverwriteImport:     shadowJSONBool(raw, "overwrite_import"),
+				HistoricalBackfill:  r.DedupeKey == "migration:0009:cancel",
 			}
 
 		case FactReinstateRequested:

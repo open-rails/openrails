@@ -1274,7 +1274,8 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerConfirmedGone &&
-		!endedFromImportOnly {
+		!endedFromImportOnly &&
+		!isHistoricalBackfillEnd(ci, st, *out) {
 		coolingOff := ci.in.Controls.DeferredDeleteCoolingOff
 		if out.EndReason != nil {
 			switch *out.EndReason {
