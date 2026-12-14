@@ -102,4 +102,138 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, "mastercard", *money.Card.Brand)
 		require.Equal(t, "5454", *money.Card.Last4)
 	})
+
+	t.Run("OR-J08-S141/partly-credited-checkout-pays-the-amount-due-by-card", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "member-s141", DisplayName: "Member S141", Ownership: catalog.OwnershipUnique, Entitlements: []string{"member:s141"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "monthly-s141", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalMonths: ptr(1)},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(a.alice)
+		_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: aliceID, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "s141",
+		}})
+		require.NoError(t, err)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, decUSD(5_000_000), session.Total)
+		require.Equal(t, decUSD(4_000_000), session.CreditedAmount)
+		require.Equal(t, decUSD(1_000_000), session.AmountDue)
+
+		pay := billing.PayParams{
+			ExpectedTotal: decUSD(1_000_000),
+			Payment: billing.PaymentParams{
+				Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}),
+				BillingDetails: billedTo("US", "10001"),
+			},
+			Reusable: ptr(true),
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "s141-pay"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
+		require.NotNil(t, paid.InvoiceID)
+
+		sales := journal.core.Sales()
+		require.Len(t, sales, 1)
+		require.Equal(t, "1.00", sales[0].Amount)
+
+		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *paid.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, decUSD(5_000_000), invoice.Total)
+		require.Equal(t, decUSD(4_000_000), invoice.CreditedAmount)
+		require.Equal(t, decUSD(0), invoice.AmountDue)
+		require.NotNil(t, invoice.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(1_000_000), payment.Amount)
+
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+			CustomerID: aliceID, Entitlements: []string{"member:s141"},
+		})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["member:s141"])
+
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(0), funds.Balance)
+	})
+
+	t.Run("OR-J08-S142/fully-credited-recurring-checkout-verifies-a-card-for-zero", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "member-s142", DisplayName: "Member S142", Ownership: catalog.OwnershipUnique, Entitlements: []string{"member:s142"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "monthly-s142", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalMonths: ptr(1)},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(a.alice)
+		_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: aliceID, Currency: "USD", Amount: decUSD(10_000_000), Source: "critical", SourceID: "s142",
+		}})
+		require.NoError(t, err)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, decUSD(5_000_000), session.Total)
+		require.Equal(t, decUSD(5_000_000), session.CreditedAmount)
+		require.Equal(t, decUSD(0), session.AmountDue)
+
+		pay := billing.PayParams{
+			ExpectedTotal: decUSD(0),
+			Payment: billing.PaymentParams{
+				Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}),
+				BillingDetails: billedTo("US", "10001"),
+			},
+			Reusable: ptr(true),
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "s142-pay"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
+		require.NotNil(t, paid.InvoiceID)
+
+		require.Empty(t, journal.core.Sales())
+		require.Len(t, journal.core.Validations(""), 1)
+
+		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *paid.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, decUSD(5_000_000), invoice.Total)
+		require.Equal(t, decUSD(5_000_000), invoice.CreditedAmount)
+		require.Equal(t, decUSD(0), invoice.AmountDue)
+		require.NotEmpty(t, invoice.Lines)
+		require.NotNil(t, invoice.Lines[0].SubscriptionID)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, sub.Status)
+
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+			CustomerID: aliceID, Entitlements: []string{"member:s142"},
+		})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["member:s142"])
+
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(5_000_000), funds.Balance)
+	})
 }
