@@ -51,7 +51,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
-	due := max(models.DerefInt64(row.Total)-row.CreditedAmount, 0)
+	due := sessionAmountDue(row)
 	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || charge.Amount != due || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
 		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
 	}

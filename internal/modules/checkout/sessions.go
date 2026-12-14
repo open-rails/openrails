@@ -91,10 +91,16 @@ type Session struct {
 // IsDraft is a session its customer still edits.
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
+// sessionAmountDue returns what remains payable on a checkout session row after
+// applied prepaid fiat credit (never negative).
+func sessionAmountDue(row gen.BillingCheckoutSession) int64 {
+	return max(models.DerefInt64(row.Total)-row.CreditedAmount, 0)
+}
+
 // AmountDue returns what remains payable on the session after applied prepaid
 // fiat credit (never negative).
 func (s *Session) AmountDue() int64 {
-	return max(models.DerefInt64(s.Total)-s.CreditedAmount, 0)
+	return sessionAmountDue(s.BillingCheckoutSession)
 }
 
 // Preview prices the same lines as Create, applying an optional promo code
@@ -394,7 +400,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 					if perr != nil {
 						return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
 					}
-					if want != max(models.DerefInt64(prior.Total)-prior.CreditedAmount, 0) {
+					if want != sessionAmountDue(prior) {
 						return invoices.ErrTotalChanged
 					}
 				}
@@ -693,7 +699,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 					return err
 				}
 			}
-			paidNow = !awaitingShipping && max(models.DerefInt64(row.Total)-row.CreditedAmount, 0) == 0 && !quote.HasRecurring()
+			paidNow = !awaitingShipping && sessionAmountDue(row) == 0 && !quote.HasRecurring()
 		}
 		if applied != nil {
 			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, applied, now); err != nil {

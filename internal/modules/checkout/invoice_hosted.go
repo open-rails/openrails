@@ -281,7 +281,7 @@ func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.U
 		if err != nil {
 			return p, err
 		}
-		if sessionCustomerUUID(current) != target.customer || models.DerefInt64(current.Total) != target.total || models.DerefStr(current.Currency) != target.currency ||
+		if sessionCustomerUUID(current) != target.customer || sessionAmountDue(current) != target.total || models.DerefStr(current.Currency) != target.currency ||
 			current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
 			return p, ErrNotPayable
 		}
