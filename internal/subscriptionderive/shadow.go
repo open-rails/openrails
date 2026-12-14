@@ -677,6 +677,8 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 				Immediate:           imm,
 				CancelReason:        cancelReason,
 				ProviderPaidThrough: shadowJSONTimePtr(raw, "provider_paid_through"),
+				CanceledAt:          shadowJSONTimePtr(raw, "canceled_at"),
+				EndedAt:             shadowJSONTimePtr(raw, "ended_at"),
 			}
 
 		case FactReinstateRequested:

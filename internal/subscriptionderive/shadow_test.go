@@ -35,9 +35,12 @@ func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
 
 	endReason := "user"
 	imm := false
+	cancelAt := now.Add(-time.Hour)
+	endedAt := now.Add(24 * time.Hour)
 	cancelPayload, err := json.Marshal(map[string]any{
-		"canceled_at":          now.Add(-time.Hour),
-		"cancel_at_period_end": true,
+		"canceled_at":          cancelAt,
+		"ended_at":             endedAt,
+		"cancel_at_period_end": false,
 	})
 	require.NoError(t, err)
 
@@ -55,8 +58,8 @@ func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
 		{
 			ID:          uuid.New(),
 			FactType:    string(FactCancelRequested),
-			EffectiveAt: now.Add(-time.Hour),
-			ObservedAt:  now.Add(-time.Hour),
+			EffectiveAt: cancelAt,
+			ObservedAt:  cancelAt,
 			Source:      "system",
 			EndReason:   &endReason,
 			Immediate:   &imm,
@@ -68,7 +71,7 @@ func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
 	require.Len(t, facts, 3)
 	require.Equal(t, FactProviderReadSettled, facts[0].Type)
 	require.NotNil(t, facts[0].ProviderRead)
-	require.Equal(t, readAt, facts[0].ProviderRead.ReadAt)
+	require.True(t, readAt.Equal(facts[0].ProviderRead.ReadAt))
 
 	require.Equal(t, FactOpeningAgreement, facts[1].Type)
 	require.NotNil(t, facts[1].Opening)
@@ -79,6 +82,10 @@ func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
 	require.NotNil(t, facts[2].Cancel)
 	require.Equal(t, models.EndReasonUser, facts[2].Cancel.Reason)
 	require.False(t, facts[2].Cancel.Immediate)
+	require.NotNil(t, facts[2].Cancel.CanceledAt)
+	require.True(t, facts[2].Cancel.CanceledAt.Equal(cancelAt))
+	require.NotNil(t, facts[2].Cancel.EndedAt)
+	require.True(t, facts[2].Cancel.EndedAt.Equal(endedAt))
 }
 
 func TestShadowCompareSubscription_ToleranceAndSampleCap(t *testing.T) {

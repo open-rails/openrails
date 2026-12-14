@@ -164,7 +164,7 @@ func TestNMIPrematureNextBillingRegressionAll6Permutations(t *testing.T) {
 			baseline = got
 		} else {
 			require.Equal(t, string(baselineBytes), string(b), "perm %v differed from baseline", perm)
-			require.Equal(t, baseline, got)
+			require.Equal(t, baseline, got) //openrails:testequal all timestamps are UTC literals from fixed fixtures
 		}
 	}
 }
@@ -1349,7 +1349,7 @@ func TestDeriveWithExplanationNMIDecline(t *testing.T) {
 	in := nmiDeclineCaseInput()
 	got, exp := DeriveWithExplanation(in)
 	require.NoError(t, ValidateDerivedInvariants(got))
-	require.Equal(t, Derive(in), got)
+	require.Equal(t, Derive(in), got) //openrails:testequal all timestamps are UTC literals from fixed fixtures
 
 	require.Equal(t, "desired_outbox", exp.Node)
 	require.Equal(t, "derived", exp.Kind)
@@ -1419,7 +1419,7 @@ func TestSessionEarlyCutoffOnUnchangedNMIPoll(t *testing.T) {
 	sess.UpdateObservations(append(slices.Clone(in.Observations), unchangedPoll))
 
 	res2 := sess.Result()
-	require.Equal(t, res1, res2)
+	require.Equal(t, res1, res2) //openrails:testequal all timestamps are UTC literals from fixed fixtures
 
 	counts2 := sess.EvalCounts()
 	require.Equal(t, 2, counts2["canonical_inputs"], "canonical_inputs must recompute on new observation input")
@@ -1494,4 +1494,241 @@ func TestGraphMermaid(t *testing.T) {
 	} {
 		require.Contains(t, m, edge)
 	}
+}
+
+func TestParityCalibrationFixes(t *testing.T) {
+	t.Run("historical_cancel_honors_explicit_ended_at_while_live_cancel_keeps_paid_through", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+		canceledAt := time.Date(2021, 8, 1, 2, 53, 3, 0, time.UTC)
+		endedAt := time.Date(2021, 8, 25, 0, 0, 0, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.Facts = []Fact{
+			{
+				ID:          fixedUUID(230),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: time.Date(2013, 1, 9, 6, 43, 22, 0, time.UTC),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyProvider,
+					Rail:             models.RailCCBill,
+					ProductID:        fixedUUID(11),
+				},
+			},
+			{
+				ID:          fixedUUID(231),
+				Type:        FactCancelRequested,
+				EffectiveAt: canceledAt,
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonUser,
+					Immediate:  false,
+					CanceledAt: tPtr(canceledAt),
+					EndedAt:    tPtr(endedAt),
+				},
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusEnded, got.Status)
+		require.Equal(t, models.EndReasonUser, *got.EndReason)
+		require.NotNil(t, got.CanceledAt)
+		require.True(t, got.CanceledAt.Equal(canceledAt))
+		require.NotNil(t, got.EndedAt)
+		require.True(t, got.EndedAt.Equal(endedAt))
+
+		// Explicit EndedAt earlier than CanceledAt must still clamp to CanceledAt.
+		inEarlier := in
+		earlierEnd := canceledAt.Add(-24 * time.Hour)
+		inEarlier.Facts = slices.Clone(in.Facts)
+		inEarlier.Facts[1].Cancel = &CancelRequestPayload{
+			Reason:     models.EndReasonUser,
+			Immediate:  false,
+			CanceledAt: tPtr(canceledAt),
+			EndedAt:    tPtr(earlierEnd),
+		}
+		gotEarlier := Derive(inEarlier)
+		require.NoError(t, ValidateDerivedInvariants(gotEarlier))
+		require.True(t, gotEarlier.EndedAt.Equal(canceledAt))
+	})
+
+	t.Run("opening_agreement_baseline_preserved_when_no_superseding_evidence", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+		canceledAt := time.Date(2026, 12, 3, 22, 10, 26, 0, time.UTC)
+		readAt := time.Date(2026, 12, 13, 23, 43, 46, 0, time.UTC)
+
+		in := baseInput(models.CollectionPolicyProvider, models.RailCCBill, now)
+		in.PriceCadence = PriceCadence{ProductID: fixedUUID(11)}
+		in.Facts = []Fact{
+			{
+				ID:          fixedUUID(232),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: time.Date(2019, 1, 3, 15, 57, 38, 0, time.UTC),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyProvider,
+					Rail:             models.RailCCBill,
+					ProductID:        fixedUUID(11),
+					PeriodEnd:        tPtr(periodEnd),
+				},
+			},
+			{
+				ID:           fixedUUID(233),
+				Type:         FactProviderReadSettled,
+				EffectiveAt:  readAt,
+				ProviderRead: &ProviderReadPayload{ReadAt: readAt},
+			},
+			{
+				ID:          fixedUUID(234),
+				Type:        FactCancelRequested,
+				EffectiveAt: canceledAt,
+				Cancel: &CancelRequestPayload{
+					Reason:     models.EndReasonUser,
+					Immediate:  false,
+					CanceledAt: tPtr(canceledAt),
+				},
+			},
+		}
+
+		got := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(got))
+		require.Equal(t, models.StatusActive, got.Status)
+		require.True(t, got.CancelAtPeriodEnd)
+		require.Nil(t, got.EndedAt)
+		require.NotNil(t, got.CurrentPeriodEndsAt)
+		require.True(t, got.CurrentPeriodEndsAt.Equal(periodEnd))
+
+		// A contradicting Stripe past_due observation must drop the opening_agreement baseline.
+		stripeStart := now.Add(-2 * 24 * time.Hour)
+		inStripe := baseInput(models.CollectionPolicyProvider, models.RailStripe, now)
+		inStripe.Facts = []Fact{
+			{
+				ID:          fixedUUID(235),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: now.Add(-30 * 24 * time.Hour),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyProvider,
+					Rail:             models.RailStripe,
+					PriceID:          fixedUUID(10),
+					ProductID:        fixedUUID(11),
+					PeriodEnd:        tPtr(now.Add(20 * 24 * time.Hour)),
+				},
+			},
+		}
+		inStripe.Observations = []ObservationFact{
+			{
+				ID:             fixedUUID(236),
+				ObservedAt:     now.Add(-time.Hour),
+				Status:         ObsStatusPastDue,
+				PeriodStartsAt: tPtr(stripeStart),
+				NextBillingAt:  tPtr(now.Add(28 * 24 * time.Hour)),
+				Source:         "stripe_api",
+			},
+		}
+		gotStripe := Derive(inStripe)
+		require.NoError(t, ValidateDerivedInvariants(gotStripe))
+		require.Equal(t, models.StatusPastDue, gotStripe.Status)
+		require.True(t, gotStripe.CurrentPeriodEndsAt.Equal(stripeStart))
+	})
+
+	t.Run("ended_nmi_schedule_never_auto_revives_or_overwrites_end_reason", func(t *testing.T) {
+		now := time.Date(2026, 12, 14, 1, 50, 0, 0, time.UTC)
+		endedAt := time.Date(2025, 10, 21, 17, 44, 2, 0, time.UTC)
+		postPayID := fixedUUID(240)
+
+		// Sub-case A: ended (unknown) with post-end NMI payment + later paused & exhaustive absent obs.
+		inPausedAbsent := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+		inPausedAbsent.Facts = []Fact{
+			{
+				ID:          fixedUUID(238),
+				Type:        FactOpeningAgreement,
+				EffectiveAt: time.Date(2024, 7, 4, 19, 6, 1, 0, time.UTC),
+				Opening: &OpeningAgreementPayload{
+					CollectionPolicy: models.CollectionPolicyNMISchedule,
+					Rail:             models.RailNMI,
+					PriceID:          fixedUUID(10),
+					ProductID:        fixedUUID(11),
+				},
+			},
+			{
+				ID:          fixedUUID(239),
+				Type:        FactCancelRequested,
+				EffectiveAt: endedAt,
+				Cancel: &CancelRequestPayload{
+					Reason:  models.EndReasonUnknown,
+					EndedAt: tPtr(endedAt),
+				},
+			},
+		}
+		inPausedAbsent.Payments = []PaymentFact{
+			{
+				ID:            postPayID,
+				TransactionID: "nmi_post_end",
+				OccurredAt:    time.Date(2026, 3, 19, 9, 14, 49, 0, time.UTC),
+				AmountCents:   2300,
+				Currency:      "USD",
+				Succeeded:     true,
+			},
+		}
+		inPausedAbsent.Observations = []ObservationFact{
+			{
+				ID:         fixedUUID(241),
+				ObservedAt: now.Add(-30 * time.Minute),
+				Status:     ObsStatusActive,
+				Paused:     true,
+				Source:     "migration",
+			},
+			{
+				ID:               fixedUUID(242),
+				ObservedAt:       now.Add(-5 * time.Minute),
+				Status:           ObsStatusAbsent,
+				ExhaustiveRoster: true,
+				Source:           "roster",
+			},
+		}
+
+		gotA := Derive(inPausedAbsent)
+		require.NoError(t, ValidateDerivedInvariants(gotA))
+		require.Equal(t, models.StatusEnded, gotA.Status)
+		require.NotNil(t, gotA.EndReason)
+		require.Equal(t, models.EndReasonUnknown, *gotA.EndReason)
+		require.True(t, gotA.EndedAt.Equal(endedAt))
+		require.Equal(t, []uuid.UUID{postPayID}, gotA.ChargeAfterCancelIDs)
+
+		// Sub-case B: ended (unknown) with post-end NMI payment + active NMI schedule (still_billing_canceled).
+		inStillBilling := inPausedAbsent
+		inStillBilling.Observations = []ObservationFact{
+			{
+				ID:            fixedUUID(243),
+				ObservedAt:    now.Add(-5 * time.Minute),
+				Status:        ObsStatusActive,
+				NextBillingAt: tPtr(time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)),
+				IntervalDays:  30,
+				Source:        "roster",
+			},
+		}
+
+		gotB := Derive(inStillBilling)
+		require.NoError(t, ValidateDerivedInvariants(gotB))
+		require.Equal(t, models.StatusEnded, gotB.Status)
+		require.NotNil(t, gotB.EndReason)
+		require.Equal(t, models.EndReasonUnknown, *gotB.EndReason)
+		require.True(t, gotB.EndedAt.Equal(endedAt))
+		require.Equal(t, []uuid.UUID{postPayID}, gotB.ChargeAfterCancelIDs)
+
+		// Explicit operator reinstatement (adopt_or_revive) revives it back to Active.
+		inReinstated := inStillBilling
+		inReinstated.Facts = append(slices.Clone(inStillBilling.Facts), Fact{
+			ID:          fixedUUID(244),
+			Type:        FactReinstateRequested,
+			EffectiveAt: now.Add(-time.Minute),
+			Reinstate: &ReinstatePayload{
+				PeriodStart: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
+				PeriodEnd:   time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC),
+			},
+		})
+		gotReinstated := Derive(inReinstated)
+		require.NoError(t, ValidateDerivedInvariants(gotReinstated))
+		require.Equal(t, models.StatusActive, gotReinstated.Status)
+		require.Nil(t, gotReinstated.EndReason)
+	})
 }

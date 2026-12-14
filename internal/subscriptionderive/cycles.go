@@ -1013,6 +1013,7 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		if st.providerReadAt == nil {
 			addUnreadImportSpans(ci, addSpan)
 		}
+		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
 
 		// Delayed-start NMI schedule: zero payments + zero declines + start_date >= truncDay(Now) + next > Now.
 		if len(settledPayments) == 0 && len(failedAttempts) == 0 && st.latestLiveObs != nil &&
@@ -1097,6 +1098,7 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		if st.providerReadAt == nil {
 			addUnreadImportSpans(ci, addSpan)
 		}
+		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
 
 		switch st.rail {
 		case models.RailStripe:
@@ -1199,6 +1201,43 @@ func addUnreadImportSpans(ci canonicalInput, addSpan func(PaidSpan)) {
 				EvidenceAt: ib.DeclaredAt.UTC(),
 			})
 		}
+	}
+}
+
+// addOpeningAgreementBaselineSpans preserves a non-engine opening_agreement
+// period span when no settled payments/invoices, declines, or contradicting
+// provider schedule observations supersede it.
+func addOpeningAgreementBaselineSpans(ci canonicalInput, st stage1State, hasSettled, hasDeclines bool, addSpan func(PaidSpan)) {
+	if hasSettled || hasDeclines {
+		return
+	}
+	for _, f := range ci.facts {
+		if f.Type != FactOpeningAgreement || f.Opening == nil || f.Opening.PeriodEnd == nil || f.Opening.PeriodEnd.IsZero() {
+			continue
+		}
+		end := f.Opening.PeriodEnd.UTC()
+		if st.latestObs != nil {
+			if st.latestObs.EndReason == models.EndReasonChargeback {
+				continue
+			}
+			if st.rail == models.RailStripe && st.latestObs.Status == ObsStatusPastDue {
+				continue
+			}
+			if (st.latestObs.Status == ObsStatusCanceled || st.latestObs.Status == ObsStatusExpired) &&
+				st.latestObs.NextBillingAt != nil && end.After(st.latestObs.NextBillingAt.UTC().Add(DefaultAlignmentSlack)) {
+				continue
+			}
+		}
+		if st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil &&
+			end.After(st.latestLiveObs.NextBillingAt.UTC().Add(DefaultAlignmentSlack)) {
+			continue
+		}
+		addSpan(PaidSpan{
+			Start:      cloneTimePtr(f.Opening.PeriodStart),
+			End:        end,
+			Source:     "opening_agreement",
+			EvidenceAt: f.EffectiveAt.UTC(),
+		})
 	}
 }
 

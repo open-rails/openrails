@@ -201,7 +201,6 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			out.TerminalCertainty = ""
 			out.IssuerDeferred = false
 			allRecorded = true
-			anyAttempt = false
 
 		case dunningEvSkipped:
 			if !out.Open {

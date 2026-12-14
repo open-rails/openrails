@@ -190,6 +190,8 @@ type CancelRequestPayload struct {
 	Immediate           bool
 	CancelReason        string
 	ProviderPaidThrough *time.Time
+	CanceledAt          *time.Time
+	EndedAt             *time.Time
 }
 
 type ReinstatePayload struct {

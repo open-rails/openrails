@@ -254,17 +254,21 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			reason := models.EndReasonUser
 			immediate := false
 			var providerPaidThrough *time.Time
+			var canceledAt *time.Time
+			var explicitEndedAt *time.Time
 			if ev.fact.Cancel != nil {
 				if ev.fact.Cancel.Reason != "" {
 					reason = ev.fact.Cancel.Reason
 				}
 				immediate = ev.fact.Cancel.Immediate
 				providerPaidThrough = cloneTimePtr(ev.fact.Cancel.ProviderPaidThrough)
+				canceledAt = cloneTimePtr(ev.fact.Cancel.CanceledAt)
+				explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
 			}
-			applyCancel(&out, ev.at, reason, immediate, providerPaidThrough)
+			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough)
 
 		case lcEvDispute:
-			applyCancel(&out, ev.at, models.EndReasonChargeback, true, nil)
+			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil)
 
 		case lcEvResume:
 			if canResume(out, ev.at) {
@@ -610,8 +614,12 @@ func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCa
 	return nil, false
 }
 
-func applyCancel(out *DerivedSubscription, at time.Time, reason models.EndReason, immediate bool, providerPaidThrough *time.Time) {
+func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEndedAt *time.Time, reason models.EndReason, immediate bool, providerPaidThrough *time.Time) {
 	at = at.UTC()
+	cAt := at
+	if canceledAt != nil && !canceledAt.IsZero() {
+		cAt = canceledAt.UTC()
+	}
 	if reason == "" {
 		reason = models.EndReasonUser
 	}
@@ -669,20 +677,29 @@ func applyCancel(out *DerivedSubscription, at time.Time, reason models.EndReason
 	}
 
 	r := reason
-	cAt := at
 	out.EndReason = &r
 	out.CanceledAt = &cAt
 
-	if out.Status == models.StatusActive && !isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+	hasExplicitEnd := explicitEndedAt != nil && !explicitEndedAt.IsZero()
+	if out.Status == models.StatusActive && !isImmediate && !hasExplicitEnd && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
 		out.Status = models.StatusActive
 		out.CancelAtPeriodEnd = true
 		out.EndedAt = nil
 		return
 	}
 
-	end := at
-	if !isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
-		end = *out.CurrentPeriodEndsAt
+	end := cAt
+	if !isImmediate {
+		if hasExplicitEnd {
+			if explicitEndedAt.UTC().After(end) {
+				end = explicitEndedAt.UTC()
+			}
+			if providerPaidThrough != nil && !providerPaidThrough.IsZero() && providerPaidThrough.UTC().After(end) {
+				end = providerPaidThrough.UTC()
+			}
+		} else if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+			end = *out.CurrentPeriodEndsAt
+		}
 	}
 	if isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
 		pt := at
@@ -715,6 +732,11 @@ func canResume(out DerivedSubscription, at time.Time) bool {
 }
 
 func isRevivableEnd(policy models.CollectionPolicy, reason models.EndReason) bool {
+	if policy == models.CollectionPolicyNMISchedule {
+		// Ended NMI schedules that continue billing stay ended for operator
+		// drift resolution and revive only via explicit reinstatement.
+		return false
+	}
 	if reason == models.EndReasonDunningExhausted || reason == models.EndReasonUnpaidCutoff || reason == models.EndReasonUnknown {
 		return true
 	}
