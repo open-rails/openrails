@@ -85,6 +85,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND invoice_id = sqlc.arg(invoice_id)::uuid
 FOR UPDATE;
 
+-- name: ListCommitInstallmentsByInvoiceIDForUpdate :many
+SELECT * FROM billing.commit_installments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND invoice_id = sqlc.arg(invoice_id)::uuid
+ORDER BY commit_id, sequence ASC
+FOR UPDATE;
+
 -- name: GetCommitInstallmentByGrantID :one
 SELECT * FROM billing.commit_installments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -210,3 +217,52 @@ WHERE status = 'scheduled'
        OR (due_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY due_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListDuePostpaidInstallmentsForCustomer :many
+-- Locks due scheduled postpaid commit installments for one customer and
+-- currency whose period has ended by period_end, for direct consolidation onto
+-- the customer's period usage invoice.
+SELECT sqlc.embed(ci), sqlc.embed(c)
+FROM billing.commit_installments ci
+JOIN billing.commits c ON c.merchant_id = ci.merchant_id AND c.id = ci.commit_id
+WHERE ci.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND ci.customer_id = sqlc.arg(customer_id)::uuid
+  AND c.currency = sqlc.arg(currency)::text
+  AND c.kind = 'postpaid'
+  AND c.status IN ('scheduled', 'active')
+  AND ci.status = 'scheduled'
+  AND ci.period_ends_at <= sqlc.arg(period_end)::timestamptz
+ORDER BY ci.period_ends_at, ci.commit_id, ci.sequence
+FOR UPDATE OF ci, c;
+
+-- name: SumPostpaidQualifiedSpendIncludingDraft :one
+-- Evaluates a customer's qualifying usage spend over [period_starts_at, period_ends_at)
+-- across both finalized non-void usage invoices and the specified draft usage
+-- invoice being finalized right now.
+SELECT GREATEST(
+    COALESCE(SUM((l.amount - l.discount_amount - l.tax_inclusive_amount) - COALESCE(cn.credited, 0)), 0),
+    0
+)::bigint AS qualified_spend
+FROM billing.invoices i
+JOIN billing.invoice_lines l
+    ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+LEFT JOIN billing.prices pr
+    ON pr.merchant_id = l.merchant_id AND pr.id = l.price_id
+LEFT JOIN LATERAL (
+    SELECT COALESCE(SUM(cnl.amount - cnl.tax_inclusive_amount), 0)::bigint AS credited
+    FROM billing.credit_note_lines cnl
+    WHERE cnl.merchant_id = l.merchant_id AND cnl.invoice_line_id = l.id
+) cn ON true
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND i.customer_id = sqlc.arg(customer_id)::uuid
+  AND i.currency = sqlc.arg(currency)::text
+  AND i.origin = 'usage'
+  AND (i.finalized_at IS NOT NULL OR i.id = sqlc.arg(draft_invoice_id)::uuid)
+  AND i.status <> 'void'
+  AND (l.source LIKE 'metered:%' OR l.source = 'usage_session' OR l.source = 'price_drop')
+  AND COALESCE(l.period_starts_at, i.period_starts_at) >= sqlc.arg(period_starts_at)::timestamptz
+  AND COALESCE(l.period_starts_at, i.period_starts_at) < sqlc.arg(period_ends_at)::timestamptz
+  AND (sqlc.narg(applicable_meter_keys)::text[] IS NULL
+       OR (l.source LIKE 'metered:%' AND substring(l.source FROM 9) = ANY(sqlc.narg(applicable_meter_keys)::text[])))
+  AND (sqlc.narg(applicable_product_ids)::uuid[] IS NULL
+       OR COALESCE(l.product_id, pr.product_id) = ANY(sqlc.narg(applicable_product_ids)::uuid[]));

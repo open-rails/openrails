@@ -452,13 +452,11 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 }
 
 // finalize points the local subscription at the new payment method (its own
-// card, or none to follow the default) and records the vault NMI was read
-// billing as an action observation of the schedule mirror — only ever called
-// AFTER the provider side is confirmed. Idempotent; a subscription row gone
-// out-of-band leaves nothing to finalize. Customer-origin swaps may resume
-// dunning; staff swaps preserve it. The recurring mandate moves with it,
-// citing the new card's recurring lineage, else the verification the swap
-// carries.
+// card, or none to follow the default) and links the verified provider
+// read-back to the swap so a carried-over pause can be resumed. A deleted
+// subscription leaves nothing to finalize. Customer swaps may resume dunning;
+// staff swaps preserve it. The recurring mandate cites the new card's lineage
+// or the verification carried by the swap.
 func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, remote nmiint.V5Subscription, readAt time.Time) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -470,13 +468,14 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 			}
 			return err
 		}
+		var scheduleReadbackID uuid.UUID
 		if reconcile.IsMirrorableSubscription(sub) && sub.PspID != uuid.Nil {
 			observation, err := RemoteSubscription(remote, readAt)
 			if err != nil {
 				return err
 			}
-			if err := reconcile.MirrorProviderSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, observation,
-				readAt, reconcile.ObservationSourceAction, nil); err != nil {
+			scheduleReadbackID, err = reconcile.MirrorActionSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, observation, readAt)
+			if err != nil {
 				return err
 			}
 		}
@@ -536,9 +535,10 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 			Source:          subscriptionlog.NormalizeFactSource(intent.Origin, "system"),
 			PaymentMethodID: pmID,
 			Payload: map[string]any{
-				"payment_method_id": pmID,
-				"replaced":          replaced,
-				"clear":             p.Follow,
+				"payment_method_id":    pmID,
+				"replaced":             replaced,
+				"clear":                p.Follow,
+				"schedule_readback_id": scheduleReadbackID,
 			},
 		}); err != nil {
 			return err

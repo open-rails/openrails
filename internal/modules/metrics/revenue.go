@@ -65,7 +65,9 @@ const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHER
 
 // revenueScope is the invoices a range's revenue reads: those with a line
 // still earning from $2 (the earliest instant read), and those with a payment
-// or reversal dated in [$3, $4).
+// or reversal dated in [$3, $4). Paid hybrid usage invoices carrying non-usage
+// consolidated subscription or commit true-up lines are included so those lines
+// recognize under ASC 606 without double-counting usage_line_postings.
 const revenueScope = `WITH scope AS (
     SELECT l.invoice_id FROM billing.invoice_lines l
     WHERE l.merchant_id = $1 AND l.service_starts_at IS NOT NULL AND l.service_ends_at >= $2
@@ -74,7 +76,14 @@ const revenueScope = `WITH scope AS (
     WHERE p.merchant_id = $1 AND p.occurred_at >= $3 AND p.occurred_at < $4
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
-    WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
+    WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.total > 0
+      AND (i.origin <> 'usage' OR EXISTS (
+          SELECT 1 FROM billing.invoice_lines cl
+          WHERE cl.merchant_id = i.merchant_id AND cl.invoice_id = i.id
+            AND cl.service_starts_at IS NOT NULL
+            AND cl.metered_quantity IS NULL
+            AND cl.usage_session_id IS NULL
+      ))
 )
 `
 
@@ -99,19 +108,23 @@ func testCredit(g string) string {
 }
 
 // revenueLinesSQL: each bill's lines in position order, with what they
-// sell, plus the bill's total, own payment and provider-bill flag so
-// loadRevenueLines evaluates revenueScope once and derives non-cash
-// settlements in memory from the loaded payments.
-const revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.credited_amount, b.payment_id,
+// sell, plus the bill's total, own payment, hybrid-usage flag, and
+// provider-bill flag so loadRevenueLines evaluates revenueScope once and
+// derives non-cash settlements in memory from the loaded payments.
+var revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.credited_amount, b.payment_id,
        (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')),
+       (b.origin = 'usage'),
        l.id, (l.amount - l.discount_amount - l.tax_inclusive_amount), COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
-       (l.billing_interval_hours IS NOT NULL OR l.billing_interval_months IS NOT NULL OR b.period_starts_at IS NOT NULL),
+       (l.billing_interval_hours IS NOT NULL OR l.billing_interval_months IS NOT NULL OR (b.origin <> 'usage' AND b.period_starts_at IS NOT NULL)),
        (COALESCE(jsonb_typeof(l.credit_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.credit_grant), 'null') <> 'null'),
        ((l.amount - l.discount_amount - l.tax_inclusive_amount) > 0 AND l.source IS NOT DISTINCT FROM 'provider_adjustment')
 FROM bills b
 JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id = b.id
 LEFT JOIN billing.products pr ON pr.merchant_id = l.merchant_id AND pr.id = l.product_id
+WHERE b.origin <> 'usage'
+   OR (l.service_starts_at IS NOT NULL AND l.metered_quantity IS NULL AND l.usage_session_id IS NULL
+       AND NOT ` + moneyutil.ExcludedTestPSP("b.merchant_id", "b.psp_id") + `)
 ORDER BY b.id, l.position`
 
 // The loaders, each a self-contained statement. Money a test PSP moved
@@ -206,7 +219,7 @@ ORDER BY x.created_at, x.id`
 	// the grant each names, whether it pays a bill (an invoice not of usage),
 	// and the usage invoice it pays and whether a posting drew it there.
 	revenueMovesSQL = `WITH window_tx AS (
-    SELECT x.merchant_id, x.id, x.grant_id, x.invoice_id, x.type, x.currency, x.amount, x.occurred_at, x.operation
+    SELECT x.merchant_id, x.id, x.grant_id, x.invoice_id, x.type, x.currency, x.amount, x.occurred_at, x.operation, x.source_id
     FROM billing.credit_transactions x
     WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3
 ), target_grants AS (
@@ -222,7 +235,7 @@ ORDER BY x.created_at, x.id`
     JOIN billing.credit_transactions y ON y.merchant_id = tg.merchant_id AND y.grant_id = tg.grant_id
 )
 SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
-       COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
+       COALESCE(xi.origin = 'usage', false), (x.operation = 'usage_posting' AND x.source_id NOT LIKE 'consolidate:%'),
        ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''),
        gt.before_balance
 FROM window_tx x
@@ -359,6 +372,14 @@ FROM grid g`
         SELECT src.reversal_kind FROM billing.payments src
         WHERE src.merchant_id = p.merchant_id AND src.id = p.adjustment_payment_id
     ) = 'refund') AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
+    UNION ALL
+    SELECT i.currency, (l.amount - l.discount_amount + l.tax_amount), l.created_at AS at
+    FROM billing.invoice_lines l
+    JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
+    WHERE l.merchant_id = $1 AND l.created_at >= $3
+      AND l.metered_quantity IS NULL AND l.usage_session_id IS NULL
+      AND COALESCE(l.source, '') NOT IN ('chargeback', 'price_drop', 'forgiven')
+      AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
     UNION ALL
     SELECT x.currency, x.amount, x.occurred_at FROM billing.credit_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
@@ -958,6 +979,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		creditedAmount int64
 		paymentID      *uuid.UUID
 		providerBill   bool
+		hybridUsage    bool
 		lines          []lineRow
 	}
 	bills := map[uuid.UUID]*billRow{}
@@ -971,12 +993,12 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		var id uuid.UUID
 		var b billRow
 		var l lineRow
-		if err := rows.Scan(&id, &b.currency, &b.completed, &b.total, &b.creditedAmount, &b.paymentID, &b.providerBill, &l.id, &l.amount, &l.product, &l.starts, &l.ends, &l.ended, &l.months, &l.recurring, &l.credit, &l.skip); err != nil {
+		if err := rows.Scan(&id, &b.currency, &b.completed, &b.total, &b.creditedAmount, &b.paymentID, &b.providerBill, &b.hybridUsage, &l.id, &l.amount, &l.product, &l.starts, &l.ends, &l.ended, &l.months, &l.recurring, &l.credit, &l.skip); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if bills[id] == nil {
-			bills[id] = &billRow{currency: b.currency, completed: b.completed, total: b.total, creditedAmount: b.creditedAmount, paymentID: b.paymentID, providerBill: b.providerBill}
+			bills[id] = &billRow{currency: b.currency, completed: b.completed, total: b.total, creditedAmount: b.creditedAmount, paymentID: b.paymentID, providerBill: b.providerBill, hybridUsage: b.hybridUsage}
 			order = append(order, id)
 			if unit.IsUnitCode(b.currency) {
 				unitBillIDs = append(unitBillIDs, id)
@@ -1150,6 +1172,20 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 			continue
 		}
 		if _, ok := unit.Lookup(b.currency); !ok {
+			continue
+		}
+		if b.hybridUsage {
+			// Non-usage consolidated lines on a paid usage invoice recognize
+			// independently of usage_line_postings (which revenueUsageLinesSQL
+			// handles) so SubscriptionRevenue / OneTimeRevenue never
+			// double-count UsageRevenue.
+			for _, l := range b.lines {
+				if l.skip || l.credit || l.amount <= 0 || l.starts == nil {
+					continue
+				}
+				moves := []ledger.Move{{At: b.completed, Amount: l.amount}}
+				out = append(out, revenueLine{currency: b.currency, product: l.product, line: line(l, b.completed, moves)})
+			}
 			continue
 		}
 		bill := ledger.Bill{Completed: b.completed, NonCash: nonCash[id]}

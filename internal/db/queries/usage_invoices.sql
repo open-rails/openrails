@@ -579,14 +579,66 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 
 -- name: ListUsageLineDrifts :many
 -- Usage invoice lines whose amount disagrees with what the writes that grew
--- them recorded (usage_line_postings), which revenue reads.
+-- them recorded (usage_line_postings), which revenue reads. Consolidated
+-- subscription and commit true-up lines have no usage_line_postings rows.
 SELECT l.id, l.invoice_id, l.amount::bigint AS stored, COALESCE(p.amount, 0)::bigint AS posted
 FROM billing.invoice_lines l
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
 LEFT JOIN (SELECT line_id, sum(amount) AS amount FROM billing.usage_line_postings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid GROUP BY line_id) p ON p.line_id = l.id
-WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.amount <> COALESCE(p.amount, 0)
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (l.metered_quantity IS NOT NULL OR l.usage_session_id IS NOT NULL OR l.source IN ('chargeback', 'price_drop', 'forgiven'))
+  AND l.amount <> COALESCE(p.amount, 0)
 ORDER BY l.invoice_id, l.id;
+
+-- name: AddUsageConsolidatedSubLine :exec
+-- Attaches a consolidated engine subscription renewal item line directly onto
+-- the customer's draft usage invoice right before issuance.
+INSERT INTO billing.invoice_lines (
+    merchant_id, id, invoice_id, customer_id, "position",
+    price_id, product_id, description, quantity, unit_amount, amount,
+    discount_amount, tax_amount, tax_inclusive_amount,
+    ownership, claim_key, billing_interval_hours, billing_interval_months,
+    access_duration_hours, credit_grant,
+    subscription_id, subscription_item_id,
+    service_starts_at, service_ends_at, created_at
+) VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
+    sqlc.narg(quantity)::int, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint,
+    sqlc.arg(discount_amount)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint,
+    sqlc.arg(ownership)::text, sqlc.narg(claim_key)::text,
+    sqlc.narg(billing_interval_hours)::int, sqlc.narg(billing_interval_months)::int,
+    sqlc.narg(access_duration_hours)::int, sqlc.narg(credit_grant)::jsonb,
+    sqlc.arg(subscription_id)::uuid, sqlc.narg(subscription_item_id)::uuid,
+    sqlc.arg(service_starts_at)::timestamptz, sqlc.arg(service_ends_at)::timestamptz, sqlc.arg(now)::timestamptz
+);
+
+-- name: AddUsageCommitTrueupLine :exec
+-- Attaches a postpaid commit (MARC) shortfall true-up line directly onto the
+-- customer's draft usage invoice right before issuance.
+INSERT INTO billing.invoice_lines (
+    merchant_id, id, invoice_id, customer_id, "position", description,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount,
+    source, service_starts_at, service_ends_at, created_at
+) VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    sqlc.arg(description)::text,
+    1, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, 0, 0, 0,
+    sqlc.arg(source)::text, sqlc.arg(service_starts_at)::timestamptz, sqlc.arg(service_ends_at)::timestamptz, sqlc.arg(now)::timestamptz
+);
+
+-- name: HasConsolidatedSubLineForPeriod :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.invoice_lines l
+    JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+    WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND l.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND l.service_starts_at = sqlc.arg(service_starts_at)::timestamptz
+      AND i.status <> 'void'
+)::boolean;
 
 -- name: ListUsageReversalAdjustments :many
 SELECT i.reopens_payment_id AS chargeback_id, p.adjustment_principal::bigint AS principal

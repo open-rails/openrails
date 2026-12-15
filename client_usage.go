@@ -99,9 +99,24 @@ func (g Usage) CreateBackfill(ctx context.Context, params billing.CreateUsageBac
 	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills", nil, key, params)
 }
 
-// GetBackfill reads the status and refusal details of one usage backfill job.
+// GetBackfill reads the status, refusal details, and closed-period diffs of one
+// usage backfill job.
 func (g Usage) GetBackfill(ctx context.Context, id billing.UsageBackfillID) (*billing.UsageBackfill, error) {
 	return call[*billing.UsageBackfill](ctx, g.c, "GET /v1/usage/backfills/{id}", []string{id.String()}, "", nil)
+}
+
+// ApplyBackfill confirms a pending_confirmation closed-period backfill after
+// verifying its expected_diff_digest. Pass WithIdempotencyKey (required) so
+// retries replay the applied result idempotently.
+func (g Usage) ApplyBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.ApplyUsageBackfillParams, opts ...CallOption) (*billing.UsageBackfill, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills/{id}/apply", []string{id.String()}, key, params)
+}
+
+// DiscardBackfill explicitly discards a pending_confirmation closed-period
+// backfill without touching ClickHouse or issuing invoices or credit notes.
+func (g Usage) DiscardBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.DiscardUsageBackfillParams) (*billing.UsageBackfill, error) {
+	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills/{id}/discard", []string{id.String()}, "", params)
 }
 
 // The gate's own calls.

@@ -45,13 +45,17 @@ func (UsageInvoiceWorker) Kind() string { return ledger.KindUsageInvoices }
 
 func (w UsageInvoiceWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
-// DueBy reports a usage account the pass would bill, or a collection it would
-// queue, at at.
+// DueBy reports a usage account the pass would bill, a consolidated engine
+// subscription due for hybrid invoicing, or a collection it would queue, at at.
 func (w UsageInvoiceWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	q := w.DB.GenDirectory()
 	accounts, err := q.ListDueUsageAccounts(ctx, gen.ListDueUsageAccountsParams{Now: at, RowLimit: 1})
 	if err != nil || len(accounts) > 0 {
 		return len(accounts) > 0, err
+	}
+	consolidated, err := q.ConsolidatedSubscriptionsDueBy(ctx, at)
+	if err != nil || consolidated {
+		return consolidated, err
 	}
 	invoices, err := q.ListDueUsageCollections(ctx, gen.ListDueUsageCollectionsParams{Now: at, RowLimit: 1})
 	return len(invoices) > 0, err
@@ -125,11 +129,36 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 			return nil, errors.Join(failed.Err(), ctx.Err())
 		}
 	}
+	if len(due) < usagePage {
+		// Also wake up accounts with due consolidated engine subscriptions that
+		// recorded zero metered usage events during the period.
+		consolidated, cerr := w.DB.GenDirectory().ListDueConsolidatedAccounts(ctx, gen.ListDueConsolidatedAccountsParams{
+			Now:      now,
+			RowLimit: usagePage,
+		})
+		if cerr != nil {
+			return nil, errors.Join(failed.Err(), fmt.Errorf("list due consolidated accounts: %w", cerr))
+		}
+		for _, row := range consolidated {
+			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "consolidated usage billing", func(ctx context.Context) error {
+				ok, err := w.Ledger.BillDueConsolidatedAccount(ctx, row.CustomerID, row.Currency, now)
+				if ok {
+					billed++
+				}
+				return err
+			})
+			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
+			if ctx.Err() != nil {
+				return nil, errors.Join(failed.Err(), ctx.Err())
+			}
+		}
+		if billed > 0 {
+			logger.InfoContext(ctx, "usage invoices billed", "invoices", billed)
+		}
+		return nil, failed.Err()
+	}
 	if billed > 0 {
 		logger.InfoContext(ctx, "usage invoices billed", "invoices", billed)
-	}
-	if len(due) < usagePage {
-		return nil, failed.Err()
 	}
 	last := due[len(due)-1]
 	return &ledger.UsageAccountKey{DueAt: last.UsageDueAt, MerchantID: last.MerchantID, CustomerID: last.CustomerID, Currency: last.Currency}, failed.Err()

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -43,18 +45,27 @@ func backfillToPublic(row gen.BillingUsageBackfillJob) (*billing.UsageBackfill, 
 	if refused == nil {
 		refused = []billing.UsageEventRefusal{}
 	}
+	var diffDigest *string
+	if len(row.DiffDigest) > 0 {
+		h := hex.EncodeToString(row.DiffDigest)
+		diffDigest = &h
+	}
 	return &billing.UsageBackfill{
-		ID:            billing.UsageBackfillID(row.ID),
-		Reason:        row.Reason,
-		Status:        billing.UsageBackfillStatus(row.Status),
-		TotalEvents:   int(row.TotalEvents),
-		AcceptedCount: int(row.AcceptedCount),
-		RefusedCount:  int(row.RefusedCount),
-		Refused:       refused,
-		CreatedAt:     row.CreatedAt.UTC(),
-		StartedAt:     row.StartedAt,
-		CompletedAt:   row.CompletedAt,
-		LastError:     row.LastError,
+		ID:               billing.UsageBackfillID(row.ID),
+		Reason:           row.Reason,
+		Status:           billing.UsageBackfillStatus(row.Status),
+		ClosedPeriodMode: billing.UsageBackfillClosedPeriodMode(row.ClosedPeriodMode),
+		TotalEvents:      int(row.TotalEvents),
+		AcceptedCount:    int(row.AcceptedCount),
+		RefusedCount:     int(row.RefusedCount),
+		Refused:          refused,
+		DiffDigest:       diffDigest,
+		CreatedAt:        row.CreatedAt.UTC(),
+		StartedAt:        row.StartedAt,
+		CompletedAt:      row.CompletedAt,
+		ConfirmedAt:      row.ConfirmedAt,
+		DiscardedAt:      row.DiscardedAt,
+		LastError:        row.LastError,
 	}, nil
 }
 
@@ -135,11 +146,45 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 	if err := validateReason(p.Reason); err != nil {
 		return nil, false, err
 	}
-	switch {
-	case len(p.Events) == 0:
-		return nil, false, invalid("events", "a backfill carries at least one event")
-	case len(p.Events) > billing.MaxUsageEvents:
-		return nil, false, invalid("events", "a backfill carries at most %d events", billing.MaxUsageEvents)
+	mode, err := validateClosedPeriodMode(p.ClosedPeriodMode)
+	if err != nil {
+		return nil, false, err
+	}
+	hasWindow := p.WindowFrom != nil || p.WindowTo != nil
+	if mode == billing.UsageBackfillClosedPeriodRefuse {
+		if hasWindow {
+			return nil, false, invalid("window_from", "window_from and window_to require closed_period_mode=preview")
+		}
+		if len(p.CustomerIDs) > 0 {
+			return nil, false, invalid("customer_ids", "customer_ids requires closed_period_mode=preview")
+		}
+		switch {
+		case len(p.Events) == 0:
+			return nil, false, invalid("events", "a backfill carries at least one event")
+		case len(p.Events) > billing.MaxUsageEvents:
+			return nil, false, invalid("events", "a backfill carries at most %d events", billing.MaxUsageEvents)
+		}
+	} else {
+		if hasWindow {
+			if p.WindowFrom == nil || p.WindowTo == nil || !p.WindowTo.After(*p.WindowFrom) {
+				return nil, false, invalid("window_to", "window_from and window_to must define a non-empty window with window_to > window_from")
+			}
+		}
+		if len(p.Events) == 0 && !hasWindow {
+			return nil, false, invalid("events", "a preview backfill requires at least one event or a re-rating window (window_from and window_to)")
+		}
+		if len(p.Events) > billing.UsageBackfillSyncLimit {
+			return nil, false, invalid("events", "closed_period_mode=preview supports at most %d events per request", billing.UsageBackfillSyncLimit)
+		}
+		for i, cid := range p.CustomerIDs {
+			if cid.IsZero() {
+				return nil, false, invalid(fmt.Sprintf("customer_ids[%d]", i), "customer_id is required")
+			}
+			if s.Allows != nil && !s.Allows(cid) {
+				return nil, false, apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied,
+					"the credential's customer scope does not include the customer").WithParam(fmt.Sprintf("customer_ids[%d]", i))
+			}
+		}
 	}
 	if field := cardguard.PANField(p); field != "" {
 		return nil, false, invalid(field, "a card number is accepted only in a card field")
@@ -166,14 +211,34 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 	if err != nil {
 		return nil, false, err
 	}
+	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 
 	// Fast-path idempotency check before preparing accounts or locking.
 	if keyPtr != nil {
-		if existing, found, err := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), mid.UUID(), *keyPtr, digest); err != nil {
+		if existing, found, err := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), reg, mid.UUID(), *keyPtr, digest); err != nil {
 			return nil, false, err
 		} else if found {
 			return existing, true, nil
 		}
+	}
+
+	reason := strings.TrimSpace(p.Reason)
+	now := s.Now().UTC()
+
+	if mode == billing.UsageBackfillClosedPeriodPreview {
+		var b *batch
+		if len(p.Events) > 0 {
+			b, err = s.prepareBackfill(ctx, mid.UUID(), p.Events)
+			if err != nil {
+				return nil, false, err
+			}
+		} else {
+			b = &batch{early: map[int]error{}, reg: reg}
+		}
+		return s.createBackfillPreviewSync(ctx, mid.UUID(), reg, reason, keyPtr, digest, b, p.WindowFrom, p.WindowTo, p.CustomerIDs, now)
 	}
 
 	b, err := s.prepareBackfill(ctx, mid.UUID(), p.Events)
@@ -181,12 +246,9 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 		return nil, false, err
 	}
 
-	reason := strings.TrimSpace(p.Reason)
-	now := s.Now().UTC()
-
 	// Synchronous path for batches <= UsageBackfillSyncLimit.
 	if len(p.Events) <= billing.UsageBackfillSyncLimit {
-		return s.createBackfillSync(ctx, mid.UUID(), reason, keyPtr, digest, b, now)
+		return s.createBackfillSync(ctx, mid.UUID(), reg, reason, keyPtr, digest, b, now)
 	}
 
 	// Async path: preserve early decode/resolution/scope refusals verbatim and
@@ -218,7 +280,7 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if keyPtr != nil {
-			if existing, found, err := backfillByIdempotencyKey(ctx, q, mid.UUID(), *keyPtr, digest); err != nil {
+			if existing, found, err := backfillByIdempotencyKey(ctx, q, reg, mid.UUID(), *keyPtr, digest); err != nil {
 				return err
 			} else if found {
 				out, replayed = existing, true
@@ -226,17 +288,18 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 			}
 		}
 		row, err := q.InsertUsageBackfillJob(ctx, gen.InsertUsageBackfillJobParams{
-			MerchantID:     mid.UUID(),
-			ID:             jobID,
-			Reason:         reason,
-			Status:         string(billing.UsageBackfillQueued),
-			TotalEvents:    int32(len(b.events)), // #nosec G115 -- bounded by MaxUsageEvents
-			AcceptedCount:  0,
-			RefusedCount:   0,
-			RefusedDetails: []byte("[]"),
-			IdempotencyKey: keyPtr,
-			RequestDigest:  digest,
-			CreatedAt:      now,
+			MerchantID:       mid.UUID(),
+			ID:               jobID,
+			Reason:           reason,
+			Status:           string(billing.UsageBackfillQueued),
+			ClosedPeriodMode: string(billing.UsageBackfillClosedPeriodRefuse),
+			TotalEvents:      int32(len(b.events)), // #nosec G115 -- bounded by MaxUsageEvents
+			AcceptedCount:    0,
+			RefusedCount:     0,
+			RefusedDetails:   []byte("[]"),
+			IdempotencyKey:   keyPtr,
+			RequestDigest:    digest,
+			CreatedAt:        now,
 		})
 		if err != nil {
 			return err
@@ -257,13 +320,13 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 	})
 	if noRiver {
 		// Graceful fallback when no River producer is attached.
-		return s.createBackfillSync(ctx, mid.UUID(), reason, keyPtr, digest, b, now)
+		return s.createBackfillSync(ctx, mid.UUID(), reg, reason, keyPtr, digest, b, now)
 	}
 	if err != nil {
 		if keyPtr != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "usage_backfill_jobs_idempotency_key" {
-				if existing, found, lookupErr := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), mid.UUID(), *keyPtr, digest); lookupErr == nil && found {
+				if existing, found, lookupErr := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), reg, mid.UUID(), *keyPtr, digest); lookupErr == nil && found {
 					return existing, true, nil
 				} else if lookupErr != nil {
 					return nil, false, lookupErr
@@ -284,7 +347,12 @@ func (s Syncer) GetBackfill(ctx context.Context, id billing.UsageBackfillID) (*b
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.DB.Gen(ctx).GetUsageBackfillJob(ctx, gen.GetUsageBackfillJobParams{
+	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := s.DB.Gen(ctx)
+	row, err := q.GetUsageBackfillJob(ctx, gen.GetUsageBackfillJobParams{
 		MerchantID: mid.UUID(),
 		ID:         id.UUID(),
 	})
@@ -294,7 +362,7 @@ func (s Syncer) GetBackfill(ctx context.Context, id billing.UsageBackfillID) (*b
 	if err != nil {
 		return nil, err
 	}
-	return backfillToPublic(row)
+	return backfillWithDiffsToPublic(ctx, q, reg, row)
 }
 
 func lockBackfillCustomers(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b *batch) error {
@@ -322,6 +390,7 @@ func lockBackfillCustomers(ctx context.Context, q *gen.Queries, merchantID uuid.
 func (s Syncer) createBackfillSync(
 	ctx context.Context,
 	merchantID uuid.UUID,
+	reg currency.Registry,
 	reason string,
 	keyPtr *string,
 	digest []byte,
@@ -351,7 +420,7 @@ func (s Syncer) createBackfillSync(
 			return err
 		}
 		if keyPtr != nil {
-			if existing, found, err := backfillByIdempotencyKey(ctx, q, merchantID, *keyPtr, digest); err != nil {
+			if existing, found, err := backfillByIdempotencyKey(ctx, q, reg, merchantID, *keyPtr, digest); err != nil {
 				return err
 			} else if found {
 				out, replayed = existing, true
@@ -361,18 +430,19 @@ func (s Syncer) createBackfillSync(
 
 		total := len(b.events)
 		if _, err := q.InsertUsageBackfillJob(ctx, gen.InsertUsageBackfillJobParams{
-			MerchantID:     merchantID,
-			ID:             jobID,
-			Reason:         reason,
-			Status:         string(billing.UsageBackfillRunning),
-			TotalEvents:    int32(total), // #nosec G115 -- bounded by MaxUsageEvents
-			AcceptedCount:  0,
-			RefusedCount:   0,
-			RefusedDetails: []byte("[]"),
-			IdempotencyKey: keyPtr,
-			RequestDigest:  digest,
-			CreatedAt:      now,
-			StartedAt:      &now,
+			MerchantID:       merchantID,
+			ID:               jobID,
+			Reason:           reason,
+			Status:           string(billing.UsageBackfillRunning),
+			ClosedPeriodMode: string(billing.UsageBackfillClosedPeriodRefuse),
+			TotalEvents:      int32(total), // #nosec G115 -- bounded by MaxUsageEvents
+			AcceptedCount:    0,
+			RefusedCount:     0,
+			RefusedDetails:   []byte("[]"),
+			IdempotencyKey:   keyPtr,
+			RequestDigest:    digest,
+			CreatedAt:        now,
+			StartedAt:        &now,
 		}); err != nil {
 			return err
 		}
@@ -409,7 +479,7 @@ func (s Syncer) createBackfillSync(
 		if keyPtr != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "usage_backfill_jobs_idempotency_key" {
-				if existing, found, lookupErr := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), merchantID, *keyPtr, digest); lookupErr == nil && found {
+				if existing, found, lookupErr := backfillByIdempotencyKey(ctx, s.DB.Gen(ctx), reg, merchantID, *keyPtr, digest); lookupErr == nil && found {
 					return existing, true, nil
 				} else if lookupErr != nil {
 					return nil, false, lookupErr
@@ -620,7 +690,7 @@ func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 	return run.refused, nil
 }
 
-func backfillByIdempotencyKey(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key string, digest []byte) (*billing.UsageBackfill, bool, error) {
+func backfillByIdempotencyKey(ctx context.Context, q *gen.Queries, reg currency.Registry, merchantID uuid.UUID, key string, digest []byte) (*billing.UsageBackfill, bool, error) {
 	row, err := q.GetUsageBackfillJobByIdempotencyKey(ctx, gen.GetUsageBackfillJobByIdempotencyKeyParams{
 		MerchantID:     merchantID,
 		IdempotencyKey: key,
@@ -635,7 +705,7 @@ func backfillByIdempotencyKey(ctx context.Context, q *gen.Queries, merchantID uu
 		return nil, false, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
 			"Idempotency-Key was already used for a different usage backfill request")
 	}
-	out, err := backfillToPublic(row)
+	out, err := backfillWithDiffsToPublic(ctx, q, reg, row)
 	return out, true, err
 }
 

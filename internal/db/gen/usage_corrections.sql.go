@@ -23,7 +23,7 @@ SET status = 'completed',
 WHERE merchant_id = $5::uuid
   AND id = $6::uuid
   AND status IN ('queued', 'running')
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
 `
 
 type CompleteUsageBackfillJobParams struct {
@@ -60,6 +60,139 @@ func (q *Queries) CompleteUsageBackfillJob(ctx context.Context, arg CompleteUsag
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
+	)
+	return i, err
+}
+
+const confirmUsageBackfillJob = `-- name: ConfirmUsageBackfillJob :one
+UPDATE billing.usage_backfill_jobs
+SET status = 'completed',
+    confirmed_at = $1::timestamptz,
+    completed_at = COALESCE(completed_at, $1::timestamptz),
+    last_error = NULL
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'pending_confirmation'
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+`
+
+type ConfirmUsageBackfillJobParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ConfirmUsageBackfillJob(ctx context.Context, arg ConfirmUsageBackfillJobParams) (BillingUsageBackfillJob, error) {
+	row := q.db.QueryRow(ctx, confirmUsageBackfillJob, arg.Now, arg.MerchantID, arg.ID)
+	var i BillingUsageBackfillJob
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Reason,
+		&i.Status,
+		&i.TotalEvents,
+		&i.AcceptedCount,
+		&i.RefusedCount,
+		&i.RefusedDetails,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
+	)
+	return i, err
+}
+
+const createBackfillAdjustmentInvoiceLine = `-- name: CreateBackfillAdjustmentInvoiceLine :exec
+INSERT INTO billing.invoice_lines (
+    merchant_id, id, invoice_id, customer_id, "position", description,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount,
+    source, service_starts_at, service_ends_at, created_at
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    $5::int, $6::text,
+    1, $7::bigint, $7::bigint, 0, 0, 0,
+    'backfill_adjustment', $8::timestamptz, $9::timestamptz, $10::timestamptz
+)
+`
+
+type CreateBackfillAdjustmentInvoiceLineParams struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	InvoiceID       uuid.UUID
+	CustomerID      uuid.UUID
+	Position        int32
+	Description     string
+	Amount          int64
+	ServiceStartsAt time.Time
+	ServiceEndsAt   time.Time
+	Now             time.Time
+}
+
+func (q *Queries) CreateBackfillAdjustmentInvoiceLine(ctx context.Context, arg CreateBackfillAdjustmentInvoiceLineParams) error {
+	_, err := q.db.Exec(ctx, createBackfillAdjustmentInvoiceLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Position,
+		arg.Description,
+		arg.Amount,
+		arg.ServiceStartsAt,
+		arg.ServiceEndsAt,
+		arg.Now,
+	)
+	return err
+}
+
+const discardUsageBackfillJob = `-- name: DiscardUsageBackfillJob :one
+UPDATE billing.usage_backfill_jobs
+SET status = 'discarded',
+    discarded_at = $1::timestamptz,
+    completed_at = COALESCE(completed_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'pending_confirmation'
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+`
+
+type DiscardUsageBackfillJobParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) DiscardUsageBackfillJob(ctx context.Context, arg DiscardUsageBackfillJobParams) (BillingUsageBackfillJob, error) {
+	row := q.db.QueryRow(ctx, discardUsageBackfillJob, arg.Now, arg.MerchantID, arg.ID)
+	var i BillingUsageBackfillJob
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Reason,
+		&i.Status,
+		&i.TotalEvents,
+		&i.AcceptedCount,
+		&i.RefusedCount,
+		&i.RefusedDetails,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
 	)
 	return i, err
 }
@@ -116,6 +249,117 @@ func (q *Queries) FailUsageBackfillJob(ctx context.Context, arg FailUsageBackfil
 	return err
 }
 
+const findClosedUsageInvoiceForInstant = `-- name: FindClosedUsageInvoiceForInstant :one
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id FROM billing.invoices
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND currency = $3::text
+  AND origin = 'usage'
+  AND status NOT IN ('draft', 'void')
+  AND reopens_payment_id IS NULL
+  AND period_starts_at <= $4::timestamptz
+  AND period_ends_at > $4::timestamptz
+ORDER BY period_starts_at DESC, id DESC
+LIMIT 1
+`
+
+type FindClosedUsageInvoiceForInstantParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	At         time.Time
+}
+
+func (q *Queries) FindClosedUsageInvoiceForInstant(ctx context.Context, arg FindClosedUsageInvoiceForInstantParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, findClosedUsageInvoiceForInstant,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.At,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.CollectionID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+		&i.Subtotal,
+		&i.DiscountAmount,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.DiscountSnapshot,
+		&i.FinalizedAt,
+		&i.Metadata,
+		&i.CreditedAmount,
+		&i.TaxAmount,
+		&i.TaxInclusiveAmount,
+		&i.TaxProvider,
+		&i.TaxCalculationID,
+		&i.ExternalTaxTransactionID,
+		&i.ExternalTaxVoidReversalID,
+		&i.TaxAddress,
+		&i.TaxExempt,
+		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
+		&i.CollectionActionID,
+	)
+	return i, err
+}
+
 const getLatestUsageEventCorrection = `-- name: GetLatestUsageEventCorrection :one
 SELECT merchant_id, id, root_event_id, source, external_id, customer_id, revision, action, reason, before_snapshot, after_snapshot, neg_event_id, pos_event_id, idempotency_key, request_digest, created_at FROM billing.usage_event_corrections
 WHERE merchant_id = $1::uuid
@@ -154,7 +398,7 @@ func (q *Queries) GetLatestUsageEventCorrection(ctx context.Context, arg GetLate
 }
 
 const getUsageBackfillJob = `-- name: GetUsageBackfillJob :one
-SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error FROM billing.usage_backfill_jobs
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 `
@@ -182,12 +426,16 @@ func (q *Queries) GetUsageBackfillJob(ctx context.Context, arg GetUsageBackfillJ
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
 	)
 	return i, err
 }
 
 const getUsageBackfillJobByIdempotencyKey = `-- name: GetUsageBackfillJobByIdempotencyKey :one
-SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error FROM billing.usage_backfill_jobs
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
 WHERE merchant_id = $1::uuid
   AND idempotency_key = $2::text
 `
@@ -215,6 +463,48 @@ func (q *Queries) GetUsageBackfillJobByIdempotencyKey(ctx context.Context, arg G
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
+	)
+	return i, err
+}
+
+const getUsageBackfillJobForUpdate = `-- name: GetUsageBackfillJobForUpdate :one
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+FOR UPDATE
+`
+
+type GetUsageBackfillJobForUpdateParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetUsageBackfillJobForUpdate(ctx context.Context, arg GetUsageBackfillJobForUpdateParams) (BillingUsageBackfillJob, error) {
+	row := q.db.QueryRow(ctx, getUsageBackfillJobForUpdate, arg.MerchantID, arg.ID)
+	var i BillingUsageBackfillJob
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Reason,
+		&i.Status,
+		&i.TotalEvents,
+		&i.AcceptedCount,
+		&i.RefusedCount,
+		&i.RefusedDetails,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
 	)
 	return i, err
 }
@@ -256,36 +546,116 @@ func (q *Queries) GetUsageEventCorrectionByIdempotencyKey(ctx context.Context, a
 	return i, err
 }
 
+const insertUsageBackfillDiff = `-- name: InsertUsageBackfillDiff :one
+INSERT INTO billing.usage_backfill_diffs (
+    merchant_id, id, backfill_id, customer_id, currency,
+    period_starts_at, period_ends_at, target_invoice_id,
+    billed_amount, expected_amount, diff_amount,
+    lines, staged_events, resolution, created_at
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid,
+    $4::uuid, $5::text,
+    $6::timestamptz, $7::timestamptz,
+    $8::uuid,
+    $9::bigint, $10::bigint, $11::bigint,
+    $12::jsonb, $13::jsonb, $14::text,
+    $15::timestamptz
+)
+RETURNING merchant_id, id, backfill_id, customer_id, currency, period_starts_at, period_ends_at, target_invoice_id, billed_amount, expected_amount, diff_amount, lines, staged_events, resolution, credit_note_id, adjustment_invoice_id, applied_at, created_at
+`
+
+type InsertUsageBackfillDiffParams struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	BackfillID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	PeriodStartsAt  time.Time
+	PeriodEndsAt    time.Time
+	TargetInvoiceID uuid.UUID
+	BilledAmount    int64
+	ExpectedAmount  int64
+	DiffAmount      int64
+	Lines           []byte
+	StagedEvents    []byte
+	Resolution      string
+	CreatedAt       time.Time
+}
+
+func (q *Queries) InsertUsageBackfillDiff(ctx context.Context, arg InsertUsageBackfillDiffParams) (BillingUsageBackfillDiff, error) {
+	row := q.db.QueryRow(ctx, insertUsageBackfillDiff,
+		arg.MerchantID,
+		arg.ID,
+		arg.BackfillID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.PeriodStartsAt,
+		arg.PeriodEndsAt,
+		arg.TargetInvoiceID,
+		arg.BilledAmount,
+		arg.ExpectedAmount,
+		arg.DiffAmount,
+		arg.Lines,
+		arg.StagedEvents,
+		arg.Resolution,
+		arg.CreatedAt,
+	)
+	var i BillingUsageBackfillDiff
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.BackfillID,
+		&i.CustomerID,
+		&i.Currency,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.TargetInvoiceID,
+		&i.BilledAmount,
+		&i.ExpectedAmount,
+		&i.DiffAmount,
+		&i.Lines,
+		&i.StagedEvents,
+		&i.Resolution,
+		&i.CreditNoteID,
+		&i.AdjustmentInvoiceID,
+		&i.AppliedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertUsageBackfillJob = `-- name: InsertUsageBackfillJob :one
 INSERT INTO billing.usage_backfill_jobs (
-    merchant_id, id, reason, status, total_events, accepted_count, refused_count,
-    refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error
+    merchant_id, id, reason, status, closed_period_mode, total_events, accepted_count, refused_count,
+    refused_details, idempotency_key, request_digest, diff_digest, created_at, started_at, completed_at, last_error
 ) VALUES (
     $1::uuid, $2::uuid, $3::text,
-    $4::text, $5::integer, $6::integer,
-    $7::integer, $8::jsonb,
-    $9::text, $10::bytea,
-    $11::timestamptz, $12::timestamptz,
-    $13::timestamptz, $14::text
+    $4::text, $5::text, $6::integer, $7::integer,
+    $8::integer, $9::jsonb,
+    $10::text, $11::bytea, $12::bytea,
+    $13::timestamptz, $14::timestamptz,
+    $15::timestamptz, $16::text
 )
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
 `
 
 type InsertUsageBackfillJobParams struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	Reason         string
-	Status         string
-	TotalEvents    int32
-	AcceptedCount  int32
-	RefusedCount   int32
-	RefusedDetails []byte
-	IdempotencyKey *string
-	RequestDigest  []byte
-	CreatedAt      time.Time
-	StartedAt      *time.Time
-	CompletedAt    *time.Time
-	LastError      *string
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	Reason           string
+	Status           string
+	ClosedPeriodMode string
+	TotalEvents      int32
+	AcceptedCount    int32
+	RefusedCount     int32
+	RefusedDetails   []byte
+	IdempotencyKey   *string
+	RequestDigest    []byte
+	DiffDigest       []byte
+	CreatedAt        time.Time
+	StartedAt        *time.Time
+	CompletedAt      *time.Time
+	LastError        *string
 }
 
 func (q *Queries) InsertUsageBackfillJob(ctx context.Context, arg InsertUsageBackfillJobParams) (BillingUsageBackfillJob, error) {
@@ -294,12 +664,14 @@ func (q *Queries) InsertUsageBackfillJob(ctx context.Context, arg InsertUsageBac
 		arg.ID,
 		arg.Reason,
 		arg.Status,
+		arg.ClosedPeriodMode,
 		arg.TotalEvents,
 		arg.AcceptedCount,
 		arg.RefusedCount,
 		arg.RefusedDetails,
 		arg.IdempotencyKey,
 		arg.RequestDigest,
+		arg.DiffDigest,
 		arg.CreatedAt,
 		arg.StartedAt,
 		arg.CompletedAt,
@@ -321,6 +693,10 @@ func (q *Queries) InsertUsageBackfillJob(ctx context.Context, arg InsertUsageBac
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
 	)
 	return i, err
 }
@@ -402,6 +778,128 @@ func (q *Queries) InsertUsageEventCorrection(ctx context.Context, arg InsertUsag
 	return i, err
 }
 
+const listClosedUsageInvoicesInWindow = `-- name: ListClosedUsageInvoicesInWindow :many
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id FROM billing.invoices
+WHERE merchant_id = $1::uuid
+  AND origin = 'usage'
+  AND status NOT IN ('draft', 'void')
+  AND reopens_payment_id IS NULL
+  AND period_starts_at < $2::timestamptz
+  AND period_ends_at > $3::timestamptz
+  AND ($4::uuid[] IS NULL OR customer_id = ANY($4::uuid[]))
+ORDER BY customer_id, currency, period_starts_at, id
+`
+
+type ListClosedUsageInvoicesInWindowParams struct {
+	MerchantID  uuid.UUID
+	WindowTo    time.Time
+	WindowFrom  time.Time
+	CustomerIds []uuid.UUID
+}
+
+func (q *Queries) ListClosedUsageInvoicesInWindow(ctx context.Context, arg ListClosedUsageInvoicesInWindowParams) ([]BillingInvoice, error) {
+	rows, err := q.db.Query(ctx, listClosedUsageInvoicesInWindow,
+		arg.MerchantID,
+		arg.WindowTo,
+		arg.WindowFrom,
+		arg.CustomerIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingInvoice
+	for rows.Next() {
+		var i BillingInvoice
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Origin,
+			&i.Status,
+			&i.Currency,
+			&i.Total,
+			&i.Number,
+			&i.IdempotencyKey,
+			&i.RequestDigest,
+			&i.PaymentMethodID,
+			&i.PspID,
+			&i.CollectionID,
+			&i.PaymentID,
+			&i.ReopensPaymentID,
+			&i.LastPaymentError,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PaymentStatus,
+			&i.PayUrlSecretHash,
+			&i.PayUrlExpiresAt,
+			&i.SuccessUrl,
+			&i.CancelUrl,
+			&i.SavedPaymentMethods,
+			&i.SubscriptionID,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.DueAt,
+			&i.VoidedAt,
+			&i.AmountPaid,
+			&i.UncollectibleAt,
+			&i.CollectionMethod,
+			&i.PoNumber,
+			&i.Memo,
+			&i.Tax,
+			&i.BillingContacts,
+			&i.NextCollectionAttemptAt,
+			&i.DunningDeclines,
+			&i.DunningTransientDeclines,
+			&i.DunningDeclinedAt,
+			&i.DunningAdvisedAt,
+			&i.DunningWait,
+			&i.DunningEndsAt,
+			&i.DunningResumedAt,
+			&i.CollectionOwner,
+			&i.SubscriptionBillKind,
+			&i.Embedded,
+			&i.CheckoutSessionID,
+			&i.SourceKind,
+			&i.SourceKey,
+			&i.Subtotal,
+			&i.DiscountAmount,
+			&i.DiscountID,
+			&i.DiscountCodeID,
+			&i.DiscountSnapshot,
+			&i.FinalizedAt,
+			&i.Metadata,
+			&i.CreditedAmount,
+			&i.TaxAmount,
+			&i.TaxInclusiveAmount,
+			&i.TaxProvider,
+			&i.TaxCalculationID,
+			&i.ExternalTaxTransactionID,
+			&i.ExternalTaxVoidReversalID,
+			&i.TaxAddress,
+			&i.TaxExempt,
+			&i.CustomerTaxID,
+			&i.ShippingAddress,
+			&i.BillingAddress,
+			&i.ShippingOption,
+			&i.ShippingAmount,
+			&i.ShippingProvider,
+			&i.TaxProviderKey,
+			&i.TaxBehavior,
+			&i.TaxValuation,
+			&i.CollectionActionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStaleNonterminalUsageBackfillJobs = `-- name: ListStaleNonterminalUsageBackfillJobs :many
 SELECT merchant_id, id
 FROM billing.usage_backfill_jobs
@@ -443,6 +941,272 @@ func (q *Queries) ListStaleNonterminalUsageBackfillJobs(ctx context.Context, arg
 	return items, nil
 }
 
+const listUsageBackfillDiffs = `-- name: ListUsageBackfillDiffs :many
+SELECT merchant_id, id, backfill_id, customer_id, currency, period_starts_at, period_ends_at, target_invoice_id, billed_amount, expected_amount, diff_amount, lines, staged_events, resolution, credit_note_id, adjustment_invoice_id, applied_at, created_at FROM billing.usage_backfill_diffs
+WHERE merchant_id = $1::uuid
+  AND backfill_id = $2::uuid
+ORDER BY customer_id, currency, period_starts_at, id
+`
+
+type ListUsageBackfillDiffsParams struct {
+	MerchantID uuid.UUID
+	BackfillID uuid.UUID
+}
+
+func (q *Queries) ListUsageBackfillDiffs(ctx context.Context, arg ListUsageBackfillDiffsParams) ([]BillingUsageBackfillDiff, error) {
+	rows, err := q.db.Query(ctx, listUsageBackfillDiffs, arg.MerchantID, arg.BackfillID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingUsageBackfillDiff
+	for rows.Next() {
+		var i BillingUsageBackfillDiff
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.BackfillID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.TargetInvoiceID,
+			&i.BilledAmount,
+			&i.ExpectedAmount,
+			&i.DiffAmount,
+			&i.Lines,
+			&i.StagedEvents,
+			&i.Resolution,
+			&i.CreditNoteID,
+			&i.AdjustmentInvoiceID,
+			&i.AppliedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsageBackfillDiffsForUpdate = `-- name: ListUsageBackfillDiffsForUpdate :many
+SELECT merchant_id, id, backfill_id, customer_id, currency, period_starts_at, period_ends_at, target_invoice_id, billed_amount, expected_amount, diff_amount, lines, staged_events, resolution, credit_note_id, adjustment_invoice_id, applied_at, created_at FROM billing.usage_backfill_diffs
+WHERE merchant_id = $1::uuid
+  AND backfill_id = $2::uuid
+ORDER BY customer_id, currency, period_starts_at, id
+FOR UPDATE
+`
+
+type ListUsageBackfillDiffsForUpdateParams struct {
+	MerchantID uuid.UUID
+	BackfillID uuid.UUID
+}
+
+func (q *Queries) ListUsageBackfillDiffsForUpdate(ctx context.Context, arg ListUsageBackfillDiffsForUpdateParams) ([]BillingUsageBackfillDiff, error) {
+	rows, err := q.db.Query(ctx, listUsageBackfillDiffsForUpdate, arg.MerchantID, arg.BackfillID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingUsageBackfillDiff
+	for rows.Next() {
+		var i BillingUsageBackfillDiff
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.BackfillID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.TargetInvoiceID,
+			&i.BilledAmount,
+			&i.ExpectedAmount,
+			&i.DiffAmount,
+			&i.Lines,
+			&i.StagedEvents,
+			&i.Resolution,
+			&i.CreditNoteID,
+			&i.AdjustmentInvoiceID,
+			&i.AppliedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsageInvoiceMeteredLines = `-- name: ListUsageInvoiceMeteredLines :many
+SELECT id, source, price_id, customer_price_override_id, cell, period_starts_at, period_ends_at, metered_quantity, amount
+FROM billing.invoice_lines
+WHERE merchant_id = $1::uuid
+  AND invoice_id = $2::uuid
+  AND (metered_quantity IS NOT NULL OR usage_session_id IS NOT NULL OR source = 'price_drop')
+ORDER BY "position", id
+`
+
+type ListUsageInvoiceMeteredLinesParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+}
+
+type ListUsageInvoiceMeteredLinesRow struct {
+	ID                      uuid.UUID
+	Source                  *string
+	PriceID                 *uuid.UUID
+	CustomerPriceOverrideID *uuid.UUID
+	Cell                    *string
+	PeriodStartsAt          *time.Time
+	PeriodEndsAt            *time.Time
+	MeteredQuantity         *int64
+	Amount                  int64
+}
+
+func (q *Queries) ListUsageInvoiceMeteredLines(ctx context.Context, arg ListUsageInvoiceMeteredLinesParams) ([]ListUsageInvoiceMeteredLinesRow, error) {
+	rows, err := q.db.Query(ctx, listUsageInvoiceMeteredLines, arg.MerchantID, arg.InvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageInvoiceMeteredLinesRow
+	for rows.Next() {
+		var i ListUsageInvoiceMeteredLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Source,
+			&i.PriceID,
+			&i.CustomerPriceOverrideID,
+			&i.Cell,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.MeteredQuantity,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markUsageBackfillDiffApplied = `-- name: MarkUsageBackfillDiffApplied :one
+UPDATE billing.usage_backfill_diffs
+SET credit_note_id = COALESCE($1::uuid, credit_note_id),
+    adjustment_invoice_id = COALESCE($2::uuid, adjustment_invoice_id),
+    applied_at = $3::timestamptz
+WHERE merchant_id = $4::uuid
+  AND id = $5::uuid
+  AND applied_at IS NULL
+RETURNING merchant_id, id, backfill_id, customer_id, currency, period_starts_at, period_ends_at, target_invoice_id, billed_amount, expected_amount, diff_amount, lines, staged_events, resolution, credit_note_id, adjustment_invoice_id, applied_at, created_at
+`
+
+type MarkUsageBackfillDiffAppliedParams struct {
+	CreditNoteID        *uuid.UUID
+	AdjustmentInvoiceID *uuid.UUID
+	Now                 time.Time
+	MerchantID          uuid.UUID
+	ID                  uuid.UUID
+}
+
+func (q *Queries) MarkUsageBackfillDiffApplied(ctx context.Context, arg MarkUsageBackfillDiffAppliedParams) (BillingUsageBackfillDiff, error) {
+	row := q.db.QueryRow(ctx, markUsageBackfillDiffApplied,
+		arg.CreditNoteID,
+		arg.AdjustmentInvoiceID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingUsageBackfillDiff
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.BackfillID,
+		&i.CustomerID,
+		&i.Currency,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.TargetInvoiceID,
+		&i.BilledAmount,
+		&i.ExpectedAmount,
+		&i.DiffAmount,
+		&i.Lines,
+		&i.StagedEvents,
+		&i.Resolution,
+		&i.CreditNoteID,
+		&i.AdjustmentInvoiceID,
+		&i.AppliedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const parkUsageBackfillJobPendingConfirmation = `-- name: ParkUsageBackfillJobPendingConfirmation :one
+UPDATE billing.usage_backfill_jobs
+SET status = 'pending_confirmation',
+    accepted_count = $1::integer,
+    refused_count = $2::integer,
+    refused_details = $3::jsonb,
+    diff_digest = $4::bytea,
+    last_error = NULL
+WHERE merchant_id = $5::uuid
+  AND id = $6::uuid
+  AND status IN ('queued', 'running')
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+`
+
+type ParkUsageBackfillJobPendingConfirmationParams struct {
+	AcceptedCount  int32
+	RefusedCount   int32
+	RefusedDetails []byte
+	DiffDigest     []byte
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+}
+
+func (q *Queries) ParkUsageBackfillJobPendingConfirmation(ctx context.Context, arg ParkUsageBackfillJobPendingConfirmationParams) (BillingUsageBackfillJob, error) {
+	row := q.db.QueryRow(ctx, parkUsageBackfillJobPendingConfirmation,
+		arg.AcceptedCount,
+		arg.RefusedCount,
+		arg.RefusedDetails,
+		arg.DiffDigest,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingUsageBackfillJob
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Reason,
+		&i.Status,
+		&i.TotalEvents,
+		&i.AcceptedCount,
+		&i.RefusedCount,
+		&i.RefusedDetails,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
+	)
+	return i, err
+}
+
 const startUsageBackfillJob = `-- name: StartUsageBackfillJob :one
 UPDATE billing.usage_backfill_jobs
 SET status = 'running',
@@ -451,7 +1215,7 @@ SET status = 'running',
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND status IN ('queued', 'running')
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
 `
 
 type StartUsageBackfillJobParams struct {
@@ -478,6 +1242,30 @@ func (q *Queries) StartUsageBackfillJob(ctx context.Context, arg StartUsageBackf
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.LastError,
+		&i.ClosedPeriodMode,
+		&i.DiffDigest,
+		&i.ConfirmedAt,
+		&i.DiscardedAt,
 	)
 	return i, err
+}
+
+const sumAppliedBackfillDiffsForInvoice = `-- name: SumAppliedBackfillDiffsForInvoice :one
+SELECT COALESCE(SUM(diff_amount), 0)::bigint AS applied_diff
+FROM billing.usage_backfill_diffs
+WHERE merchant_id = $1::uuid
+  AND target_invoice_id = $2::uuid
+  AND applied_at IS NOT NULL
+`
+
+type SumAppliedBackfillDiffsForInvoiceParams struct {
+	MerchantID      uuid.UUID
+	TargetInvoiceID uuid.UUID
+}
+
+func (q *Queries) SumAppliedBackfillDiffsForInvoice(ctx context.Context, arg SumAppliedBackfillDiffsForInvoiceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumAppliedBackfillDiffsForInvoice, arg.MerchantID, arg.TargetInvoiceID)
+	var applied_diff int64
+	err := row.Scan(&applied_diff)
+	return applied_diff, err
 }

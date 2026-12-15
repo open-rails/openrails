@@ -186,6 +186,10 @@ export type ApplyProviderPrice = {
   archived?: boolean | null
 }
 
+export type ApplyUsageBackfillParams = {
+  expected_diff_digest?: string
+}
+
 export type ApprovePendingActionsParams = {
   ids?: string[]
   reason?: string
@@ -923,6 +927,10 @@ export type CreateShippingRateParams = {
 export type CreateUsageBackfillParams = {
   reason?: string
   events?: UsageEvent[]
+  closed_period_mode?: "preview" | "refuse"
+  window_from?: string
+  window_to?: string
+  customer_ids?: string[]
 }
 
 export type CreateUsageEventsParams = {
@@ -1517,6 +1525,10 @@ export type DiscardPendingActionsParams = {
 export type DiscardPendingActionsResult = {
   discarded: PendingActionRef[]
   skipped: PendingActionSkip[]
+}
+
+export type DiscardUsageBackfillParams = {
+  reason?: string
 }
 
 export type Discount = {
@@ -3948,6 +3960,7 @@ export type StripePortalSession = {
 
 export type Subscription = {
   collection_policy: "engine" | "nmi_schedule" | "provider"
+  consolidate_with_usage: boolean
   recovery?: PaymentRecovery
   dunning: SubscriptionDunning | null
   id: string
@@ -4515,6 +4528,10 @@ export type UpdateSubscriptionItemParams = {
   reason?: string
 }
 
+export type UpdateSubscriptionParams = {
+  consolidate_with_usage?: boolean
+}
+
 export type Usage = {
   customer_id: string
   currency: string
@@ -4531,15 +4548,49 @@ export type Usage = {
 export type UsageBackfill = {
   id: string
   reason: string
-  status: "completed" | "failed" | "queued" | "running"
+  status: "completed" | "discarded" | "failed" | "pending_confirmation" | "queued" | "running"
+  closed_period_mode: "preview" | "refuse"
   total_events: number
   accepted_count: number
   refused_count: number
   refused: UsageEventRefusal[]
+  diff_digest?: string
+  diffs?: UsageBackfillDiff[]
   created_at: string
   started_at?: string
   completed_at?: string
+  confirmed_at?: string
+  discarded_at?: string
   last_error?: string
+}
+
+export type UsageBackfillDiff = {
+  id: string
+  customer_id: string
+  currency: string
+  period_starts_at: string
+  period_ends_at: string
+  target_invoice_id: string
+  billed_amount: string
+  expected_amount: string
+  diff_amount: string
+  lines: UsageBackfillDiffLine[]
+  resolution: "adjustment_invoice" | "credit_note" | "none"
+  credit_note_id?: string
+  adjustment_invoice_id?: string
+  applied_at?: string
+}
+
+export type UsageBackfillDiffLine = {
+  meter_key: string
+  cell?: string
+  price_id?: string
+  customer_price_override_id?: string
+  billed_quantity: string
+  expected_quantity: string
+  billed_amount: string
+  expected_amount: string
+  diff_amount: string
 }
 
 export type UsageBillingAccount = {

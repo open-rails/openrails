@@ -28,9 +28,6 @@ type identityInput struct {
 }
 
 type controlsInput struct {
-	TerminalCancelsArmed     bool
-	TerminalBlockedReason    string
-	TerminalHoldControl      string
 	PSPStale                 bool
 	TakeoverInFlight         bool
 	DeferredDeleteCoolingOff time.Duration
@@ -169,7 +166,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 		return fmtDatePtr(v)
 	})
 	d.inControls = causalgraph.AddInput[controlsInput](g, "controls", nil, func(v controlsInput) string {
-		return fmt.Sprintf("armed=%t psp_stale=%t takeover=%t", v.TerminalCancelsArmed, v.PSPStale, v.TakeoverInFlight)
+		return fmt.Sprintf("psp_stale=%t takeover=%t", v.PSPStale, v.TakeoverInFlight)
 	})
 	d.inPriceCatalog = causalgraph.AddInput[priceCatalogInput](g, "price_catalog", nil, func(v priceCatalogInput) string {
 		return fmt.Sprintf("price=%s cycle=%dh/%dm extra=%d", v.PriceCadence.PriceID, v.PriceCadence.CycleHours, v.PriceCadence.CycleMonths, len(v.PriceCadences))
@@ -443,9 +440,6 @@ func buildSubscriptionDAG() *subscriptionDAG {
 					CreatedAt:          id.CreatedAt,
 					Now:                now,
 					Controls: MerchantControls{
-						TerminalCancelsArmed:     ctrl.TerminalCancelsArmed,
-						TerminalBlockedReason:    ctrl.TerminalBlockedReason,
-						TerminalHoldControl:      ctrl.TerminalHoldControl,
 						PSPStale:                 ctrl.PSPStale,
 						EvidenceFloor:            evidenceFloor,
 						TakeoverInFlight:         ctrl.TakeoverInFlight,
@@ -568,9 +562,6 @@ func NewSession(in Input) *SubscriptionSession {
 	causalgraph.Set(s.sess, dag.inEvidenceFloor, in.Controls.EvidenceFloor)
 	causalgraph.Set(s.sess, dag.inHistoryCursor, cloneTimePtr(in.Controls.HistoryCursor))
 	causalgraph.Set(s.sess, dag.inControls, controlsInput{
-		TerminalCancelsArmed:     in.Controls.TerminalCancelsArmed,
-		TerminalBlockedReason:    in.Controls.TerminalBlockedReason,
-		TerminalHoldControl:      in.Controls.TerminalHoldControl,
 		PSPStale:                 in.Controls.PSPStale,
 		TakeoverInFlight:         in.Controls.TakeoverInFlight,
 		DeferredDeleteCoolingOff: in.Controls.DeferredDeleteCoolingOff,
@@ -629,9 +620,6 @@ func (s *SubscriptionSession) UpdateHistoryCursor(cursor *time.Time) {
 
 func (s *SubscriptionSession) UpdateControls(ctrl MerchantControls) {
 	causalgraph.Set(s.sess, s.dag.inControls, controlsInput{
-		TerminalCancelsArmed:     ctrl.TerminalCancelsArmed,
-		TerminalBlockedReason:    ctrl.TerminalBlockedReason,
-		TerminalHoldControl:      ctrl.TerminalHoldControl,
 		PSPStale:                 ctrl.PSPStale,
 		TakeoverInFlight:         ctrl.TakeoverInFlight,
 		DeferredDeleteCoolingOff: ctrl.DeferredDeleteCoolingOff,
@@ -693,6 +681,7 @@ func canonicalImportBooks(books []ImportBookFact) []ImportBookFact {
 // collapseUnchangedObservations deduplicates consecutive live, unpaused poll
 // observations whose schedule state is unchanged (and that do not straddle a
 // FactNoticeDisputed boundary) as well as identical-timestamp duplicates.
+// Distinct paused observations keep their IDs because a card swap can cite one.
 // Because input observations are canonically sorted first, this is strictly
 // order-independent and enables early cutoff on unchanged provider polls.
 func collapseUnchangedObservations(obs []ObservationFact, facts []Fact) []ObservationFact {
@@ -711,7 +700,7 @@ func collapseUnchangedObservations(obs []ObservationFact, facts []Fact) []Observ
 		if len(out) > 0 {
 			prev := out[len(out)-1]
 			if obsSemanticEq(prev, cur) {
-				if prev.ObservedAt.Equal(cur.ObservedAt) {
+				if prev.ObservedAt.Equal(cur.ObservedAt) && (!cur.Paused || prev.ID == cur.ID) {
 					continue
 				}
 				liveSteady := (prev.Status == ObsStatusActive || prev.Status == ObsStatusTrialing) && !prev.Paused

@@ -99,6 +99,133 @@ func (q *Queries) AddUsageChargebackLine(ctx context.Context, arg AddUsageCharge
 	return err
 }
 
+const addUsageCommitTrueupLine = `-- name: AddUsageCommitTrueupLine :exec
+INSERT INTO billing.invoice_lines (
+    merchant_id, id, invoice_id, customer_id, "position", description,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount,
+    source, service_starts_at, service_ends_at, created_at
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    $5::text,
+    1, $6::bigint, $6::bigint, 0, 0, 0,
+    $7::text, $8::timestamptz, $9::timestamptz, $10::timestamptz
+)
+`
+
+type AddUsageCommitTrueupLineParams struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	InvoiceID       uuid.UUID
+	CustomerID      uuid.UUID
+	Description     string
+	Amount          int64
+	Source          string
+	ServiceStartsAt time.Time
+	ServiceEndsAt   time.Time
+	Now             time.Time
+}
+
+// Attaches a postpaid commit (MARC) shortfall true-up line directly onto the
+// customer's draft usage invoice right before issuance.
+func (q *Queries) AddUsageCommitTrueupLine(ctx context.Context, arg AddUsageCommitTrueupLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageCommitTrueupLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Description,
+		arg.Amount,
+		arg.Source,
+		arg.ServiceStartsAt,
+		arg.ServiceEndsAt,
+		arg.Now,
+	)
+	return err
+}
+
+const addUsageConsolidatedSubLine = `-- name: AddUsageConsolidatedSubLine :exec
+INSERT INTO billing.invoice_lines (
+    merchant_id, id, invoice_id, customer_id, "position",
+    price_id, product_id, description, quantity, unit_amount, amount,
+    discount_amount, tax_amount, tax_inclusive_amount,
+    ownership, claim_key, billing_interval_hours, billing_interval_months,
+    access_duration_hours, credit_grant,
+    subscription_id, subscription_item_id,
+    service_starts_at, service_ends_at, created_at
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    $5::uuid, $6::uuid, $7::text,
+    $8::int, $9::bigint, $10::bigint,
+    $11::bigint, $12::bigint, $13::bigint,
+    $14::text, $15::text,
+    $16::int, $17::int,
+    $18::int, $19::jsonb,
+    $20::uuid, $21::uuid,
+    $22::timestamptz, $23::timestamptz, $24::timestamptz
+)
+`
+
+type AddUsageConsolidatedSubLineParams struct {
+	MerchantID            uuid.UUID
+	ID                    uuid.UUID
+	InvoiceID             uuid.UUID
+	CustomerID            uuid.UUID
+	PriceID               uuid.UUID
+	ProductID             uuid.UUID
+	Description           string
+	Quantity              *int32
+	UnitAmount            int64
+	Amount                int64
+	DiscountAmount        int64
+	TaxAmount             int64
+	TaxInclusiveAmount    int64
+	Ownership             string
+	ClaimKey              *string
+	BillingIntervalHours  *int32
+	BillingIntervalMonths *int32
+	AccessDurationHours   *int32
+	CreditGrant           []byte
+	SubscriptionID        uuid.UUID
+	SubscriptionItemID    *uuid.UUID
+	ServiceStartsAt       time.Time
+	ServiceEndsAt         time.Time
+	Now                   time.Time
+}
+
+// Attaches a consolidated engine subscription renewal item line directly onto
+// the customer's draft usage invoice right before issuance.
+func (q *Queries) AddUsageConsolidatedSubLine(ctx context.Context, arg AddUsageConsolidatedSubLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageConsolidatedSubLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.PriceID,
+		arg.ProductID,
+		arg.Description,
+		arg.Quantity,
+		arg.UnitAmount,
+		arg.Amount,
+		arg.DiscountAmount,
+		arg.TaxAmount,
+		arg.TaxInclusiveAmount,
+		arg.Ownership,
+		arg.ClaimKey,
+		arg.BillingIntervalHours,
+		arg.BillingIntervalMonths,
+		arg.AccessDurationHours,
+		arg.CreditGrant,
+		arg.SubscriptionID,
+		arg.SubscriptionItemID,
+		arg.ServiceStartsAt,
+		arg.ServiceEndsAt,
+		arg.Now,
+	)
+	return err
+}
+
 const addUsageDraftAmounts = `-- name: AddUsageDraftAmounts :one
 UPDATE billing.invoices
 SET subtotal = subtotal + $1::bigint,
@@ -864,6 +991,30 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 	return items, nil
 }
 
+const hasConsolidatedSubLineForPeriod = `-- name: HasConsolidatedSubLineForPeriod :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.invoice_lines l
+    JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+    WHERE l.merchant_id = $1::uuid
+      AND l.subscription_id = $2::uuid
+      AND l.service_starts_at = $3::timestamptz
+      AND i.status <> 'void'
+)::boolean
+`
+
+type HasConsolidatedSubLineForPeriodParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionID  uuid.UUID
+	ServiceStartsAt time.Time
+}
+
+func (q *Queries) HasConsolidatedSubLineForPeriod(ctx context.Context, arg HasConsolidatedSubLineForPeriodParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasConsolidatedSubLineForPeriod, arg.MerchantID, arg.SubscriptionID, arg.ServiceStartsAt)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const holdRecovery = `-- name: HoldRecovery :exec
 UPDATE billing.payments SET recovery_held = $1::bigint
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND reversal_kind = 'dispute_reversal' AND recovery_held IS NULL
@@ -1587,7 +1738,9 @@ FROM billing.invoice_lines l
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
 LEFT JOIN (SELECT line_id, sum(amount) AS amount FROM billing.usage_line_postings
     WHERE merchant_id = $1::uuid GROUP BY line_id) p ON p.line_id = l.id
-WHERE l.merchant_id = $1::uuid AND l.amount <> COALESCE(p.amount, 0)
+WHERE l.merchant_id = $1::uuid
+  AND (l.metered_quantity IS NOT NULL OR l.usage_session_id IS NOT NULL OR l.source IN ('chargeback', 'price_drop', 'forgiven'))
+  AND l.amount <> COALESCE(p.amount, 0)
 ORDER BY l.invoice_id, l.id
 `
 
@@ -1599,7 +1752,8 @@ type ListUsageLineDriftsRow struct {
 }
 
 // Usage invoice lines whose amount disagrees with what the writes that grew
-// them recorded (usage_line_postings), which revenue reads.
+// them recorded (usage_line_postings), which revenue reads. Consolidated
+// subscription and commit true-up lines have no usage_line_postings rows.
 func (q *Queries) ListUsageLineDrifts(ctx context.Context, merchantID uuid.UUID) ([]ListUsageLineDriftsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageLineDrifts, merchantID)
 	if err != nil {

@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -385,27 +384,14 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			declined = params.DeclinedAt.UTC()
 		}
 
-		// One gate for every terminal outcome here. A terminal cancel revokes
-		// entitlements and queues the irreversible cancel of the rail schedule
-		// (never the stored payment method), so it needs a named certainty leg
-		// and an open operator kill switch. Refused terminals park as
-		// `unknown`: access intact, out of the dunning queue, for provider
-		// verification.
+		// Ending access requires a named certainty leg and a current record.
+		// The provider operation applies its own write controls when it runs.
 		terminalRefusal := func(leg string) (TerminalHold, error) {
-			switch {
-			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Control: heldByArming(ctx, db, subscription.MerchantID)}, nil
-			case leg == "":
+			if leg == "" {
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
-					Remedy: "Verify it at its provider, or end it by hand."}, nil
+					Remedy: terminalVerificationRemedy}, nil
 			}
-			if hold, err := StaleRecord(ctx, db.Gen(ctx), subscription, now); err != nil || hold.Reason != "" {
-				return hold, err
-			}
-			if params.HoldTerminal != nil {
-				return params.HoldTerminal(), nil
-			}
-			return TerminalHold{}, nil
+			return StaleRecord(ctx, db.Gen(ctx), subscription, now)
 		}
 		// Schedule exhaustion is certainty only when every failure was a real,
 		// recorded charge attempt; attempts skipped for missing data exhaust
@@ -574,7 +560,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				CertaintyLeg:   strPtrIfNonEmpty(leg),
 				Payload: map[string]any{
 					"reason":    held.Reason,
-					"control":   held.Control,
 					"certainty": leg,
 					"stale":     held.Stale,
 				},
@@ -587,7 +572,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		c = decision.Case
 		willEnd := held.Reason == "" && (decision.Outcome == collection.NonRecoverable || decision.Outcome == collection.Exhausted)
 		if held.Reason != "" && subscription.CollectionPolicy == models.CollectionPolicyEngine {
-			// The engine's own obligation waits for the operator's arming.
+			// The due pass rechecks a held engine case.
 			c.Wait, c.EndsAt = collection.WaitHeld, &now
 		}
 		decisionName := "renewal_declined"
@@ -653,10 +638,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			s.Log.ErrorContext(ctx, "Failed to reproject subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
-		if h := derived.TerminalHold; h != nil && h.Control == incidents.ControlDisarmed {
-			held = TerminalHold{Reason: h.Reason, Control: h.Control, Remedy: SwitchRemedy}
-		}
-
 		if subscription.Status == models.StatusPastDue {
 			preserveAwaitMethod := c.Wait == collection.WaitPaymentMethod && (derived.Dunning == nil || derived.Dunning.Wait != collection.WaitPaymentMethod)
 			if !preserveAwaitMethod && derived.Dunning != nil && derived.Dunning.Open && dunningCaseDiffers(c, *derived.Dunning) {
@@ -716,17 +697,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 		}
 
-		// A terminal outcome the operator's switch (or a missing certainty
-		// leg) refused is a standing finding: the member is neither charged
-		// nor canceled until someone decides.
-		if held.Control != "" {
-			if err := holds.RaiseItem(ctx, db.Gen(ctx), holds.Control(subscription.MerchantID, held.Control, held.Reason), heldSubject(subscription.ID),
-				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
-				return err
-			}
-		} else if held.Reason != "" && !held.Stale {
+		if held.Reason != "" && !held.Stale {
 			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
-			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}, now); err != nil {
+			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
 				return err
 			}
 		}

@@ -409,6 +409,7 @@ A subscription's `status` is its billing lifecycle (`active`, `past_due`, `await
 |---|---|
 | `List` | read them, with price, product, access, scheduled change, card and recovery, their `State` and `Terms`; `Dunning: true` lists open renewal cases |
 | `Get` | read one |
+| `Update` | update mutable engine-owned subscription settings such as `consolidate_with_usage` (`PATCH /v1/subscriptions/{id}`) |
 | `Cancel` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop; `StopDunning` ends one in dunning now |
 | `ListItems` | list the live recurring items of one subscription in position order |
 | `CreateItem` | add a recurring add-on item to an active engine subscription; pass `WithIdempotencyKey` and `ProrationBehavior: "none"` for staff additions that charge nothing now |
@@ -660,8 +661,10 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | `ListRatingFailures` | list dead-letter raw usage rating failures (`GET /v1/usage/rating-failures`), newest-failed first |
 | `AmendEvent` | replace mutable fields of an active usage event in an open billing period (`PUT /v1/usage/events/{id}`); accepts `openrails.WithIdempotencyKey` (required) |
 | `VoidEvent` | cancel an active usage event in an open billing period (`POST /v1/usage/events/{id}/void`); accepts `openrails.WithIdempotencyKey` (required) |
-| `CreateBackfill` | submit historical usage events dated up to 35 days back into open billing periods (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` |
-| `GetBackfill` | read the status and per-event refusal details of a usage backfill job (`GET /v1/usage/backfills/{id}`) |
+| `CreateBackfill` | submit historical usage events or a closed-period re-rating window (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` and `ClosedPeriodMode` (`refuse` or `preview`) |
+| `GetBackfill` | read the status, per-event refusal details, and closed-period diffs of a usage backfill job (`GET /v1/usage/backfills/{id}`) |
+| `ApplyBackfill` | confirm a `pending_confirmation` closed-period backfill after verifying `ExpectedDiffDigest` (`POST /v1/usage/backfills/{id}/apply`); accepts `openrails.WithIdempotencyKey` (required) |
+| `DiscardBackfill` | explicitly discard a `pending_confirmation` closed-period backfill without modifying ClickHouse or invoices (`POST /v1/usage/backfills/{id}/discard`) |
 | `QueryMeter` | aggregate a meter's deduplicated raw usage events (`POST /v1/meters/{key}/query`) over `[From, To)` by declared dimensions (plus optional `customer_id`), filters, and calendar time buckets (`hour`, `day`, `week`, `month`) with keyset pagination |
 
 ```go guide:usage-events
