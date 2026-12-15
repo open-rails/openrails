@@ -148,6 +148,26 @@ func (c *callbackEvidence) mismatches(t *testing.T) []billing.Incident {
 func TestCCBillCallbackEvidence(t *testing.T) {
 	const forged, genuine = "0999999999999999999", "0912233445566778801"
 	dueAgo := func(now time.Time) time.Time { return now.Add(-3 * time.Hour) }
+	paidAhead := func(now time.Time) time.Time { return now.Add(20 * 24 * time.Hour) }
+	failedRebillCancel := func(t *testing.T, c *callbackEvidence) {
+		t.Helper()
+		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"), "the member had paid access before the cancel")
+		// Match the callback timestamp's whole-second precision.
+		c.clock.advanceTo(c.clock.Now().Truncate(time.Second).Add(time.Second))
+		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "forged", "source": "failedRB"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status)
+		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+	}
+	criticalCancel := func(t *testing.T, c *callbackEvidence) {
+		t.Helper()
+		found := c.mismatches(t)
+		require.Len(t, found, 1)
+		require.Equal(t, "critical", found[0].Severity, "the cancel cut paid access short")
+		require.True(t, found[0].NeedsPerson)
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status, "told only: nothing is restored")
+		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+	}
 
 	t.Run("OR-J38-S86/a-back-dated-rebill-callback-no-read-lists-is-raised-once-after-36-hours", func(t *testing.T) {
 		c := startCallbackEvidence(t, "945280", false, dueAgo)
@@ -245,19 +265,31 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S90/a-failed-rebill-cancel-callback-of-a-member-the-roster-lists-is-critical", func(t *testing.T) {
-		c := startCallbackEvidence(t, "945280", true, func(now time.Time) time.Time { return now.Add(20 * 24 * time.Hour) })
-		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "forged", "source": "failedRB"})
-		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status)
-		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+		c := prepareCallbackEvidence(t, "945280", true, paidAhead)
+		fleet := quietFleet(t, c.world)
+		settle(t, fleet, "openrails.ccbill_history")
+		refreshMerchant(t, fleet, c.alpha.MerchantID().UUID())
+		require.Empty(t, c.mismatches(t))
+		failedRebillCancel(t, c)
+		// The next refresh needs a new window beyond the first read's watermark.
+		c.clock.Advance(time.Minute)
+		refreshMerchant(t, fleet, c.alpha.MerchantID().UUID())
+		criticalCancel(t, c)
+	})
 
-		c.refresh()
-		found := c.mismatches(t)
-		require.Len(t, found, 1)
-		require.Equal(t, "critical", found[0].Severity, "the cancel cut paid access short")
-		require.True(t, found[0].NeedsPerson)
-		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status, "told only: nothing is restored")
-		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+	t.Run("OR-J38-S173/a-failed-rebill-cancel-before-the-first-roster-read-is-critical", func(t *testing.T) {
+		c := prepareCallbackEvidence(t, "945280", true, paidAhead)
+		failedRebillCancel(t, c)
+		sub := onlySubscription(t, c.alpha, c.alice)
+		require.NotNil(t, sub.EndedAt)
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.EndedAt, *sub.CurrentPeriodEndsAt, "the cancellation truncated the projected period")
+
+		fleet := quietFleet(t, c.world)
+		settle(t, fleet, "openrails.ccbill_history")
+		c.clock.Advance(time.Minute)
+		refreshMerchant(t, fleet, c.alpha.MerchantID().UUID())
+		criticalCancel(t, c)
 	})
 
 	t.Run("OR-J38-S91/a-rebill-datalink-dates-before-its-callback-raises-nothing", func(t *testing.T) {

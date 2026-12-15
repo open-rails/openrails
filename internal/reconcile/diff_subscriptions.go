@@ -613,7 +613,8 @@ func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) 
 	if end == nil {
 		return false
 	}
-	cutShort := s.CurrentPeriodEndsAt != nil && end.Before(*s.CurrentPeriodEndsAt)
+	// The paid bill keeps its original boundary when the cancel truncates access.
+	cutShort := s.PaidPeriodEndsAt != nil && end.Before(*s.PaidPeriodEndsAt)
 	return cutShort || now.Sub(*end) > 48*time.Hour
 }
 

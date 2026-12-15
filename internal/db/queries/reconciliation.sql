@@ -112,6 +112,7 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.end_reason,
+       paid.period_ends_at AS paid_period_ends_at,
        subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.provider_read_at,
        dc.next_collection_attempt_at AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
@@ -138,6 +139,18 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
+LEFT JOIN LATERAL (
+    SELECT i.period_ends_at
+      FROM billing.invoices i
+     WHERE subscriptions.rail = 'ccbill' AND subscriptions.status = 'ended'
+       AND i.merchant_id = subscriptions.merchant_id
+       AND i.subscription_id = subscriptions.id
+       AND i.origin = 'subscription' AND i.status = 'paid'
+       AND i.subscription_bill_kind IS DISTINCT FROM 'adjustment'
+       AND i.period_starts_at <= subscriptions.ended_at
+     ORDER BY i.period_ends_at DESC NULLS LAST
+     LIMIT 1
+) paid ON true
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = subscriptions.merchant_id AND cu.id = subscriptions.customer_id AND subscriptions.payment_method_id IS NULL AND subscriptions.price_id IS NOT NULL AND subscriptions.card_subscription
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id

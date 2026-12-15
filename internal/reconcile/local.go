@@ -44,6 +44,7 @@ type LocalSubscription struct {
 	PaymentMethodID               *uuid.UUID
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
+	PaidPeriodEndsAt              *time.Time // latest paid billing boundary for CCBill periods that started by EndedAt
 	ProviderAccessDefaultSnapshot bool
 	AccessDurationHoursSnapshot   *int
 	StartedAt                     *time.Time // nil: no source recorded it
@@ -228,6 +229,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PaymentMethodID:             row.PaymentMethodID,
 			CurrentPeriodStartsAt:       row.CurrentPeriodStartsAt,
 			CurrentPeriodEndsAt:         row.CurrentPeriodEndsAt,
+			PaidPeriodEndsAt:            row.PaidPeriodEndsAt,
 			AccessDurationHoursSnapshot: models.DerefIntPtr(row.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: row.ProviderAccessDefaultSnapshot,
 			StartedAt:           row.StartedAt,
 			EndedAt:             row.EndedAt,
