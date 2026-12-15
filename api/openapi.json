@@ -25556,6 +25556,9 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "return_prepaid_credit": {
+            "type": "boolean"
+          },
           "applied_to_invoice_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"

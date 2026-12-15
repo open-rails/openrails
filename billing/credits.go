@@ -398,9 +398,9 @@ type MerchantSettings struct {
 	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
-	// dashboard does to access, on every rail: ProviderRefundRevokeOnFull
-	// (default), ProviderRefundRevokeOnAny or ProviderRefundKeep. Refunds made
-	// through OpenRails follow their own revoke_access choice.
+	// dashboard does to access on every rail. The default waits for the
+	// entire period to be refunded. Explicit policies act on the provider
+	// payment. Refunds made through OpenRails follow KeepAccess.
 	ProviderRefundAccess *ProviderRefundAccess `json:"provider_refund_access,omitempty"`
 	// FraudWarningRefund decides what an actionable early fraud warning does:
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.

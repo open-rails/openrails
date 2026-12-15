@@ -41,13 +41,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 4. `issuePreparedAdminRefund` runs the intent inline: `201` once the reservation
    completed, `202` while the intent is parked, ambiguous or retryable. A terminal
    refusal releases the reservation and answers `refund_failed`.
-5. On success `finalize` stores the provider receipt first
-   (`RecordRefundProviderReceipt`). Then, in one transaction, it revokes the
-   payment's access (`RevokeRefundedPaymentAccess`) when the request returned all
-   the payment took and did not set `keep_access`, and completes the
-   reservation (`CompleteRefundReservation`), or releases it if a provider notice
-   already booked the refund. It never cancels the membership: renewal stays
-   scheduled whatever access the refund revoked.
+5. On success `finalize` stores the provider receipt first (`RecordRefundProviderReceipt`). In one transaction it completes the reservation (`CompleteRefundReservation`), or releases it if a provider notice already booked the refund, and applies the refund access decision. A full cash refund of a single mixed-tender membership waits for the prepaid share to be returned. `keep_access` preserves access after both returns. Renewal stays scheduled.
 
 The refunded charge's period stays in the renewal timeline after a partial or full refund, so the next renewal keeps its original due date (OR-J60-S57).
 

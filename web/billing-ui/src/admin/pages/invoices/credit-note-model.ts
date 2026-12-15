@@ -283,6 +283,7 @@ export function buildCreditNotePayload(input: {
   appliedAmount: string
   outOfBandAmount: string
   creditExpiresAt: string
+  returnPrepaidCredit?: boolean
   reason: CreditNoteReason
   memo: string
 }):
@@ -300,6 +301,7 @@ export function buildCreditNotePayload(input: {
     appliedAmount,
     outOfBandAmount,
     creditExpiresAt,
+    returnPrepaidCredit,
     reason,
     memo,
   } = input
@@ -419,6 +421,7 @@ export function buildCreditNotePayload(input: {
     lines: wireLines,
     ...(hasRefund ? { refund_amount: refund.value } : {}),
     ...(hasCredit ? { credit_amount: credit.value } : {}),
+    ...(returnPrepaidCredit ? { return_prepaid_credit: true } : {}),
     ...(hasApplied ? { applied_to_invoice_amount: applied.value } : {}),
     ...(hasOob ? { out_of_band_amount: oob.value } : {}),
     ...(expiresIso ? { credit_expires_at: expiresIso } : {}),

@@ -684,10 +684,10 @@ func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID 
 		if err != nil {
 			return err
 		}
-		revoke, err := merchantconfig.ProviderRefundRevokes(ctx, txDB, total, original.Amount)
+		revoke, waitForCredit, err := merchantconfig.ProviderRefundRevokes(ctx, txDB, total, original.Amount)
 		if err != nil || !revoke {
 			return err
 		}
-		return entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID)
+		return entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID, entitlements.RefundAccessPolicy{WaitForCredit: waitForCredit})
 	})
 }

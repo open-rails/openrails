@@ -11,6 +11,23 @@ import (
 	"github.com/google/uuid"
 )
 
+const deferRefundAccessUntilCreditReturn = `-- name: DeferRefundAccessUntilCreditReturn :exec
+UPDATE billing.payments
+SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_waiting_for_credit":true}'::jsonb
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
+  AND metadata->>'refund_access_revoked' IS DISTINCT FROM 'true'
+`
+
+type DeferRefundAccessUntilCreditReturnParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+func (q *Queries) DeferRefundAccessUntilCreditReturn(ctx context.Context, arg DeferRefundAccessUntilCreditReturnParams) error {
+	_, err := q.db.Exec(ctx, deferRefundAccessUntilCreditReturn, arg.MerchantID, arg.PaymentID)
+	return err
+}
+
 const lockPaymentSubscriptions = `-- name: LockPaymentSubscriptions :many
 SELECT s.id FROM billing.subscriptions s
 WHERE s.deleted_at IS NULL AND s.merchant_id=$1::uuid AND EXISTS (
@@ -52,7 +69,7 @@ func (q *Queries) LockPaymentSubscriptions(ctx context.Context, arg LockPaymentS
 
 const markPaymentAccessRevoked = `-- name: MarkPaymentAccessRevoked :exec
 UPDATE billing.payments
-SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_revoked":true}'::jsonb
+SET metadata = (coalesce(metadata, '{}'::jsonb) - 'refund_access_waiting_for_credit') || '{"refund_access_revoked":true}'::jsonb
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
 `
 

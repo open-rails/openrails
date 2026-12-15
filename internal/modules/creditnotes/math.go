@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -105,6 +106,7 @@ func RequestDigest(params billing.CreateCreditNoteParams) []byte {
 		Lines                  []canonicalLine `json:"lines"`
 		RefundAmount           string          `json:"refund_amount"`
 		CreditAmount           string          `json:"credit_amount"`
+		ReturnPrepaidCredit    bool            `json:"return_prepaid_credit,omitempty"`
 		AppliedToInvoiceAmount string          `json:"applied_to_invoice_amount"`
 		OutOfBandAmount        string          `json:"out_of_band_amount"`
 		CreditExpiresAt        string          `json:"credit_expires_at"`
@@ -115,6 +117,7 @@ func RequestDigest(params billing.CreateCreditNoteParams) []byte {
 		Lines:                  lines,
 		RefundAmount:           decStr(params.RefundAmount),
 		CreditAmount:           decStr(params.CreditAmount),
+		ReturnPrepaidCredit:    params.ReturnPrepaidCredit,
 		AppliedToInvoiceAmount: decStr(params.AppliedToInvoiceAmount),
 		OutOfBandAmount:        decStr(params.OutOfBandAmount),
 		CreditExpiresAt:        expiresAt,
@@ -169,6 +172,8 @@ type InvoiceState struct {
 	PriorInvoiceTaxExclusiveReversed int64
 	PriorInvoiceTaxInclusiveReversed int64
 	StandaloneRefunded               int64
+	PrepaidCreditReturned            bool
+	PrepaidCashRefundPending         bool
 	PriorLineCredited                map[uuid.UUID]int64
 	PriorLineTaxCredited             map[uuid.UUID]int64
 	PriorLineTaxInclusiveCredited    map[uuid.UUID]int64
@@ -479,6 +484,24 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 		}
 		if targetPaymentID == nil || refundAmt > refundableRemaining {
 			return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "refund_amount exceeds the remaining refundable payment balance on the invoice").WithParam("refund_amount")
+		}
+	}
+
+	if params.ReturnPrepaidCredit {
+		if !models.IsMixedMembershipPeriod(inv, st.Lines, st.RefundablePayments) {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "return_prepaid_credit requires a single paid membership period funded by card and prepaid credit").WithParam("return_prepaid_credit")
+		}
+		if creditAmt != inv.CreditedAmount || params.CreditExpiresAt != nil || outOfBandAmt != 0 {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_amount must match the prepaid share and use its original expiry").WithParam("credit_amount")
+		}
+		if refundAmt > 0 && refundAmt != maxSingleRefundable {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "a combined unwind must include the remaining card share").WithParam("refund_amount")
+		}
+		if refundAmt > 0 && st.PrepaidCashRefundPending {
+			return nil, apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "wait for the pending refund before unwinding the card share").WithParam("refund_amount")
+		}
+		if st.PrepaidCreditReturned {
+			return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "the prepaid share of the invoice has already been returned").WithParam("credit_amount")
 		}
 	}
 

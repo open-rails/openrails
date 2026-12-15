@@ -30,9 +30,10 @@ const (
 // RefundPaymentParams refunds one charge. Exactly one of Amount (native units
 // at the payment currency's scale) or Full is required. A refund that brings
 // the payment's refunds to all it took revokes the access this payment
-// funded, in the refund's transaction, unless KeepAccess; newer paid periods
-// are preserved, and a partial refund keeps access. A refund never cancels a
-// subscription: renewal stays scheduled, and cancelling is its own action.
+// funded, once any prepaid share of that period has also been returned,
+// unless KeepAccess. Newer paid periods are preserved, and a partial refund
+// keeps access. A refund never cancels a subscription: renewal stays
+// scheduled, and cancelling is its own action.
 // If seat or plan changes make the funding ambiguous, the refund completes
 // and a merchant finding requests review while access stays intact.
 // Provider notifications of an OpenRails refund preserve this decision.

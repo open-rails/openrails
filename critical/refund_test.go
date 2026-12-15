@@ -5,17 +5,238 @@ package critical_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMixedMembershipRefunds(t *testing.T) {
+	t.Run("OR-J20-S221/the-card-refund-keeps-access-until-the-prepaid-share-is-returned", func(t *testing.T) {
+		period := buyMixedMembership(t, true)
+		refund := period.refundCard(t, false)
+		require.Equal(t, billing.PaymentSucceeded, refund.Status)
+		period.checkAccess(t, true)
+		balanceIn(t, period.a.alpha, period.customer, "USD", 0, 0, 0)
+		require.Equal(t, refund.ID, period.refundCard(t, false).ID)
+
+		params := period.note(0)
+		note, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("return-prepaid"))
+		require.NoError(t, err)
+		period.checkAccess(t, false)
+		replay, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("return-prepaid"))
+		require.NoError(t, err)
+		require.Equal(t, note.ID, replay.ID)
+		require.Equal(t, note.CreditGrantID, replay.CreditGrantID)
+		period.checkReturnedCredit(t, note)
+		period.checkCashRefund(t)
+	})
+
+	t.Run("OR-J20-S222/an-unwind-with-returned-credit-keeps-access-until-the-card-refund-settles", func(t *testing.T) {
+		period := buyMixedMembership(t, false)
+		setWritePosture(t, period.a.world, "readonly", period.a.alpha.MerchantID())
+		params := period.note(6_000_000)
+		note, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("full-unwind"))
+		require.NoError(t, err)
+		require.NotNil(t, note.RefundStatus)
+		require.Equal(t, billing.PaymentPending, *note.RefundStatus)
+		period.checkReturnedCredit(t, note)
+		period.checkAccess(t, true)
+		sent, _ := refundsAsked(t, period.a, period.psp)
+		require.Zero(t, sent)
+
+		setWritePosture(t, period.a.world, "full", period.a.alpha.MerchantID())
+		require.NotNil(t, note.RefundActionID)
+		runToEnd(t, period.a.world, note.RefundActionID.UUID(), intents.StatusSucceeded)
+		period.checkAccess(t, false)
+		replay, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("full-unwind"))
+		require.NoError(t, err)
+		require.Equal(t, note.ID, replay.ID)
+		require.Equal(t, note.RefundPaymentID, replay.RefundPaymentID)
+		require.NotNil(t, replay.RefundStatus)
+		require.Equal(t, billing.PaymentSucceeded, *replay.RefundStatus)
+		period.checkReturnedCredit(t, replay)
+		period.checkCashRefund(t)
+	})
+
+	t.Run("OR-J20-S223/returning-prepaid-credit-honors-the-staff-keep-access-decision", func(t *testing.T) {
+		period := buyMixedMembership(t, false)
+		require.Equal(t, billing.PaymentSucceeded, period.refundCard(t, true).Status)
+		params := period.note(0)
+		note, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("return-prepaid"))
+		require.NoError(t, err)
+		period.checkReturnedCredit(t, note)
+		period.checkCashRefund(t)
+		period.checkAccess(t, true)
+	})
+
+	t.Run("OR-J20-S224/a-refused-unwind-refund-can-be-retried-without-returning-credit-again", func(t *testing.T) {
+		period := buyMixedMembership(t, false)
+		period.psp.core.Intercept(nmiRefundRequest, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusOK, `{"response":"3","response_code":"300","response_text":"Transaction was rejected by gateway"}`), nil
+		})
+		params := period.note(6_000_000)
+		note, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("full-unwind"))
+		require.NoError(t, err)
+		require.NotNil(t, note.RefundStatus)
+		require.Equal(t, billing.PaymentFailed, *note.RefundStatus)
+		period.checkReturnedCredit(t, note)
+		period.checkAccess(t, true)
+		require.Zero(t, period.psp.refundedTotal(t))
+
+		period.psp.core.ClearIntercepts()
+		require.Equal(t, billing.PaymentSucceeded, period.refundCard(t, false).Status)
+		period.checkAccess(t, false)
+		period.checkReturnedCredit(t, note)
+		require.EqualValues(t, 600, period.psp.refundedTotal(t))
+	})
+}
+
+type mixedMembership struct {
+	a        *authorityWorld
+	psp      *nmiJournal
+	customer billing.CustomerID
+	invoice  billing.InvoiceID
+	payment  billing.PaymentID
+	original billing.CreditGrant
+}
+
+func buyMixedMembership(t *testing.T, onRenewal bool) mixedMembership {
+	t.Helper()
+	a, p := newNMIWorld(t)
+	armDestructive(t, a, true)
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "mixed-membership", DisplayName: "Mixed membership", Entitlements: []string{"member:mixed"},
+	})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)},
+	})
+	require.NoError(t, err)
+	customer := customerOf(a.alice)
+	fund := func() billing.CreditGrant {
+		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: customer, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "mixed-promotion",
+			FundingSource: billing.CreditGrantFundingPromotion, ExpiresAt: ptr(a.clock.Now().Add(7 * 24 * time.Hour)),
+		}})
+		require.NoError(t, err)
+		require.Len(t, grants, 1)
+		return grants[0]
+	}
+	var original billing.CreditGrant
+	expected := decUSD(10_000_000)
+	if !onRenewal {
+		original = fund()
+		expected = decUSD(6_000_000)
+	}
+
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+		Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: &expected, Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")},
+	}, map[string]string{"Idempotency-Key": "mixed-membership"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	if onRenewal {
+		require.NotNil(t, invoice.Lines[0].SubscriptionID)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.advanceTo(due)
+		original = fund()
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond, "the mixed-tender renewal settles")
+		for renewed, err := range a.alpha.Invoices().List(t.Context(), billing.InvoiceListParams{
+			SubscriptionID: sub.ID, Status: billing.InvoicePaid, Origin: billing.InvoiceOriginSubscription,
+		}) {
+			require.NoError(t, err)
+			invoice = renewed
+			break
+		}
+		require.NotNil(t, invoice.Renewal)
+		sameInstant(t, due, invoice.Renewal.PeriodStartsAt)
+	}
+	require.Equal(t, decUSD(10_000_000), invoice.Total)
+	require.Equal(t, decUSD(4_000_000), invoice.CreditedAmount)
+	require.NotNil(t, invoice.Payment.PaymentID)
+	payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(6_000_000), payment.Amount)
+	period := mixedMembership{a: a, psp: p, customer: customer, invoice: invoice.ID, payment: payment.ID, original: original}
+	period.checkAccess(t, true)
+	return period
+}
+
+func (p mixedMembership) note(cash int64) billing.CreateCreditNoteParams {
+	params := billing.CreateCreditNoteParams{
+		InvoiceID: p.invoice, Reason: billing.CreditNoteReasonOrderChange,
+		Lines:        []billing.CreditNoteLineParams{{Description: "Membership period", Amount: ptr(decUSD(4_000_000 + cash))}},
+		CreditAmount: ptr(decUSD(4_000_000)), ReturnPrepaidCredit: true,
+	}
+	if cash > 0 {
+		params.RefundAmount = ptr(decUSD(cash))
+	}
+	return params
+}
+
+func (p mixedMembership) refundCard(t *testing.T, keep bool) *billing.Payment {
+	t.Helper()
+	refund, err := p.a.alpha.Payments().Refund(t.Context(), p.payment, billing.RefundPaymentParams{
+		Full: true, Reason: "Return card share", KeepAccess: keep,
+	}, openrails.WithIdempotencyKey("return-card"))
+	require.NoError(t, err)
+	return refund
+}
+
+func (p mixedMembership) checkAccess(t *testing.T, want bool) {
+	t.Helper()
+	access, err := p.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: p.customer, Entitlements: []string{"member:mixed"}})
+	require.NoError(t, err)
+	require.Equal(t, want, access.Entitlements["member:mixed"])
+}
+
+func (p mixedMembership) checkReturnedCredit(t *testing.T, note *billing.CreditNote) {
+	t.Helper()
+	require.NotNil(t, note.CreditGrantID)
+	require.NotEqual(t, p.original.ID, *note.CreditGrantID)
+	returned, err := invoke[*billing.CreditGrant](t.Context(), p.a.alpha, "GetCreditGrant", *note.CreditGrantID)
+	require.NoError(t, err)
+	require.Equal(t, billing.CreditFundingPromotion, returned.FundingSource)
+	require.Equal(t, decUSD(4_000_000), returned.RemainingAmount)
+	require.NotNil(t, p.original.ExpiresAt)
+	require.NotNil(t, returned.ExpiresAt)
+	sameInstant(t, *p.original.ExpiresAt, *returned.ExpiresAt)
+	original, err := invoke[*billing.CreditGrant](t.Context(), p.a.alpha, "GetCreditGrant", p.original.ID)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(0), original.RemainingAmount)
+	balanceIn(t, p.a.alpha, p.customer, "USD", 4_000_000, 0, 4_000_000)
+}
+
+func (p mixedMembership) checkCashRefund(t *testing.T) {
+	t.Helper()
+	payment, err := p.a.alpha.Payments().Get(t.Context(), p.payment)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(6_000_000), payment.AmountRefunded)
+	require.Len(t, payment.Refunds, 1)
+	require.EqualValues(t, 600, p.psp.refundedTotal(t))
+	sent, queued := refundsAsked(t, p.a, p.psp)
+	require.Equal(t, 1, sent)
+	require.Equal(t, 1, queued)
+}
 
 func TestRefunds(t *testing.T) {
 	t.Run("OR-J20-S01/partial-then-final-refund-conserves-settled-value", func(t *testing.T) {

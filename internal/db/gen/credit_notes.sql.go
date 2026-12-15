@@ -601,6 +601,32 @@ func (q *Queries) SumCreditNotesByInvoice(ctx context.Context, arg SumCreditNote
 	return total_credited, err
 }
 
+const sumFailedPrepaidCreditNoteRefunds = `-- name: SumFailedPrepaidCreditNoteRefunds :one
+SELECT COALESCE(SUM(cn.refund_amount), 0)::bigint AS failed_amount
+FROM billing.credit_notes cn
+JOIN billing.payments p ON p.merchant_id = cn.merchant_id AND p.id = cn.refund_payment_id
+WHERE cn.merchant_id = $1::uuid AND cn.invoice_id = $2::uuid
+  AND p.refunded_payment_id = $3::uuid AND p.status = 'failed' AND EXISTS (
+    SELECT 1 FROM billing.credit_transactions ct
+    WHERE ct.merchant_id = cn.merchant_id AND ct.invoice_id = cn.invoice_id AND ct.grant_id = cn.credit_grant_id
+      AND ct.type = 'deposit' AND ct.operation = 'credit_release' AND ct.source = 'prepaid_credit_return'
+  )
+`
+
+type SumFailedPrepaidCreditNoteRefundsParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// An unwind's wallet return stays booked while staff retry its failed cash leg.
+func (q *Queries) SumFailedPrepaidCreditNoteRefunds(ctx context.Context, arg SumFailedPrepaidCreditNoteRefundsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumFailedPrepaidCreditNoteRefunds, arg.MerchantID, arg.InvoiceID, arg.PaymentID)
+	var failed_amount int64
+	err := row.Scan(&failed_amount)
+	return failed_amount, err
+}
+
 const sumStandaloneRefundsByInvoice = `-- name: SumStandaloneRefundsByInvoice :one
 SELECT COALESCE(SUM(-p.amount), 0)::bigint AS total_refunded
 FROM billing.payments p

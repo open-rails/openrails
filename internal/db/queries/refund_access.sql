@@ -1,8 +1,14 @@
 -- name: MarkPaymentAccessRevoked :exec
 -- This local access decision survives later policy changes and receipt replay.
 UPDATE billing.payments
-SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_revoked":true}'::jsonb
+SET metadata = (coalesce(metadata, '{}'::jsonb) - 'refund_access_waiting_for_credit') || '{"refund_access_revoked":true}'::jsonb
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid AND deleted_at IS NULL;
+
+-- name: DeferRefundAccessUntilCreditReturn :exec
+UPDATE billing.payments
+SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_waiting_for_credit":true}'::jsonb
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid AND deleted_at IS NULL
+  AND metadata->>'refund_access_revoked' IS DISTINCT FROM 'true';
 
 -- name: LockPaymentSubscriptions :many
 -- A cart payment can fund more than one membership. The caller locks the

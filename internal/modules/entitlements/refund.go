@@ -14,12 +14,20 @@ import (
 	"github.com/open-rails/openrails/internal/servicelog"
 )
 
+type RefundAccessPolicy struct {
+	WaitForCredit bool
+	// ConfirmedCash is set when a provider read verifies a full refund before
+	// the individual refund receipts reach the payment ledger.
+	ConfirmedCash bool
+}
+
 // RevokeRefundedPaymentAccess records the payment's refund-revocation decision
 // (which derived subscription & grace reads honor directly), ends any purchase
 // product_access rows and paid invoice service lines funded by the payment, and
 // notifies when revoking closed a customer's last live access to a product.
-// Cancellation is a separate decision.
-func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID) error {
+// The default rule waits for any prepaid share to be returned. Cancellation
+// is a separate decision.
+func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID, rule RefundAccessPolicy) error {
 	now := s.now().UTC()
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -40,6 +48,51 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		}
 		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
 			return err
+		}
+		if rule.WaitForCredit && payment.InvoiceID != nil {
+			invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: *payment.InvoiceID})
+			if err != nil {
+				return err
+			}
+			if invoice.PaymentID != nil && *invoice.PaymentID == paymentID && invoice.CreditedAmount > 0 &&
+				(invoice.Origin == string(billing.InvoiceOriginCheckout) || invoice.Origin == string(billing.InvoiceOriginSubscription)) {
+				lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{invoice.ID}})
+				if err != nil {
+					return err
+				}
+				captured, err := q.ListInvoiceRefundablePayments(ctx, gen.ListInvoiceRefundablePaymentsParams{MerchantID: mid.UUID(), InvoiceID: invoice.ID})
+				if err != nil {
+					return err
+				}
+				if models.IsMixedMembershipPeriod(invoice, lines, captured) {
+					if !rule.ConfirmedCash {
+						refunds, err := q.ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &paymentID})
+						if err != nil {
+							return err
+						}
+						var settledCash int64
+						for _, refund := range refunds {
+							if models.DerefStr(refund.ReversalKind) == string(billing.PaymentRefund) && models.DerefStr(refund.Status) == string(billing.PaymentSucceeded) {
+								settledCash -= refund.Amount
+							}
+						}
+						if settledCash < payment.Amount {
+							return nil
+						}
+					}
+					returns, err := q.ListPrepaidCreditReturns(ctx, gen.ListPrepaidCreditReturnsParams{MerchantID: mid.UUID(), InvoiceID: invoice.ID})
+					if err != nil {
+						return err
+					}
+					remaining := invoice.CreditedAmount
+					for _, credit := range returns {
+						remaining -= credit.Amount
+					}
+					if remaining > 0 {
+						return q.DeferRefundAccessUntilCreditReturn(ctx, gen.DeferRefundAccessUntilCreditReturnParams{MerchantID: mid.UUID(), PaymentID: paymentID})
+					}
+				}
+			}
 		}
 		review, err := q.RefundAccessNeedsReview(ctx, gen.RefundAccessNeedsReviewParams{MerchantID: mid.UUID(), PaymentID: paymentID})
 		if err != nil {
