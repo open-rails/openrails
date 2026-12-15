@@ -5,7 +5,27 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/db/gen"
 )
+
+func TestBalanceMovementCrossesAUsagePeriod(t *testing.T) {
+	end := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	key := lineKey{"work", "", version(0)}
+	usage := newCustomerUsage()
+	usage.total.add(end.AddDate(0, -1, 0), key, u, 0)
+	usage.total.add(end, key, u, 0)
+	p := pendingUsage{usage: usage}
+	require.False(t, p.crosses(end, end, end))
+	require.True(t, p.crosses(end, end.Add(time.Minute), end))
+
+	usage.posted.add(end, key, u, 0)
+	require.False(t, p.crosses(end, end.Add(time.Minute), end))
+	p.charges = []gen.BillingUsageSession{{PostedThroughAt: end.Add(-time.Minute), StoppedAt: &end}}
+	require.False(t, p.crosses(end, end.Add(time.Minute), end.Add(time.Minute)))
+	p.charges[0].StoppedAt = nil
+	require.True(t, p.crosses(end, end.Add(time.Minute), end.Add(time.Minute)))
+}
 
 // A posting prices a period's running total as one total per line, less the
 // price of what posted, which is what the period's earlier postings billed:

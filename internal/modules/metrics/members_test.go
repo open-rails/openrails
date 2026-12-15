@@ -178,4 +178,41 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 		require.Contains(t, stateStmt.sql, "m AS MATERIALIZED (")
 		require.NotContains(t, stateStmt.sql, "CROSS JOIN LATERAL")
 	})
+
+	t.Run("members query uses indexed branch shapes and hash-joined card_ok", func(t *testing.T) {
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"members"},
+			By:       []string{"time", "member_state"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+
+		s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{}, entitlements.DunningAccessPolicy{})
+		require.NoError(t, err)
+
+		// Branch 3: lossless upper bound and post-filter superseded_at.
+		require.NotContains(t, s.sql, "OR l.access_duration_hours IS NOT NULL OR s.access_duration_hours_snapshot IS NOT NULL")
+		require.Contains(t, s.sql, "make_interval(hours => COALESCE(l.access_duration_hours, s.access_duration_hours_snapshot))")
+		require.Contains(t, s.sql, ") sup ON true")
+
+		// Branch 4: live vs unread-ended split before bk, with deduplicated import_records lookup.
+		require.Contains(t, s.sql, "AND s.status <> 'ended' AND s.status IN ('active', 'past_due')")
+		require.Contains(t, s.sql, "AS imp_as_of")
+		require.Equal(t, 1, strings.Count(s.sql, "FROM billing.import_records ir"))
+
+		// Branch 5: grace_start pushed before derive_sub_item_window_end / inf.
+		require.Contains(t, s.sql, ") g1\n      LEFT JOIN billing.prices pr")
+		require.Contains(t, s.sql, "WHERE g1.grace_start IS NOT NULL\n        AND g1.grace_start <=")
+
+		// Branch 6: split index-backed NOT EXISTS instead of COALESCE predicate.
+		require.NotContains(t, s.sql, "AND COALESCE(o.subscription_id, l.subscription_id) = s.id")
+		require.Contains(t, s.sql, "AND o.subscription_id = s.id AND l.source IS NULL")
+		require.Contains(t, s.sql, "AND l.subscription_id = s.id AND l.source IS NULL AND o.status = 'paid' AND o.subscription_id IS NULL")
+
+		// card_ok: pre-aggregated hash-join over w instead of correlated subquery.
+		require.NotContains(t, s.sql, "(SELECT max(w.renews) FROM w WHERE w.subscription_id = s.id")
+		require.Contains(t, s.sql, ") wr ON wr.subscription_id = s.id")
+		require.NotContains(t, s.sql, "CROSS JOIN LATERAL")
+	})
 }

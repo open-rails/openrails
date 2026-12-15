@@ -374,7 +374,7 @@ func TestViewPendingPostingRaceNoOverAdmission(t *testing.T) {
 			for _, c := range customers {
 				u := testUsageWithAmount(priceID, period, 900*catalog.Unit)
 				for _, r := range pre[c] {
-					u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+					u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.VersionID}, r.Quantity, r.Stated)
 				}
 				out[c] = u
 			}
@@ -410,7 +410,7 @@ func TestViewPendingPostingRaceNoOverAdmission(t *testing.T) {
 			for _, c := range customers {
 				u := testUsageWithAmount(priceID, period, 900*catalog.Unit)
 				for _, r := range pre[c] {
-					u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+					u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.VersionID}, r.Quantity, r.Stated)
 				}
 				out[c] = u
 			}

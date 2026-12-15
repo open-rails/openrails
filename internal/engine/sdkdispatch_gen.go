@@ -114,6 +114,55 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetCreditNote(ctx, id)
 	},
+	"POST /v1/commits": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateCommitParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		out, _, err := svc.CreateCommit(ctx, req.IdempotencyKey, p)
+		return out, err
+	},
+	"GET /v1/commits/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCommitID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.GetCommit(ctx, id)
+	},
+	"GET /v1/commits": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CommitListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.ListCommits(ctx, p)
+	},
+	"POST /v1/commits/{id}/cancel": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCommitID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CancelCommitParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.CancelCommit(ctx, id, p)
+	},
 	"GET /v1/duplicate-resolutions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.DuplicateResolutionListParams](req.In)
 		if err != nil {
@@ -803,6 +852,70 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
 		return s.DeleteCustomerAddress(ctx, id0, id1)
+	},
+	"POST /v1/customers/{customer_id}/price-overrides": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CreateCustomerPriceOverrideParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.CustomerPriceOverrides
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer price overrides unavailable")
+		}
+		return svc.Create(ctx, id, p)
+	},
+	"GET /v1/customers/{customer_id}/price-overrides": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CustomerPriceOverrideListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.CustomerPriceOverrides
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer price overrides unavailable")
+		}
+		return svc.List(ctx, id, p)
+	},
+	"GET /v1/customers/{customer_id}/price-overrides/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id0, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		id1, err := billing.ParseCustomerPriceOverrideID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		svc := t.eng.App.Runtime.CustomerPriceOverrides
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer price overrides unavailable")
+		}
+		return svc.Get(ctx, id0, id1)
+	},
+	"POST /v1/customers/{customer_id}/price-overrides/{id}/supersede": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id0, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		id1, err := billing.ParseCustomerPriceOverrideID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.SupersedeCustomerPriceOverrideParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.CustomerPriceOverrides
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer price overrides unavailable")
+		}
+		return svc.Supersede(ctx, id0, id1, p)
 	},
 	"POST /v1/customer-sessions": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCustomerSessionParams](req.In)

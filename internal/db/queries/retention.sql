@@ -227,8 +227,8 @@ WHERE (s.merchant_id, s.id) IN (
 -- (retention.UsageTotals after its start).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.activation_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.activation_id
     FROM billing.usage_totals e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_starts_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.period_starts_at

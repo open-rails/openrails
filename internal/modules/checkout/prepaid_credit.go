@@ -11,30 +11,34 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // availableFiatCredit returns how much same-currency fiat credit the customer
-// can currently spend. Short-circuits before reading unposted usage or gate
-// holds when the customer holds no positive balance in the currency. When no
-// usage ledger is bound (isolated tests without usage billing), a customer
-// with no usage_postings row can spend row.Balance - row.Overdraft; any
-// customer with usage postings still fails closed via ledger.Available.
-func availableFiatCredit(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, now time.Time) (int64, error) {
-	if customerID == uuid.Nil || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
+// can currently spend against allocations, respecting each grant's product,
+// meter and origin applicability scopes. Short-circuits before reading
+// unposted usage or gate holds when the customer holds no positive balance in
+// the currency. When no usage ledger is bound (isolated tests without usage
+// billing), a customer with no usage_postings row can spend
+// row.Balance - row.Overdraft; any customer with usage postings still fails
+// closed via ledger.Available.
+func availableFiatCredit(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, allocations []ledger.ScopedAllocation, now time.Time) (int64, error) {
+	if customerID == uuid.Nil || len(allocations) == 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
 		return 0, nil
 	}
 	row, found, err := ledger.NewBook(q, merchantID, func() time.Time { return now }).Get(ctx, customerID, currency)
 	if err != nil || !found || row.Balance <= 0 {
 		return 0, err
 	}
-	grants, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
+	grants, err := q.ListLiveWalletGrants(ctx, gen.ListLiveWalletGrantsParams{
 		MerchantID: merchantID,
 		CustomerID: customerID,
 		Currency:   currency,
@@ -43,14 +47,8 @@ func availableFiatCredit(ctx context.Context, q *gen.Queries, merchantID, custom
 	if err != nil {
 		return 0, err
 	}
-	var eligible int64
-	for _, g := range grants {
-		if g.FundingSource == string(ledger.Recurring) || g.Source == "allowance" {
-			continue
-		}
-		eligible += g.Available
-	}
-	if eligible <= 0 {
+	plan := ledger.PlanScopedDraw(ledger.SpendableGrantsFromLive(grants), allocations, true)
+	if plan.Total <= 0 {
 		return 0, nil
 	}
 	var avail int64
@@ -72,25 +70,15 @@ func availableFiatCredit(ctx context.Context, q *gen.Queries, merchantID, custom
 	if err != nil {
 		return 0, err
 	}
-	return min(eligible, max(avail, 0)), nil
+	return min(plan.Total, max(avail, 0)), nil
 }
 
-// previewFiatCredit returns how much of total a customer's same-currency fiat
-// prepaid credit balance can offset at now. Strictly currency-firewalled: a
-// currency only ever draws grants denominated in that exact fiat currency,
+// previewFiatCredit returns how much of allocations a customer's same-currency
+// fiat prepaid credit balance can offset at now. Strictly currency-firewalled:
+// a currency only ever draws grants denominated in that exact fiat currency,
 // never another currency and never a merchant unit.
-func previewFiatCredit(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, total int64, now time.Time) (int64, error) {
-	if customerID == uuid.Nil || total <= 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
-		return 0, nil
-	}
-	available, err := availableFiatCredit(ctx, q, merchantID, customerID, currency, now)
-	if err != nil {
-		return 0, err
-	}
-	if available <= 0 {
-		return 0, nil
-	}
-	return min(available, total), nil
+func previewFiatCredit(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, allocations []ledger.ScopedAllocation, now time.Time) (int64, error) {
+	return availableFiatCredit(ctx, q, merchantID, customerID, currency, allocations, now)
 }
 
 // customerHasFiatCreditBalance reports whether the customer currently has a
@@ -118,17 +106,145 @@ func checkoutCreditLimit(total int64, lines []gen.BillingCheckoutSessionLine) in
 	return total
 }
 
+func checkoutQuoteAllocations(quote *invoices.Quote) []ledger.ScopedAllocation {
+	if quote == nil || quote.Total <= 0 || quote.BuysCredit() {
+		return nil
+	}
+	allocs := make([]ledger.ScopedAllocation, 0, len(quote.Lines)+1)
+	var sum int64
+	for _, l := range quote.Lines {
+		if l.Product == nil {
+			continue
+		}
+		amt := min(max(l.Amount-l.DiscountAmount+l.TaxAmount, 0), quote.Total-sum)
+		if amt <= 0 {
+			continue
+		}
+		pid := l.Product.ID
+		allocs = append(allocs, ledger.ScopedAllocation{
+			Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginCheckout, ProductID: &pid},
+			Amount: amt,
+		})
+		sum += amt
+	}
+	if extra := quote.Total - sum; extra > 0 {
+		allocs = append(allocs, ledger.ScopedAllocation{
+			Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginCheckout},
+			Amount: extra,
+		})
+	}
+	return allocs
+}
+
+func checkoutSessionAllocations(total int64, lines []gen.BillingCheckoutSessionLine) []ledger.ScopedAllocation {
+	if checkoutCreditLimit(total, lines) <= 0 {
+		return nil
+	}
+	allocs := make([]ledger.ScopedAllocation, 0, len(lines)+1)
+	var sum int64
+	for _, l := range lines {
+		amt := min(max(l.Amount-l.DiscountAmount+l.TaxAmount, 0), total-sum)
+		if amt <= 0 {
+			continue
+		}
+		pid := l.ProductID
+		allocs = append(allocs, ledger.ScopedAllocation{
+			Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginCheckout, ProductID: &pid},
+			Amount: amt,
+		})
+		sum += amt
+	}
+	if extra := total - sum; extra > 0 {
+		allocs = append(allocs, ledger.ScopedAllocation{
+			Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginCheckout},
+			Amount: extra,
+		})
+	}
+	return allocs
+}
+
+func renewalTermsAllocations(terms subscriptions.RenewalTerms, alreadyCredited int64) []ledger.ScopedAllocation {
+	need := max(terms.Amount-alreadyCredited, 0)
+	if need <= 0 || terms.BuysCredit() {
+		return nil
+	}
+	var raw []ledger.ScopedAllocation
+	var sum int64
+	if len(terms.Items) > 0 {
+		raw = make([]ledger.ScopedAllocation, 0, len(terms.Items)+1)
+		for _, item := range terms.Items {
+			amt := min(max(item.Amount-item.DiscountAmount+item.TaxAmount, 0), terms.Amount-sum)
+			if amt <= 0 {
+				continue
+			}
+			pid := item.ProductID
+			raw = append(raw, ledger.ScopedAllocation{
+				Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginSubscription, ProductID: &pid},
+				Amount: amt,
+			})
+			sum += amt
+		}
+		if extra := terms.Amount - sum; extra > 0 {
+			raw = append(raw, ledger.ScopedAllocation{
+				Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginSubscription},
+				Amount: extra,
+			})
+		}
+	} else {
+		var pid *uuid.UUID
+		if terms.ProductID != uuid.Nil {
+			p := terms.ProductID
+			pid = &p
+		}
+		raw = []ledger.ScopedAllocation{{
+			Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginSubscription, ProductID: pid},
+			Amount: terms.Amount,
+		}}
+	}
+	if alreadyCredited <= 0 {
+		return raw
+	}
+	skip := alreadyCredited
+	out := make([]ledger.ScopedAllocation, 0, len(raw))
+	for _, a := range raw {
+		if skip > 0 {
+			d := min(skip, a.Amount)
+			skip -= d
+			a.Amount -= d
+		}
+		if a.Amount > 0 {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func singleProductAllocation(origin billing.InvoiceOrigin, productID uuid.UUID, amount int64) []ledger.ScopedAllocation {
+	if amount <= 0 {
+		return nil
+	}
+	var pid *uuid.UUID
+	if productID != uuid.Nil {
+		p := productID
+		pid = &p
+	}
+	return []ledger.ScopedAllocation{{
+		Scope:  ledger.DrawScope{Origin: origin, ProductID: pid},
+		Amount: amount,
+	}}
+}
+
 // upgradeCreditDraw is where an upgrade paid partly by card draws credit.
 func upgradeCreditDraw(key string) ledger.Draw {
 	return ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "upgrade_credit", SourceID: "upgrade:" + key}}
 }
 
-// drawFiatCredit atomically draws up to need from the customer's same-currency
-// fiat prepaid credit balance under the caller's LockCustomerForSpend tx.
-// Returns the amount actually drawn in this call (0 on replay or when no
-// spendable balance is available).
-func drawFiatCredit(ctx context.Context, d *db.DB, now time.Time, customerID uuid.UUID, currency string, need int64, resource string, coord ledger.Coord, into *ledger.SpendLine) (int64, error) {
-	if customerID == uuid.Nil || need <= 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
+// drawFiatCredit atomically draws up to what matching same-currency fiat
+// prepaid grants cover across allocations under the caller's
+// LockCustomerForSpend tx. Returns the amount actually drawn in this call (0 on
+// replay or when no spendable balance is available).
+func drawFiatCredit(ctx context.Context, d *db.DB, now time.Time, customerID uuid.UUID, currency string, allocations []ledger.ScopedAllocation, resource string, coord ledger.Coord, invoice *uuid.UUID) (int64, error) {
+	if customerID == uuid.Nil || len(allocations) == 0 || invoices.InMerchantUnit(currency) || moneyutil.RequireFiatCurrency(currency) != nil {
 		return 0, nil
 	}
 	mid, err := merchant.Require(ctx)
@@ -142,22 +258,21 @@ func drawFiatCredit(ctx context.Context, d *db.DB, now time.Time, customerID uui
 	if err != nil || !live {
 		return 0, err
 	}
-	available, err := availableFiatCredit(ctx, q, mid.UUID(), customerID, currency, now)
+	available, err := availableFiatCredit(ctx, q, mid.UUID(), customerID, currency, allocations, now)
 	if err != nil {
 		return 0, err
 	}
-	apply := min(available, need)
-	if apply <= 0 {
+	if available <= 0 {
 		return 0, nil
 	}
-	applied, err := book.SpendInto(ctx, customerID, currency, apply, "openrails", resource, coord, into)
+	plan, applied, err := book.SpendAllocationsUpTo(ctx, customerID, currency, allocations, available, "openrails", resource, coord, invoice)
 	if err != nil {
 		return 0, err
 	}
 	if !applied {
 		return 0, nil
 	}
-	return apply, nil
+	return plan.Total, nil
 }
 
 // settleBeforeFiatDraw makes a payment quote and its debit use the same wallet facts.
@@ -205,8 +320,8 @@ func restoreFiatCreditQ(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 // freezeCheckoutCredit draws the live amount under the same locks as payment
 // admission. A changed amount rolls the entire admission back.
 func freezeCheckoutCredit(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, lines []gen.BillingCheckoutSessionLine, draw ledger.Draw, now time.Time) error {
-	limit := checkoutCreditLimit(models.DerefInt64(row.Total), lines)
-	drawn, err := drawFiatCredit(ctx, d, now, sessionCustomerUUID(row), models.DerefStr(row.Currency), limit, "checkout", draw.Coord, nil)
+	allocs := checkoutSessionAllocations(models.DerefInt64(row.Total), lines)
+	drawn, err := drawFiatCredit(ctx, d, now, sessionCustomerUUID(row), models.DerefStr(row.Currency), allocs, "checkout", draw.Coord, nil)
 	if err == nil && drawn != row.CreditedAmount {
 		return invoices.ErrTotalChanged
 	}

@@ -49,6 +49,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/commits"
 	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/discounts"
@@ -728,6 +729,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	rt.SubscriptionRepo = subscriptionRepo
 	rt.ProductService = productService
 	rt.PriceService = priceService
+	rt.CustomerPriceOverrides = catalog.NewCustomerPriceOverrideService(database, clock)
 	rt.PaymentService = paymentService
 	rt.EntitlementService = entitlementService
 	rt.RailPaymentMethodService = railPMService
@@ -748,6 +750,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	rt.DashboardService = dashboardService
 	rt.CustomerSessions = customersessions.NewService(rt.Log, database, clock)
 	rt.Discounts = discounts.NewService(database, clock)
+	rt.Commits = commits.NewService(database, clock)
 	return nil
 }
 

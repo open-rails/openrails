@@ -272,7 +272,11 @@ var referenceChecks = []rowCheck{
                AND m.status IN ('removed','closed','replaced')
                AND actions.idempotency_key = 'payment_method_delete:' || m.id::text)))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureSession)))},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
-	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
+	 OR (NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')
+	     AND NOT EXISTS(SELECT 1 FROM billing.customer_price_overrides o WHERE o.merchant_id=$1 AND o.id=usage_totals.price_id))
+	 OR (activation_id <> '00000000-0000-0000-0000-000000000000' AND NOT EXISTS(
+	     SELECT 1 FROM billing.usage_price_reactivations a
+	     WHERE a.merchant_id=$1 AND a.id=usage_totals.activation_id AND a.price_id=usage_totals.price_id))`},
 	// A settled Solana pull is one signed transaction: the action that
 	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (

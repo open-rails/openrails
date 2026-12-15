@@ -36,12 +36,26 @@ func viewCardsFromRating(reg currency.Registry, rating []ratingCard) ([]billing.
 		} else {
 			u, ok := reg.Lookup(string(c.Currency))
 			if !ok {
-				return nil, nil, fmt.Errorf("pinned rate card %s: unknown currency %q", c.PriceID, c.Currency)
+				ref := c.PriceID.String()
+				if ref == "" {
+					ref = c.CustomerPriceOverrideID.String()
+				}
+				return nil, nil, fmt.Errorf("pinned rate card %s: unknown currency %q", ref, c.Currency)
 			}
 			decimals = u.Decimals
 		}
-		cards = append(cards, billing.ViewMeteredPrice{Currency: c.Currency, PriceID: c.PriceID, Meter: c.MeterKey, EventType: c.EventType, ValueProperty: c.ValueProperty, Aggregation: c.Aggregation,
-			Dimensions: c.Dimensions, Filter: c.Filter, Price: ratecard.PriceToWire(c.Price, decimals)})
+		cards = append(cards, billing.ViewMeteredPrice{
+			Currency:                c.Currency,
+			PriceID:                 c.PriceID,
+			CustomerPriceOverrideID: c.CustomerPriceOverrideID,
+			Meter:                   c.MeterKey,
+			EventType:               c.EventType,
+			ValueProperty:           c.ValueProperty,
+			Aggregation:             c.Aggregation,
+			Dimensions:              c.Dimensions,
+			Filter:                  c.Filter,
+			Price:                   ratecard.PriceToWire(c.Price, decimals),
+		})
 		for _, b := range priceBounds(c) {
 			bounds = append(bounds, billing.PriceBound{Meter: b.meter, Cell: b.cell, UnitAmount: catalog.FormatDecimal(b.unitAmount, decimals),
 				DivideBy: catalog.FormatQuantity(b.divideBy), PackageSize: catalog.FormatQuantity(b.packageSize)})

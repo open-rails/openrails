@@ -536,9 +536,14 @@ func (s *Service) commitSessionUpdate(
 			return err
 		}
 
+		for i := range lines {
+			pos := int(lines[i].Position)
+			lines[i].TaxAmount = taxCalc.LineTaxAmounts[pos]
+			lines[i].TaxInclusiveAmount = taxCalc.LineInclusiveTax[pos]
+		}
 		newCredited := row.CreditedAmount
 		if row.CustomerID != nil {
-			newCredited, err = previewFiatCredit(ctx, q, merchantID, *row.CustomerID, models.DerefStr(row.Currency), checkoutCreditLimit(newTotal, lines), now)
+			newCredited, err = previewFiatCredit(ctx, q, merchantID, *row.CustomerID, models.DerefStr(row.Currency), checkoutSessionAllocations(newTotal, lines), now)
 			if err != nil {
 				return err
 			}

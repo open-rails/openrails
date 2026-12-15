@@ -97,7 +97,7 @@ func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) (
 	seen := map[uuid.UUID]bool{}
 	var out []billing.CustomerID
 	err = s.readRollup(ctx, "read ended allowance windows", rollupOf("limit_usage"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, max(rolled_through) FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id`
+		return `SELECT merchant_id, customer_id, ` + rollupReadMarks + ` FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id`
 	}, []any{&customer}, func() {
 		if !seen[customer] {
 			seen[customer] = true
@@ -123,7 +123,7 @@ func (s *Store) AllowanceUnfolded(ctx context.Context, key string, after time.Ti
 	var one uint8
 	found := false
 	err = s.readRollup(ctx, "read unfolded allowance usage", rollupOf("limit_usage"), who, func(src string) string {
-		return `SELECT merchant_id, toUInt8(1), max(rolled_through) FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id`
+		return `SELECT merchant_id, toUInt8(1), ` + rollupReadMarks + ` FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id`
 	}, []any{&one}, func() { found = true })
 	return found, err
 }

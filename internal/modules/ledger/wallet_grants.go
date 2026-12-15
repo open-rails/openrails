@@ -27,10 +27,10 @@ var ErrWalletGrantNotFound = errors.New("wallet grant not found")
 func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now time.Time) (billing.CreditGrant, error) {
 	state := billing.CreditGrantActive
 	switch {
-	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
-		state = billing.CreditGrantRefunded
 	case row.VoidedAt != nil && !row.VoidedAt.After(now):
 		state = billing.CreditGrantVoided
+	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
+		state = billing.CreditGrantRefunded
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
 		state = billing.CreditGrantExpired
 	case row.Remaining <= 0:
@@ -48,11 +48,30 @@ func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now ti
 	} else if row.PaidAmount != 0 {
 		paidAmount = w.Amount(row.PaidAmount, row.Currency)
 	}
+	var applicableProducts []billing.ProductID
+	if len(row.ApplicableProductIds) > 0 {
+		applicableProducts = make([]billing.ProductID, len(row.ApplicableProductIds))
+		for i, id := range row.ApplicableProductIds {
+			applicableProducts[i] = billing.ProductID(id)
+		}
+	}
+	var applicableMeters []string
+	if len(row.ApplicableMeterKeys) > 0 {
+		applicableMeters = append([]string(nil), row.ApplicableMeterKeys...)
+	}
+	var applicableOrigins []billing.InvoiceOrigin
+	if len(row.ApplicableOrigins) > 0 {
+		applicableOrigins = make([]billing.InvoiceOrigin, len(row.ApplicableOrigins))
+		for i, o := range row.ApplicableOrigins {
+			applicableOrigins[i] = billing.InvoiceOrigin(o)
+		}
+	}
 	out := billing.CreditGrant{ID: billing.CreditGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Currency),
 		Amount: w.Amount(row.Amount, row.Currency), SpentAmount: w.Amount(row.Spent, row.Currency), RemainingAmount: w.Amount(row.Remaining, row.Currency),
 		ExpiredAmount: w.Amount(row.Expired, row.Currency), RefundedAmount: w.Amount(row.Refunded, row.Currency), Priority: int(row.Priority), Status: state,
 		FundingSource: billing.CreditFundingSource(row.FundingSource), PaidAmount: paidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
+		ApplicableProductIDs: applicableProducts, ApplicableMeterKeys: applicableMeters, ApplicableOrigins: applicableOrigins,
 		EffectiveAt: row.EffectiveAt, ExpiresAt: row.ExpiresAt, VoidedAt: row.VoidedAt, CreatedAt: row.CreatedAt}
 	return out, w.Err
 }

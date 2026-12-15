@@ -214,13 +214,13 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
+      price_id, customer_price_override_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
       $7::text, $2::bigint, $2::bigint, $7::text,
-      $8::uuid, $9::text, $10::timestamptz, $11::timestamptz,
-      $12::bigint, $13::bigint, $3::timestamptz)
-  ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
+      $8::uuid, $9::uuid, $10::text, $11::timestamptz, $12::timestamptz,
+      $13::bigint, $14::bigint, $3::timestamptz)
+  ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, customer_price_override_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
       metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, credit = l.credit + EXCLUDED.credit
   RETURNING l.id
@@ -230,24 +230,25 @@ SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageMeteredLineParams struct {
-	MerchantID     uuid.UUID
-	Amount         int64
-	Now            time.Time
-	ID             uuid.UUID
-	InvoiceID      uuid.UUID
-	CustomerID     uuid.UUID
-	Source         string
-	PriceID        uuid.UUID
-	Cell           *string
-	PeriodStartsAt time.Time
-	PeriodEndsAt   time.Time
-	Quantity       int64
-	Credit         int64
+	MerchantID              uuid.UUID
+	Amount                  int64
+	Now                     time.Time
+	ID                      uuid.UUID
+	InvoiceID               uuid.UUID
+	CustomerID              uuid.UUID
+	Source                  string
+	PriceID                 *uuid.UUID
+	CustomerPriceOverrideID *uuid.UUID
+	Cell                    *string
+	PeriodStartsAt          time.Time
+	PeriodEndsAt            time.Time
+	Quantity                int64
+	Credit                  int64
 }
 
-// What a posting took of one meter cell under one price version in a pricing
-// period, and what credit paid of it (gave back of a fall), added to the
-// draft's line for it.
+// What a posting took of one meter cell under one price version or customer
+// price override in a pricing period, and what credit paid of it (gave back of
+// a fall), added to the draft's line for it.
 func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageMeteredLine,
 		arg.MerchantID,
@@ -258,6 +259,7 @@ func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLi
 		arg.CustomerID,
 		arg.Source,
 		arg.PriceID,
+		arg.CustomerPriceOverrideID,
 		arg.Cell,
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
@@ -451,8 +453,7 @@ type ExtendUsageDraftParams struct {
 	ID           uuid.UUID
 }
 
-// A draft whose due is below the minimum invoice carries into the next
-// period.
+// Move the draft's end on an anchor change or when it carries forward.
 func (q *Queries) ExtendUsageDraft(ctx context.Context, arg ExtendUsageDraftParams) error {
 	_, err := q.db.Exec(ctx, extendUsageDraft,
 		arg.PeriodEndsAt,
@@ -2171,6 +2172,42 @@ func (q *Queries) MarkUsageReversalAdjustment(ctx context.Context, arg MarkUsage
 		arg.PaymentID,
 		arg.Principal,
 		arg.MerchantID,
+		arg.InvoiceID,
+	)
+	return err
+}
+
+const moveUsageDraftServiceEnd = `-- name: MoveUsageDraftServiceEnd :exec
+WITH lines AS (
+    UPDATE billing.invoice_lines
+    SET period_ends_at = $1::timestamptz
+    WHERE merchant_id = $2::uuid AND invoice_id = $6::uuid
+      AND metered_quantity IS NOT NULL AND period_ends_at = $5::timestamptz
+)
+UPDATE billing.usage_totals
+SET period_ends_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND customer_id = $3::uuid
+  AND currency = $4::text AND period_ends_at = $5::timestamptz
+`
+
+type MoveUsageDraftServiceEndParams struct {
+	NewEnd     time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	OldEnd     time.Time
+	InvoiceID  uuid.UUID
+}
+
+// Move metered lines of the rescheduled period. Running charges keep their
+// own service dates and late usage keeps its original period.
+func (q *Queries) MoveUsageDraftServiceEnd(ctx context.Context, arg MoveUsageDraftServiceEndParams) error {
+	_, err := q.db.Exec(ctx, moveUsageDraftServiceEnd,
+		arg.NewEnd,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.OldEnd,
 		arg.InvoiceID,
 	)
 	return err

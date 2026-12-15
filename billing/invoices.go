@@ -278,12 +278,13 @@ type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
 	// PriceID, ProductID and Ownership are what a purchased line sold. A
 	// usage line has no product and names its kind in Source (metered:<meter>,
-	// usage_session, chargeback); a metered one's PriceID is
-	// the price version that priced it.
-	PriceID     *PriceID   `json:"price_id"`
-	ProductID   *ProductID `json:"product_id"`
-	Source      *string    `json:"source"`
-	Description string     `json:"description"`
+	// usage_session, chargeback); a metered one's PriceID or
+	// CustomerPriceOverrideID identifies the rate terms that priced it.
+	PriceID                 *PriceID                `json:"price_id"`
+	CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
+	ProductID               *ProductID              `json:"product_id"`
+	Source                  *string                 `json:"source"`
+	Description             string                  `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
 	Quantity           *int               `json:"quantity"`
 	UnitAmount         catalog.Decimal    `json:"unit_amount"`

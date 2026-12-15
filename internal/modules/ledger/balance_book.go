@@ -38,6 +38,9 @@ const (
 	// Refund withdraws from a grant when a refund or chargeback of the
 	// purchase that bought it settles.
 	Refund Type = "refund"
+	// Rollover moves unused prepaid commit balance into a successor rollover
+	// grant at tranche expiry without recognizing breakage revenue.
+	Rollover Type = "rollover"
 )
 
 // Operation is the kind of money write a transaction records, part of its
@@ -54,6 +57,7 @@ const (
 	// balance.
 	OpInvoice          Operation = "order"
 	OpCreditExpire     Operation = "credit_expire"
+	OpCreditRollover   Operation = "credit_rollover"
 	OpCreditAdjustment Operation = "credit_adjustment"
 	OpCreditRelease    Operation = "credit_release"
 	// OpUsagePosting is one posting of a customer's usage in a period.
@@ -105,6 +109,39 @@ var (
 // catalog write or settings change that could remove or rescale a unit
 // takes, so neither sees the other half done.
 func UnitsLock(merchant uuid.UUID) string { return "merchant-units:" + merchant.String() }
+
+// MaxScopeItems bounds the number of products or meters a single credit grant
+// applicability scope may list.
+const MaxScopeItems = 100
+
+// DrawScope identifies the billing context of a credit drawdown so scoped
+// credit grants are matched fail-closed.
+type DrawScope struct {
+	Origin    billing.InvoiceOrigin
+	ProductID *uuid.UUID
+	MeterKey  string
+}
+
+// ScopedAllocation is one line or charge amount with its applicability scope
+// within a multi-line drawdown (such as a usage posting, checkout session, or
+// renewal invoice).
+type ScopedAllocation struct {
+	Scope  DrawScope
+	Amount int64
+}
+
+// GrantScope holds the optional applicability restrictions of a credit grant.
+// An empty or nil slice is unrestricted on that axis.
+type GrantScope struct {
+	ProductIDs []uuid.UUID
+	MeterKeys  []string
+	Origins    []billing.InvoiceOrigin
+}
+
+// IsScoped reports whether the grant restricts at least one applicability axis.
+func (g GrantScope) IsScoped() bool {
+	return len(g.ProductIDs) > 0 || len(g.MeterKeys) > 0 || len(g.Origins) > 0
+}
 
 // Book is one merchant's balances over a query handle. Compose it inside the
 // caller's transaction so a movement and what it moves commit together.

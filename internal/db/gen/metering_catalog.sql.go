@@ -64,18 +64,22 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id,
+       COALESCE((SELECT p.public_id FROM billing.prices p
+        JOIN billing.products product ON product.merchant_id = p.merchant_id AND product.id = p.product_id
+        WHERE p.merchant_id = meter.merchant_id AND p.meter_key = meter.key
+          AND p.kind = 'metered' AND NOT p.archived AND product.tier_group IS NULL
+          AND (p.effective_from IS NULL OR p.effective_from <= now())
+          AND (p.effective_until IS NULL OR p.effective_until > now())
+        ORDER BY p.effective_from DESC NULLS LAST, p.revision DESC, p.id DESC
+        LIMIT 1), '')::text AS price_id,
        ARRAY(SELECT plan.public_id FROM billing.prices plan
         JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
         WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
           AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+          AND (plan.effective_from IS NULL OR plan.effective_from <= now())
+          AND (plan.effective_until IS NULL OR plan.effective_until > now())
         ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
-LEFT JOIN billing.prices price
-  ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
- AND price.kind = 'metered' AND NOT price.archived
- AND EXISTS (SELECT 1 FROM billing.products product
-     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = $1
   AND meter.key = $2
 `
@@ -96,7 +100,7 @@ type GetUsageMeterWithCatalogRow struct {
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	PriceID            *string
+	PriceID            string
 	PlanPriceIds       []string
 }
 
@@ -131,18 +135,22 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id,
+       COALESCE((SELECT p.public_id FROM billing.prices p
+        JOIN billing.products product ON product.merchant_id = p.merchant_id AND product.id = p.product_id
+        WHERE p.merchant_id = meter.merchant_id AND p.meter_key = meter.key
+          AND p.kind = 'metered' AND NOT p.archived AND product.tier_group IS NULL
+          AND (p.effective_from IS NULL OR p.effective_from <= now())
+          AND (p.effective_until IS NULL OR p.effective_until > now())
+        ORDER BY p.effective_from DESC NULLS LAST, p.revision DESC, p.id DESC
+        LIMIT 1), '')::text AS price_id,
        ARRAY(SELECT plan.public_id FROM billing.prices plan
         JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
         WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
           AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+          AND (plan.effective_from IS NULL OR plan.effective_from <= now())
+          AND (plan.effective_until IS NULL OR plan.effective_until > now())
         ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
-LEFT JOIN billing.prices price
-  ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
- AND price.kind = 'metered' AND NOT price.archived
- AND EXISTS (SELECT 1 FROM billing.products product
-     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = $1
   AND ($2::text IS NULL OR meter.key > $2::text)
 ORDER BY meter.key
@@ -166,7 +174,7 @@ type ListUsageMetersWithCatalogRow struct {
 	Revision           int64
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
-	PriceID            *string
+	PriceID            string
 	PlanPriceIds       []string
 }
 

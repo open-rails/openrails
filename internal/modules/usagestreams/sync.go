@@ -178,7 +178,9 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	var out *billing.SyncUsageResult
 	var run *syncRun
 	began := time.Now() //openrails:clock a sync's lock budget is elapsed real time, never the business clock
-	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	txCtx, cancel := context.WithTimeoutCause(ctx, allowances.SyncTimeout-commitMargin, errIntakeTimeout)
+	defer cancel()
+	err = s.DB.MerchantTx(txCtx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
 			return err
@@ -194,11 +196,8 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		}
 		return run.withinTimeout()
 	})
-	if lockTimedOut(err) {
-		return nil, errLockBudget
-	}
 	if err != nil {
-		return nil, err
+		return nil, intakeTxError(txCtx, err)
 	}
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind, Operation: run.stream.ID}); err != nil {
 		return nil, err
@@ -215,6 +214,19 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 // errLockBudget answers a sync that could not take its locks within
 // lockBudget: it committed nothing and is sent again.
 var errLockBudget = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the sync could not take its locks in time; retry it")
+
+var errIntakeTimeout = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the call ran too long to commit; retry it")
+
+func intakeTxError(ctx context.Context, err error) error {
+	if lockTimedOut(err) {
+		return errLockBudget
+	}
+	var pg *pgconn.PgError
+	if context.Cause(ctx) == errIntakeTimeout || errors.As(err, &pg) && pg.Code == "25P04" {
+		return errIntakeTimeout
+	}
+	return err
+}
 
 // lockTimedOut reports a statement that waited out lock_timeout, or was
 // chosen to break a deadlock: chunks of two syncs may take the same

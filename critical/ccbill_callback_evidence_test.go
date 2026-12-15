@@ -16,9 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// callbackEvidenceFeed is CCBill's DataLink: the roster lists sub as active
-// through expires when active, and each export names the rebills added to it
-// that fall inside its window.
+// callbackEvidenceFeed is CCBill's DataLink: the roster gives the member's
+// signup and next rebill dates, and each export lists the rebills in its window.
 type callbackEvidenceFeed struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -30,7 +29,7 @@ type listedRebill struct {
 	at  time.Time
 }
 
-func newCallbackEvidenceFeed(t *testing.T, sub string, active bool, expires time.Time) *callbackEvidenceFeed {
+func newCallbackEvidenceFeed(t *testing.T, sub string, active bool, signup, nextRebill time.Time) *callbackEvidenceFeed {
 	t.Helper()
 	feed := &callbackEvidenceFeed{rebills: map[string]listedRebill{}}
 	mst := time.FixedZone("MST", -7*60*60)
@@ -42,7 +41,7 @@ func newCallbackEvidenceFeed(t *testing.T, sub string, active bool, expires time
 		if r.Form.Get("transactionTypes") == "ACTIVEMEMBERS" {
 			if active {
 				fmt.Fprintf(out, "\"ACTIVEMEMBERS\",\"945280\",\"0001\",\"%s\",\"%s\",\"member\",\"member@critical.invalid\",\"1\",\"%s\",\"\"\n",
-					sub, expires.Add(-720*time.Hour).Format(time.DateOnly), expires.Format(time.DateOnly))
+					sub, signup.Format(time.DateOnly), nextRebill.Format(time.DateOnly))
 			}
 			return
 		}
@@ -101,7 +100,7 @@ func prepareCallbackEvidence(t *testing.T, account string, active bool, paidThro
 	var paid time.Time
 	c.authorityWorld = ccbillWebhookWorld(t, func(w *world) {
 		paid = paidThrough(w.clock.Now().UTC().Truncate(time.Second))
-		c.feed = newCallbackEvidenceFeed(t, ccbillProvider, active, paid)
+		c.feed = newCallbackEvidenceFeed(t, ccbillProvider, active, paid.Add(-720*time.Hour), paid)
 		declareCCBillAccount(w, account, c.feed.URL)
 		w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 	})

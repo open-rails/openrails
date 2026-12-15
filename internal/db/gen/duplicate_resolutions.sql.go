@@ -241,7 +241,7 @@ func (q *Queries) GetDuplicateResolutionByDuplicateSub(ctx context.Context, arg 
 }
 
 const listDuplicateResolutionGrants = `-- name: ListDuplicateResolutionGrants :many
-SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at, g.origin_grant_id FROM billing.credit_grants g
+SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at, g.origin_grant_id, g.applicable_product_ids, g.applicable_meter_keys, g.applicable_origins FROM billing.credit_grants g
 WHERE g.merchant_id = $1::uuid AND g.customer_id = $2::uuid
   AND g.currency = $3::text
   AND g.remaining > 0 AND g.voided_at IS NULL AND g.effective_at <= $4::timestamptz
@@ -312,6 +312,9 @@ func (q *Queries) ListDuplicateResolutionGrants(ctx context.Context, arg ListDup
 			&i.EmptiedAt,
 			&i.CreatedAt,
 			&i.OriginGrantID,
+			&i.ApplicableProductIds,
+			&i.ApplicableMeterKeys,
+			&i.ApplicableOrigins,
 		); err != nil {
 			return nil, err
 		}

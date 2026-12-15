@@ -35,9 +35,8 @@ func version(i int) uuid.UUID { return uuid.NewSHA1(uuid.Nil, []byte{byte('a' + 
 
 func versions(cards ...ratecard.RatePrice) priceVersions {
 	out := priceVersions{}
-	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for i, price := range cards {
-		out[version(i)] = versionCard{card: ratingCard{Version: version(i), MeterKey: "work", Aggregation: catalog.AggregationSum, Price: price}, order: base.Add(time.Duration(i) * time.Hour)}
+		out[version(i)] = versionCard{card: ratingCard{Version: version(i), MeterKey: "work", Aggregation: catalog.AggregationSum, Price: price}, termsID: version(i), revision: int64(i)}
 	}
 	return out
 }
@@ -85,12 +84,11 @@ func TestCellPriceIsThePriceOfTheTotal(t *testing.T) {
 // stack on each other.
 func TestCellPriceRatesEachPriceOnItsOwn(t *testing.T) {
 	basic, pro := uuid.New(), uuid.New()
-	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	p := priceVersions{
 		// Pro's row is the older one.
-		version(0): {card: ratingCard{Version: version(0), MeterKey: "work", Price: volume(60, 40, 1000)}, price: priceChain{pro, "work"}, order: base},
-		version(1): {card: ratingCard{Version: version(1), MeterKey: "work", Price: perUnit(100)}, price: priceChain{basic, "work"}, order: base.Add(time.Hour)},
-		version(2): {card: ratingCard{Version: version(2), MeterKey: "work", Price: perUnit(150)}, price: priceChain{basic, "work"}, order: base.Add(2 * time.Hour)},
+		version(0): {card: ratingCard{Version: version(0), MeterKey: "work", Price: volume(60, 40, 1000)}, price: priceChain{pro, "work"}, revision: 0},
+		version(1): {card: ratingCard{Version: version(1), MeterKey: "work", Price: perUnit(100)}, price: priceChain{basic, "work"}, revision: 0},
+		version(2): {card: ratingCard{Version: version(2), MeterKey: "work", Price: perUnit(150)}, price: priceChain{basic, "work"}, revision: 1},
 	}
 	amounts := func(qs ...versionQuantity) map[uuid.UUID]int64 {
 		got, err := p.cellPrice("", qs)
@@ -107,6 +105,19 @@ func TestCellPriceRatesEachPriceOnItsOwn(t *testing.T) {
 	require.Equal(t, map[uuid.UUID]int64{version(1): 150 * 100, version(2): 30 * 150, version(0): 1200 * 40},
 		amounts(versionQuantity{version: version(0), quantity: 1200 * u}, versionQuantity{version: version(2), quantity: 30 * u}, versionQuantity{version: version(1), quantity: 150 * u}),
 		"Basic's second version stacks on its first; Pro's 1200 reach its band, not Basic's usage")
+}
+
+func TestCellPriceRatesRestoredTermsAfterTheDisplacedVersion(t *testing.T) {
+	a, b, restored := version(0), version(1), version(2)
+	p := versions(perUnit(1), graduated(2, 10, 2), perUnit(1))
+	v := p[restored]
+	v.termsID, v.revision, v.edits = a, 1, 2
+	p[restored] = v
+	qs := []versionQuantity{{version: restored, quantity: u}, {version: a, quantity: u}, {version: b, quantity: u}}
+	amounts, err := p.cellPrice("", qs)
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 2, 1}, amounts)
+	require.Equal(t, []versionQuantity{{version: a, quantity: u}, {version: b, quantity: u}, {version: restored, quantity: u}}, qs)
 }
 
 // A posting takes the price less the price of what posted before, line by

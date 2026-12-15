@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -202,8 +204,8 @@ func (s *Service) lockUsageDraft(ctx context.Context, q *gen.Queries, merchantID
 	return a, nil
 }
 
-// postUsageTx is the forced cut: under the customer's lock, it first issues
-// the drafts whose periods ended by the cut, then posts into the draft the
+// postUsageTx posts for a balance movement: under the customer's lock, it
+// issues drafts whose periods and grace ended, then posts into the draft the
 // usage before cut of the periods that began before the draft's end, and
 // the running charges through through. A zero cut takes all usage; a cut
 // before now (a grant's lapse) takes the lapse segments before it, in the
@@ -222,7 +224,7 @@ func (s *Service) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, c
 	if !cut.IsZero() {
 		upTo = earlier(cut, a.now)
 	}
-	moved, err := s.closeEndedPeriods(ctx, q, a, upTo)
+	moved, err := s.closeEndedPeriods(ctx, q, a, upTo, billPeriodEnd)
 	if err != nil {
 		return moved, err
 	}
@@ -323,7 +325,10 @@ func (s *Service) draftPeriod(ctx context.Context, q *gen.Queries, a *usageAccou
 // the period's end and the running charges through it, drawing the grants live
 // at that end (a grant lapsing later pays for it), then issues the draft (or
 // carries one below the minimum into the next period).
-func (s *Service) closeEndedPeriods(ctx context.Context, q *gen.Queries, a *usageAccount, upTo time.Time) (bool, error) {
+func (s *Service) closeEndedPeriods(ctx context.Context, q *gen.Queries, a *usageAccount, upTo time.Time, mode billMode) (bool, error) {
+	if mode != billForced {
+		upTo = earlier(upTo, a.now.Add(-UsageInvoiceGrace))
+	}
 	moved := false
 	var last time.Time
 	for {
@@ -370,7 +375,48 @@ func (s *Service) take(ctx context.Context, q *gen.Queries, a *usageAccount, cut
 	if err != nil || !ok {
 		return false, err
 	}
-	return s.post(ctx, q, a, p, end, cut, through, time.Time{})
+	// If a balance movement also needs to settle the next period, wait for
+	// its draft to become available. Expiring credit here would lose the
+	// grant that should fund that period's usage before the lapse.
+	if !a.now.Before(end) && a.now.Before(end.Add(UsageInvoiceGrace)) {
+		usageCut := cut
+		if usageCut.IsZero() {
+			usageCut = a.now
+		}
+		if p.crosses(end, usageCut, through) {
+			return false, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "usage must settle after the previous period's invoice grace ends; retry then")
+		}
+	}
+	if !through.IsZero() {
+		through = earlier(through, end)
+	}
+	liveAt := end
+	if !cut.IsZero() {
+		liveAt = earlier(cut, end)
+	}
+	return s.post(ctx, q, a, p, end, cut, through, liveAt)
+}
+
+func (p pendingUsage) crosses(end, cut, through time.Time) bool {
+	if p.usage != nil && end.Before(cut) {
+		for period := range p.usage.total {
+			if !period.Before(end) && period.Before(cut) && p.usage.unposted(period) {
+				return true
+			}
+		}
+	}
+	if end.Before(through) {
+		for _, charge := range p.charges {
+			stop := through
+			if charge.StoppedAt != nil {
+				stop = earlier(stop, *charge.StoppedAt)
+			}
+			if stop.After(end) && stop.After(charge.PostedThroughAt) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // takePeriod posts, as of end, the usage of the periods that began before it
@@ -452,8 +498,9 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 			return false, err
 		}
 	}
+	var versions priceVersions
 	if len(ends) > 0 {
-		versions, err := loadVersions(ctx, q, a.merchant, u.versionIDs())
+		versions, err = loadVersions(ctx, q, a.merchant, u.versionIDs())
 		if err != nil {
 			return false, err
 		}
@@ -472,12 +519,12 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 	}
 	moved := false
 	if len(r.lines) > 0 || len(r.charges) > 0 {
-		if err := s.bill(ctx, q, a, r); err != nil {
+		if err := s.bill(ctx, q, a, r, versions); err != nil {
 			return false, err
 		}
 		moved = true
 	}
-	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
+	return moved, s.recordPositions(ctx, q, a, u, taken, ends, versions)
 }
 
 // reportStore raises usage.store_behind_postings for each period whose
@@ -738,7 +785,7 @@ func (s *Service) usageBeforeEach(ctx context.Context, q *gen.Queries, merchantI
 
 // recordPositions records, as the posted positions, the totals a posting
 // took that moved.
-func (s *Service) recordPositions(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, taken periodTotals, ends map[time.Time]time.Time) error {
+func (s *Service) recordPositions(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, taken periodTotals, ends map[time.Time]time.Time, versions priceVersions) error {
 	arg := gen.SetUsagePositionsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Now: a.now}
 	periods := make([]time.Time, 0, len(taken))
 	for period := range taken {
@@ -751,7 +798,13 @@ func (s *Service) recordPositions(ctx context.Context, q *gen.Queries, a *usageA
 				continue
 			}
 			arg.PeriodStartsAts, arg.PeriodEndsAts = append(arg.PeriodStartsAts, period), append(arg.PeriodEndsAts, ends[period])
-			arg.MeterKeys, arg.Cells, arg.PriceIds = append(arg.MeterKeys, t.key.meter), append(arg.Cells, t.key.cell), append(arg.PriceIds, t.key.version)
+			termsID := versions[t.key.version].termsID
+			activationID := uuid.Nil
+			if termsID != t.key.version {
+				activationID = t.key.version
+			}
+			arg.MeterKeys, arg.Cells = append(arg.MeterKeys, t.key.meter), append(arg.Cells, t.key.cell)
+			arg.PriceIds, arg.ActivationIds = append(arg.PriceIds, termsID), append(arg.ActivationIds, activationID)
 			arg.Quantities, arg.Stateds = append(arg.Quantities, t.quantity), append(arg.Stateds, t.stated)
 		}
 	}
@@ -864,6 +917,7 @@ type periodNet struct {
 // version in a pricing period.
 type postedLine struct {
 	periodStartsAt, periodEndsAt time.Time
+	productID                    uuid.UUID
 	postingLine
 }
 
@@ -900,7 +954,12 @@ func (r *posting) priceUsage(versions priceVersions, posted, taken periodTotals,
 		}
 		net := periodNet{start: period, first: len(r.lines), amount: amount}
 		for _, l := range lines {
-			r.lines = append(r.lines, postedLine{periodStartsAt: period, periodEndsAt: ends[period], postingLine: l})
+			r.lines = append(r.lines, postedLine{
+				periodStartsAt: period,
+				periodEndsAt:   ends[period],
+				productID:      versions[l.key.version].price.product,
+				postingLine:    l,
+			})
 		}
 		net.last = len(r.lines)
 		r.periods = append(r.periods, net)
@@ -951,7 +1010,7 @@ func (r *posting) fellSince() time.Time {
 // at once, then reduces any remaining overdraft, then comes back as credit,
 // while any lapsed share is recorded lapsed and never nets against rises or
 // overdraft.
-func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *posting) error {
+func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *posting, versions priceVersions) error {
 	if err := s.openDraftFor(ctx, q, a, r.start, r.end); err != nil {
 		return err
 	}
@@ -970,23 +1029,34 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	if err != nil {
 		return err
 	}
-	// draw takes amount from the grants live before the posting's cut; what
-	// they cannot pay is owed, or in a unit overdrawn.
-	draw := func(amount int64) (spent, owed int64, err error) {
-		if amount <= 0 {
-			return 0, 0, nil
+	// draw takes what rose beyond netted from the grants live before the
+	// posting's cut, scoped per metered line (product + meter) and running
+	// charge (usage origin); what matching grants cannot pay is owed, or in a
+	// unit overdrawn.
+	draw := func(netted int64) (spent, owed int64, credits, chargeCredits []int64, err error) {
+		allocs, targets, lineCreds, chgCreds := r.buildAllocations(netted, falls.credit)
+		if len(allocs) == 0 {
+			return 0, 0, lineCreds, chgCreds, nil
 		}
 		key := MustIdempotencyKey(coord.Operation, coord.Source, coord.SourceID)
-		spent, owed, applied, err := book.spendBalanceThenOwedTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, amount)
+		drawPlan, owed, applied, err := book.spendBalanceThenOwedAllocationsTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, allocs)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, nil, err
 		}
-		if spent > 0 && !applied {
-			return 0, 0, fmt.Errorf("usage invoice %s: the wallet already held posting %s", invoice, coord.SourceID)
+		if drawPlan.Total > 0 && !applied {
+			return 0, 0, nil, nil, fmt.Errorf("usage invoice %s: the wallet already held posting %s", invoice, coord.SourceID)
 		}
-		return spent, owed, nil
+		for idx, t := range targets {
+			if t.charge {
+				chgCreds[t.index] += drawPlan.Credited[idx]
+			} else {
+				lineCreds[t.index] += drawPlan.Credited[idx]
+			}
+		}
+		return drawPlan.Total, owed, lineCreds, chgCreds, nil
 	}
-	var total, due, paid int64
+	var total, due int64
+	var credits, chargeCredits []int64
 	if IsMerchantUnit(a.currency) {
 		off, err := s.reduceUnitOverdraft(ctx, q, a, falls.unpaid)
 		if err != nil {
@@ -997,7 +1067,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return err
 		}
 		netted := min(rise, plan.back())
-		spent, _, err := draw(rise - netted)
+		_, _, credits, chargeCredits, err = draw(netted)
 		if err != nil {
 			return err
 		}
@@ -1008,14 +1078,15 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		if err := s.giveCredit(ctx, q, a, coord, plan, netted+reduce); err != nil {
 			return err
 		}
-		total, paid = rise-falls.amount, netted+spent
+		total = rise - falls.amount
 	} else {
 		plan, err := s.planCredit(ctx, q, a, falls.creditShare, falls.invoices, r.fellSince())
 		if err != nil {
 			return err
 		}
 		netted := min(rise, plan.back())
-		spent, owed, err := draw(rise - netted)
+		var owed int64
+		_, owed, credits, chargeCredits, err = draw(netted)
 		if err != nil {
 			return err
 		}
@@ -1029,17 +1100,26 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 				return err
 			}
 		}
-		total, due, paid = rise-falls.amount+falls.unpaid-took, owed-took, netted+spent
+		total, due = rise-falls.amount+falls.unpaid-took, owed-took
 	}
-	credits, chargeCredits := r.lineCredits(paid, falls.credit)
 	for i, l := range r.lines {
 		var cell *string
 		if l.key.cell != "" {
 			c := l.key.cell
 			cell = &c
 		}
+		vc := versions[l.key.version]
+		var priceID, overrideID *uuid.UUID
+		if vc.override {
+			id := vc.termsID
+			overrideID = &id
+		} else {
+			id := vc.termsID
+			priceID = &id
+		}
 		if err := q.AddUsageMeteredLine(ctx, gen.AddUsageMeteredLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: a.customer,
-			Source: meteredSource(l.key.meter), Amount: l.Amount, PriceID: l.key.version, Cell: cell, PeriodStartsAt: l.periodStartsAt, PeriodEndsAt: l.periodEndsAt,
+			Source: meteredSource(l.key.meter), Amount: l.Amount, PriceID: priceID, CustomerPriceOverrideID: overrideID, Cell: cell,
+			PeriodStartsAt: l.periodStartsAt, PeriodEndsAt: l.periodEndsAt,
 			Quantity: l.Quantity, Credit: credits[i], Now: now}); err != nil {
 			return err
 		}
@@ -1059,6 +1139,73 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		return s.queueUsageBilling(ctx, q, a.customer, a.currency)
 	}
 	return nil
+}
+
+type postingAllocTarget struct {
+	charge bool
+	index  int
+}
+
+// buildAllocations prepares per-line and per-charge credit arrays (including
+// fallen periods' credit shares and netted credit from falls) together with the
+// remaining ScopedAllocations to draw from live grants.
+func (r *posting) buildAllocations(netted int64, fallen map[int64]int64) (allocs []ScopedAllocation, targets []postingAllocTarget, credits, chargeCredits []int64) {
+	credits = make([]int64, len(r.lines))
+	chargeCredits = make([]int64, len(r.charges))
+	netRem := netted
+	for _, p := range r.periods {
+		if p.amount < 0 {
+			left := fallen[p.start.UnixMicro()]
+			for i := p.first; i < p.last && left > 0; i++ {
+				if amount := r.lines[i].Amount; amount < 0 {
+					back := min(-amount, left)
+					credits[i] = -back
+					left -= back
+				}
+			}
+			continue
+		}
+		periodRem := p.amount
+		for i := p.first; i < p.last && periodRem > 0; i++ {
+			amount := r.lines[i].Amount
+			if amount <= 0 {
+				continue
+			}
+			lineRise := min(amount, periodRem)
+			periodRem -= lineRise
+			fromNet := min(netRem, lineRise)
+			netRem -= fromNet
+			credits[i] = fromNet
+			if need := lineRise - fromNet; need > 0 {
+				var prodID *uuid.UUID
+				if r.lines[i].productID != uuid.Nil {
+					pid := r.lines[i].productID
+					prodID = &pid
+				}
+				allocs = append(allocs, ScopedAllocation{
+					Scope:  DrawScope{Origin: billing.InvoiceOriginUsage, ProductID: prodID, MeterKey: r.lines[i].key.meter},
+					Amount: need,
+				})
+				targets = append(targets, postingAllocTarget{index: i})
+			}
+		}
+	}
+	for i, c := range r.charges {
+		if c.amount <= 0 {
+			continue
+		}
+		fromNet := min(netRem, c.amount)
+		netRem -= fromNet
+		chargeCredits[i] = fromNet
+		if need := c.amount - fromNet; need > 0 {
+			allocs = append(allocs, ScopedAllocation{
+				Scope:  DrawScope{Origin: billing.InvoiceOriginUsage},
+				Amount: need,
+			})
+			targets = append(targets, postingAllocTarget{charge: true, index: i})
+		}
+	}
+	return allocs, targets, credits, chargeCredits
 }
 
 // reduceUnitOverdraft takes up to amount off a merchant unit's wallet
@@ -1224,7 +1371,7 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 		if err != nil || !a.queued {
 			return err
 		}
-		if posted, err = svc.closeEndedPeriods(ctx, q, a, a.now.Add(-UsageInvoiceGrace)); err != nil {
+		if posted, err = svc.closeEndedPeriods(ctx, q, a, a.now, billPeriodEnd); err != nil {
 			return err
 		}
 		return svc.reschedule(ctx, q, a)
@@ -1272,7 +1419,7 @@ func (s *Service) billUsageTx(ctx context.Context, q *gen.Queries, merchantID, c
 		return nil, err
 	}
 	if a.queued {
-		if _, err := s.closeEndedPeriods(ctx, q, a, a.now); err != nil {
+		if _, err := s.closeEndedPeriods(ctx, q, a, a.now, mode); err != nil {
 			return nil, err
 		}
 		if _, err := s.take(ctx, q, a, time.Time{}, earlier(end, a.now)); err != nil {

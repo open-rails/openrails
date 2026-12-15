@@ -89,7 +89,7 @@ export function PerUnitFields({
             <div>
               <Label htmlFor={adminId("rate-matrix")}>Use matrix rates</Label>
               <p className="text-xs text-muted-foreground">
-                Price each value of one registered dimension separately.
+                Price each combination of registered dimensions separately.
               </p>
             </div>
             <Switch
@@ -172,116 +172,158 @@ export function PerUnitFields({
 
 function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
   const { id: adminId } = useAdminUI()
+  const availableDimensions = Object.keys(meter.dimensions ?? {})
+  const maxDimensions = Math.min(8, availableDimensions.length)
 
   const formIssue = React.useContext(MeteredPriceIssueContext)
   return (
     <>
-      <form.Field name="matrixDimension">
-        {(field) => (
-          <FormField label="Dimension" id="matrix-dimension">
-            <Select
-              value={field.state.value || null}
-              onValueChange={(value) => field.handleChange(value ?? "")}
-            >
-              <SelectTrigger
-                id={adminId("matrix-dimension")}
-                className="w-full"
-                {...fieldIssueProps("matrix-dimension", formIssue)}
-              >
-                <SelectValue placeholder="Select dimension" />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.keys(meter.dimensions ?? {}).map((key) => (
-                  <SelectItem key={key} value={key}>
-                    {key}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <FieldIssue fieldId="matrix-dimension" />
-          </FormField>
-        )}
-      </form.Field>
-      <form.Field name="matrixCells" mode="array">
+      <form.Field name="matrixDimensions" mode="array">
         {(field) => (
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-3">
-              <Label>Matrix cells</Label>
+              <Label>Dimensions</Label>
               <Button
-                id={adminId("matrix-add-cell")}
+                id={adminId("matrix-add-dimension")}
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() =>
-                  field.pushValue({
-                    key: "",
-                    unitAmount: "",
-                    maximumAmount: "",
-                  })
-                }
+                disabled={field.state.value.length >= maxDimensions}
+                onClick={() => field.pushValue("")}
               >
                 <HugeiconsIcon icon={Add01Icon} className="size-4" />
-                Add cell
+                Add dimension
               </Button>
             </div>
-            <FieldIssue fieldId="matrix-add-cell" />
-            {field.state.value.length > 0 && (
-              <div className="hidden gap-2 px-0.5 text-xs text-muted-foreground sm:grid sm:grid-cols-[1fr_1fr_1fr_auto]">
-                <span>Value</span>
-                <span>Unit price</span>
-                <span>Maximum</span>
-                <span className="size-8" aria-hidden="true" />
-              </div>
-            )}
-            {field.state.value.map((row, index) => (
-              <div
-                key={index}
-                className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]"
-              >
-                <RowTextField
-                  id={`matrix-cell-${index}-value`}
-                  label="Value"
-                  value={row.key}
-                  onChange={(value) =>
-                    form.setFieldValue(`matrixCells[${index}].key`, value)
-                  }
-                  placeholder="gpt-5"
-                />
-                <RowTextField
-                  id={`matrix-cell-${index}-unit-price`}
-                  label="Unit price"
-                  value={row.unitAmount}
-                  onChange={(value) =>
-                    form.setFieldValue(
-                      `matrixCells[${index}].unitAmount`,
-                      value
-                    )
-                  }
-                  inputMode="decimal"
-                  placeholder="Price"
-                />
-                <RowTextField
-                  id={`matrix-cell-${index}-maximum`}
-                  label="Maximum"
-                  value={row.maximumAmount}
-                  onChange={(value) =>
-                    form.setFieldValue(
-                      `matrixCells[${index}].maximumAmount`,
-                      value
-                    )
-                  }
-                  inputMode="decimal"
-                  placeholder="Maximum"
-                />
+            <FieldIssue fieldId="matrix-dimension" />
+            {field.state.value.map((dim, index) => (
+              <div key={index} className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                <div className="grid gap-1.5">
+                  <Select
+                    value={dim || null}
+                    onValueChange={(value) =>
+                      form.setFieldValue(
+                        `matrixDimensions[${index}]`,
+                        value ?? ""
+                      )
+                    }
+                  >
+                    <SelectTrigger
+                      id={adminId(`matrix-dimension-${index}`)}
+                      className="w-full"
+                      {...fieldIssueProps(
+                        `matrix-dimension-${index}`,
+                        formIssue
+                      )}
+                    >
+                      <SelectValue placeholder="Select dimension" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableDimensions.map((key) => (
+                        <SelectItem key={key} value={key}>
+                          {key}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FieldIssue fieldId={`matrix-dimension-${index}`} />
+                </div>
                 <RemoveRowButton
-                  label={`Remove matrix cell ${index + 1}`}
+                  label={`Remove matrix dimension ${index + 1}`}
                   onClick={() => field.removeValue(index)}
+                  disabled={field.state.value.length === 1}
                 />
               </div>
             ))}
           </div>
         )}
       </form.Field>
+      <form.Subscribe
+        selector={(state) => state.values.matrixDimensions.length}
+      >
+        {(dimCount) => (
+          <form.Field name="matrixCells" mode="array">
+            {(field) => (
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between gap-3">
+                  <Label>Matrix cells</Label>
+                  <Button
+                    id={adminId("matrix-add-cell")}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      field.pushValue({
+                        key: "",
+                        unitAmount: "",
+                        maximumAmount: "",
+                      })
+                    }
+                  >
+                    <HugeiconsIcon icon={Add01Icon} className="size-4" />
+                    Add cell
+                  </Button>
+                </div>
+                <FieldIssue fieldId="matrix-add-cell" />
+                {field.state.value.length > 0 && (
+                  <div className="hidden gap-2 px-0.5 text-xs text-muted-foreground sm:grid sm:grid-cols-[1fr_1fr_1fr_auto]">
+                    <span>{dimCount > 1 ? "Values (| separated)" : "Value"}</span>
+                    <span>Unit price</span>
+                    <span>Maximum</span>
+                    <span className="size-8" aria-hidden="true" />
+                  </div>
+                )}
+                {field.state.value.map((row, index) => (
+                  <div
+                    key={index}
+                    className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]"
+                  >
+                    <RowTextField
+                      id={`matrix-cell-${index}-value`}
+                      label="Value"
+                      value={row.key}
+                      onChange={(value) =>
+                        form.setFieldValue(`matrixCells[${index}].key`, value)
+                      }
+                      placeholder={dimCount > 1 ? "gpt-5|us-east" : "gpt-5"}
+                    />
+                    <RowTextField
+                      id={`matrix-cell-${index}-unit-price`}
+                      label="Unit price"
+                      value={row.unitAmount}
+                      onChange={(value) =>
+                        form.setFieldValue(
+                          `matrixCells[${index}].unitAmount`,
+                          value
+                        )
+                      }
+                      inputMode="decimal"
+                      placeholder="Price"
+                    />
+                    <RowTextField
+                      id={`matrix-cell-${index}-maximum`}
+                      label="Maximum"
+                      value={row.maximumAmount}
+                      onChange={(value) =>
+                        form.setFieldValue(
+                          `matrixCells[${index}].maximumAmount`,
+                          value
+                        )
+                      }
+                      inputMode="decimal"
+                      placeholder="Maximum"
+                    />
+                    <RemoveRowButton
+                      label={`Remove matrix cell ${index + 1}`}
+                      onClick={() => field.removeValue(index)}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </form.Field>
+        )}
+      </form.Subscribe>
     </>
   )
 }

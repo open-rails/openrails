@@ -50,7 +50,15 @@ func storedTerms(reg currency.Registry, req billing.CreatePriceParams) (pricedTe
 
 // row is the price these terms make under key, unsaved.
 func (t pricedTerms) row(key string) *models.Price {
-	p := &models.Price{ProductID: t.req.ProductID.UUID(), Key: key, Currency: string(t.req.Currency), Archived: t.req.Archived, Metered: t.metered}
+	p := &models.Price{
+		ProductID:      t.req.ProductID.UUID(),
+		Key:            key,
+		Currency:       string(t.req.Currency),
+		Archived:       t.req.Archived,
+		Metered:        t.metered,
+		EffectiveFrom:  t.req.EffectiveFrom,
+		EffectiveUntil: t.req.EffectiveUntil,
+	}
 	if fixed := t.req.FixedPriceTerms; fixed != nil && t.metered == nil {
 		p.Amount, p.CustomerAmount, p.Quantity = t.unitAmount, t.customerAmount, fixed.Quantity
 		p.AccessDurationHours, p.BillingIntervalHours, p.BillingIntervalMonths = fixed.AccessDurationHours, fixed.BillingIntervalHours, fixed.BillingIntervalMonths
@@ -65,7 +73,11 @@ func (t pricedTerms) id(productID uuid.UUID, key string) uuid.UUID {
 	currency := string(t.req.Currency)
 	if t.metered != nil {
 		raw, _ := json.Marshal(t.metered)
-		return uuidutil.DeterministicID(productID, "metered_price", key, currency, string(raw))
+		id := uuidutil.DeterministicID(productID, "metered_price", key, currency, string(raw))
+		if t.req.EffectiveFrom != nil {
+			id = uuidutil.DeterministicID(id, "effective_from", strconv.FormatInt(t.req.EffectiveFrom.UTC().UnixMicro(), 10))
+		}
+		return id
 	}
 	fixed := t.req.FixedPriceTerms
 	id := priceDeterministicID(productID, key, t.unitAmount, currency, fixed.AccessDurationHours, fixed.BillingIntervalHours)

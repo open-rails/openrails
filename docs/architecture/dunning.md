@@ -74,8 +74,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   `payment_method_update_required` (`payment_method_failed` when it queues a
   refresh of a possibly reissued card) and waits `payment_method` until the window's end;
   an expired card may queue a refresh ([payment methods](payment-methods.md)).
-- `NonRecoverable` or a spent schedule cancels, ends access and queues the provider cancel, given a certainty leg and an open `destructive.Gate`. Otherwise `lifecycle.TerminalHeld` keeps engine members `past_due`, makes NMI-schedule members `unverified`, and records it: one the merchant's disarmed destructive actions or limited writes hold is an item (`subscription:<id>`) of that cause's `hold.controls` incident; any other raises `renewal.stalled`, which tells the merchant's operators once per case and names what lets the outcome apply (a re-import or a provider check).
-  A held engine case waits `held` from the instant held; `EndHeldOutcome` ends it on the merchant's due pass that arming queues. Its record closes when the case ends by any route.
+- `NonRecoverable` or a spent schedule ends the subscription and its access once the evidence establishes the outcome. Any external provider cancel is queued with the ending and waits under `hold.controls` if the merchant's write posture or destructive arming blocks it. A stale PSP record waits for verification. Other missing evidence raises `renewal.stalled` to tell the operator what needs checking. A held engine case waits `held` for the due pass to recheck it (`EndHeldOutcome`). Its incident item closes when the case ends.
 - Access while dunning follows `access_during_dunning`. A confirmed final failed retry ends grace even when the provider stop is held. Passing over a retry within 72 hours of NMI's next rebill leaves the subscription past due under its existing access policy. A renewal recovered under `access_during_dunning: suspend` is backdated to its original due date, so the customer pays for the days without access.
 
 Historical entitlement checks and tenure derive engine renewal grace from the cycle due date, the transition out of `past_due`, the confirmed failure cutoff and the paid access's revocation time. The same windows govern a gated invoice's eligibility at the time an external payment was received. Grace includes its start and excludes its end. A scheduled retry has no effect on the end until collection records an outcome.
@@ -212,12 +211,11 @@ Checks:
 - OR-J16-S51 and S52: the retry caps hold the networks' reattempt limits.
 
 ### 9. Destructive-action safeguards
-A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the due pass arming queues (`EndHeldOutcome`); its record closes when the case ends by any route. A held outcome keeps access under its cause's incident, telling the operators once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
+A local ending needs a certainty leg and a current record. `destructive.Gate` governs the external schedule delete in the provider outbox. A held delete stays queued under its cause's incident and tells operators once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
 `subscription_changes` records the actor of each status change.
 
 Checks:
-- The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too.
-- `EndDue` keeps a blocked row, under its cause's incident (OR-J16-S31).
+- The due pass ends expired waits and spent engine schedules even while destructive actions are disarmed (OR-J16-S31, OR-J34-S39).
 
 ## Tests
 

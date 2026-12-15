@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (296), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (304), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -119,6 +119,10 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/credit-notes/preview` | merchant | `merchant:customer:read`<br>`root:customer:read` | `CreateCreditNoteParams` | 200 `CreditNotePreview` |  |
 | GET | `/v1/credit-notes` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditNote>` |  |
 | GET | `/v1/credit-notes/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditNote` |  |
+| POST | `/v1/commits` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCommitParams` | 200 `Commit`<br>201 `Commit` | `Idempotency-Key` |
+| GET | `/v1/commits/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Commit` |  |
+| GET | `/v1/commits` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Commit>` |  |
+| POST | `/v1/commits/{id}/cancel` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CancelCommitParams` | 200 `Commit` |  |
 | GET | `/v1/duplicate-resolutions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<DuplicateResolution>` |  |
 | GET | `/v1/duplicate-resolutions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DuplicateResolution` |  |
 | POST | `/v1/duplicate-resolutions/{id}/convert-to-refund` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ConvertDuplicateResolutionToRefundParams` | 200 `DuplicateResolutionRefundResult` | `Idempotency-Key` |
@@ -163,6 +167,10 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
 | DELETE | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
+| POST | `/v1/customers/{customer_id}/price-overrides` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerPriceOverrideParams` | 201 `CustomerPriceOverride` |  |
+| GET | `/v1/customers/{customer_id}/price-overrides` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerPriceOverride>` |  |
+| GET | `/v1/customers/{customer_id}/price-overrides/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerPriceOverride` |  |
+| POST | `/v1/customers/{customer_id}/price-overrides/{id}/supersede` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `SupersedeCustomerPriceOverrideParams` | 200 `CustomerPriceOverride` |  |
 | POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
 | DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |

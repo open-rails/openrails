@@ -154,6 +154,11 @@ type Price struct {
 	Currency         catalog.Currency `json:"currency,omitempty"`
 	*FixedPriceTerms `json:"fixed,omitempty"`
 	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
+	// EffectiveFrom and EffectiveUntil bound when a metered price version rates
+	// usage: [EffectiveFrom, EffectiveUntil). Omitted on fixed prices and
+	// unbounded metered versions.
+	EffectiveFrom  *time.Time `json:"effective_from,omitempty"`
+	EffectiveUntil *time.Time `json:"effective_until,omitempty"`
 	// Provider applies only to fixed prices.
 	Provider *PriceProvider `json:"provider"`
 	// Subscribers summarizes active and past-due subscriptions on this price
@@ -303,7 +308,11 @@ type CreatePriceParams struct {
 	Currency         catalog.Currency    `json:"currency,omitempty"`
 	*FixedPriceTerms `json:"fixed,omitempty"`
 	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
-	Archived         bool                  `json:"archived,omitempty"`
+	// EffectiveFrom and EffectiveUntil bound when a metered price version rates
+	// usage: [EffectiveFrom, EffectiveUntil). Only valid on metered prices.
+	EffectiveFrom  *time.Time `json:"effective_from,omitempty"`
+	EffectiveUntil *time.Time `json:"effective_until,omitempty"`
+	Archived       bool       `json:"archived,omitempty"`
 	// ExpectedRevision refuses the write unless the price key is at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 }
@@ -353,6 +362,9 @@ type UpdatePriceParams struct {
 	// through every method the merchant has. It is not a term: the price
 	// keeps its version.
 	SellVia catalog.Field[[]catalog.SellVia] `json:"sell_via,omitzero"`
+	// EffectiveUntil sets or clears (null) the exclusive end of a metered price
+	// version's effective window. Refused on fixed prices.
+	EffectiveUntil catalog.Field[time.Time] `json:"effective_until,omitzero"`
 	// ExpectedRevision refuses the edit with revision_mismatch unless the
 	// price key is still at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
@@ -365,14 +377,15 @@ type UpdatePriceParams struct {
 // are absent.
 type PriceListParams struct {
 	PageRequest
-	Kind       catalog.PriceKind `form:"kind"`
-	IDs        []PriceID         `form:"ids,comma"`
-	ProductID  ProductID         `form:"product_id"`
-	ProductKey string            `form:"product_key"`
-	Key        string            `form:"key"`
-	Currency   catalog.Currency  `form:"currency"`
-	Recurring  *bool             `form:"recurring"`
-	Archived   *bool             `form:"archived"`
+	Kind        catalog.PriceKind `form:"kind"`
+	IDs         []PriceID         `form:"ids,comma"`
+	ProductID   ProductID         `form:"product_id"`
+	ProductKey  string            `form:"product_key"`
+	Key         string            `form:"key"`
+	Currency    catalog.Currency  `form:"currency"`
+	Recurring   *bool             `form:"recurring"`
+	Archived    *bool             `form:"archived"`
+	EffectiveAt *time.Time        `form:"effective_at"`
 }
 
 // PriceKeyMovement is one point in a price key's history: from EffectiveAt

@@ -380,7 +380,7 @@ func (r *intake) withinTimeout() error {
 		return err
 	}
 	if time.Duration(elapsed)*time.Microsecond > allowances.SyncTimeout-commitMargin {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the call ran too long to commit; retry it")
+		return errIntakeTimeout
 	}
 	return nil
 }

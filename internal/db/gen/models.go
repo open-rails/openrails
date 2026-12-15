@@ -389,6 +389,83 @@ type BillingCheckoutSessionTaxLine struct {
 	ProviderRef       *string
 }
 
+// First-class prepaid credit and postpaid minimum spend commitments (MARCs) with installment schedules, rollover caps, and applicability scopes. Retention: permanent, never pruned.
+type BillingCommit struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// prepaid (invoices tranches that mint scoped credit grants) or postpaid (minimum spend commitment evaluated at each period end with shortfall true-up invoices).
+	Kind string
+	// scheduled (no installment processed yet), active (at least one installment invoiced/granted), completed (every installment terminal), or canceled.
+	Status string
+	// Billing invoice currency in native units.
+	Currency string
+	// Prepaid grant balance currency or merchant unit; NULL on postpaid commits.
+	CreditCurrency *string
+	// Total committed invoice amount across all installments in currency native units.
+	TotalAmount int64
+	// Total prepaid credit face value granted across all installments in credit_currency native units; NULL on postpaid commits.
+	CreditAmount *int64
+	// When prepaid credit grants are minted: paid (upon invoice payment settlement, default) or invoiced (immediately when the installment invoice is finalized).
+	GrantOn *string
+	// Spending priority (0 to 255, lowest first) propagated onto minted prepaid credit grants; NULL on postpaid commits.
+	GrantPriority *int16
+	// Optional maximum unused credit rolled over into a successor grant at tranche expiry; NULL or 0 disables rollover.
+	RolloverCap *int64
+	// Days a rolled-over credit grant remains spendable after its predecessor expires; required iff rollover_cap > 0.
+	RolloverDurationDays *int32
+	// Optional product IDs limiting minted prepaid grants and qualifying postpaid spend; NULL applies to any product.
+	ApplicableProductIds []uuid.UUID
+	// Optional meter keys limiting minted prepaid grants and qualifying postpaid spend; NULL applies to any meter.
+	ApplicableMeterKeys []string
+	// Optional invoice origins limiting minted prepaid grants; NULL applies to any origin.
+	ApplicableOrigins []string
+	CollectionMethod  string
+	NetTermsDays      int32
+	StartsAt          time.Time
+	EndsAt            time.Time
+	CanceledAt        *time.Time
+	CancelReason      *string
+	Memo              *string
+	IdempotencyKey    *string
+	RequestDigest     []byte
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// Scheduled and settled tranches of prepaid and postpaid commits, linking each installment to its invoice, minted credit grant, rollover grant, and postpaid shortfall evaluation. Retention: permanent, never pruned.
+type BillingCommitInstallment struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CommitID   uuid.UUID
+	CustomerID uuid.UUID
+	// 1-based tranche index within its commit.
+	Sequence       int32
+	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
+	// When the billing pass processes this installment (period start for prepaid tranches, period end for postpaid shortfall evaluation).
+	DueAt time.Time
+	// Committed amount for this installment in the parent commit's currency.
+	InvoiceAmount int64
+	// Face value of the prepaid credit grant minted for this tranche; NULL on postpaid commits.
+	CreditAmount *int64
+	// Expiry instant of the minted prepaid credit grant; NULL when non-expiring or postpaid.
+	GrantExpiresAt       *time.Time
+	RolloverCap          *int64
+	RolloverDurationDays *int32
+	Status               string
+	InvoiceID            *uuid.UUID
+	CreditGrantID        *uuid.UUID
+	RolloverGrantID      *uuid.UUID
+	// Postpaid qualifying usage spend evaluated over [period_starts_at, period_ends_at); NULL on prepaid commits or before evaluation.
+	QualifiedSpend *int64
+	// Postpaid shortfall max(invoice_amount - qualified_spend, 0) billed via a true-up invoice; NULL on prepaid commits or before evaluation.
+	ShortfallAmount *int64
+	ProcessedAt     *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
 // A customer's credit in one currency or one of the merchant's units, read in one row on the admission path: what its grants hold, a unit's overdraft, when it opened and its low-balance alerts. Credit is a closed-loop offset against the merchant's own invoices, never withdrawn or transferred; what a customer owes is receivables'. Its first movement opens it.
 type BillingCreditBalance struct {
 	MerchantID uuid.UUID
@@ -448,6 +525,12 @@ type BillingCreditGrant struct {
 	CreatedAt time.Time
 	// The original grant that funded returned credit, across any number of returns.
 	OriginGrantID *uuid.UUID
+	// Optional product IDs this grant may pay; NULL applies to any product.
+	ApplicableProductIds []uuid.UUID
+	// Optional meter keys this grant may pay on usage charges; NULL applies to any meter.
+	ApplicableMeterKeys []string
+	// Optional invoice origins this grant may pay (checkout, merchant, subscription, usage); NULL applies to any origin.
+	ApplicableOrigins []string
 }
 
 // Immutable GAAP / EU-VAT credit notes adjusting finalized invoices with gapless per-merchant CN-000001 numbering and cash refund, wallet credit balance, open-invoice reduction, or out-of-band allocations. Retention: permanent, never pruned.
@@ -513,7 +596,7 @@ type BillingCreditTransaction struct {
 	ID         uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// deposit (a grant's amount added); spend (drawn from a grant, naming the invoice it paid, a usage invoice's posting or what it owed; positive: usage given back as a new grant); expire (a grant's rest lapsed); refund (live amounts a settled refund or chargeback withdrew).
+	// deposit (a grant's amount added); spend (drawn from a grant, naming the invoice it paid, a usage invoice's posting or what it owed; positive: usage given back as a new grant); expire (a grant's rest lapsed); refund (live amounts a settled refund, chargeback or voided commit invoice withdrew); rollover (unused balance carried forward into a successor grant at tranche expiry without recognizing breakage).
 	Type    string
 	GrantID uuid.UUID
 	Amount  int64
@@ -626,6 +709,31 @@ type BillingCustomerDiscount struct {
 	RevokedAt         *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+// Bi-temporal per-customer negotiated metered rate overrides. Rows are immutable once written; retiring or replacing stamps superseded_at and optional superseded_by. Retention: permanent, never pruned.
+type BillingCustomerPriceOverride struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	MeterKey   string
+	// Currency of the override's amounts; NULL only for dynamic pricing.
+	Currency *string
+	// Optional dimension predicate (canonicalized sorted values) narrowing which meter events this override matches; {} matches all events on the meter.
+	DimensionFilter []byte
+	// Rate card pricing terms (ratecard.RatePrice) in native units.
+	Pricing []byte
+	// Inclusive valid-time start for events rated by this override.
+	EffectiveFrom time.Time
+	// Exclusive valid-time end for events rated by this override; NULL means open-ended.
+	EffectiveUntil *time.Time
+	// Transaction-time instant when this override was superseded; NULL while active.
+	SupersededAt *time.Time
+	// Optional replacement override that superseded this row.
+	SupersededBy *uuid.UUID
+	Reason       *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // Short-lived opaque browser sessions for customers on /v1/me/*; only the SHA-256 digest of the bearer secret is stored. Retention: rows are deleted 24 hours after expires_at.
@@ -1159,6 +1267,8 @@ type BillingInvoiceLine struct {
 	TaxInclusiveAmount int64
 	// The subscription item this invoice line billed or produced; NULL on non-subscription lines.
 	SubscriptionItemID *uuid.UUID
+	// The customer price override that priced a metered usage line; NULL on catalog-priced and non-metered lines.
+	CustomerPriceOverrideID *uuid.UUID
 }
 
 // Immutable tax breakdown lines recorded when an invoice is finalized or settled. Retention: permanent, never pruned.
@@ -1615,6 +1725,10 @@ type BillingPrice struct {
 	MeteredTerms []byte
 	// Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key's revision is its versions plus their edits.
 	Edits int64
+	// Inclusive start of when a metered price version rates usage; NULL means unbounded in the past. Always NULL on fixed prices.
+	EffectiveFrom *time.Time
+	// Exclusive end of when a metered price version rates usage; NULL means open-ended. Always NULL on fixed prices.
+	EffectiveUntil *time.Time
 }
 
 // A rule moving the subscribers of one price, or of every version of a price key but the target that existed at creation, to another price: each subscription created by created_at moves at its first renewal on or after greatest(effective_at, notice_ends_at). Moves are computed, never stored. Retention: permanent, never pruned.
@@ -2360,6 +2474,15 @@ type BillingUsageLinePosting struct {
 	AdjustmentPrincipal *int64
 }
 
+// Additional rating intervals of immutable metered terms. The first interval is the price row itself. Retention: permanent, never pruned.
+type BillingUsagePriceReactivation struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	PriceID       uuid.UUID
+	AfterRevision int64
+	KeyEdits      int64
+}
+
 // Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: resolved or expired failures are deleted 90 days after resolved_at.
 type BillingUsageRatingFailure struct {
 	MerchantID uuid.UUID
@@ -2436,12 +2559,14 @@ type BillingUsageTotal struct {
 	MeterKey     string
 	// The meter's matrix cell; empty without one.
 	Cell string
-	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
+	// The immutable metered price version or customer price override in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
 	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time
+	// The additional rating interval of price_id, or the zero UUID for the first interval.
+	ActivationID uuid.UUID
 }
 
 // Webhooks applied from PSPs and card vaults, one row per event, so a redelivered event is recognised and not applied twice. Retention: completed events are deleted 90 days after completed_at.

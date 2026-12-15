@@ -60,13 +60,13 @@ type RateTier struct {
 	FlatAmount int64  `json:"flat_amount,omitempty,string"`
 }
 
-// Matrix prices one meter dimension's values separately.
+// Matrix prices combinations of one or more meter dimensions separately.
 type Matrix struct {
-	Dimension string                `json:"dimension"`
-	Cells     map[string]MatrixCell `json:"cells"`
+	Dimensions []string              `json:"dimensions"`
+	Cells      map[string]MatrixCell `json:"cells"`
 }
 
-// MatrixCell is one dimension value's per-unit amount and its cap.
+// MatrixCell is one dimension combination's per-unit amount and its cap.
 type MatrixCell struct {
 	UnitAmount    int64 `json:"unit_amount,string"`
 	MaximumAmount int64 `json:"maximum_amount,omitempty,string"`
@@ -158,7 +158,7 @@ func PriceFromWire(w catalog.RatePrice, scale int) (RatePrice, error) {
 			return out, err
 		}
 		if m := p.Matrix; m != nil {
-			n.Matrix = &Matrix{Dimension: m.Dimension, Cells: make(map[string]MatrixCell, len(m.Cells))}
+			n.Matrix = &Matrix{Dimensions: slices.Clone(m.Dimensions), Cells: make(map[string]MatrixCell, len(m.Cells))}
 			for _, key := range slices.Sorted(maps.Keys(m.Cells)) {
 				var c MatrixCell
 				if c.UnitAmount, err = money(fmt.Sprintf("per_unit.matrix.cells[%q].unit_amount", key), m.Cells[key].UnitAmount); err != nil {
@@ -234,7 +234,7 @@ func PriceToWire(r RatePrice, scale int) catalog.RatePrice {
 	if p := r.PerUnit; p != nil {
 		w := &catalog.PerUnitPrice{UnitAmount: catalog.FormatDecimal(p.UnitAmount, scale), DivideBy: p.DivideBy, Round: p.Round, MaximumAmount: money(p.MaximumAmount)}
 		if m := p.Matrix; m != nil {
-			w.Matrix = &catalog.Matrix{Dimension: m.Dimension, Cells: make(map[string]catalog.MatrixCell, len(m.Cells))}
+			w.Matrix = &catalog.Matrix{Dimensions: slices.Clone(m.Dimensions), Cells: make(map[string]catalog.MatrixCell, len(m.Cells))}
 			for key, c := range m.Cells {
 				w.Matrix.Cells[key] = catalog.MatrixCell{UnitAmount: catalog.FormatDecimal(c.UnitAmount, scale), MaximumAmount: money(c.MaximumAmount)}
 			}

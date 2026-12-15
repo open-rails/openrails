@@ -773,8 +773,10 @@ func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []
 					closedCheckErr = err
 					return nil
 				}
-				if ok && (ev.OccurredAt.Before(end) || ev.PeriodStartsAt.Before(end)) {
-					return errUsagePeriodClosed("an issued usage invoice already closes the period covering this event")
+				// A statement cut can fall inside the pricing period. New usage
+				// after the cut still accrues in that period, on the next invoice.
+				if ok && ev.OccurredAt.Before(end) {
+					return errUsagePeriodClosed("the event occurred before the last issued usage invoice ended")
 				}
 				return nil
 			})

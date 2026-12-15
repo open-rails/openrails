@@ -37,3 +37,19 @@ func IsCheckViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23514"
 }
+
+// IsExclusionViolation reports whether err is a Postgres exclusion-constraint
+// violation (SQLSTATE 23P01), including trigger-raised window overlaps.
+func IsExclusionViolation(err error) bool {
+	_, ok := ExclusionViolation(err)
+	return ok
+}
+
+// ExclusionViolation returns the constraint name of a SQLSTATE 23P01 error.
+func ExclusionViolation(err error) (constraint string, ok bool) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23P01" {
+		return pgErr.ConstraintName, true
+	}
+	return "", false
+}

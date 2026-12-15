@@ -228,12 +228,28 @@ func Measure(m Meter, card catalog.MeteredPrice, u Usage) (int64, string, bool, 
 	cell := ""
 	if card.Pricing.PerUnit != nil && card.Pricing.PerUnit.Matrix != nil {
 		matrix := card.Pricing.PerUnit.Matrix
-		value, field := u.event().Text(m.Property(matrix.Dimension))
-		if _, ok := matrix.Cells[value]; !ok {
-			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: field,
-				Message: fmt.Sprintf("meter %q has no price for %s %q", card.Meter, matrix.Dimension, value)}
+		ev := u.event()
+		values := make([]string, len(matrix.Dimensions))
+		field, missingField := "", ""
+		for i, dim := range matrix.Dimensions {
+			v, f := ev.Text(m.Property(dim))
+			values[i] = v
+			if i == 0 {
+				field = f
+			}
+			if v == "" && missingField == "" {
+				missingField = f
+			}
 		}
-		cell = value
+		if missingField != "" {
+			field = missingField
+		}
+		matched, _, ok := catalog.MatchMatrixCell(matrix.Cells, values)
+		if !ok {
+			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: field,
+				Message: fmt.Sprintf("meter %q has no price for %s %q", card.Meter, strings.Join(matrix.Dimensions, "|"), catalog.EncodeMatrixCellKey(values...))}
+		}
+		cell = matched
 	}
 	return q, cell, true, nil
 }

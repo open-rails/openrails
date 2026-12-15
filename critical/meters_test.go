@@ -119,7 +119,7 @@ func TestMeters(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum, value_property: tokens, dimensions: {model: model, tier: $.plan.tier}}`,
-			`{meter: tokens, filter: {tier: [pro]}, pricing: {model: per_unit, per_unit: {matrix: {dimension: model, cells: {gpt-x: {unit_amount: '0.00001 USD'}, gpt-y: {unit_amount: '0.00003 USD'}}}}}}`)
+			`{meter: tokens, filter: {tier: [pro]}, pricing: {model: per_unit, per_unit: {matrix: {dimensions: [model], cells: {gpt-x: {unit_amount: '0.00001 USD'}, gpt-y: {unit_amount: '0.00003 USD'}}}}}}`)
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, map[string]string{"model": "model", "tier": "$.plan.tier"}, meter.Dimensions)

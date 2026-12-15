@@ -100,7 +100,7 @@ products:
               divide_by: 3600
               round: up
               matrix:
-                dimension: size_slug
+                dimensions: [size_slug]
                 cells:
                   s-1vcpu-512mb-10gb:
                     unit_amount: 0.00595 USD
@@ -198,7 +198,7 @@ products:
               divide_by: 3600
               round: up
               matrix:
-                dimension: lb_type
+                dimensions: [lb_type]
                 cells:
                   http:
                     unit_amount: 0.01786 USD
@@ -220,7 +220,7 @@ products:
               divide_by: 3600
               round: up
               matrix:
-                dimension: size_slug
+                dimensions: [size_slug]
                 cells:
                   db-s-1vcpu-1gb:
                     unit_amount: 0.02232 USD

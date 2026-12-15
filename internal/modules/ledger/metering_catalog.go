@@ -151,7 +151,7 @@ type usageMeterRecord struct {
 	revision           int64
 	createdAt          time.Time
 	updatedAt          time.Time
-	priceID            *string
+	priceID            string
 	planPriceIDs       []string
 }
 
@@ -188,8 +188,8 @@ func usageMeterFromRecord(row usageMeterRecord) (billing.Meter, error) {
 		meter.Dimensions = map[string]string{}
 	}
 	meter.BillingSupported = catalogrules.BillingSupported(meter.Aggregation)
-	if row.priceID != nil {
-		meter.PriceID = new(billing.PriceID(*row.priceID))
+	if row.priceID != "" {
+		meter.PriceID = new(billing.PriceID(row.priceID))
 	}
 	meter.PlanPriceIDs = make([]billing.PriceID, 0, len(row.planPriceIDs))
 	for _, id := range row.planPriceIDs {
@@ -275,8 +275,8 @@ func effectiveMeterEventType(meter catalogrules.Meter) string {
 	return meter.Key
 }
 
-// ValidateMeteredPriceForMeter checks each live metered price of the meter
-// against its definition.
+// ValidateMeteredPriceForMeter checks each live metered price and active
+// customer price override of the meter against its definition.
 func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.UUID, replacement catalogrules.Meter) error {
 	prices, err := q.ListActivePricesForMeter(ctx, gen.ListActivePricesForMeterParams{MerchantID: mid, MeterKey: replacement.Key})
 	if err != nil {
@@ -291,6 +291,31 @@ func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.
 			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
 		}
 		if err := catalogrules.ValidateDimensions("metered price", replacement.Dimensions, terms.Filter, &terms.Pricing); err != nil {
+			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
+		}
+	}
+	overrides, err := q.ListActiveCustomerPriceOverridesByMeter(ctx, gen.ListActiveCustomerPriceOverridesByMeterParams{
+		MerchantID: mid,
+		MeterKey:   replacement.Key,
+	})
+	if err != nil {
+		return err
+	}
+	for _, ov := range overrides {
+		var pricing ratecard.RatePrice
+		if err := json.Unmarshal(ov.Pricing, &pricing); err != nil {
+			return fmt.Errorf("decode customer price override pricing: %w", err)
+		}
+		var filter map[string][]string
+		if len(ov.DimensionFilter) > 0 {
+			if err := json.Unmarshal(ov.DimensionFilter, &filter); err != nil {
+				return fmt.Errorf("decode customer price override filter: %w", err)
+			}
+		}
+		if err := catalogrules.ValidateMeterPrice("customer price override", replacement.Aggregation, pricing); err != nil {
+			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
+		}
+		if err := catalogrules.ValidateDimensions("customer price override", replacement.Dimensions, filter, &pricing); err != nil {
 			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
 		}
 	}

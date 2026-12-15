@@ -30,7 +30,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/tax"
-	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -106,12 +105,12 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 		if err != nil {
 			return err
 		}
-		apply := func() error { return change.apply(ctx, q, mid.UUID(), reg, now) }
+		apply := func() error { return change.apply(ctx, q, s.ledgerService(), mid.UUID(), reg, now) }
 		if change.delinquencyTerms {
 			// A grace or floor of its own may make the customer delinquent,
 			// or no longer.
 			apply = func() error {
-				return delinquency.CustomerChange(ctx, s.rt.DB.NewWithPgxTx(tx), change.customer, now, func() error { return change.apply(ctx, q, mid.UUID(), reg, now) })
+				return delinquency.CustomerChange(ctx, s.rt.DB.NewWithPgxTx(tx), change.customer, now, func() error { return change.apply(ctx, q, s.ledgerService(), mid.UUID(), reg, now) })
 			}
 		}
 		if err := apply(); err != nil {
@@ -589,7 +588,7 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*ledger.Custom
 // apply writes one customer's change inside the batch's transaction. A
 // cleared credit limit on a currency with no receivable
 // writes nothing: its absence already means none.
-func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid uuid.UUID, reg currency.Registry, now time.Time) error {
+func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, money *ledger.Service, mid uuid.UUID, reg currency.Registry, now time.Time) error {
 	if c.setKey {
 		if err := q.SetCustomerKey(ctx, gen.SetCustomerKeyParams{MerchantID: mid, CustomerID: c.customer, Key: c.key}); err != nil {
 			if constraint, ok := db.UniqueViolation(err); ok && constraint == "customers_key_key" {
@@ -625,24 +624,9 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		if _, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: ledger.BillingModePrepaid, Now: now}); err != nil {
 			return err
 		}
-		var anchor, next *time.Time
-		if account.BillingAnchor.Set && !account.BillingAnchor.Null {
-			a := account.BillingAnchor.Value.UTC()
-			n := ledger.NextUsageBillingDate(now, a)
-			// However often the anchor moves, the period it ends lasts at
-			// most retention.MaxPricingPeriod: no read misses its usage.
-			switch row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
-			case err == nil && row.UsagePeriodStartsAt != nil:
-				if limit := row.UsagePeriodStartsAt.UTC().Add(retention.MaxPricingPeriod); n.After(limit) {
-					n = limit
-				}
-			case err != nil && !errors.Is(err, pgx.ErrNoRows):
-				return err
-			}
-			anchor, next = &a, &n
-		}
-		if err := q.UpdateUsageBillingAccount(ctx, gen.UpdateUsageBillingAccountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency),
-			SetAnchor: account.BillingAnchor.Set, Anchor: anchor, NextBillAt: next,
+		if err := money.UpdateUsageBillingAccountTx(ctx, q, gen.UpdateUsageBillingAccountParams{
+			MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency),
+			SetAnchor: account.BillingAnchor.Set, Anchor: fieldValue(account.BillingAnchor),
 			SetMinimum: account.MinimumInvoiceAmount.Set, MinimumInvoiceAmount: fieldValue(account.MinimumInvoiceAmount),
 			SetCollectionThreshold: account.CollectionThreshold.Set, CollectionThreshold: fieldValue(account.CollectionThreshold),
 			SetDelinquencyGraceDays: account.DelinquencyGraceDays.Set, DelinquencyGraceDays: graceDays(account.DelinquencyGraceDays),

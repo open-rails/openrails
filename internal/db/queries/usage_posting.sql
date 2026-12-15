@@ -77,7 +77,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- Customers' posted positions in a currency, of the pricing periods that
 -- start at or after started_from: what postings took of the event store's
 -- totals, and when.
-SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated, updated_at
+SELECT customer_id, period_starts_at, meter_key, cell,
+       COALESCE(NULLIF(activation_id, '00000000-0000-0000-0000-000000000000'), price_id)::uuid AS version_id,
+       quantity, stated, updated_at
 FROM billing.usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
   AND period_starts_at >= sqlc.arg(started_from)::timestamptz
@@ -87,23 +89,30 @@ ORDER BY customer_id, period_starts_at, meter_key, cell, price_id;
 -- A posting records the running totals it took, in key order, under the
 -- customer's lock: the next posting takes the event store's total less them.
 -- A period is its start; its end is the one the posting billed.
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id,
     quantity, stated, updated_at)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
-       m.price_id, m.quantity, m.stated, sqlc.arg(now)::timestamptz
+       m.price_id, m.activation_id, m.quantity, m.stated, sqlc.arg(now)::timestamptz
 FROM unnest(sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats)::timestamptz[], sqlc.arg(meter_keys)::text[], sqlc.arg(cells)::text[],
-    sqlc.arg(price_ids)::uuid[], sqlc.arg(quantities)::bigint[], sqlc.arg(stateds)::bigint[])
-    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
-ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
+    sqlc.arg(price_ids)::uuid[], sqlc.arg(activation_ids)::uuid[], sqlc.arg(quantities)::bigint[], sqlc.arg(stateds)::bigint[])
+    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id, quantity, stated)
+ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id, m.activation_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id) DO UPDATE SET
     period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
 
 -- name: ListUsagePriceVersions :many
 -- The price versions usage was priced under, with the price (product and
 -- key) each is a version of: a price rates its own usage, its versions each
 -- their own quantity on top of the earlier ones', in version order.
-SELECT id, public_id, product_id, key, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND kind = 'metered';
+SELECT p.id AS version_id, p.id AS price_id, p.public_id, p.product_id, p.key, p.meter_key::text AS meter_key, p.currency, p.metered_terms,
+       p.revision AS after_revision, 0::bigint AS key_edits
+FROM billing.prices p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = ANY(sqlc.arg(ids)::uuid[]) AND p.kind = 'metered'
+UNION ALL
+SELECT a.id, p.id, p.public_id, p.product_id, p.key, p.meter_key::text, p.currency, p.metered_terms, a.after_revision, a.key_edits
+FROM billing.usage_price_reactivations a
+JOIN billing.prices p ON p.merchant_id = a.merchant_id AND p.id = a.price_id
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: LockUsageEventTypes :exec
 -- A meter correction's fence on its merchant's usage of event types: held

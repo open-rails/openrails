@@ -101,7 +101,7 @@ products:
           meter: tokens
           pricing:
             model: per_unit
-            per_unit: {divide_by: 1000, matrix: {dimension: model, cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
+            per_unit: {divide_by: 1000, matrix: {dimensions: [model], cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
       bulk: {kind: metered, currency: USD, metered: {meter: calls, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: 1000, unit_amount: 0 USD, flat_amount: 1 USD}, {up_to: null, unit_amount: 0.0005 USD}]}}}}
       packs: {kind: metered, currency: USD, metered: {meter: calls, pricing: {model: package, package: {amount: 2.50 USD, package_size: 1000}}}}
 `
@@ -184,7 +184,7 @@ func TestDocumentAmountRefusals(t *testing.T) {
 func TestEachAmountReachesEveryAmount(t *testing.T) {
 	ten := Decimal("10")
 	r := RatePrice{
-		PerUnit: &PerUnitPrice{UnitAmount: "1", MaximumAmount: "1", Matrix: &Matrix{Dimension: "m", Cells: map[string]MatrixCell{"a": {"1", "1"}, "b": {"1", "1"}}}},
+		PerUnit: &PerUnitPrice{UnitAmount: "1", MaximumAmount: "1", Matrix: &Matrix{Dimensions: []string{"m"}, Cells: map[string]MatrixCell{"a": {"1", "1"}, "b": {"1", "1"}}}},
 		Tiered:  &TieredPrice{Tiers: []RateTier{{UpTo: &ten, UnitAmount: "1", FlatAmount: "1"}, {UnitAmount: "1", FlatAmount: "1"}}},
 		Package: &PackagePrice{Amount: "1"},
 	}

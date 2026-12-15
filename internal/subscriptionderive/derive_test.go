@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/causalgraph"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
@@ -62,9 +61,6 @@ func baseInput(policy models.CollectionPolicy, rail models.Rail, now time.Time) 
 			ProductID:   fixedUUID(11),
 			CycleHours:  30 * 24,
 			CycleMonths: 0,
-		},
-		Controls: MerchantControls{
-			TerminalCancelsArmed: true,
 		},
 	}
 }
@@ -687,11 +683,10 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 		require.Nil(t, gotRecovered.DunningState)
 	})
 
-	t.Run("terminal_hold_when_disarmed_or_psp_stale", func(t *testing.T) {
+	t.Run("terminal_hold_when_psp_stale", func(t *testing.T) {
 		now := feb1.Add(2 * time.Hour)
 		in := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
-		in.Controls.TerminalCancelsArmed = false
-		in.Controls.TerminalHoldControl = "arming"
+		in.Controls.PSPStale = true
 		in.Facts = []Fact{
 			{
 				ID: fixedUUID(101), Type: FactOpeningAgreement, EffectiveAt: jan1,
@@ -715,18 +710,9 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 		require.Equal(t, models.StatusPastDue, got.Status)
 		require.NotNil(t, got.TerminalHold)
 		require.True(t, got.TerminalHold.Held)
-		require.Equal(t, "arming", got.TerminalHold.Control)
+		require.True(t, got.TerminalHold.Stale)
 		require.Equal(t, collection.WaitHeld, got.Dunning.Wait)
 		require.Nil(t, got.Dunning.NextAttemptAt)
-
-		// Armed but PSPStale -> also held!
-		in.Controls.TerminalCancelsArmed = true
-		in.Controls.PSPStale = true
-		gotStale := Derive(in)
-		require.NoError(t, ValidateDerivedInvariants(gotStale))
-		require.Equal(t, models.StatusPastDue, gotStale.Status)
-		require.NotNil(t, gotStale.TerminalHold)
-		require.True(t, gotStale.TerminalHold.Stale)
 	})
 
 	t.Run("period_end_cancel_auto_finalizes_and_keep_canceled", func(t *testing.T) {
@@ -2314,16 +2300,9 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.Equal(t, models.StatusEnded, gotDay5.Status)
 		require.NotNil(t, gotDay5.EndedAt)
 		require.False(t, gotDay5.EndedAt.Before(day5))
-
-		in.Controls.TerminalCancelsArmed = false
-		in.Controls.TerminalHoldControl = incidents.ControlDisarmed
-		held := Derive(in)
-		require.Equal(t, models.StatusPastDue, held.Status)
-		require.NotNil(t, held.GraceCutoffAt)
-		require.True(t, held.GraceCutoffAt.Equal(day5))
-		require.Equal(t, collection.WaitHeld, held.Dunning.Wait)
-		require.Nil(t, held.Dunning.NextAttemptAt)
-		require.False(t, hasIntentKind(held.DesiredIntents, IntentProviderCancel))
+		require.NotNil(t, gotDay5.GraceCutoffAt)
+		require.True(t, gotDay5.GraceCutoffAt.Equal(day5))
+		require.True(t, hasIntentKind(gotDay5.DesiredIntents, IntentProviderCancel))
 	})
 
 	t.Run("resumed_pass_over_within_72h_waits_for_nmi_without_a_paid_period", func(t *testing.T) {

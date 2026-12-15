@@ -343,8 +343,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		// before their move: each gets its push.
 		{Kind: riverjobs.KindPriceMigrationPushes, Run: r.PriceMigrationService.ScanPushes},
 	}
+	commitsWorker := &riverjobs.CommitsWorker{DB: r.DB, Commits: r.Commits, Clock: clock, Log: r.Log}
 	scans = append(scans,
 		riverjobs.Scan{Kind: ledger.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},
+		riverjobs.Scan{Kind: riverjobs.KindCommits, Run: commitsWorker.Pass, DueBy: commitsWorker.DueBy},
 		riverjobs.Scan{Kind: riverjobs.KindStoredCardRefreshDue, Run: storedCards.Pass},
 		riverjobs.Scan{Kind: riverjobs.KindRenewalReminders, Run: renewalReminders.Pass},
 		riverjobs.Scan{Kind: riverjobs.KindOperationWakes, Run: (&riverjobs.OperationWakes{DB: r.DB, Clock: clock, Log: r.Log}).Pass},

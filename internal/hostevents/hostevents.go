@@ -169,6 +169,11 @@ func check(f Fact) error {
 			return fmt.Errorf("host event %s: needs a positive amount", f.EventType)
 		}
 		want = shape{subject: "credit_note", amount: true, currency: true}
+	case billing.HostEventCommitCreated, billing.HostEventCommitInstallmentInvoiced, billing.HostEventCommitShortfallInvoiced, billing.HostEventCommitCanceled, billing.HostEventCommitCompleted:
+		if f.Amount != nil && *f.Amount < 0 {
+			return fmt.Errorf("host event %s: a negative amount", f.EventType)
+		}
+		want = shape{subject: "commit", optionalMoney: true}
 	case billing.HostEventCheckoutSessionCreated, billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
 		if f.Amount != nil && *f.Amount < 0 {
 			return fmt.Errorf("host event %s: a negative amount", f.EventType)
@@ -231,6 +236,8 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 		payload["payment_method_id"] = "pm_" + f.SubjectID.String()
 	case "credit_grant":
 		payload["credit_grant_id"] = "wgr_" + f.SubjectID.String()
+	case "commit":
+		payload["commit_id"] = "cmt_" + f.SubjectID.String()
 	case "payment_attempt":
 		payload["payment_attempt_id"] = "att_" + f.SubjectID.String()
 	}

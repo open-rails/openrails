@@ -33,6 +33,7 @@ var ErrReprojectNoTransaction = errors.New("subscriptionlog: reproject writes re
 type ReprojectResult struct {
 	SubscriptionID  uuid.UUID
 	Changed         bool
+	ChangedFields   []string
 	Derived         subscriptionderive.DerivedSubscription
 	Explanation     causalgraph.Explanation
 	Actions         ReconcileActionsResult
@@ -43,14 +44,15 @@ type ReprojectResult struct {
 
 // ReprojectMerchantSummary summarizes a merchant-wide causal reprojection pass.
 type ReprojectMerchantSummary struct {
-	MerchantID        uuid.UUID `json:"merchant_id"`
-	CheckedAt         time.Time `json:"checked_at"`
-	DryRun            bool      `json:"dry_run"`
-	Checked           int       `json:"checked"`
-	Changed           int       `json:"changed"`
-	ActionsEnqueued   int       `json:"actions_enqueued"`
-	ActionsSuperseded int       `json:"actions_superseded"`
-	InvariantErrors   int       `json:"invariant_errors"`
+	MerchantID        uuid.UUID      `json:"merchant_id"`
+	CheckedAt         time.Time      `json:"checked_at"`
+	DryRun            bool           `json:"dry_run"`
+	Checked           int            `json:"checked"`
+	Changed           int            `json:"changed"`
+	ActionsEnqueued   int            `json:"actions_enqueued"`
+	ActionsSuperseded int            `json:"actions_superseded"`
+	InvariantErrors   int            `json:"invariant_errors"`
+	FieldCounts       map[string]int `json:"field_counts,omitempty"`
 }
 
 type reprojectConfig struct {
@@ -381,6 +383,7 @@ func ReprojectInTx(
 		res := ReprojectResult{
 			SubscriptionID: cur.ID,
 			Changed:        diff.Changed(),
+			ChangedFields:  diff.ChangedFields,
 			Derived:        derived,
 			Explanation:    exp,
 			Row:            cur,
@@ -616,6 +619,14 @@ func accumulateReprojectSummary(summary *ReprojectMerchantSummary, chunkRes []Re
 		}
 		if r.Changed {
 			summary.Changed++
+			if len(r.ChangedFields) > 0 {
+				if summary.FieldCounts == nil {
+					summary.FieldCounts = make(map[string]int, len(r.ChangedFields))
+				}
+				for _, field := range r.ChangedFields {
+					summary.FieldCounts[field]++
+				}
+			}
 		}
 		summary.ActionsEnqueued += r.Actions.Enqueued
 		summary.ActionsSuperseded += r.Actions.Superseded
@@ -689,6 +700,7 @@ type derivedDiff struct {
 	PendingChanged       bool
 	PendingClearDecision string
 	TermsChanged         bool
+	ChangedFields        []string
 
 	UpdateParams   gen.UpdateSubscriptionAtParams
 	ProviderReadAt *time.Time
@@ -980,26 +992,27 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 	targetDeletionScheduledAt := utcPtr(d.DeletionScheduledAt)
 
 	railSubChanged := !takeoverToEngine && derefStr(cur.RailSubscriptionID) != targetRailSubID
-	coreChanged := cur.Status != targetStatus ||
+	statusChanged := cur.Status != targetStatus ||
 		cur.CancelAtPeriodEnd != d.CancelAtPeriodEnd ||
-		!sameTimeMicro(cur.CanceledAt, targetCanceledAt) ||
-		!sameTimeMicro(cur.EndedAt, targetEndedAt) ||
-		!sameText(cur.EndReason, targetEndReason) ||
-		!sameTimeMicro(cur.StartedAt, targetStartedAt) ||
-		!sameTimeMicro(cur.CurrentPeriodStartsAt, targetPeriodStart) ||
+		!sameText(cur.EndReason, targetEndReason)
+	periodChanged := !sameTimeMicro(cur.CurrentPeriodStartsAt, targetPeriodStart) ||
 		!sameTimeMicro(cur.CurrentPeriodEndsAt, targetPeriodEnd) ||
-		!sameTimeMicro(cur.GraceCutoffAt, d.GraceCutoffAt) ||
-		!sameTimeMicro(cur.DeletionScheduledAt, targetDeletionScheduledAt) ||
+		!sameTimeMicro(cur.GraceCutoffAt, d.GraceCutoffAt)
+	startedChanged := !sameTimeMicro(cur.StartedAt, targetStartedAt)
+	canceledChanged := !sameTimeMicro(cur.CanceledAt, targetCanceledAt)
+	endedChanged := !sameTimeMicro(cur.EndedAt, targetEndedAt)
+	accessSnapshotChanged := !sameInt(cur.AccessDurationHoursSnapshot, targetAccessHours) ||
+		cur.ProviderAccessDefaultSnapshot != targetProviderAccessDefault
+	otherChanged := !sameTimeMicro(cur.DeletionScheduledAt, targetDeletionScheduledAt) ||
 		!sameID(cur.PriceID, targetPriceID) ||
 		cur.ProductID != targetProductID ||
 		!sameInt(cur.Quantity, targetQuantity) ||
 		!sameTimeMicro(cur.CalendarAnchorAt, targetCalendarAnchor) ||
-		!sameInt(cur.AccessDurationHoursSnapshot, targetAccessHours) ||
-		cur.ProviderAccessDefaultSnapshot != targetProviderAccessDefault ||
 		cur.Rail != targetRail ||
 		cur.PspID != targetPspID ||
 		railSubChanged ||
 		!sameID(cur.PaymentMethodID, targetPaymentMethodID)
+	coreChanged := statusChanged || periodChanged || startedChanged || canceledChanged || endedChanged || accessSnapshotChanged || otherChanged
 
 	var providerReadChanged bool
 	var targetProviderReadAt *time.Time
@@ -1014,6 +1027,41 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 	pendingChanged := pendingFieldsDiffer(cur, d.Pending)
 	termsChanged := termsFieldsDiffer(cur, d.ProviderTerms)
 
+	var changedFields []string
+	if statusChanged {
+		changedFields = append(changedFields, "status")
+	}
+	if periodChanged {
+		changedFields = append(changedFields, "period")
+	}
+	if startedChanged {
+		changedFields = append(changedFields, "started_at")
+	}
+	if canceledChanged {
+		changedFields = append(changedFields, "canceled_at")
+	}
+	if endedChanged {
+		changedFields = append(changedFields, "ended_at")
+	}
+	if accessSnapshotChanged {
+		changedFields = append(changedFields, "access_snapshot")
+	}
+	if providerReadChanged {
+		changedFields = append(changedFields, "provider_read_at")
+	}
+	if termsChanged {
+		changedFields = append(changedFields, "terms")
+	}
+	if pendingChanged {
+		changedFields = append(changedFields, "pending")
+	}
+	if takeoverToEngine {
+		changedFields = append(changedFields, "takeover")
+	}
+	if otherChanged {
+		changedFields = append(changedFields, "other")
+	}
+
 	return derivedDiff{
 		CoreChanged:          coreChanged,
 		TakeoverToEngine:     takeoverToEngine,
@@ -1021,6 +1069,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 		PendingChanged:       pendingChanged,
 		PendingClearDecision: pendingClearDecision,
 		TermsChanged:         termsChanged,
+		ChangedFields:        changedFields,
 		UpdateParams: gen.UpdateSubscriptionAtParams{
 			PriceID:                       targetPriceID,
 			ProductID:                     targetProductID,

@@ -59,7 +59,7 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 	fleet := quietFleet(t, w)
 	bill := func() {
 		t.Helper()
-		w.clock.advanceTo(billDate(w.clock.Now()).Add(10 * time.Second))
+		toBillDate(w)
 		runUsageDue(t, fleet)
 	}
 	january := w.clock.Now()

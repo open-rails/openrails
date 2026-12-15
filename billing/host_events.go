@@ -85,6 +85,12 @@ const (
 	HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
 	// Credit note lifecycle transitions.
 	HostEventCreditNoteCreated HostEventType = "credit_note.created"
+	// Commit lifecycle transitions.
+	HostEventCommitCreated             HostEventType = "commit.created"
+	HostEventCommitInstallmentInvoiced HostEventType = "commit.installment_invoiced"
+	HostEventCommitShortfallInvoiced   HostEventType = "commit.shortfall_invoiced"
+	HostEventCommitCanceled            HostEventType = "commit.canceled"
+	HostEventCommitCompleted           HostEventType = "commit.completed"
 	// Checkout session transitions: a created session froze its terms for
 	// customer payment (drafts emit nothing); a completed session names its
 	// paid invoice; an expired one never had one.
@@ -126,6 +132,11 @@ var hostEventTypes = []HostEventType{
 	HostEventCheckoutSessionCompleted,
 	HostEventCheckoutSessionCreated,
 	HostEventCheckoutSessionExpired,
+	HostEventCommitCanceled,
+	HostEventCommitCompleted,
+	HostEventCommitCreated,
+	HostEventCommitInstallmentInvoiced,
+	HostEventCommitShortfallInvoiced,
 	HostEventCreditGrantCreated,
 	HostEventCreditGrantExpired,
 	HostEventCreditGrantRevoked,
@@ -410,4 +421,21 @@ type CreditNoteHostEvent struct {
 	CreditGrantID          *CreditGrantID       `json:"credit_grant_id,omitempty"`
 	Reason                 CreditNoteReason     `json:"reason"`
 	IssuedAt               time.Time            `json:"issued_at"`
+}
+
+// CommitHostEvent is a commit.* lifecycle transition.
+type CommitHostEvent struct {
+	CommitID        CommitID             `json:"commit_id"`
+	CustomerID      CustomerID           `json:"customer_id"`
+	Kind            CommitKind           `json:"kind"`
+	Status          CommitStatus         `json:"status"`
+	Currency        catalog.Currency     `json:"currency"`
+	TotalAmount     catalog.Decimal      `json:"total_amount"`
+	InstallmentID   *CommitInstallmentID `json:"installment_id,omitempty"`
+	InvoiceID       *InvoiceID           `json:"invoice_id,omitempty"`
+	CreditGrantID   *CreditGrantID       `json:"credit_grant_id,omitempty"`
+	InvoiceAmount   *catalog.Decimal     `json:"invoice_amount,omitempty"`
+	QualifiedSpend  *catalog.Decimal     `json:"qualified_spend,omitempty"`
+	ShortfallAmount *catalog.Decimal     `json:"shortfall_amount,omitempty"`
+	CancelReason    *string              `json:"cancel_reason,omitempty"`
 }

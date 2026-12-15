@@ -225,12 +225,14 @@ func (t InitialMembershipTerms) ValidateRecorded() error {
 			return errors.New("seat increase terms name no seats")
 		}
 		added, err := Seats(t.UnitAmount(), *t.Quantity-a.FromQuantity)
-		if t.Replaces != nil || t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.CancelAfterInitial || a.FromQuantity < 1 || a.FromQuantity >= *t.Quantity || err != nil || t.Amount <= 0 || t.Amount > added {
+		total := t.Amount + t.CreditedAmount
+		if t.Replaces != nil || t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.CancelAfterInitial || a.FromQuantity < 1 || a.FromQuantity >= *t.Quantity || err != nil || t.Amount < 0 || t.CreditedAmount < 0 || total <= 0 || total > added {
 			return errors.New("seat increase terms contradict the membership they change")
 		}
 	}
 	if r := t.Replaces; r != nil {
-		if t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || t.Successor() && t.Amount <= 0 || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
+		total := t.Amount + t.CreditedAmount
+		if t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || t.Successor() && total <= 0 || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || t.CreditedAmount < 0 || r.Credit < 0 || total+r.Credit != t.RecurringAmount {
 			return errors.New("engine upgrade terms contradict the membership they replace")
 		}
 	}

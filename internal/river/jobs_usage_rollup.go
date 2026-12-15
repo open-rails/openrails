@@ -2,6 +2,7 @@ package riverjobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 const KindUsageRollup = "openrails.usage_rollup"
@@ -27,8 +29,8 @@ func (UsageRollupArgs) InsertOpts() river.InsertOpts {
 }
 
 // UsageRollupWorker rolls the event store's raw usage up into its rollups,
-// window by window (eventstore.Store.RollUp). Reads never wait for it: they
-// add the raw events after its mark.
+// window by window (eventstore.Store.RollUp). Reads combine the totals and
+// their raw tail. A rollup with unprovable windows holds exact billing reads.
 type UsageRollupWorker struct {
 	WorkerDefaults[UsageRollupArgs]
 	DB *db.DB
@@ -41,7 +43,16 @@ func (w UsageRollupWorker) Work(ctx context.Context, _ *river.Job[UsageRollupArg
 	if store == nil {
 		return nil
 	}
-	if err := store.RollUp(ctx); err != nil && !errors.Is(err, eventstore.ErrUnavailable) {
+	err := store.RollUp(ctx)
+	var gap *eventstore.RollupGap
+	if errors.As(err, &gap) {
+		evidence, _ := json.Marshal(map[string]any{"table": gap.Table, "window_starts_at": gap.Start, "cause": gap.Cause})
+		_, reportErr := incidents.Raise(ctx, w.DB.GenDirectory(), incidents.Incident{
+			Type: incidents.UsageRollupGap, Subject: gap.Table, Evidence: evidence,
+		})
+		return errors.Join(err, reportErr)
+	}
+	if err != nil && !errors.Is(err, eventstore.ErrUnavailable) {
 		return err
 	}
 	return nil

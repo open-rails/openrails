@@ -32,7 +32,6 @@ func TestPaidPeriodUsesThePricesCycle(t *testing.T) {
 				CycleHours:  hours,
 				CycleMonths: months,
 			},
-			Controls: subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -174,7 +173,7 @@ func TestDeriveCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 			Now:                at,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: start},
+			Controls:           subscriptionderive.MerchantControls{EvidenceFloor: start},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -282,7 +281,6 @@ func TestDeriveFirstPartyIgnoresAwaitingMethodAndUnread(t *testing.T) {
 		Now:                now,
 		Policy:             collection.DefaultPolicy,
 		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
-		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 		Facts: []subscriptionderive.Fact{
 			{
 				ID:          uuid.New(),
@@ -330,7 +328,6 @@ func TestDeriveFirstPartyIgnoresAwaitingMethodAndUnread(t *testing.T) {
 		Now:                now.Add(15 * 24 * time.Hour),
 		Policy:             collection.DefaultPolicy,
 		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
-		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 		Facts: []subscriptionderive.Fact{{
 			ID:          uuid.New(),
 			Type:        subscriptionderive.FactOpeningAgreement,
@@ -365,7 +362,6 @@ func TestFirstPeriodDelayedStartAndUnpaidDerivation(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -413,7 +409,6 @@ func TestFirstPeriodDelayedStartAndUnpaidDerivation(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -460,7 +455,6 @@ func TestFirstPeriodDelayedStartAndUnpaidDerivation(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -522,7 +516,7 @@ func TestResumeCutoffMeasuredFromUnpaidDueDate(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 12},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, HistoryCursor: &historyCursor},
+			Controls:           subscriptionderive.MerchantControls{HistoryCursor: &historyCursor},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -569,7 +563,7 @@ func TestResumeCutoffMeasuredFromUnpaidDueDate(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 12},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, HistoryCursor: &historyCursor},
+			Controls:           subscriptionderive.MerchantControls{HistoryCursor: &historyCursor},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),

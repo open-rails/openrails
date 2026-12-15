@@ -2,7 +2,9 @@ package catalogrules
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/catalog"
@@ -270,9 +272,10 @@ func ValidateDimensions(
 	price *ratecard.RatePrice,
 ) error {
 	if price != nil && price.PerUnit != nil && price.PerUnit.Matrix != nil {
-		dimension := price.PerUnit.Matrix.Dimension
-		if _, ok := dimensions[dimension]; !ok {
-			return fmt.Errorf("%s matrix dimension %q is not one of the meter's dimensions", where, dimension)
+		for _, dimension := range price.PerUnit.Matrix.Dimensions {
+			if _, ok := dimensions[dimension]; !ok {
+				return fmt.Errorf("%s matrix dimension %q is not one of the meter's dimensions", where, dimension)
+			}
 		}
 	}
 	for key := range filter {
@@ -319,14 +322,36 @@ func validateTiers(where string, tiers []ratecard.RateTier) error {
 }
 
 func validateMatrix(where string, matrix *ratecard.Matrix) error {
-	matrix.Dimension = strings.TrimSpace(matrix.Dimension)
-	if matrix.Dimension == "" {
-		return fmt.Errorf("%s: matrix requires a dimension", where)
+	if len(matrix.Dimensions) == 0 {
+		return fmt.Errorf("%s: matrix requires at least one dimension", where)
+	}
+	if len(matrix.Dimensions) > catalog.MaxMatrixDimensions {
+		return fmt.Errorf("%s: matrix supports at most %d dimensions, got %d", where, catalog.MaxMatrixDimensions, len(matrix.Dimensions))
+	}
+	seen := make(map[string]struct{}, len(matrix.Dimensions))
+	for i, raw := range matrix.Dimensions {
+		dim := strings.TrimSpace(raw)
+		if dim == "" {
+			return fmt.Errorf("%s: matrix dimension names must be non-empty", where)
+		}
+		if _, dup := seen[dim]; dup {
+			return fmt.Errorf("%s: duplicate matrix dimension %q", where, dim)
+		}
+		seen[dim] = struct{}{}
+		matrix.Dimensions[i] = dim
 	}
 	if len(matrix.Cells) == 0 {
 		return fmt.Errorf("%s: matrix requires at least one cell", where)
 	}
-	for key, cell := range matrix.Cells {
+	for _, key := range slices.Sorted(maps.Keys(matrix.Cells)) {
+		parts, err := catalog.ParseMatrixCellKey(key, len(matrix.Dimensions))
+		if err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		if canonical := catalog.EncodeMatrixCellKey(parts...); canonical != key {
+			return fmt.Errorf("%s: matrix cell key %q is not canonical (expected %q)", where, key, canonical)
+		}
+		cell := matrix.Cells[key]
 		if cell.UnitAmount < 0 || cell.MaximumAmount < 0 {
 			return fmt.Errorf("%s: matrix cell %q amounts must be >= 0", where, key)
 		}

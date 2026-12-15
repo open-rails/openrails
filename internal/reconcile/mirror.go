@@ -84,18 +84,38 @@ func MirrorProviderSchedule(
 	source ProviderObservationSource,
 	rosterSeenAt *time.Time,
 ) error {
+	_, err := mirrorProviderSchedule(ctx, q, merchantID, pspID, provider, rs, observedAt, source, rosterSeenAt)
+	return err
+}
+
+// MirrorActionSchedule mirrors a provider action's read-back and returns the
+// new observation's ID so the action can record it in its subscription fact.
+func MirrorActionSchedule(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, provider Provider, rs RemoteSubscription, observedAt time.Time) (uuid.UUID, error) {
+	return mirrorProviderSchedule(ctx, q, merchantID, pspID, provider, rs, observedAt, ObservationSourceAction, nil)
+}
+
+func mirrorProviderSchedule(
+	ctx context.Context,
+	q *gen.Queries,
+	merchantID, pspID uuid.UUID,
+	provider Provider,
+	rs RemoteSubscription,
+	observedAt time.Time,
+	source ProviderObservationSource,
+	rosterSeenAt *time.Time,
+) (uuid.UUID, error) {
 	if q == nil || merchantID == uuid.Nil || pspID == uuid.Nil {
-		return nil
+		return uuid.Nil, nil
 	}
 	params, obsStartedAt, ok := buildProviderScheduleMirror(merchantID, pspID, provider, rs, observedAt, source, rosterSeenAt)
 	if !ok {
-		return nil
+		return uuid.Nil, nil
 	}
 	if err := q.UpsertProviderSchedule(ctx, params); err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	exhaustive := source == ObservationSourceRoster && rosterSeenAt != nil
-	return subscriptionlog.RecordScheduleObservation(ctx, q, scheduleObservationFromUpsert(params, obsStartedAt, exhaustive))
+	return subscriptionlog.AppendScheduleObservation(ctx, q, scheduleObservationFromUpsert(params, obsStartedAt, exhaustive))
 }
 
 // MirrorProviderSnapshot mirrors every external schedule in snap into

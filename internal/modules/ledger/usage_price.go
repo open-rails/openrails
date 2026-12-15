@@ -34,12 +34,14 @@ import (
 // total. A posting bills the price less what the period's earlier postings
 // billed.
 
-// versionCard is a price version's terms, the price it is a version of and
-// when it was made.
+// versionCard is a rating interval's terms, price chain and order within it.
 type versionCard struct {
-	card  ratingCard
-	price priceChain
-	order time.Time
+	card     ratingCard
+	termsID  uuid.UUID
+	override bool
+	price    priceChain
+	revision int64
+	edits    int64
 }
 
 // priceChain is a price: the versions of one product's price key.
@@ -48,7 +50,7 @@ type priceChain struct {
 	key     string
 }
 
-// priceVersions are the price versions usage was priced under, by price row.
+// priceVersions are the terms applied under each rating interval.
 type priceVersions map[uuid.UUID]versionCard
 
 // PricesInForce are the metered prices in force now for customers' usage of
@@ -90,7 +92,7 @@ func (s *Service) PricesInForce(ctx context.Context, q *gen.Queries, customers [
 	if err != nil {
 		return nil, err
 	}
-	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now, policy); err != nil {
+	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now, now, policy); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -159,7 +161,8 @@ func (p *PricesInForce) ViewCards(reg currency.Registry, customer uuid.UUID, eve
 	return cards, bounds, false, nil
 }
 
-// loadVersions reads the terms of price versions.
+// loadVersions reads the terms of price versions across both metered catalog
+// prices (and their reactivations) and customer price overrides.
 func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
 	out := priceVersions{}
 	slices.SortFunc(ids, compareUUID)
@@ -176,11 +179,47 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("price %s terms: %w", r.PublicID, err)
 		}
-		card := ratingCard{Version: r.ID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Price: terms.Pricing}
+		card := ratingCard{Version: r.VersionID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Price: terms.Pricing}
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
-		out[r.ID] = versionCard{card: card, price: priceChain{r.ProductID, r.Key}, order: r.CreatedAt}
+		out[r.VersionID] = versionCard{card: card, termsID: r.PriceID, price: priceChain{r.ProductID, r.Key},
+			revision: r.AfterRevision, edits: r.KeyEdits}
+	}
+	var missing []uuid.UUID
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		ovRows, err := q.ListUsageOverrideVersions(ctx, gen.ListUsageOverrideVersionsParams{MerchantID: merchantID, Ids: missing})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range ovRows {
+			var pricing ratecard.RatePrice
+			if err := json.Unmarshal(r.Pricing, &pricing); err != nil {
+				return nil, fmt.Errorf("customer price override %s pricing: %w", r.ID, err)
+			}
+			card := ratingCard{
+				Version:                 r.ID,
+				CustomerPriceOverrideID: billing.CustomerPriceOverrideID(r.ID),
+				MeterKey:                r.MeterKey,
+				Price:                   pricing,
+			}
+			if r.Currency != nil {
+				card.Currency = catalog.Currency(*r.Currency)
+			}
+			out[r.ID] = versionCard{
+				card:     card,
+				termsID:  r.ID,
+				override: true,
+				price:    priceChain{product: uuid.Nil, key: "cpo:" + r.ID.String()},
+				revision: r.EffectiveFrom.UnixMicro(),
+				edits:    r.CreatedAt.UnixMicro(),
+			}
+		}
 	}
 	return out, nil
 }
@@ -205,7 +244,7 @@ func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, er
 	slices.SortFunc(qs, func(a, b versionQuantity) int {
 		x, y := p[a.version], p[b.version]
 		return cmp.Or(compareUUID(x.price.product, y.price.product), strings.Compare(x.price.key, y.price.key),
-			x.order.Compare(y.order), compareUUID(a.version, b.version))
+			cmp.Compare(x.revision, y.revision), cmp.Compare(x.edits, y.edits), compareUUID(a.version, b.version))
 	})
 	out := make([]int64, len(qs))
 	var before int64

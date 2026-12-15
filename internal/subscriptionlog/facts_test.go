@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 func TestScheduleStateDigest_MatchesMigration0009Formula(t *testing.T) {
@@ -195,4 +197,28 @@ func TestBuildAppendFactParams_CheckConstraints(t *testing.T) {
 		MerchantID: mid, SubscriptionID: subID, FactType: FactOpeningAgreement, EffectiveAt: now, DedupeKey: "k", Payload: []string{"not", "object"},
 	})
 	require.Error(t, err)
+}
+
+func TestImportDeclaredPayload_IncludesAccessSnapshot(t *testing.T) {
+	hours := int32(720)
+	p1 := importDeclaredPayload(&gen.BillingSubscription{
+		CollectionPolicy:              "provider",
+		Rail:                          "ccbill",
+		ProductID:                     uuid.New(),
+		Status:                        "active",
+		ProviderAccessDefaultSnapshot: true,
+	})
+	require.Equal(t, true, p1["provider_access_default_snapshot"])
+	require.Nil(t, p1["access_duration_hours_snapshot"])
+
+	p2 := importDeclaredPayload(&gen.BillingSubscription{
+		CollectionPolicy:              "provider",
+		Rail:                          "ccbill",
+		ProductID:                     uuid.New(),
+		Status:                        "active",
+		AccessDurationHoursSnapshot:   &hours,
+		ProviderAccessDefaultSnapshot: false,
+	})
+	require.Equal(t, false, p2["provider_access_default_snapshot"])
+	require.Equal(t, &hours, p2["access_duration_hours_snapshot"])
 }

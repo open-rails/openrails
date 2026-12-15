@@ -25,6 +25,7 @@ func init() {
 		billing.HostEventPaymentMethodAttached, billing.HostEventPaymentMethodDetached, billing.HostEventPaymentMethodUpdated,
 		billing.HostEventCreditGrantCreated, billing.HostEventCreditGrantRevoked, billing.HostEventCreditGrantExpired,
 		billing.HostEventCreditNoteCreated,
+		billing.HostEventCommitCreated, billing.HostEventCommitInstallmentInvoiced, billing.HostEventCommitShortfallInvoiced, billing.HostEventCommitCanceled, billing.HostEventCommitCompleted,
 		billing.HostEventCheckoutSessionCreated, billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired,
 		billing.HostEventMandateRevoked, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted, billing.HostEventReceivableHigh,
 		billing.HostEventPSPStale, billing.HostEventPSPRecovered,

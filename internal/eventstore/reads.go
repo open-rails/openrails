@@ -73,24 +73,28 @@ func (s *Store) merchant(ctx context.Context) (string, error) {
 	return uuidLiteral(uuid.UUID(mid)), nil
 }
 
-// readRollup reads rollup r for one merchant as every read of it does: the
+const rollupReadMarks = "max(rolled_through), max(checked_through), now64(6)"
+
+// readRollup reads rollup r for one merchant: the
 // running total and the mark in one scan, then the raw events taken after
 // the mark (those of where). read builds the read over a source of the
 // rollup's rows: it selects merchant_id first, then dest's columns, then
-// max(rolled_through), and lets the mark row (merchant 0) through. add takes
+// rollupReadMarks, and lets the mark row (merchant 0) through. add takes
 // a data row, scanned into dest.
 func (s *Store) readRollup(ctx context.Context, what string, r rollup, where string, read func(src string) string, dest []any, add func()) error {
 	var merchant uuid.UUID
-	var through uint32
-	row := append(append([]any{&merchant}, dest...), &through)
+	var rolled, checked uint32
+	var now time.Time
+	row := append(append([]any{&merchant}, dest...), &rolled, &checked, &now)
 	var mark window
-	marked := false
+	var gap error
 	scan := func(rows interface{ Scan(...any) error }) error {
 		if err := rows.Scan(row...); err != nil {
 			return err
 		}
 		if merchant == uuid.Nil {
-			mark, marked = window(through), true
+			mark = window(rolled)
+			gap = s.rollupReadGap(r, mark, window(checked), now)
 			return nil
 		}
 		add()
@@ -99,12 +103,23 @@ func (s *Store) readRollup(ctx context.Context, what string, r rollup, where str
 	if err := s.query(ctx, what, read("SELECT * FROM {database}."+r.table+" WHERE ingest_window = 0"), scan); err != nil {
 		return err
 	}
+	if gap != nil {
+		return gap
+	}
 	from := time.Unix(0, 0).UTC()
-	if marked {
+	if mark != 0 {
 		from = mark.end()
 	}
-	tail := "SELECT *, toUInt32(0) AS rolled_through FROM (" + r.rows(dedupedEvents(where, from, time.Time{})) + ")"
+	tail := "SELECT *, toUInt32(0) AS rolled_through, toUInt32(0) AS checked_through FROM (" + r.rows(dedupedEvents(where, from, time.Time{})) + ")"
 	return s.query(ctx, what, read(tail), scan)
+}
+
+func (s *Store) rollupReadGap(r rollup, rolled, checked window, now time.Time) error {
+	if rolled != 0 && (rolled.end().Before(now.Add(-s.EventsKept())) ||
+		checked < rolled && checked.end().Before(now.Add(-LedgerKept))) {
+		return &RollupGap{Table: r.table, Start: checked.end(), Cause: "the rollup has unresolved ingest windows"}
+	}
+	return nil
 }
 
 // readRollupView reads rollup r from its running total (window 0, with its
@@ -228,7 +243,7 @@ func periodSums(quantity, stated *big.Int) (int64, int64, bool) {
 func (s *Store) limitRows(ctx context.Context, who, filter string) ([]LimitRow, error) {
 	return s.scanLimitRows(func(dest []any, add func()) error {
 		return s.readRollup(ctx, "read limit usage", rollupOf("limit_usage"), who, func(src string) string {
-			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), ` + rollupReadMarks + ` FROM (` + src + `)
 WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
 		}, dest, add)
 	})
@@ -362,7 +377,7 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	}
 	return s.historyBuckets(ctx, f, who, func(src string) string {
 		return `SELECT merchant_id, customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, price_id, period_starts_at, '',
-       sum(requests), sum(quantity), sum(stated), max(rolled_through)
+       sum(requests), sum(quantity), sum(stated), ` + rollupReadMarks + `
 FROM (` + src + `) WHERE ` + orMark(f.where(mid, "bucket_at")) + `
 GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_id, period_starts_at`
 	})
@@ -499,7 +514,7 @@ func (s *Store) UsagePeriods(ctx context.Context, customers []billing.CustomerID
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
 		filter := fmt.Sprintf("%s AND currency = %s AND meter != '' AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(startedFrom))
 		rows, err := s.periodTotals(ctx, "read usage periods", rollupOf("usage_periods"), who, func(src string) string {
-			return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+			return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), ` + rollupReadMarks + `
 FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
 		})
 		if err != nil {
@@ -784,7 +799,7 @@ func (s *Store) historySpans(ctx context.Context, who, currency string, periodsF
 	var quantity, stated big.Int
 	err := s.readRollup(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
 		return `SELECT merchant_id, customer_id, toUInt32(arrayCount(x -> x <= bucket_at, ` + timeArray(edges) + `)) AS edge, currency, period_starts_at, meter, cell, price_id,
-       sum(quantity), sum(stated), max(rolled_through)
+       sum(quantity), sum(stated), ` + rollupReadMarks + `
 FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, edge, currency, period_starts_at, meter, cell, price_id`
 	}, []any{&customer, &edge, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
 		c := billing.CustomerID(customer)
@@ -852,7 +867,7 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 // quarter hours before selects.
 func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom time.Time, before string) ([]PeriodUsage, error) {
 	return s.periodTotals(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), ` + rollupReadMarks + `
 FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
 	})
 }

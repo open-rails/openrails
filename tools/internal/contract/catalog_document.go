@@ -128,8 +128,8 @@ type RateTierDocument struct {
 
 // MatrixDocument is catalog.Matrix in a document.
 type MatrixDocument struct {
-	Dimension string                        `json:"dimension"`
-	Cells     map[string]MatrixCellDocument `json:"cells"`
+	Dimensions []string                      `json:"dimensions"`
+	Cells      map[string]MatrixCellDocument `json:"cells"`
 }
 
 // MatrixCellDocument is catalog.MatrixCell in a document.

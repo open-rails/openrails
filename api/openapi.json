@@ -1797,6 +1797,345 @@
         ]
       }
     },
+    "/v1/commits": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCommit",
+        "description": "CreateCommit creates a prepaid or postpaid commit with an explicit or evenly split installment schedule, immediately processing any tranche already due.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommitParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "idempotency_key_reused",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCommits",
+        "description": "ListCommits lists the merchant's commits, newest first, optionally filtered by customer_id, kind, or status.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "postpaid",
+                "prepaid"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "canceled",
+                "completed",
+                "scheduled"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Commit"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/commits/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCommit",
+        "description": "GetCommit reads one commit and its ordered installment tranches.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/commits/{id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CancelCommit",
+        "description": "CancelCommit cancels future scheduled installments of a commit while keeping already issued invoices and minted grants intact.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelCommitParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/duplicate-resolutions": {
       "get": {
         "tags": [
@@ -4739,6 +5078,14 @@
             "in": "query",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "effective_at",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -12225,6 +12572,367 @@
         ]
       }
     },
+    "/v1/customers/{customer_id}/price-overrides": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCustomerPriceOverride",
+        "description": "CreateCustomerPriceOverride creates a bi-temporal per-customer negotiated metered rate override without modifying the merchant's catalog.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerPriceOverrideParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCustomerPriceOverrides",
+        "description": "ListCustomerPriceOverrides lists a customer's metered price overrides, newest first, with optional meter, effective_at, as_of, and include_superseded filters.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effective_at",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "include_superseded",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "meter_key",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerPriceOverride"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/price-overrides/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCustomerPriceOverride",
+        "description": "GetCustomerPriceOverride reads one customer price override.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/price-overrides/{id}/supersede": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "SupersedeCustomerPriceOverride",
+        "description": "SupersedeCustomerPriceOverride retires an active customer price override and optionally creates an atomic replacement linked via superseded_by.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupersedeCustomerPriceOverrideParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/customer-sessions": {
       "post": {
         "tags": [
@@ -12398,7 +13106,7 @@
           "admin"
         ],
         "operationId": "CreateCreditGrant",
-        "description": "CreateCreditGrant grants prepaid credit to one customer. SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set; one with a different amount, currency, expiry or funding source is refused with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateCreditGrant grants prepaid credit to one customer, optionally scoped to specific products, meters or invoice origins. SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set; one with a different amount, currency, expiry, priority, scope or funding source is refused with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -12596,7 +13304,7 @@
           "admin"
         ],
         "operationId": "CreateCreditGrants",
-        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each grant may optionally be scoped to specific products, meters or invoice origins. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry, priority, scope or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -24090,6 +24798,14 @@
           }
         }
       },
+      "CancelCommitParams": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "CancelProviderOperationsParams": {
         "type": "object",
         "properties": {
@@ -25329,6 +26045,396 @@
           }
         }
       },
+      "Commit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "postpaid",
+              "prepaid"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "canceled",
+              "completed",
+              "scheduled"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "credit_currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grant_on": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "invoiced",
+                  "paid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grant_priority": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover_cap": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover_duration_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
+          },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
+            ]
+          },
+          "net_terms_days": {
+            "type": "integer"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "canceled_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memo": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitInstallment"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "kind",
+          "status",
+          "currency",
+          "credit_currency",
+          "total_amount",
+          "credit_amount",
+          "grant_on",
+          "grant_priority",
+          "rollover_cap",
+          "rollover_duration_days",
+          "applicable_product_ids",
+          "applicable_meter_keys",
+          "applicable_origins",
+          "collection_method",
+          "net_terms_days",
+          "starts_at",
+          "ends_at",
+          "canceled_at",
+          "cancel_reason",
+          "memo",
+          "installments",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "CommitInstallment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "commit_id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          },
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "invoice_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grant_expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover_cap": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover_duration_days": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "canceled",
+              "completed",
+              "granted",
+              "invoiced",
+              "scheduled"
+            ]
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit_grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover_grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "qualified_spend": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shortfall_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "processed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "commit_id",
+          "sequence",
+          "period_starts_at",
+          "period_ends_at",
+          "due_at",
+          "invoice_amount",
+          "credit_amount",
+          "grant_expires_at",
+          "rollover_cap",
+          "rollover_duration_days",
+          "status",
+          "invoice_id",
+          "credit_grant_id",
+          "rollover_grant_id",
+          "qualified_spend",
+          "shortfall_amount",
+          "processed_at",
+          "created_at",
+          "updated_at"
+        ]
+      },
       "ConfirmParams": {
         "type": "object",
         "properties": {
@@ -25463,6 +26569,142 @@
           }
         }
       },
+      "CreateCommitInstallmentParams": {
+        "type": "object",
+        "properties": {
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "invoice_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "grant_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rollover_cap": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "rollover_duration_days": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateCommitParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "postpaid",
+              "prepaid"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "credit_currency": {
+            "type": "string"
+          },
+          "total_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "grant_on": {
+            "type": "string",
+            "enum": [
+              "invoiced",
+              "paid"
+            ]
+          },
+          "grant_priority": {
+            "type": "integer"
+          },
+          "rollover_cap": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "rollover_duration_days": {
+            "type": "integer"
+          },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
+          },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
+            ]
+          },
+          "net_terms_days": {
+            "type": "integer"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "installment_count": {
+            "type": "integer"
+          },
+          "installments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateCommitInstallmentParams"
+            }
+          },
+          "memo": {
+            "type": "string"
+          }
+        }
+      },
       "CreateCreditGrantBatchParams": {
         "type": "object",
         "properties": {
@@ -25527,6 +26769,30 @@
           },
           "description": {
             "type": "string"
+          },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
           }
         }
       },
@@ -25621,6 +26887,40 @@
         "type": "object",
         "properties": {
           "customer_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateCustomerPriceOverrideParams": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "dimension_filter": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
             "type": "string"
           }
         }
@@ -26100,6 +27400,14 @@
           "metered": {
             "$ref": "#/components/schemas/MeteredPrice"
           },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
+          },
           "archived": {
             "type": "boolean"
           },
@@ -26529,6 +27837,30 @@
               }
             ]
           },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
+          },
           "effective_at": {
             "type": "string",
             "format": "date-time"
@@ -26579,6 +27911,9 @@
           "paid_currency",
           "source_id",
           "description",
+          "applicable_product_ids",
+          "applicable_meter_keys",
+          "applicable_origins",
           "effective_at",
           "expires_at",
           "voided_at",
@@ -27033,6 +28368,7 @@
               "deposit",
               "expire",
               "refund",
+              "rollover",
               "spend"
             ]
           },
@@ -27804,6 +29140,110 @@
           "currency",
           "net_paid_amount",
           "first_paid_at"
+        ]
+      },
+      "CustomerPriceOverride": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "meter_key": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "dimension_filter": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "superseded_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "superseded_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "meter_key",
+          "dimension_filter",
+          "pricing",
+          "effective_from",
+          "effective_until",
+          "superseded_at",
+          "superseded_by",
+          "reason",
+          "created_at",
+          "updated_at"
         ]
       },
       "CustomerSession": {
@@ -32184,6 +33624,9 @@
               }
             ]
           },
+          "customer_price_override_id": {
+            "type": "string"
+          },
           "product_id": {
             "oneOf": [
               {
@@ -33181,8 +34624,11 @@
       "Matrix": {
         "type": "object",
         "properties": {
-          "dimension": {
-            "type": "string"
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "cells": {
             "oneOf": [
@@ -33199,7 +34645,7 @@
           }
         },
         "required": [
-          "dimension",
+          "dimensions",
           "cells"
         ]
       },
@@ -33248,8 +34694,11 @@
       "MatrixDocument": {
         "type": "object",
         "properties": {
-          "dimension": {
-            "type": "string"
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "cells": {
             "oneOf": [
@@ -33266,7 +34715,7 @@
           }
         },
         "required": [
-          "dimension",
+          "dimensions",
           "cells"
         ]
       },
@@ -37999,6 +39448,14 @@
           },
           "metered": {
             "$ref": "#/components/schemas/MeteredPrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
           },
           "provider": {
             "oneOf": [
@@ -42866,6 +44323,17 @@
           "source"
         ]
       },
+      "SupersedeCustomerPriceOverrideParams": {
+        "type": "object",
+        "properties": {
+          "replacement": {
+            "$ref": "#/components/schemas/CreateCustomerPriceOverrideParams"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "SyncUsageParams": {
         "type": "object",
         "properties": {
@@ -43854,6 +45322,17 @@
                     "solana"
                   ]
                 }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effective_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -45283,6 +46762,9 @@
             "type": "string"
           },
           "price_id": {
+            "type": "string"
+          },
+          "customer_price_override_id": {
             "type": "string"
           },
           "meter": {

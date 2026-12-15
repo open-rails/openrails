@@ -85,6 +85,11 @@ func TestCheckAllStandardHostEventShapes(t *testing.T) {
 		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionCreated), SubjectType: "checkout_session", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k25"},
 		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionCompleted), SubjectType: "checkout_session", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k26"},
 		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionExpired), SubjectType: "checkout_session", SubjectID: sub, Amount: &zero, Currency: &usd, DedupeKey: "k27"},
+		{MerchantID: mid, EventType: string(billing.HostEventCommitCreated), SubjectType: "commit", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k28"},
+		{MerchantID: mid, EventType: string(billing.HostEventCommitInstallmentInvoiced), SubjectType: "commit", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k29"},
+		{MerchantID: mid, EventType: string(billing.HostEventCommitShortfallInvoiced), SubjectType: "commit", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k30"},
+		{MerchantID: mid, EventType: string(billing.HostEventCommitCanceled), SubjectType: "commit", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k31"},
+		{MerchantID: mid, EventType: string(billing.HostEventCommitCompleted), SubjectType: "commit", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k32"},
 	}
 	for _, f := range valid {
 		require.NoError(t, check(f), "%s", f.EventType)
@@ -161,6 +166,12 @@ func TestStoredPayloadsDecodeIntoTheirPublicTypes(t *testing.T) {
 	cgID := billing.CreditGrantID(uuid.New())
 	cnID := billing.CreditNoteID(uuid.New())
 	opID := billing.ProviderOperationID(uuid.New())
+	cmtID := billing.CommitID(uuid.New())
+	cmiID := billing.CommitInstallmentID(uuid.New())
+	cancelReason := "customer requested"
+	invAmt := int64(500_000)
+	qualSpend := int64(300_000)
+	shortfallAmt := int64(200_000)
 
 	cases := []struct {
 		name string
@@ -322,6 +333,25 @@ func TestStoredPayloadsDecodeIntoTheirPublicTypes(t *testing.T) {
 				IssuedAt:               now,
 			},
 			out: new(billing.CreditNoteHostEvent),
+		},
+		{
+			name: "Commit",
+			twin: Commit{
+				CommitID:        cmtID,
+				CustomerID:      custID,
+				Kind:            billing.CommitKindPostpaid,
+				Status:          billing.CommitStatusActive,
+				Currency:        usd,
+				TotalAmount:     amount,
+				InstallmentID:   &cmiID,
+				InvoiceID:       &invID,
+				CreditGrantID:   &cgID,
+				InvoiceAmount:   &invAmt,
+				QualifiedSpend:  &qualSpend,
+				ShortfallAmount: &shortfallAmt,
+				CancelReason:    &cancelReason,
+			},
+			out: new(billing.CommitHostEvent),
 		},
 	}
 

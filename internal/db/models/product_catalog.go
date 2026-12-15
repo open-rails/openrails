@@ -62,6 +62,8 @@ func (p *Product) IsPurchasable() bool { return !p.Archived }
 // This represents pricing options similar to Stripe's pricing model
 type Price struct {
 	Metered        *MeteredPrice   `json:"metered,omitempty"`
+	EffectiveFrom  *time.Time      `json:"effective_from,omitempty"`
+	EffectiveUntil *time.Time      `json:"effective_until,omitempty"`
 	CustomerAmount *CustomerAmount `json:"customer_amount,omitempty"`
 	// Quantity makes a recurring price per seat; nil: no quantity.
 	Quantity *catalog.Quantity `json:"quantity,omitempty"`
@@ -445,6 +447,8 @@ func (p *Price) View(reg currency.Registry) (billing.Price, error) {
 			return out, fmt.Errorf("price %s: %w", p.PublicID, err)
 		}
 		out.Metered = metered
+		out.EffectiveFrom = p.EffectiveFrom
+		out.EffectiveUntil = p.EffectiveUntil
 		return out, nil
 	}
 	unitAmount, err := moneyutil.FormatWire(reg, p.Amount, p.Currency)

@@ -153,7 +153,7 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 		return nil, err
 	}
 	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 && !quote.BuysCredit() {
-		credited, err := previewFiatCredit(ctx, q, mid.UUID(), customer, quote.Currency, quote.Total, now)
+		credited, err := previewFiatCredit(ctx, q, mid.UUID(), customer, quote.Currency, checkoutQuoteAllocations(quote), now)
 		if err != nil {
 			return nil, err
 		}
@@ -527,7 +527,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			return err
 		}
 		if in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
-			credited, cerr := previewFiatCredit(ctx, q, merchantID, in.CustomerID, quote.Currency, quote.Total, now)
+			credited, cerr := previewFiatCredit(ctx, q, merchantID, in.CustomerID, quote.Currency, checkoutQuoteAllocations(quote), now)
 			if cerr != nil {
 				return cerr
 			}
@@ -826,9 +826,9 @@ func (s *Service) RequoteCredit(ctx context.Context, session *Session) (*Session
 		if row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) || !row.ExpiresAt.After(now) {
 			return nil
 		}
-		limit := checkoutCreditLimit(models.DerefInt64(row.Total), session.Lines)
+		allocs := checkoutSessionAllocations(models.DerefInt64(row.Total), session.Lines)
 		var credit int64
-		if limit > 0 && moneyutil.RequireFiatCurrency(cur) == nil {
+		if len(allocs) > 0 && moneyutil.RequireFiatCurrency(cur) == nil {
 			book := ledger.NewBook(q, merchantID, func() time.Time { return now })
 			book.ExcludeRecurring()
 			live, err := settleBeforeFiatDraw(ctx, book, customer, cur, now)
@@ -836,7 +836,7 @@ func (s *Service) RequoteCredit(ctx context.Context, session *Session) (*Session
 				return err
 			}
 			if live {
-				credit, err = previewFiatCredit(ctx, q, merchantID, customer, cur, limit, now)
+				credit, err = previewFiatCredit(ctx, q, merchantID, customer, cur, allocs, now)
 				if err != nil {
 					return err
 				}

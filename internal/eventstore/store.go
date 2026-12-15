@@ -168,9 +168,8 @@ const DefaultEventDedupKeptDays = 40
 // land. A window is rolled up once IngestMargin has passed after its end, and
 // checked again from raw events once RecheckAfter has: a copy whose insert
 // committed late is counted then, and a later copy it precedes is taken back
-// from its own window's recheck. A window's own rows are kept LedgerKept: it
-// can be rolled up again, and is only changed by the difference, while they
-// are.
+// from its own window's recheck. Its contribution is kept until the recheck
+// commits and for at least LedgerKept, during which it can be rebuilt.
 const (
 	RollupWindow  = time.Minute
 	IngestMargin  = 35 * time.Second

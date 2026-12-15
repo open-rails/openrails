@@ -28,6 +28,9 @@ func meteredTerms(reg currency.Registry, req billing.CreatePriceParams) (*models
 	if req.FixedPriceTerms != nil || req.Metered == nil {
 		return nil, apperr.Invalidf("a metered price requires metered terms")
 	}
+	if req.EffectiveFrom != nil && req.EffectiveUntil != nil && !req.EffectiveUntil.After(*req.EffectiveFrom) {
+		return nil, apperr.Invalidf("effective_until must be strictly after effective_from").WithParam("effective_until")
+	}
 	for _, key := range []struct{ value, name string }{{req.Key, "price"}, {req.Metered.Meter, "meter"}} {
 		if err := syntax.ValidateApplicationKey(strings.TrimSpace(key.value), key.name); err != nil {
 			return nil, apperr.Invalidf("%v", err)

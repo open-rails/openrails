@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
@@ -110,7 +112,117 @@ func rollupState(t *testing.T, w *world) []string {
 	return out
 }
 
+// seedAgedRollupGap records the total for the one aged event, with its
+// unchecked checkpoint but without the contribution the old TTL dropped.
+func seedAgedRollupGap(t *testing.T, w *world) int64 {
+	t.Helper()
+	ingested := storeInts(t, w, "SELECT toString(toUnixTimestamp(min(ingested_at))) FROM {db}.usage_events WHERE merchant_id = {m}")[0]
+	window := ingested / int64(eventstore.RollupWindow/time.Second)
+
+	// The first pass committed, then the two-day TTL left only its
+	// totals and checkpoint. Seed precisely that persisted state.
+	for _, table := range rollupTables {
+		storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.%s (ingest_window, merchant_id, rolled_through, checked_through) VALUES (0, '00000000-0000-0000-0000-000000000000', %d, %d)", table, window, window-1))
+	}
+	storeExec(t, w, "INSERT INTO {db}.usage_periods (ingest_window, merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, quantity, stated, requests) "+
+		"SELECT 0, merchant_id, customer_id, currency, period_starts_at, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, sign FROM {db}.usage_events ARRAY JOIN charges WHERE merchant_id = {m}")
+	storeExec(t, w, "INSERT INTO {db}.usage_periods (ingest_window, merchant_id, customer_id, currency, period_starts_at, stated, requests) "+
+		"SELECT 0, merchant_id, customer_id, currency, period_starts_at, ifNull(stated, 0), sign FROM {db}.usage_events WHERE merchant_id = {m}")
+	storeExec(t, w, "INSERT INTO {db}.usage_history (ingest_window, merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at, requests, quantity, stated) "+
+		"SELECT 0, merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), currency, event_type, charges.meter, charges.cell, charges.price_id, period_starts_at, sign, charges.quantity, charges.stated FROM {db}.usage_events ARRAY JOIN charges WHERE merchant_id = {m}")
+	storeExec(t, w, "INSERT INTO {db}.usage_history (ingest_window, merchant_id, customer_id, bucket_at, currency, event_type, period_starts_at, stated, requests) "+
+		"SELECT 0, merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), currency, event_type, period_starts_at, ifNull(stated, 0), sign FROM {db}.usage_events WHERE merchant_id = {m}")
+	storeExec(t, w, "INSERT INTO {db}.limit_usage (ingest_window, merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, units) "+
+		"SELECT 0, merchant_id, customer_id, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units FROM {db}.usage_events ARRAY JOIN limits WHERE merchant_id = {m}")
+	return window
+}
+
+func restoreAgedContributions(t *testing.T, w *world, window int64) {
+	t.Helper()
+	for _, table := range rollupTables {
+		before := storeCount(t, w, "SELECT count() FROM {db}."+table+" WHERE ingest_window = 0 AND merchant_id = {m}")
+		storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.%[1]s SELECT * REPLACE (toUInt32(%[2]d) AS ingest_window) "+
+			"FROM (SELECT * FROM {db}.%[1]s WHERE ingest_window = 0 AND merchant_id = {m})", table, window))
+		require.Equal(t, before, storeCount(t, w, fmt.Sprintf("SELECT count() FROM {db}.%s WHERE ingest_window = %d AND merchant_id = {m}", table, window)), table)
+	}
+}
+
 func TestUsageRollup(t *testing.T) {
+	t.Run("OR-J24-S250/a-rollup-with-a-missing-aged-contribution-cannot-charge-the-window-again", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
+		usageMeter(t, w.alpha, 1_000_000)
+		customer := billing.CustomerID(uuid.New())
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: customer, Currency: "USD", Amount: "5", Source: "critical", SourceID: "rollup-credit",
+		}})
+		require.NoError(t, err)
+		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "paused", 1)).Refused)
+		ageUsage(t, w, "id = 'paused'", 72*time.Hour)
+		window := seedAgedRollupGap(t, w)
+		store, ctx := usageStore(t, w)
+		var gap *eventstore.RollupGap
+		require.ErrorAs(t, store.RollUp(ctx), &gap, "the store must hold an unprovable recheck")
+		for _, table := range []string{"usage_periods", "usage_history"} {
+			require.Equal(t, []int64{qty("1")}, storeInts(t, w, "SELECT toString(sum(quantity)) FROM {db}."+table+" WHERE ingest_window = 0 AND merchant_id = {m}"))
+		}
+		_, err = store.UsagePeriods(ctx, []billing.CustomerID{customer}, "USD", w.clock.Now().Add(-31*24*time.Hour))
+		require.ErrorAs(t, err, &gap, "billing must wait too")
+
+		restoreAgedContributions(t, w, window)
+		rollUp(t, w)
+		require.Equal(t, qty("1"), rolledSums(t, w).Quantity)
+		fleet := quietFleet(t, w)
+		nextDay(w)
+		postDays(t, fleet)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 1)
+		require.EqualValues(t, 1_000_000, parseUSD(t, invoices[0].Total))
+		require.Equal(t, billing.InvoicePaid, invoices[0].Status)
+	})
+
+	t.Run("OR-J24-S251/the-first-rollup-starts-with-the-oldest-retained-events", func(t *testing.T) {
+		w := newWorld(t)
+		walletMeter(t, w.alpha, 1)
+		customer, _ := fundedCustomer(t, w)
+		createEvents(t, w.alpha, walletInput(customer, "retained", 1))
+		ageUsage(t, w, "id = 'retained'", 72*time.Hour)
+		want := billedAs(rawSums(t, w, everything))
+		require.Equal(t, int64(1), want.Requests)
+		require.Equal(t, want, readUsage(t, w, w.alpha.MerchantID()))
+		rollUp(t, w)
+		require.Equal(t, want, readUsage(t, w, w.alpha.MerchantID()))
+		require.Equal(t, qty("1"), rolledSums(t, w).Quantity)
+	})
+
+	t.Run("OR-J24-S254/rechecking-a-restored-window-takes-only-the-late-usage", func(t *testing.T) {
+		w := newWorld(t)
+		walletMeter(t, w.alpha, 1)
+		computeQuota(t, w.alpha)
+		customer, _ := fundedCustomer(t, w)
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "early", 1))
+		ageUsage(t, w, "id = 'early'", 72*time.Hour)
+		window := seedAgedRollupGap(t, w)
+		start := time.Unix(window*int64(eventstore.RollupWindow/time.Second), 0).UTC()
+		seedUsage(t, w, "early", start.Add(40*time.Second), "late")
+		restoreAgedContributions(t, w, window)
+
+		store, ctx := usageStore(t, w)
+		var gap *eventstore.RollupGap
+		require.ErrorAs(t, store.RollUp(ctx), &gap)
+		require.Equal(t, "usage_periods", gap.Table)
+		sameInstant(t, start, gap.Start)
+		require.Equal(t, qty("1"), rolledSums(t, w).Quantity)
+
+		require.Error(t, store.RecheckRestoredWindow(ctx, gap.Table, start.Add(eventstore.RollupWindow)), "recovery must not skip the gap")
+		for _, table := range rollupTables {
+			require.NoError(t, store.RecheckRestoredWindow(ctx, table, start))
+			require.NoError(t, store.RecheckRestoredWindow(ctx, table, start), "retrying the recovery takes nothing more")
+		}
+		rollUp(t, w)
+		require.Equal(t, usageSums{Requests: 2, Quantity: qty("2"), Units: qty("2")}, rolledSums(t, w))
+		require.Equal(t, billedAs(rawSums(t, w, everything)), readUsage(t, w, w.alpha.MerchantID()))
+	})
+
 	t.Run("OR-J24-S113/an-event-taken-into-an-ingest-window-after-its-roll-up-is-counted-by-its-recheck", func(t *testing.T) {
 		w := newWorld(t)
 		walletMeter(t, w.alpha, 1)

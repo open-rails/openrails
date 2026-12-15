@@ -274,8 +274,9 @@ func (c *downConn) Ping(ctx context.Context) error {
 // into usage_events; an erasure's copies are an Exec and pass.
 type refusingInserts struct {
 	driver.Conn
-	refuse  atomic.Int64
-	loseAck atomic.Int64
+	refuse   atomic.Int64
+	loseAck  atomic.Int64
+	delayAck atomic.Int64
 }
 
 func (c *refusingInserts) PrepareBatch(ctx context.Context, query string, opts ...driver.PrepareBatchOption) (driver.Batch, error) {
@@ -291,7 +292,7 @@ func (c *refusingInserts) PrepareBatch(ctx context.Context, query string, opts .
 	if err != nil {
 		return nil, err
 	}
-	return &usageAckBatch{Batch: batch, lose: &c.loseAck}, nil
+	return &usageAckBatch{Batch: batch, ctx: ctx, lose: &c.loseAck, delay: time.Duration(c.delayAck.Swap(0))}, nil
 }
 
 // refusable puts a refusingInserts in front of the world's ClickHouse.
@@ -304,12 +305,23 @@ func refusable(conn **refusingInserts) func(*world) {
 
 type usageAckBatch struct {
 	driver.Batch
-	lose *atomic.Int64
+	ctx   context.Context
+	lose  *atomic.Int64
+	delay time.Duration
 }
 
 func (b *usageAckBatch) Send() error {
 	if err := b.Batch.Send(); err != nil {
 		return err
+	}
+	if b.delay > 0 {
+		timer := time.NewTimer(b.delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-b.ctx.Done():
+			return b.ctx.Err()
+		}
 	}
 	for n := b.lose.Load(); n > 0; n = b.lose.Load() {
 		if b.lose.CompareAndSwap(n, n-1) {
