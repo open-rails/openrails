@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -316,12 +315,7 @@ func shadowLoadMerchantControls(ctx context.Context, q *gen.Queries, merchantID 
 	if err != nil {
 		return MerchantControls{}, fmt.Errorf("subscription parity: load merchant controls: %w", err)
 	}
-	mc := MerchantControls{
-		TerminalCancelsArmed: ctrl.DestructiveArmed,
-	}
-	if !ctrl.DestructiveArmed {
-		mc.TerminalHoldControl = incidents.ControlDisarmed
-	}
+	var mc MerchantControls
 	if ctrl.FirstPullCompletedAt != nil && !ctrl.FirstPullCompletedAt.IsZero() {
 		mc.EvidenceFloor = ctrl.FirstPullCompletedAt.UTC()
 	}
@@ -668,10 +662,6 @@ func shadowBuildInput(
 	}
 
 	ctrl := baseControls
-	// Only NMI dunning has a schedule stop tied to its terminal decline.
-	if models.CollectionPolicy(sub.CollectionPolicy) != models.CollectionPolicyNMISchedule {
-		ctrl.TerminalCancelsArmed = true
-	}
 	ctrl.PSPStale = fresh.stale
 	ctrl.HistoryCursor = fresh.historyCursor
 	if models.Rail(sub.Rail) == models.RailNMI {
@@ -1142,9 +1132,10 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 			replaced := shadowJSONBool(raw, "replaced")
 			clearPM := shadowJSONBool(raw, "clear") || (pmID == nil && !replaced)
 			f.PaymentMethod = &PaymentMethodPayload{
-				PaymentMethodID: pmID,
-				Replaced:        replaced,
-				Clear:           clearPM,
+				PaymentMethodID:    pmID,
+				Replaced:           replaced,
+				Clear:              clearPM,
+				ScheduleReadbackID: shadowJSONUUID(raw, "schedule_readback_id", nil),
 			}
 
 		case FactCardAdviceObserved:
@@ -1205,7 +1196,6 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 			}
 			f.Hold = &TerminalHoldPayload{
 				Reason:    reason,
-				Control:   shadowJSONString(raw, "control"),
 				Certainty: certainty,
 				Stale:     shadowJSONBool(raw, "stale"),
 			}

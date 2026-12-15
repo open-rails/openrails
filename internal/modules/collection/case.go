@@ -64,7 +64,7 @@ const (
 	WaitPaymentMethod Wait = "payment_method"
 	// WaitAdvice: network advice allows no retry before the next renewal.
 	WaitAdvice Wait = "advice"
-	// WaitHeld: a terminal outcome the merchant's controls hold.
+	// WaitHeld: a terminal outcome waiting for a fresh check.
 	WaitHeld Wait = "held"
 	// WaitProvider: NMI's own schedule charges next; OpenRails asks it then.
 	WaitProvider Wait = "provider"

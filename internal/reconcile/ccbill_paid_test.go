@@ -29,7 +29,7 @@ func TestCCBillCancellationKeepsOnlyUnreversedRebills(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: start},
+			Controls:           subscriptionderive.MerchantControls{EvidenceFloor: start},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),

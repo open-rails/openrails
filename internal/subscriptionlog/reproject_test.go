@@ -363,8 +363,7 @@ func TestPreserveRestoredLifecycle(t *testing.T) {
 			CreatedAt:          started,
 			Now:                now,
 			Controls: subscriptionderive.MerchantControls{
-				TerminalCancelsArmed: true,
-				PSPStale:             true,
+				PSPStale: true,
 			},
 			Facts: []subscriptionderive.Fact{
 				{

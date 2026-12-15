@@ -215,9 +215,10 @@ type ReinstatePayload struct {
 }
 
 type PaymentMethodPayload struct {
-	PaymentMethodID *uuid.UUID
-	Replaced        bool
-	Clear           bool
+	PaymentMethodID    *uuid.UUID
+	Replaced           bool
+	Clear              bool
+	ScheduleReadbackID uuid.UUID
 }
 
 type CardAdvicePayload struct {
@@ -258,7 +259,6 @@ type TakeoverPayload struct {
 
 type TerminalHoldPayload struct {
 	Reason    string
-	Control   string
 	Certainty string
 	Stale     bool
 }
@@ -434,12 +434,8 @@ type PriceCadence struct {
 	ProviderAccessDefault bool
 }
 
-// MerchantControls captures operator switches, freshness watermarks, and
-// certainty gates that govern terminal outcomes.
+// MerchantControls captures the freshness and certainty inputs for projection.
 type MerchantControls struct {
-	TerminalCancelsArmed     bool
-	TerminalBlockedReason    string
-	TerminalHoldControl      string
 	PSPStale                 bool
 	EvidenceFloor            time.Time
 	HistoryCursor            *time.Time
@@ -516,12 +512,10 @@ type DerivedDunningCase struct {
 	RetryHandoffResolved bool
 }
 
-// DerivedTerminalHold records a terminal outcome held by operator controls,
-// stale PSP state, missing certainty, or the evidence staleness floor.
+// DerivedTerminalHold records the evidence missing for a terminal outcome.
 type DerivedTerminalHold struct {
 	Held      bool
 	Reason    string
-	Control   string
 	Certainty string
 	Stale     bool
 }

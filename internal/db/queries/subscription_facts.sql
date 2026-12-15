@@ -84,7 +84,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
 ORDER BY subscription_id, effective_at, id;
 
--- name: AppendProviderScheduleObservation :exec
+-- name: AppendProviderScheduleObservation :one
 INSERT INTO billing.provider_schedule_observations (
     merchant_id,
     psp_id,
@@ -136,7 +136,8 @@ INSERT INTO billing.provider_schedule_observations (
     sqlc.arg(exhaustive_roster)::boolean,
     sqlc.arg(state_digest)::bytea
 )
-ON CONFLICT (merchant_id, psp_id, rail_subscription_key, observation_source, observed_at, state_digest) DO NOTHING;
+ON CONFLICT (merchant_id, psp_id, rail_subscription_key, observation_source, observed_at, state_digest) DO NOTHING
+RETURNING id;
 
 -- name: GetLatestProviderScheduleObservationDigest :one
 SELECT state_digest, observed_at, exhaustive_roster

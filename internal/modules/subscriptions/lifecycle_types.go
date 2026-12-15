@@ -242,7 +242,7 @@ type FailMembershipParams struct {
 	// (decline.Classify). The zero value retries, the safe default without a
 	// code. FixPaymentMethod stops charging but keeps the subscription and its
 	// entitlements; NonRecoverable is terminal, still gated on
-	// TerminalCertainty and TerminalBlocked. No value deletes a stored payment
+	// TerminalCertainty and provider freshness. No value deletes a stored payment
 	// method.
 	Decline decline.Action
 	// TerminalCertainty names the evidence for a terminal outcome (a
@@ -255,14 +255,6 @@ type FailMembershipParams struct {
 	// AttemptRecorded marks a real, recorded charge attempt (payment_attempts)
 	// under this failure; only such attempts can exhaust the schedule.
 	AttemptRecorded bool
-	// TerminalBlocked, when non-empty, is the operator kill-switch reason
-	// (destructive.Gate.Check). It overrides any certainty: the row parks and no
-	// provider delete is queued.
-	TerminalBlocked string
-	// HoldTerminal, when set, is asked once a certain terminal outcome is
-	// reached and TerminalBlocked is empty: a hold with a reason holds it as
-	// TerminalBlocked would.
-	HoldTerminal func() TerminalHold
 	// Expect, when set, must accept the locked row and its dunning case, or
 	// the failure is not recorded: the row moved since the caller decided.
 	Expect func(*models.Subscription, collection.Case) bool
@@ -278,14 +270,9 @@ type TerminalHold struct {
 	Reason string
 	Remedy string
 	Stale  bool
-	// Control is the merchant's control that holds it (incidents.Control*),
-	// when one does: the outcome waits as an item of that control's hold, and
-	// the control lifting runs the due pass again.
-	Control string
 }
 
-// SwitchRemedy lets an outcome the destructive switch holds apply.
-const SwitchRemedy = "Arm the merchant's destructive actions (`openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`) to let it end, or end it by hand."
+const terminalVerificationRemedy = "Verify it at its provider, or end it by hand."
 
 func NormalizeEndReason(endReason *models.EndReason) string {
 	if endReason == nil {

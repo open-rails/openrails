@@ -176,8 +176,7 @@ func buildDiffDeriveInput(s *LocalSubscription, snap *RemoteSnapshot, now time.T
 		policy = collection.DefaultPolicy
 	}
 	ctrl := subscriptionderive.MerchantControls{
-		TerminalCancelsArmed: true,
-		EvidenceFloor:        opts.EvidenceFloor.UTC(),
+		EvidenceFloor: opts.EvidenceFloor.UTC(),
 	}
 	if ctrl.EvidenceFloor.IsZero() && snap != nil && !snap.FetchedAt.IsZero() {
 		ctrl.EvidenceFloor = snap.FetchedAt.UTC()

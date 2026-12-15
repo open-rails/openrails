@@ -596,8 +596,6 @@ FROM (
        AND i.period_starts_at = s.current_period_ends_at
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status = 'past_due' AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND (s.collection_policy = 'nmi_schedule' OR (sqlc.arg(include_engine)::boolean AND s.collection_policy = 'engine'))
-       AND (s.collection_policy = 'engine' OR i.dunning_wait <> 'held'
-            OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = s.merchant_id AND m.destructive_armed))
        AND (i.dunning_wait <> 'provider'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
 ) d
@@ -689,8 +687,6 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
                                     AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
      OR (c.dunning_wait IS NOT NULL AND sub.status = 'past_due'
-         AND (sub.collection_policy = 'engine' OR c.dunning_wait <> 'held'
-              OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND m.destructive_armed))
          AND (c.dunning_wait <> 'provider'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
   )

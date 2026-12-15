@@ -209,7 +209,7 @@ func TestResolveHistoricalEndedAt(t *testing.T) {
 			Now:                observed,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: months},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: started},
+			Controls:           subscriptionderive.MerchantControls{EvidenceFloor: started},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),

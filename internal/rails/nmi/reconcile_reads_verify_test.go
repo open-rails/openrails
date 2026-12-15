@@ -115,7 +115,7 @@ func TestVerifyReadsV5ForDelayedStartWithAcceptedTermsAndNoPeriodEnd(t *testing.
 		Now:                now,
 		Policy:             collection.DefaultPolicy,
 		PriceCadence:       subscriptionderive.PriceCadence{CycleMonths: 1},
-		Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now},
+		Controls:           subscriptionderive.MerchantControls{EvidenceFloor: now},
 		Facts: []subscriptionderive.Fact{
 			{
 				ID:          uuid.New(),

@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
@@ -482,7 +481,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			}
 			// Keep OpenRails's own dunning (awaiting_method), pending card-replacement
 			// wakeups, or updater card-advice pauses untouched.
-			if isIntentionallyPaused(ci, st, dunning, obs.ObservedAt.UTC()) {
+			if isIntentionallyPaused(ci, st, dunning, obs) {
 				continue
 			}
 			settledByRead := obsSettledByProviderRead(obs, st.settledProviderReadAt)
@@ -653,7 +652,7 @@ func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunni
 			if floored {
 				out.EvidenceFloored = true
 			}
-			if st.collectionPolicy == models.CollectionPolicyEngine || hold.Control == incidents.ControlDisarmed {
+			if st.collectionPolicy == models.CollectionPolicyEngine {
 				dc.Wait = collection.WaitHeld
 				t := ci.now
 				dc.EndsAt = &t
@@ -723,18 +722,6 @@ func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCa
 			Reason: "no certainty leg for terminal outcome",
 		}, false
 	}
-	if !ci.in.Controls.TerminalCancelsArmed && dc.TerminalCertainty != collection.CertaintyResumeCutoff {
-		reason := ci.in.Controls.TerminalBlockedReason
-		if reason == "" {
-			reason = "terminal_cancels_disarmed"
-		}
-		return &DerivedTerminalHold{
-			Held:      true,
-			Reason:    reason,
-			Control:   ci.in.Controls.TerminalHoldControl,
-			Certainty: dc.TerminalCertainty,
-		}, false
-	}
 	if ci.in.Controls.PSPStale {
 		return &DerivedTerminalHold{
 			Held:      true,
@@ -760,7 +747,6 @@ func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCa
 		return &DerivedTerminalHold{
 			Held:      true,
 			Reason:    holdFact.Hold.Reason,
-			Control:   holdFact.Hold.Control,
 			Certainty: holdFact.Hold.Certainty,
 			Stale:     holdFact.Hold.Stale,
 		}, false
@@ -972,7 +958,7 @@ func isRevivableEnd(policy models.CollectionPolicy, reason models.EndReason) boo
 	return false
 }
 
-func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, obsAt time.Time) bool {
+func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, obs *ObservationFact) bool {
 	if dunning != nil && dunning.Open && dunning.Wait == collection.WaitPaymentMethod {
 		return true
 	}
@@ -984,14 +970,15 @@ func isIntentionallyPaused(ci canonicalInput, st stage1State, dunning *DerivedDu
 	if st.activeAdvice != "" {
 		return true
 	}
-	// If a card-replacement wakeup occurred at or after this paused observation
-	// while dunning is active, the pause is awaiting our resume intent rather
-	// than an external cancellation.
-	if dunning != nil && dunning.Open && dunning.WakeFactID != nil {
-		for _, f := range ci.facts {
-			if f.ID == *dunning.WakeFactID && !f.EffectiveAt.UTC().Before(obsAt) {
-				return true
-			}
+	for _, f := range ci.facts {
+		// A verified swap can carry a pause over even with no open dunning case.
+		if f.PaymentMethod != nil && f.PaymentMethod.ScheduleReadbackID != uuid.Nil && f.PaymentMethod.ScheduleReadbackID == obs.ID {
+			return true
+		}
+		// A dunning wakeup can also supersede a pause already on the record.
+		if dunning != nil && dunning.Open && dunning.WakeFactID != nil &&
+			f.ID == *dunning.WakeFactID && !f.EffectiveAt.UTC().Before(obs.ObservedAt) {
+			return true
 		}
 	}
 	return false

@@ -114,7 +114,7 @@ func TestSubscriptionProberNotFoundVsWrongAccount(t *testing.T) {
 					CreatedAt:          lapsed.Add(-30 * 24 * time.Hour),
 					Now:                now,
 					Policy:             collection.DefaultPolicy,
-					Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now.Add(-24 * time.Hour)},
+					Controls:           subscriptionderive.MerchantControls{EvidenceFloor: now.Add(-24 * time.Hour)},
 					Facts:              facts,
 					Observations:       []subscriptionderive.ObservationFact{obs},
 					Attempts:           attempts,
