@@ -412,6 +412,13 @@ type V5CustomerBilling struct {
 	FirstName      string            `json:"first_name"`
 	LastName       string            `json:"last_name"`
 	Email          string            `json:"email"`
+	Phone          string            `json:"phone"`
+	Address1       string            `json:"address1"`
+	Address2       string            `json:"address2"`
+	City           string            `json:"city"`
+	State          string            `json:"state"`
+	Zip            string            `json:"zip"`
+	Country        string            `json:"country"`
 	Priority       *int              `json:"priority"`
 	PaymentDetails V5BillingCardData `json:"payment_details"`
 }

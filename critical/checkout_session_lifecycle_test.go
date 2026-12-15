@@ -306,3 +306,55 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 	})
 
 }
+
+func TestCCBillCheckoutAmount(t *testing.T) {
+	t.Run("OR-J08-S154/checkout-refuses-a-flexform-with-sub-cent-terms", func(t *testing.T) {
+		a, _, exact, page := ccbillMembership(t)
+		const path = "/v1/me/checkout-sessions"
+		const subCent = 9_995_000
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sub-cent-member", DisplayName: "Sub-cent member"})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{
+			ProductID: product.ID, Key: "sub-cent-flexform", PSP: "ccbill", FlexID: "sub-cent-flex",
+			UnitAmount: ptr(decUSD(subCent)), Currency: "USD", BillingIntervalHours: ptr(720),
+		})
+		require.NoError(t, err)
+
+		lines := []billing.LineParams{{PriceID: price.ID}}
+		status, raw := a.request(t, http.MethodPost, path+"/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.Preview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Empty(t, preview.PaymentOptions)
+
+		create := func(lines []billing.LineParams) billing.CheckoutSession {
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var out billing.CheckoutSession
+			require.NoError(t, json.Unmarshal(raw, &out))
+			return out
+		}
+		pay := func(session billing.CheckoutSession) (int, []byte) {
+			return a.request(t, http.MethodPost, path+"/"+session.ID.String()+"/pay", a.aliceToken, billing.PayParams{
+				ExpectedTotal: session.Total, Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"},
+			}, map[string]string{"Idempotency-Key": "sub-cent-flexform"})
+		}
+
+		session := create(lines)
+		status, raw = pay(session)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodePaymentOptionUnavailable))
+		require.Zero(t, recoveryCount(t, a.world, "payment_collections", "checkout_session_id = $2", session.ID.UUID()))
+
+		control := create(exact)
+		status, raw = pay(control)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		reservation := ccbillReservation(t, raw)
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, "0778899001122334461", "0812233445566778831"))
+		require.Equal(t, http.StatusOK, status, body)
+		status, raw = a.request(t, http.MethodGet, path+"/"+control.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &control))
+		require.Equal(t, billing.CheckoutSessionComplete, control.Status)
+	})
+}

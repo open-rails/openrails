@@ -131,7 +131,6 @@ type VerificationEvidence struct {
 // vault creation, ephemeral cleanup, masked-card readback by vault customer
 // reference, and zero-dollar stored-credential verification.
 type CardVaultAdapter interface {
-	CardEditAdapter
 	// CreateVaultedCard creates a vaulted card from a browser payment token.
 	CreateVaultedCard(ctx context.Context, target PSPTarget, billing CardVaultBilling) (VaultedCardResult, error)
 	// CreateVaultedCardFromCard vaults a server-entered card under caller-chosen

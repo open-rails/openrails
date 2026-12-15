@@ -261,6 +261,8 @@ func hasSubmissionEvidence(in gen.BillingAction) (bool, error) {
 		key = "sale_submitted"
 	case TypeRefund:
 		key = refundSentKey
+	case TypeNMICardEdit:
+		key = NMICardEditSent
 	case TypeTierChange:
 		if in.Rail == string(models.RailNMI) {
 			// Tier changes fence their one-time proration inside the step. The

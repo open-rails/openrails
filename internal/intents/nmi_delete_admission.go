@@ -95,6 +95,15 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		if terms.BillingEntryOnly && terms.RailMethodRef == "" {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
+		billingID := ""
+		if terms.BillingEntryOnly {
+			billingID = terms.RailMethodRef
+		}
+		if _, err := q.LiveNMICardEdit(ctx, gen.LiveNMICardEditParams{MerchantID: p.MerchantID, PspID: p.PspID, Vault: terms.RailCustomerRef, MethodRef: billingID}); err == nil {
+			return payments.ErrPaymentMethodDeleteProcessing
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if terms.VaultEnvironment == "" && method.VaultEnvironment != nil {
 			terms.VaultEnvironment = *method.VaultEnvironment
 		}

@@ -1618,7 +1618,14 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				if amount > originalPayment.Amount {
 					amount = originalPayment.Amount
 				}
-				reversal, refundErr := paymentService.Refund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback)
+				reversal, refundErr := ccbillHistoryChargeback(ctx, paymentService, sub, originalPayment, data, currency, chargebackAmountCents)
+				if refundErr == nil && reversal == nil {
+					if at := ccbillEventPurchasedAt(data.Timestamp); at != nil {
+						reversal, refundErr = paymentService.RecordObservedRefund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback, *at, nil)
+					} else {
+						reversal, refundErr = paymentService.Refund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback)
+					}
+				}
 				if refundErr != nil {
 					ledgerErr = fmt.Errorf("record CCBill chargeback reversal: %w", refundErr)
 					s.Log.ErrorContext(ctx, "Failed to record CCBill chargeback reversal; continuing entitlement revocation", logx.Err(ledgerErr), "chargeback_transaction_id", reversalID, "original_payment_id", originalPayment.ID)
@@ -1768,6 +1775,35 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	return nil
 }
 
+// The DataLink export has no transaction ID. A notice can identify its
+// already-booked receipt by the exact export event and the original charge
+// CCBill names. A similar amount or nearby date does not identify the case.
+func ccbillHistoryChargeback(ctx context.Context, service *payments.PaymentService, sub *models.Subscription, original *gen.BillingPayment, data CCBillChargebackEvent, currency string, minor moneyutil.Cents) (*gen.BillingPayment, error) {
+	at := ccbillEventPurchasedAt(data.Timestamp)
+	subaccount := strings.TrimSpace(data.ClientSubacc)
+	if at == nil || subaccount == "" || currency != ccbillint.DataLinkAccountingCurrency {
+		return nil, nil
+	}
+	key := rails.SubscriptionKey(string(models.RailCCBill), data.SubscriptionID)
+	id := ccbillHistoryReversalID(payments.ReversalChargeback, key, *at, minor)
+	reversal, err := service.GetByPSPTransactionID(ctx, models.RailCCBill, id)
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if original.SubscriptionID == nil || *original.SubscriptionID != sub.ID ||
+		reversal.SubscriptionID == nil || *reversal.SubscriptionID != sub.ID ||
+		reversal.RefundedPaymentID == nil || *reversal.RefundedPaymentID != original.ID ||
+		models.DerefStr(reversal.ReversalKind) != payments.ReversalChargeback ||
+		reversal.Currency != currency || reversal.Amount != -int64(moneyutil.CentsToMicros(minor)) ||
+		!reversal.OccurredAt.Equal(*at) || payments.MetadataOf(reversal)[ccbillint.SaleSubaccountKey] != subaccount {
+		return nil, errors.New("CCBill chargeback notice disagrees with its DataLink receipt")
+	}
+	return reversal, nil
+}
+
 // recordCCBillChargeback records the chargeback with its reason and card
 // network. CCBill reports no outcome.
 // customer is the subscription's, recorded on a case no charge holds.
@@ -1788,8 +1824,12 @@ func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db
 	if strings.TrimSpace(data.CardType) != "" {
 		network = disputerules.Network(data.CardType)
 	}
+	var at time.Time
+	if reported := ccbillEventPurchasedAt(data.Timestamp); reported != nil {
+		at = *reported
+	}
 	rec, err := service.Record(ctx, d, disputes.Report{PSPID: psp, Rail: models.RailCCBill, ProviderRef: ref, Payment: original, Customer: &customer,
-		Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported, Network: network,
+		Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported, Network: network, DisputedAt: at,
 		ProviderReason: data.Reason, Amount: amount, Currency: currency})
 	if err != nil {
 		return err

@@ -278,11 +278,10 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		if err := s.rt.Collector.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
 			return err
 		}
-		option, err := checkout.HostedOption(options, pay.hosted.PSPID)
-		if err != nil {
+		if _, err := checkout.HostedOption(options, pay.hosted.PSPID); err != nil {
 			return err
 		}
-		if inexact != nil && models.Rail(option.Rail) != models.RailCCBill {
+		if inexact != nil {
 			return invoices.ErrOptionMissing
 		}
 		return nil

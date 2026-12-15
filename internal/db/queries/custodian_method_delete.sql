@@ -138,3 +138,11 @@ WHERE pm.merchant_id=sqlc.arg(merchant_id)::uuid AND pm.psp_id=sqlc.arg(psp_id):
   AND pm.rail_customer_ref=sqlc.arg(customer_ref)::text
   AND pm.erased_at IS NULL
   AND pm.id<>sqlc.arg(exclude_id)::uuid;
+
+-- name: LiveNMICardEdit :one
+SELECT id FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND intent_type = 'nmi_card_edit' AND payload->>'vault' = sqlc.arg(vault)::text
+  AND (sqlc.arg(method_ref)::text = '' OR payload->>'billing_id' = sqlc.arg(method_ref)::text)
+  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+LIMIT 1;

@@ -150,7 +150,7 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 // one carrying any may have reached its provider.
 var cancelFences = []string{
 	"initial_submitted", "sale_submitted", "submitted_at", // collections, memberships, rebills
-	refundSentKey, confirmationSubmitted, pushSentKey,
+	refundSentKey, confirmationSubmitted, pushSentKey, NMICardEditSent,
 	"proration", "schedule_update", // an NMI upgrade's steps
 	"update", "schedule", "phases", // a Stripe tier change's steps
 }
