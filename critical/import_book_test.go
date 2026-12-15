@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -171,12 +173,12 @@ func (c *claimWorld) scheduleRecord(t *testing.T, schedule string) record {
 // readAll runs the queued provider reads until each subscription is settled
 // on its schedule (one named by a charge finds it first) and its read is off
 // the queue: what the read decided, its charges included, is written by then.
-func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
+func (c *claimWorld) readAll(t *testing.T, ms ...claimed) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := quietFleet(t, c.a.world)
-	wakeJobs(t, fleet, "openrails.psp_reads")
 	subscriptions := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
 	eventually(t, func() bool {
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		for _, m := range ms {
 			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
 				c.count(t, "psp_reads", "reasons <> '{unverified}' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
@@ -185,6 +187,15 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 		}
 		return true
 	}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles each imported subscription")
+	return fleet
+}
+
+// settleBookReadJobs waits for the import's roster walk and the jobs it
+// hands off to finish before the scenario changes its provider or clock.
+func settleBookReadJobs(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	readsIdle(t, fleet)
+	settle(t, fleet, "openrails.psp_history", "openrails.psp_catch_up", "openrails.psp_transactions", "openrails.merchant_due", "openrails.customer_converge")
 }
 
 // noMoney: an import books no payment, invoice, balance movement or
@@ -354,10 +365,13 @@ func TestImportBook(t *testing.T) {
 		c.p.core.AddScheduleSale(live.schedule, live.start)
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(kept, "sub-kept", nil), c.subscription(live, "sub-live", nil)}})
 		require.Len(t, res.Imported, 2)
-		c.readAll(t, kept, live)
+		fleet := c.readAll(t, kept, live)
+		settleBookReadJobs(t, fleet)
 		require.NotEqual(t, "ended", c.stored(t, live).Status, "NMI holds it live")
 		before := c.stored(t, kept)
-		reads := c.p.core.Reads()["v5:subscriptions/{id}"]
+		searches := len(c.p.core.Searches())
+		liveID := onlySubscription(t, c.a.alpha, live.customer).ID.UUID()
+		c.a.clock.Advance(time.Second)
 
 		// A book that omits one and ends the other stops neither.
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
@@ -369,8 +383,14 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "conflict", c.scheduleRecord(t, live.schedule).State)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.ImportReview, "conflict:", ""), 1, "an operator is told")
 		eventually(t, func() bool {
-			return c.p.core.Reads()["v5:subscriptions/{id}"] >= reads+1
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "subscriptions", "id = $2 AND provider_read_at = $3", liveID, c.a.clock.Now()) == 1 &&
+				c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", liveID) == 0
 		}, time.Minute, 100*time.Millisecond, "its provider is read again")
+		// A fresh transaction search names this schedule even when its terms come from the roster cache.
+		require.True(t, slices.ContainsFunc(c.p.core.Searches()[searches:], func(form url.Values) bool {
+			return slices.Contains(strings.Split(form.Get("subscription_id"), ","), live.schedule)
+		}), "NMI is asked for the contradicted schedule's transactions")
 		require.Zero(t, c.count(t, "actions", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
@@ -1211,15 +1231,24 @@ func TestImportBook(t *testing.T) {
 		require.Len(t, res.Imported, 2, "both unknown schedules are imported")
 		require.Nil(t, c.stored(t, live).Started, "no read has dated the live row")
 		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.psp_reads")
-		eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
-
-		// The verifier retries the inconclusive live row on the next hour.
-		c.a.clock.Advance(time.Hour + time.Minute)
-		require.False(t, runPass(t, fleet), "the hourly pass retries the unknown schedule")
-		sub := onlySubscription(t, c.a.alpha, live.customer)
 		eventually(t, func() bool {
-			return c.count(t, "psp_reads", "subscription_id = $2 AND 'unverified' = ANY(reasons) AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
+		settleBookReadJobs(t, fleet)
+
+		// Catch-up can check the unknown schedule too. The hourly pass takes
+		// it once the last inconclusive read's retry falls due.
+		sub := onlySubscription(t, c.a.alpha, live.customer)
+		var due time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT due_at FROM "+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND reasons = '{unverified}' AND last_read_at IS NOT NULL AND last_error IS NULL",
+			c.a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&due))
+		c.a.clock.advanceTo(due)
+		require.False(t, runPass(t, fleet), "the hourly pass retries the unknown schedule")
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{unverified}' AND last_read_at = $3 AND last_error IS NULL", sub.ID.UUID(), c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
 		s := c.stored(t, live)
 		require.Equal(t, "active", s.Status)
