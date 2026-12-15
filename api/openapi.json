@@ -46531,7 +46531,7 @@
     "price_change_target_archived": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "The target price is archived."
+      "meaning": "The target price or product is archived."
     },
     "price_key_cadence_conflict": {
       "status": 409,

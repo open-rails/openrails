@@ -50,10 +50,82 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListNMIScheduleDependentMethods :many
+-- A known billed vault is a dependency even across customers and local card
+-- links. An unread schedule with neither a link nor a known vault holds its
+-- customer's cards until an exact, current absence probe qualifies.
+SELECT pm.id FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pm.id = ANY(sqlc.arg(ids)::uuid[])
+  AND pm.custodian = 'nmi'
+  AND EXISTS (
+    SELECT 1 FROM billing.subscriptions sub
+    LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+      AND ps.rail_subscription_key = sub.rail_subscription_key
+    WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+      AND sub.deleted_at IS NULL AND ps.remote_customer_ref IS NULL
+      AND sub.collection_policy = 'nmi_schedule' AND sub.payment_method_id IS NULL
+      AND sub.status IN ('active', 'past_due') AND NOT sub.cancel_at_period_end
+      AND (sub.provider_read_at IS NULL OR (ps.status = 'absent' AND ps.observed_at >= sub.provider_read_at))
+      AND (
+          ps.status = 'absent' AND ps.observation_source = 'probe'
+          AND ps.observed_at >= GREATEST(sub.created_at, sqlc.arg(now)::timestamptz - INTERVAL '24 hours')
+          AND ps.observed_at <= sqlc.arg(now)::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.psps p
+              WHERE p.merchant_id = ps.merchant_id AND p.id = ps.psp_id
+                AND p.credentials_validated_at > ps.observed_at
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.psp_reads r
+              WHERE r.merchant_id = sub.merchant_id AND r.subscription_id = sub.id
+                AND (r.blocked_by IS NOT NULL OR (r.last_error IS NOT NULL AND r.last_read_at >= ps.observed_at))
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.incidents i
+              JOIN billing.incident_items item ON item.incident_id = i.id
+              WHERE i.merchant_id = sub.merchant_id AND i.psp_id = sub.psp_id
+                AND i.type = 'provider.unapplied' AND i.subject = 'psp_read_unreadable'
+                AND item.key = 'subscription:' || sub.id::text AND item.last_seen_at >= ps.updated_at
+          )
+      ) IS NOT TRUE
+    UNION ALL
+    SELECT 1 FROM billing.provider_schedules ps
+    JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
+      AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
+    WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
+      AND sub.collection_policy = 'nmi_schedule'
+      AND (ps.status IN ('active', 'past_due', 'paused')
+           OR (ps.status = 'absent' AND sub.status IN ('active', 'past_due')))
+    UNION ALL
+    SELECT 1 FROM billing.subscriptions sub
+    JOIN LATERAL (
+        SELECT a.executed_at, a.result_evidence->>'new_vault_id' AS vault
+        FROM billing.actions a
+        WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id AND a.psp_id = sub.psp_id
+          AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
+        ORDER BY a.executed_at DESC, a.id DESC LIMIT 1
+    ) swap ON swap.vault = pm.rail_customer_ref
+    LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+      AND ps.rail_subscription_key = sub.rail_subscription_key
+    WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+      AND sub.deleted_at IS NULL AND sub.collection_policy = 'nmi_schedule'
+      AND (sub.status IN ('active', 'past_due') OR ps.status IN ('active', 'past_due', 'paused'))
+      -- A vaultless observation can advance the mirror's timestamp without
+      -- supplying a new vault. Require positive evidence for a new vault.
+      AND (ps.observed_at IS NULL OR ps.observed_at < swap.executed_at
+           OR (ps.status <> 'canceled' AND NOT EXISTS (
+               SELECT 1 FROM billing.provider_schedule_observations o
+               WHERE o.merchant_id = ps.merchant_id AND o.psp_id = ps.psp_id
+                 AND o.rail_subscription_key = ps.rail_subscription_key
+                 AND o.observed_at > swap.executed_at
+                 AND o.remote_customer_ref = ps.remote_customer_ref
+                 AND o.status IN ('active', 'past_due', 'paused')
+           )))
+);
+
 -- name: LoadCardRetentionFacts :many
--- Batched fact loader for lazy dead-card retention evaluation. Reads every
--- classification and blocker signal for one merchant's candidate cards in one
--- round trip.
+-- Batched card facts for lazy dead-card retention evaluation.
 SELECT
     pm.id,
     pm.merchant_id,
@@ -229,65 +301,6 @@ SELECT
               AND orig.payment_method_id = pm.id
         )
     )::boolean AS has_unresolved_refund,
-    -- Keep this schedule blocker in step with CountUnlinkedNMISchedulesBillingPaymentMethod.
-    EXISTS (
-        SELECT 1
-        FROM (
-            SELECT sub.id FROM billing.subscriptions sub
-            LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
-              AND ps.rail_subscription_key = sub.rail_subscription_key
-            WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-              AND sub.deleted_at IS NULL AND ps.remote_customer_ref IS NULL
-              AND (sub.provider_read_at IS NULL OR (ps.status = 'absent' AND ps.observed_at >= sub.provider_read_at))
-              AND (
-                  ps.status = 'absent' AND ps.observation_source = 'probe'
-                  AND ps.observed_at >= GREATEST(sub.created_at, sqlc.arg(now)::timestamptz - INTERVAL '24 hours')
-                  AND ps.observed_at <= sqlc.arg(now)::timestamptz
-                  AND NOT EXISTS (
-                      SELECT 1 FROM billing.psps p
-                      WHERE p.merchant_id = ps.merchant_id AND p.id = ps.psp_id
-                        AND p.credentials_validated_at > ps.observed_at
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM billing.psp_reads r
-                      WHERE r.merchant_id = sub.merchant_id AND r.subscription_id = sub.id
-                        AND (r.blocked_by IS NOT NULL OR (r.last_error IS NOT NULL AND r.last_read_at >= ps.observed_at))
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM billing.incidents i
-                      JOIN billing.incident_items item ON item.incident_id = i.id
-                      WHERE i.merchant_id = sub.merchant_id AND i.psp_id = sub.psp_id
-                        AND i.type = 'provider.unapplied' AND i.subject = 'psp_read_unreadable'
-                        AND item.key = 'subscription:' || sub.id::text AND item.last_seen_at >= ps.updated_at
-                  )
-              ) IS NOT TRUE
-            UNION
-            SELECT sub.id FROM billing.provider_schedules ps
-            JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
-              AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
-            WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
-            UNION
-            SELECT sub.id FROM billing.subscriptions sub
-            JOIN LATERAL (
-                SELECT a.executed_at, a.result_evidence->>'new_vault_id' AS vault
-                FROM billing.actions a
-                WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id AND a.psp_id = sub.psp_id
-                  AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
-                ORDER BY a.executed_at DESC, a.id DESC LIMIT 1
-            ) swap ON swap.vault = pm.rail_customer_ref
-            LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
-              AND ps.rail_subscription_key = sub.rail_subscription_key
-            WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-              AND sub.deleted_at IS NULL AND (ps.observed_at IS NULL OR ps.observed_at < swap.executed_at)
-        ) candidate
-        JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
-        WHERE pm.custodian = 'nmi'
-          AND sub.collection_policy = 'nmi_schedule'
-          AND sub.payment_method_id IS NULL
-          AND sub.status IN ('active', 'past_due')
-          AND NOT sub.cancel_at_period_end
-          AND sub.deleted_at IS NULL
-    )::boolean AS has_unlinked_nmi_schedule,
     (CASE WHEN pm.psp_id IS NOT NULL AND pm.rail_customer_ref IS NOT NULL THEN
         (SELECT count(*)
          FROM billing.payment_methods other

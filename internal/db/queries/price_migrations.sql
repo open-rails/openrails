@@ -54,8 +54,8 @@ ORDER BY m.created_at DESC, m.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: LockLivePriceMigration :one
--- A live migration, share-locked while a push records that it is sending:
--- a cancel waits for that record, or the push finds it canceled.
+-- A live migration, share-locked while its notices or a push admission are
+-- recorded, so they commit before a cancel or find the rule canceled.
 SELECT id FROM billing.price_migrations
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND canceled_at IS NULL
 FOR SHARE;
@@ -90,7 +90,8 @@ ORDER BY p.id;
 -- The live rule moving each named subscription, with its move's push
 -- status ('' when none was queued). A price is the source of at most one
 -- live rule.
-SELECT s.id AS subscription_id, sqlc.embed(m), COALESCE(i.status, '')::text AS push_status
+SELECT s.id AS subscription_id, sqlc.embed(m), COALESCE(i.status, '')::text AS push_status,
+       n.recorded_at AS notice_recorded_at
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
@@ -98,6 +99,7 @@ JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_
        OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
 LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+LEFT JOIN billing.price_migration_notices n ON n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscription_ids)::uuid[])
   AND s.status IN ('active', 'past_due')
   AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
@@ -167,18 +169,21 @@ LIMIT sqlc.arg(row_limit)::int;
 -- A rule's provider-run subscribers in their last period before the move
 -- (their period ends at or after it), with no change of their own pending
 -- and no push yet, by id.
-SELECT s.* FROM billing.price_migrations m
+SELECT sqlc.embed(s), m.to_price_id, (n.recorded_at IS NOT NULL)::boolean AS notified
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
-  AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
+LEFT JOIN billing.price_migration_notices n ON n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due')
   AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
   AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
+  AND (sqlc.narg(subscription_id)::uuid IS NULL OR s.id = sqlc.narg(subscription_id)::uuid)
+  AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at, n.recorded_at)
   AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.actions i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
@@ -186,9 +191,10 @@ ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListMigrationNoticeCohort :many
--- A page of a rule's cohort to tell, by id: every subscriber but CCBill's
--- and Solana's, whom no migration moves.
-SELECT s.* FROM billing.price_migrations m
+-- A page of a rule's cohort still to tell, or one subscriber who became
+-- eligible after the initial scan.
+SELECT s.id, s.customer_id, p.product_id AS from_product_id, p.public_id AS from_price_id, p.amount AS old_amount
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
@@ -199,8 +205,16 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
   AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
+  AND (sqlc.narg(subscription_id)::uuid IS NULL OR s.id = sqlc.narg(subscription_id)::uuid)
+  AND NOT EXISTS (SELECT 1 FROM billing.price_migration_notices n
+                  WHERE n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id)
 ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: RecordPriceMigrationNotice :execrows
+INSERT INTO billing.price_migration_notices (merchant_id, price_migration_id, subscription_id, recorded_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(price_migration_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(recorded_at)::timestamptz)
+ON CONFLICT DO NOTHING;
 
 -- name: ListPriceCohortCredits :many
 -- The credit promises the prices' subscribers a migration moves carry,

@@ -356,7 +356,8 @@ func (q *Queries) ListLiveProductMigrations(ctx context.Context, arg ListLivePro
 }
 
 const listMigrationNoticeCohort = `-- name: ListMigrationNoticeCohort :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at FROM billing.price_migrations m
+SELECT s.id, s.customer_id, p.product_id AS from_product_id, p.public_id AS from_price_id, p.amount AS old_amount
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
@@ -367,82 +368,52 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
   AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
+  AND ($4::uuid IS NULL OR s.id = $4::uuid)
+  AND NOT EXISTS (SELECT 1 FROM billing.price_migration_notices n
+                  WHERE n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id)
 ORDER BY s.id
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListMigrationNoticeCohortParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	AfterID    uuid.UUID
-	RowLimit   int32
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	AfterID        uuid.UUID
+	SubscriptionID *uuid.UUID
+	RowLimit       int32
 }
 
-// A page of a rule's cohort to tell, by id: every subscriber but CCBill's
-// and Solana's, whom no migration moves.
-func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrationNoticeCohortParams) ([]BillingSubscription, error) {
+type ListMigrationNoticeCohortRow struct {
+	ID            uuid.UUID
+	CustomerID    uuid.UUID
+	FromProductID uuid.UUID
+	FromPriceID   string
+	OldAmount     *int64
+}
+
+// A page of a rule's cohort still to tell, or one subscriber who became
+// eligible after the initial scan.
+func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrationNoticeCohortParams) ([]ListMigrationNoticeCohortRow, error) {
 	rows, err := q.db.Query(ctx, listMigrationNoticeCohort,
 		arg.MerchantID,
 		arg.ID,
 		arg.AfterID,
+		arg.SubscriptionID,
 		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingSubscription
+	var items []ListMigrationNoticeCohortRow
 	for rows.Next() {
-		var i BillingSubscription
+		var i ListMigrationNoticeCohortRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
 			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-			&i.CancelAtPeriodEnd,
-			&i.EndReason,
-			&i.GraceCutoffAt,
+			&i.FromProductID,
+			&i.FromPriceID,
+			&i.OldAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -455,98 +426,111 @@ func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrati
 }
 
 const listMigrationPushesDue = `-- name: ListMigrationPushesDue :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at FROM billing.price_migrations m
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at, m.to_price_id, (n.recorded_at IS NOT NULL)::boolean AS notified
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
-  AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
+LEFT JOIN billing.price_migration_notices n ON n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
   AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due')
   AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
   AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
+  AND ($4::uuid IS NULL OR s.id = $4::uuid)
+  AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at, n.recorded_at)
   AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.actions i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListMigrationPushesDueParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	AfterID    uuid.UUID
-	RowLimit   int32
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	AfterID        uuid.UUID
+	SubscriptionID *uuid.UUID
+	RowLimit       int32
+}
+
+type ListMigrationPushesDueRow struct {
+	BillingSubscription BillingSubscription
+	ToPriceID           uuid.UUID
+	Notified            bool
 }
 
 // A rule's provider-run subscribers in their last period before the move
 // (their period ends at or after it), with no change of their own pending
 // and no push yet, by id.
-func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationPushesDueParams) ([]BillingSubscription, error) {
+func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationPushesDueParams) ([]ListMigrationPushesDueRow, error) {
 	rows, err := q.db.Query(ctx, listMigrationPushesDue,
 		arg.MerchantID,
 		arg.ID,
 		arg.AfterID,
+		arg.SubscriptionID,
 		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingSubscription
+	var items []ListMigrationPushesDueRow
 	for rows.Next() {
-		var i BillingSubscription
+		var i ListMigrationPushesDueRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-			&i.CancelAtPeriodEnd,
-			&i.EndReason,
-			&i.GraceCutoffAt,
+			&i.BillingSubscription.ID,
+			&i.BillingSubscription.PriceID,
+			&i.BillingSubscription.ProductID,
+			&i.BillingSubscription.Status,
+			&i.BillingSubscription.Rail,
+			&i.BillingSubscription.CollectionPolicy,
+			&i.BillingSubscription.CardSubscription,
+			&i.BillingSubscription.RailSubscriptionID,
+			&i.BillingSubscription.PaymentMethodID,
+			&i.BillingSubscription.CurrentPeriodStartsAt,
+			&i.BillingSubscription.CurrentPeriodEndsAt,
+			&i.BillingSubscription.StartedAt,
+			&i.BillingSubscription.EndedAt,
+			&i.BillingSubscription.CanceledAt,
+			&i.BillingSubscription.CreatedAt,
+			&i.BillingSubscription.UpdatedAt,
+			&i.BillingSubscription.TierGroup,
+			&i.BillingSubscription.DeletionScheduledAt,
+			&i.BillingSubscription.MerchantID,
+			&i.BillingSubscription.CustomerID,
+			&i.BillingSubscription.PspID,
+			&i.BillingSubscription.DeletedAt,
+			&i.BillingSubscription.RowVersion,
+			&i.BillingSubscription.AccessDurationHoursSnapshot,
+			&i.BillingSubscription.Quantity,
+			&i.BillingSubscription.ProviderAccessDefaultSnapshot,
+			&i.BillingSubscription.RailSubscriptionKey,
+			&i.BillingSubscription.CheckoutSessionID,
+			&i.BillingSubscription.ProviderReadAt,
+			&i.BillingSubscription.TermsSource,
+			&i.BillingSubscription.TermsPriceID,
+			&i.BillingSubscription.TermsAmount,
+			&i.BillingSubscription.TermsCurrency,
+			&i.BillingSubscription.TermsCadenceHours,
+			&i.BillingSubscription.TermsCadenceMonths,
+			&i.BillingSubscription.TermsAnchorAt,
+			&i.BillingSubscription.TermsDueAt,
+			&i.BillingSubscription.RailState,
+			&i.BillingSubscription.PendingFromPriceID,
+			&i.BillingSubscription.PendingPriceID,
+			&i.BillingSubscription.PendingQuantity,
+			&i.BillingSubscription.PendingEffectiveAt,
+			&i.BillingSubscription.PendingAt,
+			&i.BillingSubscription.TierChangeReceipt,
+			&i.BillingSubscription.CalendarAnchorAt,
+			&i.BillingSubscription.CancelAtPeriodEnd,
+			&i.BillingSubscription.EndReason,
+			&i.BillingSubscription.GraceCutoffAt,
+			&i.ToPriceID,
+			&i.Notified,
 		); err != nil {
 			return nil, err
 		}
@@ -847,7 +831,8 @@ func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPu
 }
 
 const listSubscriptionMigrations = `-- name: ListSubscriptionMigrations :many
-SELECT s.id AS subscription_id, m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, COALESCE(i.status, '')::text AS push_status
+SELECT s.id AS subscription_id, m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, COALESCE(i.status, '')::text AS push_status,
+       n.recorded_at AS notice_recorded_at
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
@@ -855,6 +840,7 @@ JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_
        OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
 LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+LEFT JOIN billing.price_migration_notices n ON n.merchant_id = s.merchant_id AND n.price_migration_id = m.id AND n.subscription_id = s.id
 WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
   AND s.status IN ('active', 'past_due')
   AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
@@ -871,6 +857,7 @@ type ListSubscriptionMigrationsRow struct {
 	SubscriptionID        uuid.UUID
 	BillingPriceMigration BillingPriceMigration
 	PushStatus            string
+	NoticeRecordedAt      *time.Time
 }
 
 // The live rule moving each named subscription, with its move's push
@@ -900,6 +887,7 @@ func (q *Queries) ListSubscriptionMigrations(ctx context.Context, arg ListSubscr
 			&i.BillingPriceMigration.CreatedAt,
 			&i.BillingPriceMigration.CanceledAt,
 			&i.PushStatus,
+			&i.NoticeRecordedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -922,8 +910,8 @@ type LockLivePriceMigrationParams struct {
 	ID         uuid.UUID
 }
 
-// A live migration, share-locked while a push records that it is sending:
-// a cancel waits for that record, or the push finds it canceled.
+// A live migration, share-locked while its notices or a push admission are
+// recorded, so they commit before a cancel or find the rule canceled.
 func (q *Queries) LockLivePriceMigration(ctx context.Context, arg LockLivePriceMigrationParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockLivePriceMigration, arg.MerchantID, arg.ID)
 	var id uuid.UUID
@@ -985,6 +973,32 @@ func (q *Queries) RecordBlockedMigrationMove(ctx context.Context, arg RecordBloc
 		arg.Executor,
 	)
 	return err
+}
+
+const recordPriceMigrationNotice = `-- name: RecordPriceMigrationNotice :execrows
+INSERT INTO billing.price_migration_notices (merchant_id, price_migration_id, subscription_id, recorded_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)
+ON CONFLICT DO NOTHING
+`
+
+type RecordPriceMigrationNoticeParams struct {
+	MerchantID       uuid.UUID
+	PriceMigrationID uuid.UUID
+	SubscriptionID   uuid.UUID
+	RecordedAt       time.Time
+}
+
+func (q *Queries) RecordPriceMigrationNotice(ctx context.Context, arg RecordPriceMigrationNoticeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordPriceMigrationNotice,
+		arg.MerchantID,
+		arg.PriceMigrationID,
+		arg.SubscriptionID,
+		arg.RecordedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordRailBlockedMigrationMoves = `-- name: RecordRailBlockedMigrationMoves :execrows
