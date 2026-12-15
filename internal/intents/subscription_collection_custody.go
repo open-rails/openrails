@@ -8,6 +8,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
+// NonexecutionRenewalExpired records an unsent scheduled renewal retry's expiry.
+const NonexecutionRenewalExpired = "renewal_elapsed"
+
 // ValidateSubscriptionCollectionTerminal retains the accepted obligation and
 // terminal evidence through archive/reload. Generic terminal statuses,
 // disappeared provider searches and expired leases are not retry authority.
@@ -75,10 +78,12 @@ func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 		}
 		return nil
 	}
-	if !result.NotExecuted || result.Declined || !validCollectionNonexecutionCode(result.NotExecutedCode) {
+	submitted := EvidenceString(in, "submitted_at") != ""
+	unsentExpiry := result.NotExecutedCode == NonexecutionRenewalExpired && !submitted && in.SentAttempt == nil
+	if !result.NotExecuted || result.Declined || (!validCollectionNonexecutionCode(result.NotExecutedCode) && !unsentExpiry) {
 		return errors.New("engine nonexecution is unproven")
 	}
-	if EvidenceString(in, "submitted_at") != "" {
+	if submitted {
 		code, _ := proof.Refusal()
 		// An operator may release a submitted NMI renewal on an attested empty order.
 		operator := result.OperatorResolution

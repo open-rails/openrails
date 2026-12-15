@@ -89,15 +89,27 @@ func TestRefundSendFence(t *testing.T) {
 		require.Equal(t, billing.PaymentPending, refund.Status)
 		operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)
 
-		// The issuer charges back the $7 the held $3 refund leaves.
-		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "partial-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+		entry := map[string]string{"id": "partial-chargeback", "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}
+		batch := map[string]any{"event_id": "partial-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
-			"chargebacks": []map[string]string{{"id": "partial-chargeback", "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "partial-chargeback")
+			"chargebacks": []map[string]string{entry}}}
+		status, body := nmiSignedDelivery(t, a, batch, "partial-chargeback")
 		require.Equal(t, http.StatusOK, status, body)
 		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
 		require.NoError(t, err)
 		require.Len(t, cases.Items, 1)
-		require.NotNil(t, cases.Items[0].ReversalPaymentID, "the chargeback is booked")
+		unmatched := cases.Items[0]
+		require.Nil(t, unmatched.PaymentID, "a held refund is not evidence for matching the charge")
+		require.Nil(t, unmatched.ReversalPaymentID)
+
+		// NMI identifies the charge for the $7 debit. The held $3 still fits.
+		entry["transaction_id"] = charge.TransactionID
+		batch["event_id"] = "identified-partial-chargeback"
+		status, body = nmiSignedDelivery(t, a, batch, "identified-partial-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		booked := disputeOf(t, a, charge.ID)
+		require.Equal(t, unmatched.ID, booked.ID)
+		require.NotNil(t, booked.ReversalPaymentID, "the chargeback is booked")
 		kept, err := a.alpha.Payments().Get(t.Context(), refund.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, kept.Status, "the refund still fits beside the chargeback")
@@ -172,9 +184,14 @@ func TestRefundSendFence(t *testing.T) {
 
 			batch := map[string]any{"event_id": "s220-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 				"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
-				"chargebacks": []map[string]string{{"id": "s220-chargeback", "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}}}}
+				"chargebacks": []map[string]string{{"id": "s220-chargeback", "transaction_id": charge.TransactionID, "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}}}}
 			status, body := nmiSignedDelivery(t, a, batch, "s220-chargeback")
-			require.NotEqual(t, http.StatusOK, status, body)
+			require.Equal(t, http.StatusInternalServerError, status, body)
+			before, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+			require.NoError(t, err)
+			require.Len(t, before.Refunds, 1, "the debit rolled back with its case link")
+			require.Equal(t, refund.ID, before.Refunds[0].ID)
+			require.Equal(t, billing.PaymentPending, before.Refunds[0].Status)
 
 			setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
@@ -255,13 +272,12 @@ func TestRefundSendFence(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 
-			dispute := receiveNMIChargebackForCard(t, a, charge, "unbooked-chargeback", "4242")
+			dispute := reportNMIChargeback(t, a, "unbooked-chargeback", "10.01", charge.TransactionID, charge.CreatedAt, "4242")
 			require.Equal(t, &charge.ID, dispute.PaymentID)
 			require.Nil(t, dispute.ReversalPaymentID)
 
 			_, err = a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("later-refund"))
-			refusal := requireCode(t, err, billing.CodeRefundFailed)
-			require.Contains(t, refusal.Message, "a dispute of the charge claims what the refund would return")
+			requireCode(t, err, billing.CodePaymentNotRefundable)
 			var refunded int64
 			for _, entry := range p.core.Ledger("") {
 				refunded += entry.RefundedCents
@@ -305,4 +321,72 @@ func TestRefundSendFence(t *testing.T) {
 			require.EqualValues(t, 100, ledger[0].RefundedCents)
 		})
 	})
+	t.Run("OR-J20-S226/chargeback-books-while-a-fenced-refund-awaits-its-receipt", func(t *testing.T) {
+		chargebackDuringRefund(t, true)
+	})
+	t.Run("OR-J20-S227/chargeback-releases-a-partial-refund-that-never-crossed-the-fence", func(t *testing.T) {
+		chargebackDuringRefund(t, false)
+	})
+
+}
+
+func chargebackDuringRefund(t *testing.T, sent bool) {
+	t.Helper()
+	s := newSalesAtPrice(t, 100_000_000)
+	a := s.a
+	quietFleet(t, a.world)
+	sale := s.buy(t, "sale")
+	setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+	refund, err := a.alpha.Payments().Refund(t.Context(), sale.ID, billing.RefundPaymentParams{Amount: decUSD(30_000_000), Reason: "Part of the order"}, openrails.WithIdempotencyKey("pending-before-loss"))
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentPending, refund.Status)
+	id := operationOf(t, a.world, intents.TypeRefund, sale.ID)
+	rt := internalengine.Graph(a.engine).Runtime
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	var held *stripemock.Held
+	done := make(chan error, 1)
+	if sent {
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		held = s.p.core.Hold(stripeRefundPosts, stripemock.HoldRequest)
+		t.Cleanup(held.Release)
+		go func() {
+			_, err := rt.IntentRunner().ExecuteNowByID(context.WithoutCancel(ctx), id)
+			done <- err
+		}()
+		select {
+		case <-held.Arrived():
+		case <-time.After(15 * time.Second):
+			t.Fatal("the refund did not cross the Stripe send fence")
+		}
+	}
+	refs := s.charges[sale.ID]
+	m := &disputedMembership{a: a, payment: sale.ID, charge: refs[0], intent: refs[1]}
+	dispute := m.dispute("dp_fenced_refund", "lost", "chargeback", "fraudulent")
+	dispute["amount"] = int64(10000)
+	m.notice(t, "evt_fenced_refund_loss", "charge.dispute.funds_withdrawn", dispute)
+	read, err := a.alpha.Payments().Get(t.Context(), sale.ID)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(100_000_000), read.AmountRefunded)
+	require.Len(t, read.Refunds, 2)
+	pending, err := a.alpha.Payments().Get(t.Context(), refund.ID)
+	require.NoError(t, err)
+	if !sent {
+		require.Equal(t, billing.PaymentFailed, pending.Status)
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		runToEnd(t, a.world, id, intents.StatusSuperseded)
+		require.Empty(t, s.p.core.Submitted("/v1/refunds"))
+		return
+	}
+	require.Equal(t, billing.PaymentPending, pending.Status)
+	d := disputeOf(t, a, sale.ID)
+	require.NotNil(t, d.ReversalPaymentID)
+	held.Release()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the sent refund never settled")
+	}
+	assertOverlappingDebit(t, a, sale.ID, *d.ReversalPaymentID)
+	require.Len(t, s.p.core.Refunds(), 1)
 }

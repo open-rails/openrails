@@ -404,14 +404,16 @@ SELECT
     next_attempt_at,
     executed_at,
     created_at,
-    updated_at,
-    canceled_at,
-    COALESCE((CASE WHEN status = 'discarded' AND origin = 'system' THEN
+    COALESCE(CASE WHEN status = 'discarded' THEN canceled_at
+         WHEN status = 'failed_terminal' AND result_evidence->>'not_executed_code' = 'renewal_elapsed' THEN updated_at
+    END, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_at,
+    COALESCE((CASE WHEN origin = 'system' AND (status = 'discarded'
+        OR (status = 'failed_terminal' AND result_evidence->>'not_executed_code' = 'renewal_elapsed')) THEN
         CASE intent_type
             WHEN 'subscription_collection' THEN payload->>'previous_period_end'
             WHEN 'manual_rebill' THEN payload->'renewal'->>'period_start'
         END
-    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS discarded_renewal_due_at
+    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_due_at
 FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = ANY($2::uuid[])
@@ -424,24 +426,23 @@ type ListSubscriptionActionsForDerivationParams struct {
 }
 
 type ListSubscriptionActionsForDerivationRow struct {
-	ID                    uuid.UUID
-	SubscriptionID        *uuid.UUID
-	InvoiceID             *uuid.UUID
-	PaymentID             *uuid.UUID
-	PspID                 *uuid.UUID
-	Rail                  string
-	IntentType            string
-	Status                string
-	Origin                string
-	OriginReason          *string
-	Actor                 *string
-	IdempotencyKey        string
-	NextAttemptAt         time.Time
-	ExecutedAt            *time.Time
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
-	CanceledAt            *time.Time
-	DiscardedRenewalDueAt time.Time
+	ID                  uuid.UUID
+	SubscriptionID      *uuid.UUID
+	InvoiceID           *uuid.UUID
+	PaymentID           *uuid.UUID
+	PspID               *uuid.UUID
+	Rail                string
+	IntentType          string
+	Status              string
+	Origin              string
+	OriginReason        *string
+	Actor               *string
+	IdempotencyKey      string
+	NextAttemptAt       time.Time
+	ExecutedAt          *time.Time
+	CreatedAt           time.Time
+	RenewalHandoffAt    time.Time
+	RenewalHandoffDueAt time.Time
 }
 
 func (q *Queries) ListSubscriptionActionsForDerivation(ctx context.Context, arg ListSubscriptionActionsForDerivationParams) ([]ListSubscriptionActionsForDerivationRow, error) {
@@ -469,9 +470,8 @@ func (q *Queries) ListSubscriptionActionsForDerivation(ctx context.Context, arg 
 			&i.NextAttemptAt,
 			&i.ExecutedAt,
 			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.CanceledAt,
-			&i.DiscardedRenewalDueAt,
+			&i.RenewalHandoffAt,
+			&i.RenewalHandoffDueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1122,6 +1122,7 @@ SELECT
     status,
     reversal_kind,
     refunded_payment_id,
+    chargeback_payment_id,
     refund_reason,
     occurred_at,
     created_at
@@ -1138,23 +1139,24 @@ type ListSubscriptionPaymentsForDerivationParams struct {
 }
 
 type ListSubscriptionPaymentsForDerivationRow struct {
-	ID                uuid.UUID
-	SubscriptionID    *uuid.UUID
-	InvoiceID         *uuid.UUID
-	CheckoutSessionID *uuid.UUID
-	PspID             *uuid.UUID
-	PaymentMethodID   *uuid.UUID
-	Channel           string
-	Rail              *string
-	TransactionID     string
-	Amount            int64
-	Currency          string
-	Status            *string
-	ReversalKind      *string
-	RefundedPaymentID *uuid.UUID
-	RefundReason      *string
-	OccurredAt        time.Time
-	CreatedAt         time.Time
+	ID                  uuid.UUID
+	SubscriptionID      *uuid.UUID
+	InvoiceID           *uuid.UUID
+	CheckoutSessionID   *uuid.UUID
+	PspID               *uuid.UUID
+	PaymentMethodID     *uuid.UUID
+	Channel             string
+	Rail                *string
+	TransactionID       string
+	Amount              int64
+	Currency            string
+	Status              *string
+	ReversalKind        *string
+	RefundedPaymentID   *uuid.UUID
+	ChargebackPaymentID *uuid.UUID
+	RefundReason        *string
+	OccurredAt          time.Time
+	CreatedAt           time.Time
 }
 
 func (q *Queries) ListSubscriptionPaymentsForDerivation(ctx context.Context, arg ListSubscriptionPaymentsForDerivationParams) ([]ListSubscriptionPaymentsForDerivationRow, error) {
@@ -1181,6 +1183,7 @@ func (q *Queries) ListSubscriptionPaymentsForDerivation(ctx context.Context, arg
 			&i.Status,
 			&i.ReversalKind,
 			&i.RefundedPaymentID,
+			&i.ChargebackPaymentID,
 			&i.RefundReason,
 			&i.OccurredAt,
 			&i.CreatedAt,

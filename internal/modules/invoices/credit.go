@@ -55,10 +55,15 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	expires := now.AddDate(0, 0, credit.ExpiresAfterDays)
 	_, err = fundPurchasedCredit(ctx, d, clock, purchasedCreditParams{
 		CustomerID: billing.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
-		Amount: credit.Amount * quantity, PaidAmount: line.Amount - line.DiscountAmount - line.TaxInclusiveAmount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
+		Amount: credit.Amount * quantity, PaidAmount: creditFunding(line), Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
 		Description: line.Description,
 	})
 	return err
+}
+
+// creditFunding is the frozen line's pre-tax cash basis.
+func creditFunding(line gen.BillingInvoiceLine) int64 {
+	return line.Amount - line.DiscountAmount - line.TaxInclusiveAmount
 }
 
 // fundPurchasedCredit appends one wallet grant per successful payment. A DB bound
@@ -112,7 +117,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit invoice line: %w", err)
 		}
-		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || line.Amount-line.DiscountAmount != p.PaidAmount {
+		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || creditFunding(line) != p.PaidAmount {
 			return fmt.Errorf("credit funding does not match its invoice line")
 		}
 		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})

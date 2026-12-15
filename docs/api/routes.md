@@ -121,7 +121,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/credit-notes/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditNote` |  |
 | GET | `/v1/duplicate-resolutions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<DuplicateResolution>` |  |
 | GET | `/v1/duplicate-resolutions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DuplicateResolution` |  |
-| POST | `/v1/duplicate-resolutions/{id}/convert-to-refund` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ConvertDuplicateResolutionToRefundParams` | 200 `DuplicateResolutionRefundResult` |  |
+| POST | `/v1/duplicate-resolutions/{id}/convert-to-refund` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ConvertDuplicateResolutionToRefundParams` | 200 `DuplicateResolutionRefundResult` | `Idempotency-Key` |
 | GET | `/v1/checkout-sessions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/checkout-sessions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CheckoutSession` |  |
 | POST | `/v1/customers/{customer_id}/discounts` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerDiscountParams` | 200 `CustomerDiscount`<br>201 `CustomerDiscount` |  |

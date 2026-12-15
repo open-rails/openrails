@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -208,7 +207,7 @@ func TestStripeRefundBeforeSaleParksAndReplays(t *testing.T) {
 	}))
 }
 
-func TestStripeRefundAfterDisputeHandlesErrRefundExceedsPayment(t *testing.T) {
+func TestStripeObservedRefundAfterDisputeBooksBothMovements(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	saleAt := now.Add(-10 * time.Minute)
 	database, schema, mid, pspID, _, _, custID := seedStripeWebhookFixture(t, "stripe_ref_disp", now)
@@ -262,18 +261,16 @@ func TestStripeRefundAfterDisputeHandlesErrRefundExceedsPayment(t *testing.T) {
 		"created": %d
 	}`, now.Unix()))
 
-	// Refund after full dispute reversal must raise an idempotent LedgerUnbooked
-	// repair alert and return nil instead of dead-lettering the webhook.
+	// The provider confirmed a separate refund after the bank debit.
 	require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		return svc.handleRefund(ctx, rawRefund)
-	}))
-
-	require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		item, err := database.Gen(ctx).GetIncidentItemOfType(ctx, gen.GetIncidentItemOfTypeParams{
-			MerchantID: mid.UUID(), Type: incidents.LedgerUnbooked, Key: "stripe:refund_reversal:re_after_dp_1",
-		})
+		require.NoError(t, svc.handleRefund(ctx, rawRefund))
+		require.NoError(t, svc.handleRefund(ctx, rawRefund))
+		rows, err := paySvc.ListReversals(ctx, saleID)
 		require.NoError(t, err)
-		require.Nil(t, item.ClearedAt)
+		require.Len(t, rows, 2)
+		amount, err := paySvc.SettledNetReversed(ctx, saleID)
+		require.NoError(t, err)
+		require.Equal(t, int64(20_000_000), amount)
 		return nil
 	}))
 }

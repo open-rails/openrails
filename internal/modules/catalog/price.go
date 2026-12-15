@@ -93,12 +93,8 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 	var row gen.BillingPrice
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		if price.IsRecurring() {
-			prod, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: price.MerchantID, ID: price.ProductID})
-			if perr != nil {
-				return perr
-			}
-			if prod.Ownership != nil && *prod.Ownership != "" && *prod.Ownership != string(catalog.OwnershipUnique) {
-				return apperr.Invalidf("recurring price requires unique product ownership (got %q)", *prod.Ownership)
+			if err := requireRecurringOwnership(ctx, q, price.MerchantID, price.ProductID); err != nil {
+				return err
 			}
 		}
 		revision, publicID, ok, err := PriceIdentity(ctx, q, price.MerchantID, price.ProductID, price.Key)
@@ -464,6 +460,17 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 
 	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
 		mid := queryMerchant.UUID()
+		if !archived {
+			price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: mid, ID: id})
+			if err != nil {
+				return err
+			}
+			if price.Archived && (price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil) {
+				if err := requireRecurringOwnership(ctx, q, price.MerchantID, price.ProductID); err != nil {
+					return err
+				}
+			}
+		}
 		change, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: mid, ID: id, Archived: archived})
 		if err != nil {
 			return err
@@ -484,6 +491,21 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 			MerchantID: mid, ID: uuidutil.NewV7(), PriceID: id, AfterRevision: order.AfterRevision, KeyEdits: order.KeyEdits,
 		})
 	})
+}
+
+func requireRecurringOwnership(ctx context.Context, q *gen.Queries, merchantID, productID uuid.UUID) error {
+	product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: productID})
+	if err != nil {
+		return err
+	}
+	return validateRecurringOwnership(catalog.Ownership(models.DerefStr(product.Ownership)))
+}
+
+func validateRecurringOwnership(ownership catalog.Ownership) error {
+	if ownership != "" && ownership != catalog.OwnershipUnique {
+		return apperr.Invalidf("recurring price requires unique product ownership (got %q)", ownership)
+	}
+	return nil
 }
 
 // A price key is a product-local handle pointing at the current row of a

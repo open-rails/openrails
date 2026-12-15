@@ -41,6 +41,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND deleted_at IS NULL
   AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR sqlc.arg(covers_chargebacks)::boolean)
+  AND reversal_kind IS DISTINCT FROM 'dispute_reversal'
   AND cardinality(sqlc.arg(present_txns)::text[]) > 0
   AND NOT EXISTS (SELECT 1 FROM unnest(sqlc.arg(present_txns)::text[]) AS t(tx) WHERE t.tx = billing.payments.transaction_id)
   AND created_at < sqlc.arg(read_from)::timestamptz
@@ -100,6 +101,10 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid AND r.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.chargeback_payment_id = sqlc.arg(payment_id)::uuid)
+  OR EXISTS(SELECT 1 FROM billing.disputes d WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND sqlc.arg(payment_id)::uuid IN (d.reversal_payment_id, d.recovery_payment_id))
+  OR EXISTS(SELECT 1 FROM billing.invoices i WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.reopens_payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.actions pi WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payment_collections pc WHERE pc.merchant_id = sqlc.arg(merchant_id)::uuid AND pc.payment_id = sqlc.arg(payment_id)::uuid)
   AS protected;

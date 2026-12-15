@@ -40,12 +40,14 @@ export function createDuplicateResolutionEndpoints(client: AdminClient) {
 
   const convertDuplicateResolutionToRefund = (
     id: string,
-    body: ConvertDuplicateResolutionToRefundParams = {}
+    body: ConvertDuplicateResolutionToRefundParams,
+    idempotencyKey: string
   ) =>
     api<DuplicateResolutionRefundResult>(
       `/duplicate-resolutions/${encodeURIComponent(id)}/convert-to-refund`,
       {
         method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
         body,
       }
     )

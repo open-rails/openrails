@@ -563,7 +563,7 @@ func TestStagedActions(t *testing.T) {
 
 		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
 		require.Len(t, open, 1)
-		itemKey := incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)
+		itemKey := incidents.RenewalPeriodKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)
 		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", open[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)
 		require.Len(t, items.Items, 1)
@@ -630,7 +630,7 @@ func TestStagedActions(t *testing.T) {
 
 		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
 		require.Len(t, open, 1)
-		require.Equal(t, []string{incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
+		require.Equal(t, []string{incidents.RenewalPeriodKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
 		current = subscriptionState(t, a, sub.ID, "past_due")
 		require.NotNil(t, current.Dunning)
 		require.Nil(t, current.Dunning.NextRetryAt)
@@ -662,7 +662,7 @@ func TestStagedActions(t *testing.T) {
 
 		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
 		require.Len(t, open, 1)
-		require.Equal(t, []string{incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
+		require.Equal(t, []string{incidents.RenewalPeriodKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
 		a.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, ""))
@@ -733,7 +733,7 @@ func TestStagedActions(t *testing.T) {
 
 		open := incidentsOf(t, n.a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
 		require.Len(t, open, 1)
-		require.Equal(t, []string{incidents.DiscardedRenewalKey(n.sub.ID.UUID(), *declined.CurrentPeriodEndsAt)}, incidentItems(t, n.a.alpha, open[0].ID))
+		require.Equal(t, []string{incidents.RenewalPeriodKey(n.sub.ID.UUID(), *declined.CurrentPeriodEndsAt)}, incidentItems(t, n.a.alpha, open[0].ID))
 		current := subscriptionState(t, n.a, n.sub.ID, "past_due")
 		require.NotNil(t, current.Dunning)
 		require.Nil(t, current.Dunning.NextRetryAt)

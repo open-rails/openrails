@@ -102,15 +102,14 @@ func TestBuildCopySQLSchemaQualifiedAndDeterministic(t *testing.T) {
 		t.Fatalf("copyFrom = %q, want %q", copyFrom, wantFrom)
 	}
 
-	// Payments uses lineage CTE with relocated schema; its count reads every
-	// merchant row, with no lineage.
+	// Payments export sale, debit and issuer credit in FK order.
 	pay := tablePlan{
 		Name:      "payments",
 		Columns:   []columnPlan{{Name: "merchant_id", Type: "uuid"}, {Name: "id", Type: "uuid"}},
 		PKColumns: []string{"merchant_id", "id"},
 	}
 	payTo := buildCopyToSQL("custom_schema", pay, mid, now)
-	if !strings.Contains(payTo, `WITH RECURSIVE lineage AS`) || !strings.Contains(payTo, `FROM "custom_schema"."payments"`) || !strings.Contains(payTo, `ORDER BY l.depth, t.id`) {
+	if !strings.Contains(payTo, `FROM "custom_schema"."payments"`) || !strings.Contains(payTo, `ORDER BY CASE WHEN t.refunded_payment_id IS NULL THEN 0 WHEN t.chargeback_payment_id IS NULL THEN 1 ELSE 2 END, t.id`) {
 		t.Fatalf("unexpected payments COPY TO: %s", payTo)
 	}
 	if count := buildCountSQL("custom_schema", pay, mid, now); count != `SELECT count(*) FROM "custom_schema"."payments" t WHERE t.merchant_id = '11111111-1111-4111-8111-111111111111'::uuid` {

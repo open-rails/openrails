@@ -30,11 +30,11 @@ type failingDisputeRecorder struct {
 	verifyErr error
 }
 
-func (f failingDisputeRecorder) RecordPulledDisputes(context.Context, uuid.UUID, Provider, []json.RawMessage) error {
+func (f failingDisputeRecorder) RecordPulledDisputes(context.Context, uuid.UUID, Provider, []json.RawMessage, DisputePullPolicy) error {
 	return f.recordErr
 }
 
-func (f failingDisputeRecorder) VerifyUnverifiedDisputes(context.Context, uuid.UUID, Provider, DisputeByIDReader, *RemoteSnapshot) error {
+func (f failingDisputeRecorder) VerifyUnverifiedDisputes(context.Context, uuid.UUID, Provider, DisputeByIDReader, *RemoteSnapshot, DisputePullPolicy) error {
 	return f.verifyErr
 }
 

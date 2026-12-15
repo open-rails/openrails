@@ -636,6 +636,8 @@ func (r *refundSelectStubRows) Scan(dest ...any) error {
 			*d = cur[i].(uuid.UUID)
 		case *int64:
 			*d = cur[i].(int64)
+		case *bool:
+			*d = cur[i].(bool)
 		case *string:
 			*d = cur[i].(string)
 		case **string:
@@ -662,6 +664,9 @@ func (t *refundSelectStubTx) Commit(context.Context) error          { return nil
 func (t *refundSelectStubTx) Rollback(context.Context) error        { return nil }
 
 func (t *refundSelectStubTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "-- name: PaymentUnbookedDisputeAmount") {
+		return pspSyncStubRow{scanFn: func(dest ...any) error { *dest[0].(*int64) = 0; return nil }}
+	}
 	if strings.Contains(sql, "-- name: GetPaymentByID") {
 		id := args[0].(uuid.UUID)
 		return pspSyncStubRow{scanFn: func(dest ...any) error {
@@ -705,14 +710,11 @@ func (t *refundSelectStubTx) QueryRow(_ context.Context, sql string, args ...any
 }
 
 func (t *refundSelectStubTx) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if strings.Contains(sql, "-- name: ListRefundRowsForTotal") {
-		payID := *args[0].(*uuid.UUID)
-		var rows [][]any
-		if ret := t.refundTotals[payID]; ret > 0 {
-			succeeded := "succeeded"
-			rows = append(rows, []any{-ret, &succeeded})
-		}
-		return &refundSelectStubRows{rows: rows}, nil
+	if strings.Contains(sql, "-- name: ChargeReversalTotals") {
+		payID := args[1].([]uuid.UUID)[0]
+		p := t.payments[payID]
+		ret := t.refundTotals[payID]
+		return &refundSelectStubRows{rows: [][]any{{payID, ret, max(p.Amount-ret, 0), ret <= p.Amount}}}, nil
 	}
 	if strings.Contains(sql, "-- name: ListDriftRefundableCharges") {
 		t.lastSince = args[2].(time.Time)

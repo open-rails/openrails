@@ -1570,6 +1570,7 @@ export type DuplicateResolution = {
   credit_amount: string
   remaining_credit: string
   refunded_amount: string
+  pending_refund_amount: string
   refundable_180d_amount: string
   refundable_180d_count: number
   status: "credited" | "partially_refunded" | "refunded"
@@ -2692,6 +2693,7 @@ export type Payment = {
   status: "failed" | "partially_refunded" | "pending" | "refunded" | "succeeded"
   amount: string
   amount_refunded: string
+  refundable_amount: string | null
   currency: string
   customer_id: string
   customer_contact: CustomerContact | null
@@ -2704,6 +2706,7 @@ export type Payment = {
   transaction_id: string
   card: CardDetails | null
   refunded_payment_id: string | null
+  chargeback_payment_id: string | null
   reason: string | null
   refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown" | null
   tax_reversed_amount: string | null

@@ -7,36 +7,145 @@ package gen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
 
-const previousCreditReversalCash = `-- name: PreviousCreditReversalCash :one
-SELECT LEAST(COALESCE(sum(-amount::numeric), 0), $1::bigint)::bigint AS cash
-FROM billing.payments
-WHERE merchant_id = $2::uuid
-  AND refunded_payment_id = $3::uuid
-  AND id <> $4::uuid AND status = 'succeeded'
-  AND deleted_at IS NULL AND amount < 0
+const hasPurchasedCreditWithdrawal = `-- name: HasPurchasedCreditWithdrawal :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.credit_transactions
+    WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
+      AND type = 'refund' AND operation = 'credit_adjustment' AND source = 'credit'
+)
 `
 
-type PreviousCreditReversalCashParams struct {
-	PaidAmount int64
+type HasPurchasedCreditWithdrawalParams struct {
 	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
 	ReversalID uuid.UUID
 }
 
-// The cash a purchase's earlier settled debits took back: each was weighed
-// against its units as it settled. A won dispute never reissues the units.
-func (q *Queries) PreviousCreditReversalCash(ctx context.Context, arg PreviousCreditReversalCashParams) (int64, error) {
-	row := q.db.QueryRow(ctx, previousCreditReversalCash,
-		arg.PaidAmount,
+func (q *Queries) HasPurchasedCreditWithdrawal(ctx context.Context, arg HasPurchasedCreditWithdrawalParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPurchasedCreditWithdrawal, arg.MerchantID, arg.ReversalID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listLivePurchasedCredit = `-- name: ListLivePurchasedCredit :many
+SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at, origin_grant_id FROM billing.credit_grants
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= $4::timestamptz AND (expires_at IS NULL OR expires_at > $4::timestamptz)
+  AND (id = $5::uuid OR origin_grant_id = $5::uuid)
+ORDER BY id = $5::uuid DESC, created_at, id
+`
+
+type ListLivePurchasedCreditParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	AsOf       time.Time
+	OriginID   uuid.UUID
+}
+
+// The purchase grant and the live slices returned from draws of its credit.
+func (q *Queries) ListLivePurchasedCredit(ctx context.Context, arg ListLivePurchasedCreditParams) ([]BillingCreditGrant, error) {
+	rows, err := q.db.Query(ctx, listLivePurchasedCredit,
 		arg.MerchantID,
-		arg.PaymentID,
-		arg.ReversalID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.AsOf,
+		arg.OriginID,
 	)
-	var cash int64
-	err := row.Scan(&cash)
-	return cash, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCreditGrant
+	for rows.Next() {
+		var i BillingCreditGrant
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.UnitScale,
+			&i.Amount,
+			&i.Remaining,
+			&i.Priority,
+			&i.FundingSource,
+			&i.PaidAmount,
+			&i.PaidCurrency,
+			&i.Source,
+			&i.SourceID,
+			&i.Invoker,
+			&i.ProductID,
+			&i.InvoiceLineID,
+			&i.PaymentID,
+			&i.Description,
+			&i.EffectiveAt,
+			&i.ExpiresAt,
+			&i.VoidedAt,
+			&i.EmptiedAt,
+			&i.CreatedAt,
+			&i.OriginGrantID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPurchasedCreditReversals = `-- name: ListPurchasedCreditReversals :many
+SELECT r.id, r.amount, r.tax_reversed_amount,
+       COALESCE((SELECT sum(-x.amount) FROM billing.credit_transactions x
+                 WHERE x.merchant_id = r.merchant_id AND x.payment_id = r.id
+                   AND x.type = 'refund' AND x.operation = 'credit_adjustment' AND x.source = 'credit'), 0)::bigint AS withdrawn
+FROM billing.payments r
+WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+  AND r.status = 'succeeded' AND r.amount < 0 AND r.deleted_at IS NULL
+ORDER BY r.occurred_at, r.id
+`
+
+type ListPurchasedCreditReversalsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+type ListPurchasedCreditReversalsRow struct {
+	ID                uuid.UUID
+	Amount            int64
+	TaxReversedAmount *int64
+	Withdrawn         int64
+}
+
+// Each settled debit and the credit withdrawal already posted against it.
+func (q *Queries) ListPurchasedCreditReversals(ctx context.Context, arg ListPurchasedCreditReversalsParams) ([]ListPurchasedCreditReversalsRow, error) {
+	rows, err := q.db.Query(ctx, listPurchasedCreditReversals, arg.MerchantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPurchasedCreditReversalsRow
+	for rows.Next() {
+		var i ListPurchasedCreditReversalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Amount,
+			&i.TaxReversedAmount,
+			&i.Withdrawn,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

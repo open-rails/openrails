@@ -24,6 +24,7 @@ func TestDisputeSyncStatus(t *testing.T) {
 		require.Equal(t, billing.DisputeChargeback, dispute.Kind)
 		require.Equal(t, billing.DisputeOpen, dispute.Status)
 		require.Equal(t, billing.SyncStatusVerified, dispute.SyncStatus)
+		require.NotNil(t, dispute.ReversalPaymentID, "the full pull booked the withdrawal")
 
 		// Advance past the dispute's creation window so the next refresh does
 		// not see it via /v1/disputes?created[gte]=... and must verify it via
@@ -61,6 +62,12 @@ func TestDisputeSyncStatus(t *testing.T) {
 		require.Equal(t, billing.SyncStatusVerified, after.SyncStatus, "dirty dispute transitions unverified -> verified after PSP re-pull")
 		require.Equal(t, billing.DisputeWon, after.Status, "re-pull restores ground-truth won status from Stripe")
 		require.NotNil(t, after.ClosedAt, "won dispute records closed_at")
+		require.NotNil(t, after.RecoveryPaymentID, "the targeted read booked the issuer credit")
+		credit, err := iw.alpha.Payments().Get(t.Context(), *after.RecoveryPaymentID)
+		require.NoError(t, err)
+		require.Equal(t, after.PaymentID, credit.RefundedPaymentID)
+		require.Equal(t, dispute.ReversalPaymentID, credit.ChargebackPaymentID)
+		require.Equal(t, decUSD(9_990_000), credit.Amount)
 
 		missingAfter, err := invoke[*billing.Dispute](t.Context(), iw.alpha, "GetDispute", missingID)
 		require.NoError(t, err)

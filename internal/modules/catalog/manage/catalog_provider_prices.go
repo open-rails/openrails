@@ -269,13 +269,13 @@ func (s *Service) providerCatalogs() *providercatalog.Catalogs {
 // providerPriceRequest is the price a provider price is stored as: the
 // provider's terms, with access for the billing interval unless declared,
 // and no renewal when one-off or not recurring at the provider.
-func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) (billing.CreatePriceParams, error) {
+func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms) (billing.CreatePriceParams, error) {
 	amount, err := moneyutil.FormatMoney(terms.unitAmount, terms.currency)
 	if err != nil {
 		return billing.CreatePriceParams{}, err
 	}
 	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, Currency: catalogwire.Currency(terms.currency),
-		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount,
+		Archived: decl.Archived.Value, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount,
 			BillingIntervalHours: terms.billingIntervalHours}}
 	if decl.AccessDurationHours.Set && !decl.AccessDurationHours.Null {
 		req.AccessDurationHours = new(decl.AccessDurationHours.Value)
@@ -313,10 +313,6 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 	}
 	if err := checkProviderPriceRail(decl.PSP, account.Rail, decl); err != nil {
 		return nil, err
-	}
-	archived := decl.Archived.Value
-	if !decl.Archived.Set && current != nil {
-		archived = current.Archived
 	}
 	out := &providerPrice{productKey: product.Key, key: key, account: account}
 	terms, ids, seen, err := s.readProviderPriceTerms(ctx, account, decl)
@@ -363,7 +359,7 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 	if err != nil {
 		return nil, err
 	}
-	if out.request, err = providerPriceRequest(product, key, decl, terms, archived); err != nil {
+	if out.request, err = providerPriceRequest(product, key, decl, terms); err != nil {
 		return nil, err
 	}
 	out.months = terms.billingIntervalMonths

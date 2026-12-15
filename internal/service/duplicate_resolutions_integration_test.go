@@ -310,7 +310,7 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 
 		// 3. Convert credit to refund -> DOUBLE-DIP PROOF:
 		//    Must debit ONLY $18.00 (min($18 remaining, $20 180d eligible)), newest-first ($10 on payNew + $8 on payMid), NEVER touching payOld!
-		conv, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, res.ID, billing.ConvertDuplicateResolutionToRefundParams{
+		conv, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, "convert", res.ID, billing.ConvertDuplicateResolutionToRefundParams{
 			Reason: "customer requested card refund",
 		})
 		require.NoError(t, err)
@@ -318,7 +318,7 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 		require.Equal(t, catalog.Decimal("0"), conv.Returned.Amount)
 		require.Equal(t, catalog.Decimal("0"), conv.RemainingCredit)
 		require.Len(t, append(conv.Settled.RefundIDs, conv.Pending.RefundIDs...), 2)
-		require.Equal(t, billing.DuplicateResolutionRefunded, conv.Resolution.Status)
+		require.Equal(t, billing.DuplicateResolutionPartiallyRefunded, conv.Resolution.Status)
 		require.Equal(t, catalog.Decimal("18"), conv.Resolution.RefundedAmount)
 
 		// Verify exact per-charge refund amounts in billing.payments: payNew=-$10, payMid=-$8, payOld=0!
@@ -336,7 +336,7 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 		require.Equal(t, int64(0), bal.Balance)
 
 		// 4. Repeat convert-to-refund -> idempotent AlreadySpent=true, zero additional debits/refunds!
-		conv2, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, res.ID, billing.ConvertDuplicateResolutionToRefundParams{})
+		conv2, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, "spent", res.ID, billing.ConvertDuplicateResolutionToRefundParams{})
 		require.NoError(t, err)
 		require.True(t, conv2.AlreadySpent)
 		require.Empty(t, append(conv2.Settled.RefundIDs, conv2.Pending.RefundIDs...))
@@ -395,7 +395,7 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 		}))
 
 		// Convert to refund: only $10 is within 180d -> debits $10, leaves $20 credit, status = partially_refunded!
-		conv, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, billing.DuplicateResolutionID(resID), billing.ConvertDuplicateResolutionToRefundParams{})
+		conv, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, "window", billing.DuplicateResolutionID(resID), billing.ConvertDuplicateResolutionToRefundParams{})
 		require.NoError(t, err)
 		require.False(t, conv.AlreadySpent)
 		require.Equal(t, catalog.Decimal("0"), conv.Returned.Amount)

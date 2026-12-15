@@ -403,7 +403,7 @@ func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, orig
 	if err != nil {
 		return false, err
 	}
-	refunds, err := payments.NewPaymentService(d, clock).ListRefunds(ctx, original.ID)
+	refunds, err := payments.NewPaymentService(d, clock).ListReversals(ctx, original.ID)
 	if err != nil {
 		return false, err
 	}

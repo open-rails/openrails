@@ -12,6 +12,7 @@ const migrationMovePending = `g.canceled_at IS NULL AND g.created_at >= s.create
     AND (g.from_price_id = sp.id OR (g.from_product_id = sp.product_id AND g.from_price_key = sp.key AND g.to_price_id <> sp.id AND g.created_at >= sp.created_at))
     AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
     AND tp.currency = sp.currency AND NOT tp.archived
+    AND EXISTS (SELECT 1 FROM billing.products dst WHERE dst.merchant_id = tp.merchant_id AND dst.id = tp.product_id AND NOT dst.archived)
     AND s.pending_price_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = s.merchant_id
       AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'discarded', 'expired'))`

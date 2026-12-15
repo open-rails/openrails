@@ -874,6 +874,161 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, decUSD(9_000_000), funds.Balance)
 	})
 
+	t.Run("OR-J08-S155/refunding-a-pack-withdraws-its-credit-across-checkout-returns", func(t *testing.T) {
+		run := func(t *testing.T, order string) {
+			a, journal := newNMIWorld(t)
+			armDestructive(t, a, true)
+			customer := customerOf(a.alice)
+			pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+				Key: "lineage-pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
+				CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", FromPayment: true, ExpiresAfterDays: ptr(30)},
+			})
+			require.NoError(t, err)
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+				ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed",
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)},
+			})
+			require.NoError(t, err)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(false),
+				Payment: &billing.PaymentParams{
+					Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}),
+					BillingDetails: billedTo("US", "10001"),
+				},
+			}, map[string]string{"Idempotency-Key": "buy-pack"})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			purchase := readCheckout(t, raw)
+			require.NotNil(t, purchase.Payment.PaymentID)
+			grants := func() []billing.CreditGrant {
+				t.Helper()
+				page, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+					CustomerID: customer, Currency: "USD",
+				})
+				require.NoError(t, err)
+				return page.Items
+			}
+			original := grants()
+			require.Len(t, original, 1)
+			require.NotNil(t, original[0].ExpiresAt)
+			credit := int64(10_000_000)
+			if order == "partial-refund-then-two-returns" {
+				partial, err := a.alpha.Payments().Refund(t.Context(), *purchase.Payment.PaymentID, billing.RefundPaymentParams{
+					Amount: decUSD(2_000_000), Reason: "refund part of the pack",
+				}, openrails.WithIdempotencyKey("partial-pack-refund"))
+				require.NoError(t, err)
+				require.Equal(t, billing.PaymentSucceeded, partial.Status)
+				credit = 8_000_000
+			}
+			_, item := soleProduct(t, a, "lineage-item", amount("15 USD"), nil, nil)
+			quote := func(key string) (string, billing.PayParams) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+					Lines: []billing.LineParams{{PriceID: item}},
+				}, map[string]string{"Idempotency-Key": key})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				checkout := readCheckout(t, raw)
+				require.Equal(t, decUSD(credit), checkout.CreditedAmount)
+				require.Equal(t, decUSD(15_000_000-credit), checkout.AmountDue)
+				return "/v1/me/checkout-sessions/" + checkout.ID.String() + "/pay", billing.PayParams{
+					ExpectedTotal: checkout.AmountDue, Reusable: ptr(false), Payment: billing.PaymentParams{
+						Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111", CVV: "M", AVS: "Z", Decline: "200"}),
+						BillingDetails: billedTo("US", "10001"),
+					},
+				}
+			}
+			refund := func() billing.PaymentID {
+				t.Helper()
+				r, err := a.alpha.Payments().Refund(t.Context(), *purchase.Payment.PaymentID, billing.RefundPaymentParams{
+					Full: true, Reason: "refund the pack",
+				}, openrails.WithIdempotencyKey("refund-pack"))
+				require.NoError(t, err)
+				require.Equal(t, billing.PaymentSucceeded, r.Status)
+				return r.ID
+			}
+			refundWhileDrawn := func(path string, pay billing.PayParams, key map[string]string, drawn billing.CreditGrant) billing.PaymentID {
+				t.Helper()
+				hold := journal.core.Hold(nmiSaleRequest, nmimock.HoldResponse)
+				defer hold.Release()
+				type reply struct {
+					status int
+					raw    []byte
+					err    error
+				}
+				done := make(chan reply, 1)
+				go func() {
+					status, raw, err := a.do(t.Context(), http.MethodPost, path, a.aliceToken, pay, key)
+					done <- reply{status, raw, err}
+				}()
+				select {
+				case <-hold.Arrived():
+				case <-time.After(5 * time.Second):
+					t.Fatal("checkout sale did not arrive")
+				}
+				current := grants()[0]
+				require.Equal(t, drawn.ID, current.ID)
+				require.Equal(t, decUSD(0), current.RemainingAmount)
+				reversed := refund()
+				hold.Release()
+				result := <-done
+				require.NoError(t, result.err)
+				require.Equal(t, http.StatusPaymentRequired, result.status, string(result.raw))
+				return reversed
+			}
+			path, pay := quote("quote-first-draw")
+			key := map[string]string{"Idempotency-Key": "decline-draw"}
+			grantCount := 2
+			var reversed billing.PaymentID
+			if order == "refund-first" {
+				reversed = refundWhileDrawn(path, pay, key, original[0])
+			} else {
+				status, raw = a.request(t, http.MethodPost, path, a.aliceToken, pay, key)
+				require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+				returned := grants()
+				require.Len(t, returned, 2)
+				require.Equal(t, decUSD(credit), returned[0].RemainingAmount)
+				switch order {
+				case "partial-refund-then-two-returns":
+					path, pay := quote("quote-second-draw")
+					status, raw := a.request(t, http.MethodPost, path, a.aliceToken, pay,
+						map[string]string{"Idempotency-Key": "decline-replacement-draw"})
+					require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+					grantCount++
+					again := grants()
+					require.Len(t, again, grantCount)
+					require.Equal(t, returned[0].ID, again[1].ID)
+					require.Equal(t, decUSD(0), again[1].RemainingAmount)
+					require.Equal(t, decUSD(credit), again[0].RemainingAmount)
+					reversed = refund()
+				case "refund-while-replacement-is-drawn":
+					path, pay := quote("quote-second-draw")
+					grantCount++
+					reversed = refundWhileDrawn(path, pay, map[string]string{"Idempotency-Key": "decline-replacement-draw"}, returned[0])
+				default:
+					reversed = refund()
+				}
+			}
+			require.Equal(t, reversed, refund())
+			returned := grants()
+			require.Len(t, returned, grantCount)
+			require.NotEqual(t, original[0].ID, returned[0].ID)
+			require.Equal(t, original[0].FundingSource, returned[0].FundingSource)
+			require.NotNil(t, returned[0].ExpiresAt)
+			sameInstant(t, *original[0].ExpiresAt, *returned[0].ExpiresAt)
+			require.Equal(t, decUSD(credit), returned[0].RefundedAmount)
+			for _, grant := range returned {
+				require.Equal(t, decUSD(0), grant.RemainingAmount)
+			}
+			funds, err := a.alpha.Customers().GetCreditBalance(t.Context(), customer, billing.GetCreditBalanceParams{Currency: "USD"})
+			require.NoError(t, err)
+			require.Equal(t, decUSD(0), funds.Balance)
+			booksAudited(t, a.world)
+		}
+		t.Run("return-first", func(t *testing.T) { run(t, "return-first") })
+		t.Run("refund-first", func(t *testing.T) { run(t, "refund-first") })
+		t.Run("partial-refund-then-two-returns", func(t *testing.T) { run(t, "partial-refund-then-two-returns") })
+		t.Run("refund-while-replacement-is-drawn", func(t *testing.T) { run(t, "refund-while-replacement-is-drawn") })
+	})
+
 	t.Run("OR-J08-S151/a-late-checkout-charge-returns-credit-when-its-cash-refund-settles", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		armDestructive(t, a, true)

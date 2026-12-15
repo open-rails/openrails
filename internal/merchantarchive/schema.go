@@ -502,12 +502,9 @@ func buildCopyToSQL(schemaName string, t tablePlan, id billing.MerchantID, now t
 	}
 	where := exportWhere(t.Name, id, now)
 	if t.Name == "payments" {
-		midLit := "'" + id.UUID().String() + "'::uuid"
-		return "COPY (WITH RECURSIVE lineage AS (" +
-			"SELECT id, 0 AS depth FROM " + qual + " WHERE merchant_id = " + midLit + " AND refunded_payment_id IS NULL " +
-			"UNION ALL " +
-			"SELECT c.id, l.depth + 1 FROM " + qual + " c JOIN lineage l ON c.refunded_payment_id = l.id WHERE c.merchant_id = " + midLit +
-			") SELECT " + strings.Join(cols, ", ") + " FROM " + qual + " t JOIN lineage l ON l.id = t.id WHERE " + where + " ORDER BY l.depth, t.id) TO STDOUT"
+		return "COPY (SELECT " + strings.Join(cols, ", ") + " FROM " + qual + " t WHERE " + where +
+			" ORDER BY CASE WHEN t.refunded_payment_id IS NULL THEN 0 " +
+			"WHEN t.chargeback_payment_id IS NULL THEN 1 ELSE 2 END, t.id) TO STDOUT"
 	}
 	var orderParts []string
 	if len(t.PKColumns) > 0 {

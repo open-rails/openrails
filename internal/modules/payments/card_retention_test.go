@@ -15,8 +15,8 @@ import (
 func i16(v int16) *int16  { return &v }
 func sp(s string) *string { return &s }
 
-func baseRetentionFacts() gen.LoadCardRetentionFactsRow {
-	return gen.LoadCardRetentionFactsRow{
+func baseRetentionFacts() CardRetentionFacts {
+	return CardRetentionFacts{LoadCardRetentionFactsRow: gen.LoadCardRetentionFactsRow{
 		ID:                     uuid.New(),
 		MerchantID:             uuid.New(),
 		CustomerID:             uuid.New(),
@@ -29,7 +29,7 @@ func baseRetentionFacts() gen.LoadCardRetentionFactsRow {
 		ChargeVia:              "pan_proxy",
 		VaultEnvironment:       sp("live"),
 		ActiveVaultEnvironment: "live",
-	}
+	}}
 }
 
 func TestEvaluateCardRetentionClasses(t *testing.T) {
@@ -159,26 +159,26 @@ func TestEvaluateCardRetentionBlockers(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		mutate  func(*gen.LoadCardRetentionFactsRow)
+		mutate  func(*CardRetentionFacts)
 		blocker string
 	}{
-		{"live_subscription", func(f *gen.LoadCardRetentionFactsRow) { f.HasLiveSubscription = true }, "live_subscription"},
-		{"unresolved_provider_stop", func(f *gen.LoadCardRetentionFactsRow) { f.HasUnresolvedProviderStop = true }, "unresolved_provider_stop"},
-		{"live_mandate", func(f *gen.LoadCardRetentionFactsRow) { f.HasLiveMandate = true }, "live_mandate"},
-		{"customer_default", func(f *gen.LoadCardRetentionFactsRow) { f.IsCustomerDefault = true }, "customer_default"},
-		{"pending_operation", func(f *gen.LoadCardRetentionFactsRow) { f.HasPendingOperation = true }, "pending_operation"},
-		{"open_payable", func(f *gen.LoadCardRetentionFactsRow) { f.HasOpenPayable = true }, "open_payable"},
-		{"unresolved_refund", func(f *gen.LoadCardRetentionFactsRow) { f.HasUnresolvedRefund = true }, "unresolved_refund"},
-		{"environment_mismatch", func(f *gen.LoadCardRetentionFactsRow) { f.ActiveVaultEnvironment = "test" }, "environment_mismatch"},
-		{"shared_vault_no_billing_id", func(f *gen.LoadCardRetentionFactsRow) {
+		{"live_subscription", func(f *CardRetentionFacts) { f.HasLiveSubscription = true }, "live_subscription"},
+		{"unresolved_provider_stop", func(f *CardRetentionFacts) { f.HasUnresolvedProviderStop = true }, "unresolved_provider_stop"},
+		{"live_mandate", func(f *CardRetentionFacts) { f.HasLiveMandate = true }, "live_mandate"},
+		{"customer_default", func(f *CardRetentionFacts) { f.IsCustomerDefault = true }, "customer_default"},
+		{"pending_operation", func(f *CardRetentionFacts) { f.HasPendingOperation = true }, "pending_operation"},
+		{"open_payable", func(f *CardRetentionFacts) { f.HasOpenPayable = true }, "open_payable"},
+		{"unresolved_refund", func(f *CardRetentionFacts) { f.HasUnresolvedRefund = true }, "unresolved_refund"},
+		{"environment_mismatch", func(f *CardRetentionFacts) { f.ActiveVaultEnvironment = "test" }, "environment_mismatch"},
+		{"shared_vault_no_billing_id", func(f *CardRetentionFacts) {
 			f.NativeVaultAliases = 1
 			f.RailMethodRef = nil
 		}, "shared_vault_no_billing_id"},
-		{"platform_alias_or_network_token", func(f *gen.LoadCardRetentionFactsRow) {
+		{"platform_alias_or_network_token", func(f *CardRetentionFacts) {
 			f.Custodian = models.CustodianPlatform
 			f.CustodianAliases = 1
 		}, "custodian_handle_shared_or_network_token"},
-		{"unlinked_nmi_schedule", func(f *gen.LoadCardRetentionFactsRow) { f.HasUnlinkedNmiSchedule = true }, "unlinked_nmi_schedule"},
+		{"nmi_schedule_dependency", func(f *CardRetentionFacts) { f.HasNMIScheduleDependency = true }, "nmi_schedule_dependency"},
 	}
 
 	for _, tc := range cases {

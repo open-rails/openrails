@@ -237,7 +237,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	if d == nil || d.Pool() != nil || sub == nil || sub.CurrentPeriodEndsAt == nil {
 		return terms, errors.New("renewal preparation requires a locked subscription and transaction")
 	}
-	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now, true)
 	if err != nil {
 		return terms, err
 	}
@@ -252,7 +252,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 // EngineRenewalElapsed reports whether sub's renewal is past what a due pass
 // may collect, from its untaxed terms: ending it prices nothing.
 func EngineRenewalElapsed(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
-	terms, _, _, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	terms, _, _, err := preparePreTaxRenewalTerms(ctx, d, sub, now, false)
 	if err != nil {
 		return false, err
 	}
@@ -278,7 +278,7 @@ func PrecomputeRenewalExternalTax(ctx context.Context, d *db.DB, sub *models.Sub
 	if !ok || cfg.Tax.Mode != billing.TaxModeExternal {
 		return nil, nil
 	}
-	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now, false)
 	if err != nil {
 		return nil, nil
 	}
@@ -296,7 +296,7 @@ func PrecomputeRenewalExternalTax(ctx context.Context, d *db.DB, sub *models.Sub
 	}, nil
 }
 
-func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (RenewalTerms, *models.Price, *models.Product, error) {
+func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, admitting bool) (RenewalTerms, *models.Price, *models.Product, error) {
 	var terms RenewalTerms
 	engine := sub.CollectionPolicy == models.CollectionPolicyEngine
 	terms = RenewalTerms{
@@ -320,8 +320,14 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 			return terms, nil, nil, fmt.Errorf("prepare renewal price migration: %w", err)
 		}
 		if move != nil && move.Blocked == "" && !move.EffectiveAt.After(terms.PeriodStart) {
-			terms.PriceMigrationID = &move.Migration.ID
-			terms.PriceID = move.Migration.ToPriceID
+			if move.readyAt(terms.PeriodStart) {
+				terms.PriceMigrationID = &move.Migration.ID
+				terms.PriceID = move.Migration.ToPriceID
+			} else if admitting && move.NoticeRecordedAt == nil {
+				if err := queueMigrationNotice(ctx, d.Gen(ctx), move.Migration.ID, sub.MerchantID, sub.ID); err != nil {
+					return terms, nil, nil, fmt.Errorf("queue renewal price migration notice: %w", err)
+				}
+			}
 		}
 	}
 	prices := catalog.NewPriceService(d)

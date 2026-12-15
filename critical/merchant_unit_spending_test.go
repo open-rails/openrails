@@ -721,7 +721,7 @@ func unitRefundByGrant(t *testing.T) {
 		status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, raw)
 	}
-	dispute := stripemock.Object{"id": "dp_gold", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_gold", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	notice("evt_gold_dispute", "charge.dispute.created", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	grant = grants(t, a.alpha, s.alice, "GOLD")[0]
@@ -794,7 +794,7 @@ func unitReversalsAsSettled(t *testing.T) {
 		status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, raw)
 	}
-	dispute := stripemock.Object{"id": "dp_invoice", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_invoice", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	notice("evt_invoice_dispute", "charge.dispute.created", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
@@ -1133,7 +1133,7 @@ func unitPackChargeback(t *testing.T) {
 	// grant's spent units earned, taken as chargebacks. The pass keeps its $10.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
-	dispute := stripemock.Object{"id": "dp_pass", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_pass", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	stripeEvent(t, a, "evt_pass_dispute", "charge.dispute.created", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.EqualValues(t, -5_000_000, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"], "the consumed share is contra at the chargeback")
@@ -1199,7 +1199,7 @@ func unitChargebackSplit(t *testing.T) {
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_split_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_split", "object": "dispute", "amount": 2000, "currency": "usd",
-		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
+		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()})
 	require.EqualValues(t, -15_000_000, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
@@ -1231,7 +1231,7 @@ func unitChargebackOneCurrency(t *testing.T) {
 	// other 200 paid for the statue, contra in euros alone.
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_euro_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_euro", "object": "dispute", "amount": 1800, "currency": "eur",
-		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
+		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the dollar grant's money stands")
 	require.Equal(t, map[string]int64{"one_time_revenue": 9_000_000, "chargebacks": -9_000_000}, revenueIn(t, a.alpha, window(a.world), "EUR"))
@@ -1269,7 +1269,7 @@ func unitLineReleases(t *testing.T) {
 	// chargeback. The statue's own revenue stands.
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_statue_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_statue", "object": "dispute", "amount": 1600, "currency": "usd",
-		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
+		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.Equal(t, map[string]int64{"one_time_revenue": 5_000_000, "chargebacks": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))

@@ -106,18 +106,23 @@ WHERE cn.merchant_id = sqlc.arg(merchant_id)::uuid AND cn.invoice_id = sqlc.arg(
   );
 
 -- name: ListInvoiceRefundablePayments :many
--- Positive non-deleted rail payments on an invoice with their already-refunded
--- (pending or succeeded) total, ordered with the invoice's own payment first.
+-- Positive rail charges with the principal unavailable for refund, including
+-- unbooked claims. The invoice's own payment sorts first.
 SELECT p.id, p.amount, p.currency, p.rail, p.psp_id,
-       COALESCE((
+       LEAST(p.amount, GREATEST(COALESCE((
            SELECT SUM(-r.amount)
            FROM billing.payments r
            WHERE r.merchant_id = p.merchant_id
              AND r.refunded_payment_id = p.id
-             AND r.reversal_kind = 'refund'
-             AND r.status IN ('pending', 'succeeded')
+             AND (r.status = 'succeeded' OR (r.reversal_kind = 'refund' AND r.status = 'pending'))
              AND r.deleted_at IS NULL
-       ), 0)::bigint AS refunded_amount
+       ), 0) + COALESCE((
+           SELECT SUM(COALESCE(d.amount, p.amount))
+           FROM billing.disputes d
+           WHERE d.merchant_id = p.merchant_id AND d.payment_id = p.id
+             AND d.kind <> 'fraud_warning' AND d.reversal_payment_id IS NULL
+             AND d.status IN ('open', 'lost', 'unreported')
+       ), 0), 0))::bigint AS refunded_amount
 FROM billing.payments p
 JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid

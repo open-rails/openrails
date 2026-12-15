@@ -3,7 +3,10 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:4ee8a74f6471d4f900bcc965eabc51478389f74b5e43833095e691437f58a574
 migration 0002_payment_access_revoked_at.up.sql sha256:26f1b38a3f8b01d519f66a6f65c49ba26621e0833cbe05de3bcd064d580b51b9
-migration 0003_usage_price_reactivations.up.sql sha256:f3227cdd403d12b8699d10d21059bbaeef34949ecab8d58845934c0a565e8398
+migration 0003_price_migration_notices.up.sql sha256:a8767503c628a12623431139288995174db848fb851f54fd1940886e0147bc9a
+migration 0004_duplicate_refund_requests_contract.up.sql sha256:1891d643617fcd5c47db5dec1cedbefb698c06651ba0e5e5bc6f80aab8482b0f
+migration 0005_payment_chargeback_id.up.sql sha256:516e53f7f5290db33db32b9d96ae3c0eaef528c55ebd5f0f03b4c2150063e915
+migration 0006_usage_price_reactivations.up.sql sha256:f3227cdd403d12b8699d10d21059bbaeef34949ecab8d58845934c0a565e8398
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -583,6 +586,7 @@ table billing.credit_grants
   column voided_at timestamp with time zone
   column emptied_at timestamp with time zone
   column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column origin_grant_id uuid
   constraint credit_grants_amount_check CHECK ((amount > 0))
   constraint credit_grants_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint credit_grants_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id)
@@ -594,6 +598,7 @@ table billing.credit_grants
   constraint credit_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines(merchant_id, id)
   constraint credit_grants_invoker_check CHECK (((octet_length(invoker) >= 1) AND (octet_length(invoker) <= 512)))
   constraint credit_grants_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint credit_grants_origin_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, currency, origin_grant_id) REFERENCES billing.credit_grants(merchant_id, customer_id, currency, id)
   constraint credit_grants_paid_amount_check CHECK ((paid_amount >= 0))
   constraint credit_grants_paid_check CHECK (((paid_amount > 0) = (paid_currency IS NOT NULL)))
   constraint credit_grants_paid_currency_check CHECK ((paid_currency ~ '^[A-Z0-9]{3,12}$'::text))
@@ -615,6 +620,7 @@ table billing.credit_grants
   index CREATE INDEX credit_grants_expiry_due_idx ON billing.credit_grants USING btree (expires_at, merchant_id, id) WHERE ((expires_at IS NOT NULL) AND (remaining > 0))
   index CREATE INDEX credit_grants_live_idx ON billing.credit_grants USING btree (merchant_id, customer_id, currency, priority, expires_at, created_at, id) WHERE (remaining > 0)
   index CREATE INDEX credit_grants_open_idx ON billing.credit_grants USING btree (merchant_id, COALESCE(emptied_at, 'infinity'::timestamp with time zone))
+  index CREATE INDEX credit_grants_origin_grant_idx ON billing.credit_grants USING btree (merchant_id, customer_id, currency, origin_grant_id) WHERE (origin_grant_id IS NOT NULL)
   index CREATE UNIQUE INDEX credit_grants_payment_id_key ON billing.credit_grants USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX credit_grants_pkey ON billing.credit_grants USING btree (merchant_id, id)
   index CREATE INDEX credit_grants_product_id_idx ON billing.credit_grants USING btree (merchant_id, product_id) WHERE (product_id IS NOT NULL)
@@ -1155,6 +1161,20 @@ table billing.disputes
   index CREATE INDEX disputes_unverified_idx ON billing.disputes USING btree (merchant_id, psp_id, id) WHERE (sync_status <> 'verified'::text)
   index CREATE INDEX disputes_waiting_idx ON billing.disputes USING btree (merchant_id, id) WHERE ((responded_at IS NULL) AND ((kind = 'chargeback'::text) OR (response = ANY (ARRAY['pending'::text, 'refunded'::text, 'nothing_to_refund'::text]))))
 
+table billing.duplicate_refund_requests
+  column merchant_id uuid NOT NULL
+  column resolution_id uuid NOT NULL
+  column idempotency_key text NOT NULL
+  column reason text NOT NULL
+  column reservation_ids uuid[] NOT NULL
+  column already_spent boolean NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint duplicate_refund_requests_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 255)))
+  constraint duplicate_refund_requests_merchant_id_resolution_id_fkey FOREIGN KEY (merchant_id, resolution_id) REFERENCES billing.duplicate_resolutions(merchant_id, id) ON DELETE CASCADE
+  constraint duplicate_refund_requests_pkey PRIMARY KEY (merchant_id, resolution_id, idempotency_key)
+  constraint duplicate_refund_requests_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
+  index CREATE UNIQUE INDEX duplicate_refund_requests_pkey ON billing.duplicate_refund_requests USING btree (merchant_id, resolution_id, idempotency_key)
+
 table billing.duplicate_resolutions
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1165,12 +1185,7 @@ table billing.duplicate_resolutions
   column credit_grant_id uuid NOT NULL
   column currency text NOT NULL
   column credit_amount bigint NOT NULL
-  column refunded_amount bigint NOT NULL DEFAULT 0
-  column status text NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
-  column refunded_at timestamp with time zone
-  column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint duplicate_resolutions_check CHECK (((refunded_amount >= 0) AND (refunded_amount <= credit_amount)))
   constraint duplicate_resolutions_credit_amount_check CHECK ((credit_amount > 0))
   constraint duplicate_resolutions_credit_grant_fkey FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants(merchant_id, id)
   constraint duplicate_resolutions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
@@ -1182,8 +1197,6 @@ table billing.duplicate_resolutions
   constraint duplicate_resolutions_kept_sub_fkey FOREIGN KEY (merchant_id, kept_subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
   constraint duplicate_resolutions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint duplicate_resolutions_pkey PRIMARY KEY (merchant_id, id)
-  constraint duplicate_resolutions_refund_state_check CHECK ((((status = 'credited'::text) AND (refunded_amount = 0) AND (refunded_at IS NULL)) OR ((status = ANY (ARRAY['partially_refunded'::text, 'refunded'::text])) AND (refunded_amount > 0) AND (refunded_at IS NOT NULL))))
-  constraint duplicate_resolutions_status_check CHECK ((status = ANY (ARRAY['credited'::text, 'partially_refunded'::text, 'refunded'::text])))
   index CREATE INDEX duplicate_resolutions_credit_grant_idx ON billing.duplicate_resolutions USING btree (merchant_id, credit_grant_id)
   index CREATE INDEX duplicate_resolutions_customer_idx ON billing.duplicate_resolutions USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX duplicate_resolutions_dup_sub_key ON billing.duplicate_resolutions USING btree (merchant_id, duplicate_subscription_id)
@@ -2235,12 +2248,15 @@ table billing.payments
   column tax_reversed_amount bigint
   column external_tax_reversal_id text
   column access_revoked_at timestamp with time zone
+  column chargeback_payment_id uuid
   constraint payments_channel_check CHECK ((channel = ANY (ARRAY['rail'::text, 'manual'::text])))
   constraint payments_channel_psp_check CHECK ( CASE WHEN (channel = 'rail'::text) THEN ((rail IS NOT NULL) AND (psp_id IS NOT NULL)) ELSE ((rail IS NULL) AND (psp_id IS NULL)) END)
+  constraint payments_chargeback_payment_kind_check CHECK (((chargeback_payment_id IS NULL) OR (NOT (reversal_kind IS DISTINCT FROM 'dispute_reversal'::text))))
   constraint payments_check CHECK (((tax_reversed_amount IS NULL) OR ((reversal_kind = 'refund'::text) AND (tax_reversed_amount >= 0))))
   constraint payments_check1 CHECK (((external_tax_reversal_id IS NULL) OR ((reversal_kind = 'refund'::text) AND (external_tax_reversal_id <> ''::text))))
   constraint payments_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id)
   constraint payments_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint payments_customer_id_chargeback_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, chargeback_payment_id) REFERENCES billing.payments(merchant_id, customer_id, id)
   constraint payments_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payments_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint payments_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id)
@@ -2264,11 +2280,13 @@ table billing.payments
   constraint payments_token_type_check CHECK (((token_type IS NULL) OR (token_type = ANY (ARRAY['network_token'::text, 'pan_via_proxy'::text, 'psp_token'::text]))))
   index CREATE INDEX payments_access_revoked_at_idx ON billing.payments USING btree (merchant_id, customer_id, access_revoked_at) WHERE (access_revoked_at IS NOT NULL)
   index CREATE UNIQUE INDEX payments_channel_transaction_id_key ON billing.payments USING btree (merchant_id, channel, transaction_id) WHERE ((channel <> 'rail'::text) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_chargeback_payment_id_idx ON billing.payments USING btree (merchant_id, chargeback_payment_id) WHERE (chargeback_payment_id IS NOT NULL)
   index CREATE INDEX payments_created_at_id_idx ON billing.payments USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX payments_customer_id_id_key ON billing.payments USING btree (merchant_id, customer_id, id)
   index CREATE INDEX payments_destructive_scale_idx ON billing.payments USING btree (merchant_id, customer_id, occurred_at) WHERE ((reversal_kind IS NULL) AND (amount > 0) AND (deleted_at IS NULL))
   index CREATE INDEX payments_dispute_reversal_receivable_change_at_idx ON billing.payments USING btree (merchant_id, receivable_change_at) WHERE ((reversal_kind = 'dispute_reversal'::text) AND (receivable_change_at IS NOT NULL))
+  index CREATE INDEX payments_duplicate_refund_resolution_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'duplicate_resolution_id'::text))) WHERE ((reversal_kind = 'refund'::text) AND (deleted_at IS NULL) AND (metadata ? 'duplicate_resolution_id'::text))
   index CREATE INDEX payments_invoice_id_idx ON billing.payments USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payments_occurred_at_idx ON billing.payments USING btree (occurred_at)
   index CREATE INDEX payments_occurred_at_merchant_idx ON billing.payments USING btree (merchant_id, occurred_at)
@@ -2280,9 +2298,18 @@ table billing.payments
   index CREATE INDEX payments_psp_occurred_at_idx ON billing.payments USING btree (merchant_id, psp_id, occurred_at) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX payments_rail_transaction_id_idx ON billing.payments USING btree (merchant_id, rail, transaction_id)
   index CREATE INDEX payments_refunded_payment_id_idx ON billing.payments USING btree (merchant_id, refunded_payment_id) WHERE (refunded_payment_id IS NOT NULL)
-  index CREATE INDEX payments_reverses_payment_id_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'reverses_payment_id'::text))) WHERE (reversal_kind = 'dispute_reversal'::text)
   index CREATE INDEX payments_subscription_id_idx ON billing.payments USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   trigger CREATE TRIGGER guard_payment_reversal_currency BEFORE INSERT OR UPDATE OF currency, refunded_payment_id ON billing.payments FOR EACH ROW WHEN ((new.refunded_payment_id IS NOT NULL)) EXECUTE FUNCTION billing.guard_payment_reversal_currency()
+
+table billing.price_migration_notices
+  column merchant_id uuid NOT NULL
+  column price_migration_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column recorded_at timestamp with time zone NOT NULL
+  constraint price_migration_notices_merchant_id_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations(merchant_id, id) ON DELETE CASCADE
+  constraint price_migration_notices_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  constraint price_migration_notices_pkey PRIMARY KEY (merchant_id, price_migration_id, subscription_id)
+  index CREATE UNIQUE INDEX price_migration_notices_pkey ON billing.price_migration_notices USING btree (merchant_id, price_migration_id, subscription_id)
 
 table billing.price_migrations
   column merchant_id uuid NOT NULL
@@ -3376,9 +3403,14 @@ table billing.usage_line_postings
   column amount bigint NOT NULL
   column posted_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column adjustment_payment_id uuid
+  column adjustment_principal bigint
+  constraint usage_line_postings_adjustment_payment_fkey FOREIGN KEY (merchant_id, adjustment_payment_id) REFERENCES billing.payments(merchant_id, id)
+  constraint usage_line_postings_adjustment_principal_check CHECK ((((adjustment_payment_id IS NULL) AND (adjustment_principal IS NULL)) OR ((adjustment_payment_id IS NOT NULL) AND (adjustment_principal IS NOT NULL) AND (adjustment_principal > 0))))
   constraint usage_line_postings_line_id_fkey FOREIGN KEY (merchant_id, line_id) REFERENCES billing.invoice_lines(merchant_id, id) ON DELETE CASCADE
   constraint usage_line_postings_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint usage_line_postings_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE UNIQUE INDEX usage_line_postings_adjustment_payment_id_idx ON billing.usage_line_postings USING btree (merchant_id, adjustment_payment_id, line_id) WHERE (adjustment_payment_id IS NOT NULL)
   index CREATE INDEX usage_line_postings_line_id_idx ON billing.usage_line_postings USING btree (merchant_id, line_id)
   index CREATE UNIQUE INDEX usage_line_postings_pkey ON billing.usage_line_postings USING btree (merchant_id, id)
   index CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings USING btree (merchant_id, posted_at)

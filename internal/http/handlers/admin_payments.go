@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -120,7 +119,7 @@ func writePaymentPage(r *httprequest.Request, params billing.PaymentListParams, 
 			charges = append(charges, p.ID)
 		}
 	}
-	refunded, err := r.State.PaymentService.RefundTotals(r.Request.Context(), charges)
+	refunded, err := r.State.PaymentService.NetReversedTotals(r.Request.Context(), charges)
 	if err != nil {
 		r.InternalError("failed to read payment refunds", err)
 		return
@@ -217,15 +216,11 @@ func RecordExternalPayment(r *httprequest.Request) {
 }
 
 func writeRecordedPayment(r *httprequest.Request, status int, id uuid.UUID) {
-	payment, refunds, err := r.State.PaymentService.GetByIDWithDetails(r.Request.Context(), id)
-	if err != nil {
-		r.InternalError("failed to read the recorded payment", err)
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	if refunds == nil {
-		refunds = []gen.BillingPayment{}
-	}
-	view, err := billingservice.PaymentView(payment, refunds)
+	view, err := svc.GetPayment(r.Request.Context(), billing.PaymentID(id))
 	if err != nil {
 		r.InternalError("failed to show the recorded payment", err)
 		return

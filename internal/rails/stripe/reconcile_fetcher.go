@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,8 +17,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
@@ -953,46 +954,29 @@ func normalizeStripeRefund(obj json.RawMessage) reconcile.RemoteTransaction {
 	return txn
 }
 
-// Chargeback is a Stripe dispute's chargeback transaction; false for an
-// inquiry or a prevented dispute, which moved no money back.
+// Chargeback is the proved withdrawal reported on a Stripe dispute.
 func Chargeback(obj json.RawMessage) (reconcile.RemoteTransaction, bool) {
 	return normalizeStripeDispute(obj)
 }
 
-// normalizeStripeDispute is a chargeback's transaction; an inquiry or a
-// prevented dispute moved no money back and is not one (false).
 func normalizeStripeDispute(obj json.RawMessage) (reconcile.RemoteTransaction, bool) {
-	var d struct {
-		ID                   string `json:"id"`
-		Amount               int64  `json:"amount"`
-		Currency             string `json:"currency"`
-		Created              int64  `json:"created"`
-		Status               string `json:"status"`
-		PaymentMethodDetails struct {
-			Card struct {
-				CaseType string `json:"case_type"`
-			} `json:"card"`
-		} `json:"payment_method_details"`
-	}
-	_ = json.Unmarshal(obj, &d)
-	if disputerules.StripeKind(d.Status, d.PaymentMethodDetails.Card.CaseType) != billing.DisputeChargeback {
+	var d disputes.StripeDispute
+	if json.Unmarshal(obj, &d) != nil || d.Kind() != billing.DisputeChargeback {
 		return reconcile.RemoteTransaction{}, false
 	}
-
-	txn := reconcile.RemoteTransaction{
-		TransactionID: d.ID,
-		Type:          reconcile.TransactionTypeChargeback,
-		// A dispute exists => the chargeback event happened, whatever its
-		// current lifecycle status; the status is preserved in Raw.
-		Success:     true,
-		AmountCents: d.Amount,
-		Currency:    strings.ToUpper(d.Currency),
-		Raw:         obj,
+	for _, movement := range d.BalanceTransactions {
+		if movement.Category != "dispute" || movement.Amount >= 0 || movement.Amount == math.MinInt64 ||
+			movement.ID == "" || movement.Created <= 0 || movement.Currency == "" {
+			continue
+		}
+		return reconcile.RemoteTransaction{
+			TransactionID: movement.ID, OriginalTransactionID: d.Charge,
+			Type: reconcile.TransactionTypeChargeback, Success: true,
+			AmountCents: -movement.Amount, Currency: strings.ToUpper(movement.Currency),
+			OccurredAt: time.Unix(movement.Created, 0).UTC(), Raw: obj,
+		}, true
 	}
-	if d.Created > 0 {
-		txn.OccurredAt = time.Unix(d.Created, 0).UTC()
-	}
-	return txn, true
+	return reconcile.RemoteTransaction{}, false
 }
 
 // StripeRoster reads the account's subscriptions in every status, each

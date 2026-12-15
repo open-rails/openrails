@@ -7,14 +7,14 @@
 -- A grant, inserted with its deposit: remaining starts at amount.
 INSERT INTO billing.credit_grants (
     merchant_id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency,
-    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at
+    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, origin_grant_id
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(unit_scale)::smallint,
     sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(priority)::smallint, sqlc.arg(funding_source)::text,
     sqlc.arg(paid_amount)::bigint, sqlc.narg(paid_currency)::text,
     sqlc.arg(source)::text, sqlc.narg(source_id)::text, sqlc.arg(invoker)::text, sqlc.narg(product_id)::uuid,
     sqlc.narg(invoice_line_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.narg(description)::text,
-    sqlc.arg(effective_at)::timestamptz, sqlc.narg(expires_at)::timestamptz
+    sqlc.arg(effective_at)::timestamptz, sqlc.narg(expires_at)::timestamptz, sqlc.narg(origin_grant_id)::uuid
 )
 RETURNING *;
 
@@ -123,7 +123,7 @@ WITH given AS (
       AND (x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[]) OR x.occurred_at >= sqlc.arg(since)::timestamptz)
     GROUP BY x.grant_id
 )
-SELECT g.id, g.source, g.source_id, g.effective_at, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
+SELECT g.id, g.origin_grant_id, g.effective_at, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
 FROM recent d
 JOIN billing.credit_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = d.grant_id
 CROSS JOIN LATERAL (

@@ -252,7 +252,7 @@ const (
 	reversalKindOf = `CASE WHEN p.refunded_payment_id IS NULL THEN '%s'
 		WHEN p.reversal_kind = 'refund' THEN 'refund'
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
-		ELSE 'dispute_won' END`
+		ELSE 'dispute_reversal' END`
 )
 
 // billingCycleExpr is a price's analytics cadence bucket (cadence.CycleLabel).
@@ -297,8 +297,8 @@ var Dimensions = []Dimension{
 	{Name: "attribution_campaign", Description: "the merchant's attribution campaign (utm_campaign), empty when none"},
 	{Name: "attribution_referrer", Description: "the host of the referrer the merchant reported, empty when none"},
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
-	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return)", Values: []string{"payment", "refund", "chargeback", "dispute_won"}},
-	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
+	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_reversal (issuer credit)", Values: []string{"payment", "refund", "chargeback", "dispute_reversal"}},
+	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_reversal", Values: []string{"sale", "refund", "chargeback", "dispute_reversal"}},
 	{Name: "event_type", Description: "metered event type (the usage's event_type)"},
 	{Name: "card_brand", Description: "card brand on the payment (empty when not card-based)"},
 	{Name: "token_type", Description: "credential form presented at charge time: network_token | pan_via_proxy (custodian-held FPAN via proxy) | psp_token (the PSP's own stored credential) | unknown (legacy/non-card); authorization_rate by token_type = the network-token uplift", Values: []string{"network_token", "pan_via_proxy", "psp_token", "unknown"}},

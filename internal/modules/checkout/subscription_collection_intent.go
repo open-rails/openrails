@@ -36,6 +36,7 @@ import (
 )
 
 var errEngineObligationChanged = errors.New("accepted engine obligation changed before submission")
+var errUnsentRenewalRetryExpired = errors.New("the accepted renewal retry expired before submission")
 
 // SubscriptionCollectionHandler uses the collected-payment custody protocol
 // and shared renewal writer for qualified engine card obligations.
@@ -130,11 +131,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	method, _, _, err := h.validateAndFence(ctx, in, p, nil)
 	if err != nil {
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
-			code := "instrument_changed"
-			if errors.Is(err, intents.ErrDuplicateSiblingActive) {
-				code = "not_executed"
-			}
-			return h.completeNotExecuted(ctx, in, p, code, err.Error())
+			return h.completeInvalidEngineRenewal(ctx, in, p, err)
 		}
 		return intents.Parked(err.Error())
 	}
@@ -160,11 +157,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
-			code := "instrument_changed"
-			if errors.Is(err, intents.ErrDuplicateSiblingActive) {
-				code = "not_executed"
-			}
-			return h.completeNotExecuted(ctx, in, p, code, err.Error())
+			return h.completeInvalidEngineRenewal(ctx, in, p, err)
 		}
 		return intents.Parked("fence engine submission: " + err.Error())
 	}
@@ -387,6 +380,10 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			return err
 		}
 		if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(admissionEnd) {
+			if in.Rail == "nmi" && intents.Origin(in.Origin) == intents.OriginSystem && in.SentAttempt == nil &&
+				sub.Status == models.StatusPastDue && c.InvoiceID == p.InvoiceID && c.NextAttemptAt != nil {
+				return errors.Join(errEngineObligationChanged, errUnsentRenewalRetryExpired)
+			}
 			return errors.Join(errEngineObligationChanged, errors.New("the accepted renewal period elapsed before submission"))
 		}
 		if len(p.Renewal.Items) > 0 {
@@ -893,6 +890,17 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		return nil
 	})
 }
+func (h *SubscriptionCollectionHandler) completeInvalidEngineRenewal(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, err error) intents.Outcome {
+	code := "instrument_changed"
+	switch {
+	case errors.Is(err, errUnsentRenewalRetryExpired):
+		code = intents.NonexecutionRenewalExpired
+	case errors.Is(err, intents.ErrDuplicateSiblingActive):
+		code = "not_executed"
+	}
+	return h.completeNotExecuted(ctx, in, p, code, err.Error())
+}
+
 func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
 	if len(proof) > 1 {
 		return intents.Ambiguous("invalid engine nonexecution capability")
@@ -909,8 +917,41 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 				return err
 			}
 		}
-		return h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure())
+		if err := h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure()); err != nil {
+			return err
+		}
+		if code == intents.NonexecutionRenewalExpired && current.SentAttempt == nil && intents.EvidenceString(current, "submitted_at") == "" {
+			return h.stallExpiredRenewalRetry(ctx, d, sub, current, p)
+		}
+		return nil
 	})
+}
+
+func (h *SubscriptionCollectionHandler) stallExpiredRenewalRetry(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) error {
+	now := h.now()
+	if sub.CollectionPolicy != models.CollectionPolicyEngine || sub.Status != models.StatusPastDue || !subscriptions.EngineRenewalDue(sub, now) || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+		return nil
+	}
+	c, ok, err := subscriptions.LockCase(ctx, d, sub)
+	if err != nil || !ok {
+		return err
+	}
+	if c.InvoiceID != p.InvoiceID || c.NextAttemptAt == nil || c.Declines != p.FailureCount {
+		return nil
+	}
+	c.NextAttemptAt = nil
+	if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+		return err
+	}
+	evidence, _ := json.Marshal(map[string]any{
+		"subscription_id": sub.ID, "invoice_id": c.InvoiceID, "operation_id": current.ID,
+		"collection_policy": sub.CollectionPolicy, "status": sub.Status, "due_at": p.PreviousPeriodEnd.UTC(),
+	})
+	const action = "The renewal retry expired before submission. Charge the subscription from now or end it."
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{
+		Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: incidents.RenewalExpired, Action: action, Evidence: evidence,
+	}, incidents.Item{Key: incidents.RenewalPeriodKey(sub.ID, p.PreviousPeriodEnd), Body: evidence})
+	return err
 }
 
 var _ intents.Handler = (*SubscriptionCollectionHandler)(nil)

@@ -379,7 +379,7 @@ func recurringLotChargeback(t *testing.T) {
 
 	m := &mixedSale{a: a, p: p}
 	charge, intent := m.charge(t, renewal)
-	dispute := stripemock.Object{"id": "dp_recurring_lot", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_recurring_lot", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_recurring_lot_dispute", "charge.dispute.created", dispute)
 	read, err := a.alpha.Payments().Get(t.Context(), renewal)
 	require.NoError(t, err)
@@ -519,6 +519,7 @@ func recurringCreditMigrationNotice(t *testing.T) {
 	require.Equal(t, money("25 USD"), kept.Amount, "inside the window the renewal keeps what she accepted")
 	require.Equal(t, money("20 USD"), kept.PaidAmount)
 	sameInstant(t, kept.EffectiveAt.AddDate(0, 0, 90), *kept.ExpiresAt)
+	noticesTold(t, c.fleet)
 	moved := c.lot(t, c.renew(t, lower.ID))
 	require.Equal(t, money("12 USD"), moved.Amount, "the move takes the credit as it stands")
 	require.Equal(t, money("18 USD"), moved.PaidAmount)

@@ -1280,7 +1280,10 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		return err
 	}
 	reversalID, identified := ccbillRefundID(&data)
-	amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents)))
+	amount, err := moneyutil.RailMinorToNative(currency, refundAmountCents)
+	if err != nil {
+		return err
+	}
 
 	unknown := false
 	unknownCharge := false
@@ -1352,9 +1355,7 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			return err
 		}
 		_, err = svc.Refund(ctx, original.ID, reversalID, amount, payments.ReversalRefund)
-		if errors.Is(err, payments.ErrRefundExceedsPayment) {
-			// More refunded than the named charge took: booking it would
-			// overstate the refund, so a person places it.
+		if errors.Is(err, payments.ErrRefundExceedsPayment) || errors.Is(err, payments.ErrMovementMismatch) {
 			return unbooked(&original.ID, err)
 		}
 		if err != nil {
@@ -1578,6 +1579,10 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	amount, err := moneyutil.RailMinorToNative(currency, chargebackAmountCents)
+	if err != nil {
+		return err
+	}
 	var ledgerErr error
 	var chargebackRepairAlert *incidents.LedgerRepair
 	unknown := false
@@ -1602,45 +1607,44 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			return fmt.Errorf("lookup original payment for CCBill chargeback: %w", paymentErr)
 		}
 		if originalPayment != nil {
-			reversalID := "chargeback:" + strings.TrimSpace(chargebackTransactionID)
-			if reversalID == "chargeback:" {
-				reversalID += strings.TrimSpace(pSubscriptionID)
-			}
-			if existingChargeback, lookupErr := paymentService.GetByPSPTransactionID(ctx, models.RailCCBill, reversalID); lookupErr == nil && existingChargeback != nil {
-				s.Log.InfoContext(ctx, "CCBill chargeback reversal already recorded", "chargeback_transaction_id", reversalID)
-				if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, existingChargeback, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
-					return err
-				}
-			} else if lookupErr != nil && !db.IsNotFound(lookupErr) {
-				return fmt.Errorf("lookup existing CCBill chargeback reversal: %w", lookupErr)
+			reversalID := "chargeback:" + canonicalChargeRef
+			var reversal *gen.BillingPayment
+			if !payments.IsCharge(originalPayment) || originalPayment.SubscriptionID == nil || *originalPayment.SubscriptionID != sub.ID ||
+				originalPayment.CustomerID != sub.CustomerID || models.DerefUUID(originalPayment.PspID) != sub.PspID {
+				ledgerErr = fmt.Errorf("%w: CCBill transaction belongs to another payable", payments.ErrMovementMismatch)
+				originalPayment = nil
 			} else {
-				amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents)))
-				if amount > originalPayment.Amount {
-					amount = originalPayment.Amount
-				}
-				reversal, refundErr := ccbillHistoryChargeback(ctx, paymentService, sub, originalPayment, data, currency, chargebackAmountCents)
-				if refundErr == nil && reversal == nil {
-					if at := ccbillEventPurchasedAt(data.Timestamp); at != nil {
-						reversal, refundErr = paymentService.RecordObservedRefund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback, *at, nil)
-					} else {
-						reversal, refundErr = paymentService.Refund(ctx, originalPayment.ID, reversalID, amount, payments.ReversalChargeback)
+				reversal, err = ccbillHistoryChargeback(ctx, paymentService, sub, originalPayment, data, currency, chargebackAmountCents)
+				if err == nil && reversal == nil {
+					var at time.Time
+					if occurrence := ccbillEventPurchasedAt(data.Timestamp); occurrence != nil {
+						at = *occurrence
 					}
+					reversal, err = paymentService.RecordChargeback(ctx, originalPayment.ID, reversalID, amount, currency, at, nil)
 				}
-				if refundErr != nil {
-					ledgerErr = fmt.Errorf("record CCBill chargeback reversal: %w", refundErr)
-					s.Log.ErrorContext(ctx, "Failed to record CCBill chargeback reversal; continuing entitlement revocation", logx.Err(ledgerErr), "chargeback_transaction_id", reversalID, "original_payment_id", originalPayment.ID)
-				}
-				if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, reversal, amount, currency); err != nil {
+				if errors.Is(err, payments.ErrMovementMismatch) {
+					ledgerErr = err
+				} else if err != nil {
 					return err
 				}
 			}
+			if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, reversal, amount, currency); err != nil {
+				return err
+			}
+			if originalPayment == nil {
+				return incidents.RecordLedgerRepair(ctx, txdb, s.now(), incidents.LedgerRepair{
+					Provider: "ccbill", Operation: "chargeback_reversal", TransactionID: chargebackTransactionID,
+					CustomerID: sub.CustomerID.String(), SubscriptionID: &sub.ID, Err: ledgerErr,
+				})
+			}
+
 			if _, err := incidents.Clear(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.PullChargeAfterCancel, "payment:"+originalPayment.ID.String()); err != nil {
 				return fmt.Errorf("clear charge-after-cancel for charged-back payment %s: %w", originalPayment.ID, err)
 			}
 		} else {
 			// Counted although no charge it names is known yet; never fall back
 			// to another charge on the subscription.
-			if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, nil, nil, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
+			if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, nil, nil, amount, currency); err != nil {
 				return err
 			}
 			if canonicalChargeRef != "" {
@@ -1781,13 +1785,24 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 func ccbillHistoryChargeback(ctx context.Context, service *payments.PaymentService, sub *models.Subscription, original *gen.BillingPayment, data CCBillChargebackEvent, currency string, minor moneyutil.Cents) (*gen.BillingPayment, error) {
 	at := ccbillEventPurchasedAt(data.Timestamp)
 	subaccount := strings.TrimSpace(data.ClientSubacc)
-	if at == nil || subaccount == "" || currency != ccbillint.DataLinkAccountingCurrency {
-		return nil, nil
+	var reversal *gen.BillingPayment
+	err := pgx.ErrNoRows
+	if at != nil && subaccount != "" && currency == ccbillint.DataLinkAccountingCurrency {
+		key := rails.SubscriptionKey(string(models.RailCCBill), data.SubscriptionID)
+		id := ccbillHistoryReversalID(payments.ReversalChargeback, key, *at, minor)
+		reversal, err = service.GetByPSPTransactionID(ctx, models.RailCCBill, id)
 	}
-	key := rails.SubscriptionKey(string(models.RailCCBill), data.SubscriptionID)
-	id := ccbillHistoryReversalID(payments.ReversalChargeback, key, *at, minor)
-	reversal, err := service.GetByPSPTransactionID(ctx, models.RailCCBill, id)
 	if db.IsNotFound(err) {
+		reversals, err := service.ListReversals(ctx, original.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range reversals {
+			if models.DerefStr(row.ReversalKind) == payments.ReversalChargeback &&
+				strings.HasPrefix(row.TransactionID, "datalink:chargeback:") {
+				return nil, fmt.Errorf("%w: CCBill chargeback notice does not identify the prior DataLink debit", payments.ErrMovementMismatch)
+			}
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -1799,7 +1814,7 @@ func ccbillHistoryChargeback(ctx context.Context, service *payments.PaymentServi
 		models.DerefStr(reversal.ReversalKind) != payments.ReversalChargeback ||
 		reversal.Currency != currency || reversal.Amount != -int64(moneyutil.CentsToMicros(minor)) ||
 		!reversal.OccurredAt.Equal(*at) || payments.MetadataOf(reversal)[ccbillint.SaleSubaccountKey] != subaccount {
-		return nil, errors.New("CCBill chargeback notice disagrees with its DataLink receipt")
+		return nil, fmt.Errorf("%w: CCBill chargeback notice disagrees with its DataLink receipt", payments.ErrMovementMismatch)
 	}
 	return reversal, nil
 }

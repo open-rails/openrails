@@ -218,7 +218,14 @@ var referenceChecks = []rowCheck{
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payments.refunded_payment_id
     AND p.customer_id=payments.customer_id AND p.currency=payments.currency
     AND p.invoice_id IS NOT DISTINCT FROM payments.invoice_id
-    AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))`},
+    AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))
+ OR (chargeback_payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments cb WHERE cb.merchant_id=$1 AND cb.id=payments.chargeback_payment_id
+    AND cb.customer_id=payments.customer_id AND cb.currency=payments.currency AND cb.psp_id=payments.psp_id
+    AND cb.refunded_payment_id=payments.refunded_payment_id AND cb.status='succeeded' AND cb.reversal_kind='chargeback'
+    AND -cb.amount >= (SELECT COALESCE(sum(cr.amount), 0) FROM billing.payments cr
+      WHERE cr.merchant_id=cb.merchant_id AND cr.chargeback_payment_id=cb.id
+        AND cr.status='succeeded' AND cr.deleted_at IS NULL)))`},
 
 	// A bought grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.

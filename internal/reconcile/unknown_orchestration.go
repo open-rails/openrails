@@ -894,6 +894,9 @@ func recordBackfillReversal(ctx context.Context, database *db.DB, sub *models.Su
 		if errors.Is(err, payments.ErrRefundExceedsPayment) {
 			return false, false, "refund_exceeds_payment", nil
 		}
+		if errors.Is(err, payments.ErrMovementMismatch) {
+			return false, false, "invalid_reversal_amount", nil
+		}
 		return false, false, "", err
 	}
 	return true, true, "", nil
@@ -954,8 +957,8 @@ func findReversalOriginal(ctx context.Context, database *db.DB, svc *payments.Pa
 	if err != nil {
 		return nil, err
 	}
-	if match, err := pickUniqueReversalCandidate(ctx, svc, rows, sub, t, currency, true); err != nil || match != nil {
-		return match, err
+	if match := pickUniqueReversalCandidate(rows, sub, t, currency, true); match != nil {
+		return match, nil
 	}
 	if len(rows) > 0 {
 		return nil, nil
@@ -976,10 +979,10 @@ func findReversalOriginal(ctx context.Context, database *db.DB, svc *payments.Pa
 			standalone = append(standalone, custRows[i])
 		}
 	}
-	return pickUniqueReversalCandidate(ctx, svc, standalone, sub, t, currency, false)
+	return pickUniqueReversalCandidate(standalone, sub, t, currency, false), nil
 }
 
-func pickUniqueReversalCandidate(ctx context.Context, svc *payments.PaymentService, rows []gen.BillingPayment, sub *models.Subscription, t RemoteTransaction, currency string, requireSub bool) (*gen.BillingPayment, error) {
+func pickUniqueReversalCandidate(rows []gen.BillingPayment, sub *models.Subscription, t RemoteTransaction, currency string, requireSub bool) *gen.BillingPayment {
 	var exact, eligible []gen.BillingPayment
 	for i := range rows {
 		c := rows[i]
@@ -990,25 +993,18 @@ func pickUniqueReversalCandidate(ctx context.Context, svc *payments.PaymentServi
 		if err != nil || amount > c.Amount {
 			continue
 		}
-		refunded, err := svc.GetRefundTotalByPaymentID(ctx, c.ID)
-		if err != nil {
-			return nil, err
-		}
-		if refunded+amount > c.Amount {
-			continue
-		}
 		eligible = append(eligible, c)
-		if c.Amount == amount && refunded == 0 {
+		if c.Amount == amount {
 			exact = append(exact, c)
 		}
 	}
 	if len(exact) == 1 {
-		return &exact[0], nil
+		return &exact[0]
 	}
 	if len(eligible) == 1 {
-		return &eligible[0], nil
+		return &eligible[0]
 	}
-	return nil, nil
+	return nil
 }
 
 // evidenceStaleAction is the operator prose for a floored cancel.

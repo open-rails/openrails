@@ -86,10 +86,10 @@ export function paymentStatus(p: Pick<Payment, "kind" | "status">): {
   label: string
   tone: "settled" | "failed" | "refunded"
 } {
-  if (p.kind === "chargeback") return { label: "Disputed", tone: "failed" }
+  if (p.kind === "chargeback") return { label: "Chargeback", tone: "failed" }
   if (p.kind === "refund") return { label: "Refunded", tone: "refunded" }
   if (p.kind === "dispute_reversal")
-    return { label: "Dispute won", tone: "settled" }
+    return { label: "Issuer credit", tone: "settled" }
   if (p.status === "refunded") return { label: "Refunded", tone: "refunded" }
   if (p.status === "partially_refunded")
     return { label: "Partially refunded", tone: "refunded" }
@@ -106,8 +106,6 @@ function chargeStatus(
     return { label: "Blocked", tone: "failed", why: a.reason }
   if (a.outcome !== "approved")
     return { label: "Failed", tone: "failed", why: a.reason }
-  if (payment?.refunds.some((r) => r.kind === "chargeback"))
-    return { label: "Disputed", tone: "failed" }
   if (payment?.status === "refunded")
     return { label: "Refunded", tone: "refunded" }
   if (payment?.status === "partially_refunded")
@@ -492,7 +490,7 @@ export function PaymentsPage() {
           "kind",
           "status",
           "amount",
-          "amount_refunded",
+          "net_reversed",
           "currency",
           "rail",
           "customer_id",

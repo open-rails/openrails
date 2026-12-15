@@ -136,7 +136,7 @@ export function PaymentHistory({
                     {amount ?? t("common.notAvailable")}
                     {refunded ? (
                       <div className="text-xs font-normal text-muted-foreground">
-                        {t("history.refundedAmount", { amount: refunded })}
+                        {t("history.netReversedAmount", { amount: refunded })}
                       </div>
                     ) : null}
                   </td>

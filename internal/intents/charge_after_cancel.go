@@ -141,11 +141,10 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *gen.Billing
 	// invoice's settlement, a rail that refunds nothing, no provider target)
 	// has nothing to refund; what it paid for still ends.
 	svc := payments.NewPaymentService(d, clock)
-	refunded, err := svc.GetRefundTotalByPaymentID(ctx, payment.ID)
+	remaining, err := svc.RefundRoom(ctx, payment)
 	if err != nil {
 		return nil, err
 	}
-	remaining := payment.Amount - refunded
 	if remaining <= 0 || svc.ValidateRefund(ctx, payment, remaining) != nil {
 		return nil, nil
 	}
@@ -187,11 +186,10 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *g
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)
-	refunded, err := svc.GetRefundTotalByPaymentID(ctx, payment.ID)
+	remaining, err := svc.RefundRoom(ctx, payment)
 	if err != nil {
 		return "", uuid.Nil, err
 	}
-	remaining := payment.Amount - refunded
 	if full || amount > remaining {
 		amount = remaining
 	}
@@ -212,7 +210,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *g
 			return "", uuid.Nil, err
 		}
 	case models.RailCCBill:
-		target, err = CCBillRefundTarget(ctx, d.Gen(ctx), payment, amount, refunded)
+		target, err = CCBillRefundTarget(ctx, d.Gen(ctx), payment, amount, payment.Amount-remaining)
 		if errors.Is(err, ErrCCBillRefundUnsupported) {
 			return "", uuid.Nil, nil
 		}

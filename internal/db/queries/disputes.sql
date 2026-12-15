@@ -28,7 +28,7 @@ FOR UPDATE;
 -- leaving everything else as the latest report left it.
 UPDATE billing.disputes SET
     reversal_payment_id = COALESCE(sqlc.narg(reversal_payment_id)::uuid, reversal_payment_id),
-    recovery_payment_id = COALESCE(sqlc.narg(recovery_payment_id)::uuid, recovery_payment_id),
+    recovery_payment_id = COALESCE(recovery_payment_id, sqlc.narg(recovery_payment_id)::uuid),
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
@@ -55,7 +55,7 @@ SELECT EXISTS (
 -- unreported chargeback, whose PSP never reports its outcome) claim and no
 -- booked reversal of theirs returned yet; an amount a case does not state is
 -- the whole charge. A fraud warning is no dispute.
-SELECT COALESCE(SUM(COALESCE(amount, sqlc.arg(charge_amount)::bigint)), 0)::bigint
+SELECT LEAST(sqlc.arg(charge_amount)::bigint, COALESCE(SUM(COALESCE(amount, sqlc.arg(charge_amount)::bigint)), 0))::bigint
 FROM billing.disputes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND kind <> 'fraud_warning' AND status IN ('open', 'lost', 'unreported') AND reversal_payment_id IS NULL;
