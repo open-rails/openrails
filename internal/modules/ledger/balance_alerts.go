@@ -144,15 +144,21 @@ func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.M
 	var limit int64
 	v.arrears, limit = capacity.BillingMode == BillingModeArrears, capacity.CreditLimit
 	v.floor, v.spendFloor = capacityFloors(v.arrears, limit, v.owed, lines.overdraft)
-	rows, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
+	rows, err := q.ListLiveWalletGrants(ctx, gen.ListLiveWalletGrantsParams{
 		MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency, AsOf: bal.AsOf,
 	})
 	if err != nil {
 		return v, err
 	}
-	v.grants = make([]walletGrant, len(rows))
-	for i, row := range rows {
-		v.grants[i] = walletGrant{remaining: row.Available, endsAt: row.ExpiresAt}
+	v.grants = make([]walletGrant, 0, len(rows))
+	for _, row := range rows {
+		if v.accrualRate > 0 {
+			scope := grantScopeFromColumns(row.ApplicableProductIds, row.ApplicableMeterKeys, row.ApplicableOrigins)
+			if !MatchesScope(scope, DrawScope{Origin: billing.InvoiceOriginUsage}) {
+				continue
+			}
+		}
+		v.grants = append(v.grants, walletGrant{remaining: row.Available, endsAt: row.ExpiresAt})
 	}
 	return v, nil
 }

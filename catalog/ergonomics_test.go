@@ -147,7 +147,7 @@ products:
           meter: tokens
           pricing:
             model: per_unit
-            per_unit: {divide_by: 1000, matrix: {dimension: model, cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
+            per_unit: {divide_by: 1000, matrix: {dimensions: [model], cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
       bulk:
         kind: metered
         metered:
@@ -186,7 +186,7 @@ products:
         kind: metered
         metered:
           meter: tokens
-          per_unit: {divide_by: 1000, matrix: {dimension: model, cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
+          per_unit: {divide_by: 1000, matrix: {dimensions: [model], cells: {small: {unit_amount: 0.002 USD}, large: {unit_amount: 0.03 USD, maximum_amount: 100 USD}}}}
       bulk:
         kind: metered
         meter: calls

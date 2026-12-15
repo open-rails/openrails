@@ -158,7 +158,7 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 	}
 	fullyCredited := false
 	if terms.Amount > 0 && !req.Staff {
-		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, terms.Amount), s.now())
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -196,7 +196,7 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 		}
 		appliedTerms := terms
 		if fullyCredited && appliedTerms.Amount > 0 {
-			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, appliedTerms.ProductID, appliedTerms.Amount), "upgrade", ledger.Coord{
 				Operation: ledger.OpInvoice,
 				Source:    "upgrade_credit",
 				SourceID:  "upgrade:" + key,
@@ -246,7 +246,7 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 	}
 	fullyCredited := false
 	if terms.Amount > 0 && !req.Staff {
-		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, terms.Amount), s.now())
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -270,7 +270,7 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 		}
 		appliedTerms := terms
 		if fullyCredited && appliedTerms.Amount > 0 {
-			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, appliedTerms.ProductID, appliedTerms.Amount), "upgrade", ledger.Coord{
 				Operation: ledger.OpInvoice,
 				Source:    "upgrade_credit",
 				SourceID:  "seats:" + key,
@@ -390,13 +390,13 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		if terms.Amount > 0 && terms.ItemChange == nil {
 			creditNeed := terms.Amount
 			now := s.now()
-			avail, cerr := previewFiatCredit(ctx, d.Gen(ctx), mid.UUID(), terms.CustomerID, terms.Currency, creditNeed, now)
+			avail, cerr := previewFiatCredit(ctx, d.Gen(ctx), mid.UUID(), terms.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, creditNeed), now)
 			if cerr != nil {
 				return cerr
 			}
 			if avail > 0 && avail < terms.Amount {
 				if _, minErr := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount-avail); minErr == nil {
-					drawn, derr := drawFiatCredit(ctx, d, now, terms.CustomerID, terms.Currency, avail, "upgrade", upgradeCreditDraw(key).Coord, nil)
+					drawn, derr := drawFiatCredit(ctx, d, now, terms.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, avail), "upgrade", upgradeCreditDraw(key).Coord, nil)
 					if derr != nil {
 						return derr
 					}
@@ -651,7 +651,7 @@ func (s *Collector) previewEngineUpgrade(ctx context.Context, resp *TierChangePr
 	if err != nil {
 		return nil, err
 	}
-	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, terms.Amount), s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -674,7 +674,7 @@ func (s *Collector) previewEngineSeats(ctx context.Context, resp *TierChangePrev
 	if err != nil {
 		return nil, err
 	}
-	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, singleProductAllocation(billing.InvoiceOriginSubscription, terms.ProductID, terms.Amount), s.now())
 	if err != nil {
 		return nil, err
 	}

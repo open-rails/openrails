@@ -89,6 +89,7 @@ var retiredFields = map[reflect.Type]map[string]string{
 // name is refused naming the new one.
 var renamedFields = map[reflect.Type]map[string]string{
 	reflect.TypeFor[ApplyMeter](): {"group_by": "dimensions"},
+	reflect.TypeFor[Matrix]():     {"dimension": "dimensions"},
 }
 
 // encoding/json accepts case-insensitive aliases for struct fields. Catalog

@@ -33,7 +33,7 @@ func (q *Queries) HasPurchasedCreditWithdrawal(ctx context.Context, arg HasPurch
 }
 
 const listLivePurchasedCredit = `-- name: ListLivePurchasedCredit :many
-SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at, origin_grant_id FROM billing.credit_grants
+SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at, origin_grant_id, applicable_product_ids, applicable_meter_keys, applicable_origins FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= $4::timestamptz AND (expires_at IS NULL OR expires_at > $4::timestamptz)
@@ -90,6 +90,9 @@ func (q *Queries) ListLivePurchasedCredit(ctx context.Context, arg ListLivePurch
 			&i.EmptiedAt,
 			&i.CreatedAt,
 			&i.OriginGrantID,
+			&i.ApplicableProductIds,
+			&i.ApplicableMeterKeys,
+			&i.ApplicableOrigins,
 		); err != nil {
 			return nil, err
 		}

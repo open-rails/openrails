@@ -23,7 +23,20 @@ ORDER BY currency;
 -- store's, the running charges' accrual balance.Accrued's. No row when the
 -- customer has neither a wallet nor a receivable in the currency.
 SELECT
-    COALESCE(w.balance, 0)::bigint AS balance,
+    GREATEST(
+        COALESCE(w.balance, 0) - COALESCE((
+            SELECT sum(g.remaining)::bigint
+            FROM billing.credit_grants g
+            WHERE g.merchant_id = c.merchant_id
+              AND g.customer_id = c.id
+              AND g.currency = sqlc.arg(currency)::text
+              AND g.remaining > 0
+              AND g.voided_at IS NULL
+              AND g.applicable_origins IS NOT NULL
+              AND NOT ('usage' = ANY(g.applicable_origins))
+        ), 0),
+        0
+    )::bigint AS balance,
     COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
@@ -42,7 +55,7 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_i
 -- start from. A customer with neither has none.
 SELECT
     c.id::uuid AS customer_id,
-    COALESCE(w.balance, 0)::bigint AS balance,
+    GREATEST(COALESCE(w.balance, 0) - COALESCE(nu.non_usage, 0), 0)::bigint AS balance,
     COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -51,6 +64,18 @@ SELECT
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(id)
 LEFT JOIN billing.credit_balances w
   ON w.merchant_id = sqlc.arg(merchant_id)::uuid AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
+LEFT JOIN (
+    SELECT customer_id, sum(remaining)::bigint AS non_usage
+    FROM billing.credit_grants
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+      AND currency = sqlc.arg(currency)::text
+      AND remaining > 0
+      AND voided_at IS NULL
+      AND applicable_origins IS NOT NULL
+      AND NOT ('usage' = ANY(applicable_origins))
+    GROUP BY customer_id
+) nu ON nu.customer_id = c.id
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = sqlc.arg(merchant_id)::uuid AND u.customer_id = c.id AND u.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.receivables r

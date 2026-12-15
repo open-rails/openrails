@@ -65,7 +65,7 @@ export interface MeteredPriceFormValues {
   round: "half_up" | "up" | "down"
   maximumAmount: string
   matrixEnabled: boolean
-  matrixDimension: string
+  matrixDimensions: string[]
   matrixCells: MatrixCellRow[]
   tierMode: "graduated" | "volume"
   tiers: TierRow[]
@@ -161,7 +161,7 @@ export function meteredPriceFormValues(
     round: pricing?.per_unit?.round ?? "half_up",
     maximumAmount: moneyToInput(money, pricing?.per_unit?.maximum_amount),
     matrixEnabled: Boolean(matrix),
-    matrixDimension: matrix?.dimension ?? "",
+    matrixDimensions: matrix?.dimensions?.length ? [...matrix.dimensions] : [""],
     matrixCells: Object.entries(matrix?.cells ?? {}).map(([key, cell]) => ({
       key,
       unitAmount: moneyToInput(money, cell.unit_amount),
@@ -245,9 +245,36 @@ function buildPrice(
       "rate-maximum"
     )
     if (values.matrixEnabled) {
-      const dimension = values.matrixDimension.trim()
-      if (!dimension) {
-        meteredPriceError("matrix-dimension", "Select a matrix dimension.")
+      const dimensions: string[] = []
+      const seenDimensions = new Set<string>()
+      for (const [index, raw] of values.matrixDimensions.entries()) {
+        const dim = raw.trim()
+        if (!dim) {
+          meteredPriceError(
+            `matrix-dimension-${index}`,
+            "Select a matrix dimension."
+          )
+        }
+        if (seenDimensions.has(dim)) {
+          meteredPriceError(
+            `matrix-dimension-${index}`,
+            `Duplicate matrix dimension “${dim}”.`
+          )
+        }
+        seenDimensions.add(dim)
+        dimensions.push(dim)
+      }
+      if (dimensions.length === 0) {
+        meteredPriceError(
+          "matrix-dimension",
+          "Select at least one matrix dimension."
+        )
+      }
+      if (dimensions.length > 8) {
+        meteredPriceError(
+          "matrix-dimension",
+          "A matrix supports at most 8 dimensions."
+        )
       }
       if (values.matrixCells.length === 0) {
         meteredPriceError("matrix-add-cell", "Add at least one matrix cell.")
@@ -301,7 +328,7 @@ function buildPrice(
           divide_by: divideBy,
           round: values.round,
           ...(maximumAmount !== "0" ? { maximum_amount: maximumAmount } : {}),
-          matrix: { dimension, cells },
+          matrix: { dimensions, cells },
         },
       }
     }

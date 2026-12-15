@@ -9,6 +9,8 @@ sql:
       - "internal/migrate/postgres/0004_duplicate_refund_requests_contract.up.sql"
       - "internal/migrate/postgres/0005_payment_chargeback_id.up.sql"
       - "internal/migrate/postgres/0006_usage_price_reactivations.up.sql"
+      - "internal/migrate/postgres/0007_members_query_indexes.up.sql"
+      - "internal/migrate/postgres/0008_scoped_credit_grants.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

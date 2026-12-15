@@ -1154,19 +1154,21 @@ func openingAgreementPayload(s *gen.BillingSubscription) map[string]any {
 
 func importDeclaredPayload(s *gen.BillingSubscription) map[string]any {
 	return map[string]any{
-		"collection_policy":        s.CollectionPolicy,
-		"rail":                     s.Rail,
-		"rail_subscription_id":     s.RailSubscriptionID,
-		"price_id":                 s.PriceID,
-		"product_id":               s.ProductID,
-		"status":                   s.Status,
-		"started_at":               utcPtr(s.StartedAt),
-		"current_period_starts_at": utcPtr(s.CurrentPeriodStartsAt),
-		"current_period_ends_at":   utcPtr(s.CurrentPeriodEndsAt),
-		"canceled_at":              utcPtr(s.CanceledAt),
-		"ended_at":                 utcPtr(s.EndedAt),
-		"end_reason":               s.EndReason,
-		"cancel_at_period_end":     s.CancelAtPeriodEnd,
+		"collection_policy":                s.CollectionPolicy,
+		"rail":                             s.Rail,
+		"rail_subscription_id":             s.RailSubscriptionID,
+		"price_id":                         s.PriceID,
+		"product_id":                       s.ProductID,
+		"access_duration_hours_snapshot":   s.AccessDurationHoursSnapshot,
+		"provider_access_default_snapshot": s.ProviderAccessDefaultSnapshot,
+		"status":                           s.Status,
+		"started_at":                       utcPtr(s.StartedAt),
+		"current_period_starts_at":         utcPtr(s.CurrentPeriodStartsAt),
+		"current_period_ends_at":           utcPtr(s.CurrentPeriodEndsAt),
+		"canceled_at":                      utcPtr(s.CanceledAt),
+		"ended_at":                         utcPtr(s.EndedAt),
+		"end_reason":                       s.EndReason,
+		"cancel_at_period_end":             s.CancelAtPeriodEnd,
 	}
 }
 

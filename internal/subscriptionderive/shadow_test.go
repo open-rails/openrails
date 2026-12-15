@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 func TestShadowDecodeFacts_Migration0009Payloads(t *testing.T) {
@@ -359,4 +360,193 @@ func TestShadowDecodeAttempts_PreservesClassifiedMetadataAndCustomerRetry(t *tes
 	require.Equal(t, "202", got[0].Classified.Code)
 	require.Greater(t, got[0].Classified.RetryAfter, time.Duration(0))
 	require.Equal(t, got[0].Classified.RetryAfter, got[0].RetryAfter)
+}
+
+func TestShadowBuildInput_PreservesProviderAccessDefaultSnapshot(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-30 * 24 * time.Hour)
+	subID := uuid.New()
+	merchantID := uuid.New()
+	custID := uuid.New()
+	pspID := uuid.New()
+	prodID := uuid.New()
+	railSubID := "ccbill-sub-noprice"
+
+	t.Run("PriceID nil preserves ProviderAccessDefaultSnapshot when FactImportDeclared omits snapshot fields", func(t *testing.T) {
+		importPayload, err := json.Marshal(map[string]any{
+			"collection_policy":    "provider",
+			"rail":                 "ccbill",
+			"rail_subscription_id": railSubID,
+			"product_id":           prodID.String(),
+			"status":               "active",
+			"started_at":           started,
+		})
+		require.NoError(t, err)
+
+		sub := gen.BillingSubscription{
+			ID:                            subID,
+			MerchantID:                    merchantID,
+			CustomerID:                    custID,
+			PspID:                         pspID,
+			Rail:                          string(models.RailCCBill),
+			CollectionPolicy:              string(models.CollectionPolicyProvider),
+			RailSubscriptionID:            &railSubID,
+			PriceID:                       nil,
+			ProductID:                     prodID,
+			AccessDurationHoursSnapshot:   nil,
+			ProviderAccessDefaultSnapshot: true,
+			Status:                        string(models.StatusActive),
+			StartedAt:                     &started,
+			CreatedAt:                     started,
+			UpdatedAt:                     started,
+		}
+		factRows := []gen.ListSubscriptionFactsBySubscriptionIDsRow{
+			{
+				ID:             uuid.New(),
+				SubscriptionID: subID,
+				FactType:       string(FactImportDeclared),
+				EffectiveAt:    started,
+				ObservedAt:     started,
+				Source:         "import",
+				ProductID:      &prodID,
+				Payload:        importPayload,
+			},
+		}
+
+		in := shadowBuildInput(sub, now, collection.DefaultPolicy, MerchantControls{}, shadowPSPFreshness{}, map[uuid.UUID]PriceCadence{}, factRows, nil, nil, nil, nil, nil, nil, nil)
+		require.Equal(t, prodID, in.PriceCadence.ProductID)
+		require.True(t, in.PriceCadence.ProviderAccessDefault)
+		require.Nil(t, in.PriceCadence.AccessDurationHours)
+
+		derived := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(derived))
+		require.Equal(t, prodID, derived.ProductID)
+		require.True(t, derived.ProviderAccessDefaultSnapshot)
+		require.Nil(t, derived.AccessDurationHoursSnapshot)
+	})
+
+	t.Run("PriceID present pulls cadence from priceCache while preserving subscription access snapshot when FactImportDeclared omits it", func(t *testing.T) {
+		priceID := uuid.New()
+		subHours := int32(720)
+		cacheHours := 1440
+
+		importPayload, err := json.Marshal(map[string]any{
+			"collection_policy":    "provider",
+			"rail":                 "ccbill",
+			"rail_subscription_id": railSubID,
+			"price_id":             priceID.String(),
+			"product_id":           prodID.String(),
+			"status":               "active",
+			"started_at":           started,
+		})
+		require.NoError(t, err)
+
+		sub := gen.BillingSubscription{
+			ID:                            subID,
+			MerchantID:                    merchantID,
+			CustomerID:                    custID,
+			PspID:                         pspID,
+			Rail:                          string(models.RailCCBill),
+			CollectionPolicy:              string(models.CollectionPolicyProvider),
+			RailSubscriptionID:            &railSubID,
+			PriceID:                       &priceID,
+			ProductID:                     prodID,
+			AccessDurationHoursSnapshot:   &subHours,
+			ProviderAccessDefaultSnapshot: false,
+			Status:                        string(models.StatusActive),
+			StartedAt:                     &started,
+			CreatedAt:                     started,
+			UpdatedAt:                     started,
+		}
+		priceCache := map[uuid.UUID]PriceCadence{
+			priceID: {
+				PriceID:               priceID,
+				ProductID:             prodID,
+				CycleMonths:           1,
+				AccessDurationHours:   &cacheHours,
+				ProviderAccessDefault: true,
+			},
+		}
+		factRows := []gen.ListSubscriptionFactsBySubscriptionIDsRow{
+			{
+				ID:             uuid.New(),
+				SubscriptionID: subID,
+				FactType:       string(FactImportDeclared),
+				EffectiveAt:    started,
+				ObservedAt:     started,
+				Source:         "import",
+				PriceID:        &priceID,
+				ProductID:      &prodID,
+				Payload:        importPayload,
+			},
+		}
+
+		in := shadowBuildInput(sub, now, collection.DefaultPolicy, MerchantControls{}, shadowPSPFreshness{}, priceCache, factRows, nil, nil, nil, nil, nil, nil, nil)
+		require.Equal(t, priceID, in.PriceCadence.PriceID)
+		require.Equal(t, 1, in.PriceCadence.CycleMonths)
+		require.False(t, in.PriceCadence.ProviderAccessDefault)
+		require.NotNil(t, in.PriceCadence.AccessDurationHours)
+		require.Equal(t, 720, *in.PriceCadence.AccessDurationHours)
+
+		derived := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(derived))
+		require.False(t, derived.ProviderAccessDefaultSnapshot)
+		require.NotNil(t, derived.AccessDurationHoursSnapshot)
+		require.Equal(t, 720, *derived.AccessDurationHoursSnapshot)
+	})
+
+	t.Run("FactImportDeclared snapshot fields decode and drive derivation", func(t *testing.T) {
+		importPayload, err := json.Marshal(map[string]any{
+			"collection_policy":                "provider",
+			"rail":                             "ccbill",
+			"rail_subscription_id":             railSubID,
+			"product_id":                       prodID.String(),
+			"access_duration_hours_snapshot":   nil,
+			"provider_access_default_snapshot": true,
+			"status":                           "active",
+			"started_at":                       started,
+		})
+		require.NoError(t, err)
+
+		sub := gen.BillingSubscription{
+			ID:                            subID,
+			MerchantID:                    merchantID,
+			CustomerID:                    custID,
+			PspID:                         pspID,
+			Rail:                          string(models.RailCCBill),
+			CollectionPolicy:              string(models.CollectionPolicyProvider),
+			RailSubscriptionID:            &railSubID,
+			PriceID:                       nil,
+			ProductID:                     prodID,
+			AccessDurationHoursSnapshot:   nil,
+			ProviderAccessDefaultSnapshot: false, // stale row value healed by fact log
+			Status:                        string(models.StatusActive),
+			StartedAt:                     &started,
+			CreatedAt:                     started,
+			UpdatedAt:                     started,
+		}
+		factRows := []gen.ListSubscriptionFactsBySubscriptionIDsRow{
+			{
+				ID:             uuid.New(),
+				SubscriptionID: subID,
+				FactType:       string(FactImportDeclared),
+				EffectiveAt:    started,
+				ObservedAt:     started,
+				Source:         "import",
+				ProductID:      &prodID,
+				Payload:        importPayload,
+			},
+		}
+
+		in := shadowBuildInput(sub, now, collection.DefaultPolicy, MerchantControls{}, shadowPSPFreshness{}, map[uuid.UUID]PriceCadence{}, factRows, nil, nil, nil, nil, nil, nil, nil)
+		require.Len(t, in.Facts, 1)
+		require.NotNil(t, in.Facts[0].ImportDecl)
+		require.NotNil(t, in.Facts[0].ImportDecl.ProviderAccessDefaultSnapshot)
+		require.True(t, *in.Facts[0].ImportDecl.ProviderAccessDefaultSnapshot)
+
+		derived := Derive(in)
+		require.NoError(t, ValidateDerivedInvariants(derived))
+		require.True(t, derived.ProviderAccessDefaultSnapshot)
+		require.Nil(t, derived.AccessDurationHoursSnapshot)
+	})
 }

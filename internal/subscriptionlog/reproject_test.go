@@ -2,6 +2,7 @@ package subscriptionlog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -631,4 +632,136 @@ func TestShouldQueueVerification(t *testing.T) {
 		Status:         models.StatusActive,
 		UnverifiedRisk: true,
 	}))
+}
+
+func TestReprojectMerchantSummary_FieldCounts(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-30 * 24 * time.Hour)
+	pStart := now.Add(-5 * 24 * time.Hour)
+	pEnd := now.Add(25 * 24 * time.Hour)
+	priceID := uuid.New()
+	newPriceID := uuid.New()
+	prodID := uuid.New()
+	pspID := uuid.New()
+	subID := uuid.New()
+	merchantID := uuid.New()
+	custID := uuid.New()
+
+	base := gen.BillingSubscription{
+		ID:                    subID,
+		MerchantID:            merchantID,
+		CustomerID:            custID,
+		PspID:                 pspID,
+		Rail:                  string(models.RailNMI),
+		CollectionPolicy:      string(models.CollectionPolicyNMISchedule),
+		PriceID:               &priceID,
+		ProductID:             prodID,
+		Status:                string(models.StatusActive),
+		StartedAt:             &started,
+		CurrentPeriodStartsAt: &pStart,
+		CurrentPeriodEndsAt:   &pEnd,
+	}
+	baseDerived := subscriptionderive.DerivedSubscription{
+		SubscriptionID:        subID,
+		MerchantID:            merchantID,
+		CustomerID:            custID,
+		PspID:                 pspID,
+		Rail:                  models.RailNMI,
+		CollectionPolicy:      models.CollectionPolicyNMISchedule,
+		PriceID:               priceID,
+		ProductID:             prodID,
+		Status:                models.StatusActive,
+		StartedAt:             &started,
+		CurrentPeriodStartsAt: &pStart,
+		CurrentPeriodEndsAt:   &pEnd,
+	}
+
+	// Identical row has empty ChangedFields and omits field_counts from JSON.
+	noDiff := applyDerivedToModel(base, baseDerived, now)
+	require.False(t, noDiff.Changed())
+	require.Empty(t, noDiff.ChangedFields)
+
+	emptySummary := &ReprojectMerchantSummary{MerchantID: merchantID, CheckedAt: now, DryRun: true}
+	accumulateReprojectSummary(emptySummary, []ReprojectResult{{SubscriptionID: subID, Changed: false}})
+	rawEmpty, err := json.Marshal(emptySummary)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawEmpty), "field_counts")
+
+	// Exercise all 11 diagnostic categories.
+	d1 := baseDerived
+	er := models.EndReasonUser
+	newStart := started.Add(-24 * time.Hour)
+	nextEnd := pEnd.Add(30 * 24 * time.Hour)
+	d1.Status = models.StatusEnded
+	d1.EndReason = &er
+	d1.StartedAt = &newStart
+	d1.CurrentPeriodEndsAt = &nextEnd
+	d1.CanceledAt = &now
+	d1.EndedAt = &now
+	d1.ProviderAccessDefaultSnapshot = true
+	d1.ProviderReadAt = &now
+	d1.ProviderTerms = &models.ProviderTerms{
+		Source:   "provider_record",
+		PriceID:  priceID,
+		Amount:   1999,
+		Currency: "USD",
+		Months:   1,
+	}
+	d1.Pending = &models.ScheduledChange{
+		FromPriceID: priceID,
+		PriceID:     newPriceID,
+		EffectiveAt: pEnd,
+		CreatedAt:   now,
+	}
+	d1.CollectionPolicy = models.CollectionPolicyEngine
+	d1.Quantity = intPtr(2)
+
+	diff1 := applyDerivedToModel(base, d1, now)
+	require.True(t, diff1.Changed())
+	require.ElementsMatch(t, []string{
+		"status",
+		"period",
+		"started_at",
+		"canceled_at",
+		"ended_at",
+		"access_snapshot",
+		"provider_read_at",
+		"terms",
+		"pending",
+		"takeover",
+		"other",
+	}, diff1.ChangedFields)
+
+	// A second subscription with only access_snapshot diff increments access_snapshot to 2.
+	d2 := baseDerived
+	d2.ProviderAccessDefaultSnapshot = true
+	diff2 := applyDerivedToModel(base, d2, now)
+	require.Equal(t, []string{"access_snapshot"}, diff2.ChangedFields)
+
+	summary := &ReprojectMerchantSummary{MerchantID: merchantID, CheckedAt: now, DryRun: true}
+	accumulateReprojectSummary(summary, []ReprojectResult{
+		{SubscriptionID: subID, Changed: diff1.Changed(), ChangedFields: diff1.ChangedFields},
+		{SubscriptionID: uuid.New(), Changed: diff2.Changed(), ChangedFields: diff2.ChangedFields},
+		{SubscriptionID: uuid.New(), InvariantErr: errors.New("bad"), Changed: true, ChangedFields: []string{"status"}},
+	})
+	require.Equal(t, 3, summary.Checked)
+	require.Equal(t, 2, summary.Changed)
+	require.Equal(t, 1, summary.InvariantErrors)
+	require.Equal(t, map[string]int{
+		"status":           1,
+		"period":           1,
+		"started_at":       1,
+		"canceled_at":      1,
+		"ended_at":         1,
+		"access_snapshot":  2,
+		"provider_read_at": 1,
+		"terms":            1,
+		"pending":          1,
+		"takeover":         1,
+		"other":            1,
+	}, summary.FieldCounts)
+
+	raw, err := json.Marshal(summary)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"field_counts"`)
 }

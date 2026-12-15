@@ -7,14 +7,16 @@
 -- A grant, inserted with its deposit: remaining starts at amount.
 INSERT INTO billing.credit_grants (
     merchant_id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency,
-    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, origin_grant_id
+    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, origin_grant_id,
+    applicable_product_ids, applicable_meter_keys, applicable_origins
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(unit_scale)::smallint,
     sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(priority)::smallint, sqlc.arg(funding_source)::text,
     sqlc.arg(paid_amount)::bigint, sqlc.narg(paid_currency)::text,
     sqlc.arg(source)::text, sqlc.narg(source_id)::text, sqlc.arg(invoker)::text, sqlc.narg(product_id)::uuid,
     sqlc.narg(invoice_line_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.narg(description)::text,
-    sqlc.arg(effective_at)::timestamptz, sqlc.narg(expires_at)::timestamptz, sqlc.narg(origin_grant_id)::uuid
+    sqlc.arg(effective_at)::timestamptz, sqlc.narg(expires_at)::timestamptz, sqlc.narg(origin_grant_id)::uuid,
+    sqlc.narg(applicable_product_ids)::uuid[], sqlc.narg(applicable_meter_keys)::text[], sqlc.narg(applicable_origins)::text[]
 )
 RETURNING *;
 
@@ -35,30 +37,75 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
   AND funding_source IN ('purchase', 'recurring');
 
 -- name: ListSpendableWalletGrants :many
--- Live grants (effective, unexpired, not voided) with an amount left, in
--- spending order. A posting through an instant draws the grants that had not
--- lapsed just before it (live_at), and of a credit allowance's, and of
--- credit given back to usage, only those that had begun by then: neither
--- pays for usage before it. Reads only; a draw locks them.
-SELECT id, amount, expires_at, remaining AS available, funding_source, source
+-- Live grants (effective, unexpired, not voided) matching the target draw
+-- scope (fail-closed) with an amount left, in spending order (priority ASC,
+-- scoped before unrestricted, soonest expiry, oldest). A posting through an
+-- instant draws the grants that had not lapsed just before it (live_at), and
+-- of a credit allowance's, and of credit given back to usage, only those that
+-- had begun by then: neither pays for usage before it. Reads only; a draw
+-- locks them.
+SELECT id, amount, priority, expires_at, created_at, remaining AS available, funding_source, source,
+       applicable_product_ids, applicable_meter_keys, applicable_origins
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
   AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
-ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
+  AND (applicable_origins IS NULL OR (sqlc.narg(origin)::text IS NOT NULL AND sqlc.narg(origin)::text = ANY(applicable_origins)))
+  AND (applicable_product_ids IS NULL OR (sqlc.narg(product_id)::uuid IS NOT NULL AND sqlc.narg(product_id)::uuid = ANY(applicable_product_ids)))
+  AND (applicable_meter_keys IS NULL OR (sqlc.narg(meter_key)::text IS NOT NULL AND sqlc.narg(meter_key)::text = ANY(applicable_meter_keys)))
+ORDER BY priority ASC,
+         (applicable_product_ids IS NOT NULL OR applicable_meter_keys IS NOT NULL OR applicable_origins IS NOT NULL) DESC,
+         expires_at ASC NULLS LAST, created_at ASC, id ASC;
 
 -- name: LockSpendableWalletGrants :many
 -- ListSpendableWalletGrants, locked in spending order for a draw.
-SELECT id, amount, expires_at, remaining AS available, funding_source, source
+SELECT id, amount, priority, expires_at, created_at, remaining AS available, funding_source, source,
+       applicable_product_ids, applicable_meter_keys, applicable_origins
 FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
   AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
-ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
+  AND (applicable_origins IS NULL OR (sqlc.narg(origin)::text IS NOT NULL AND sqlc.narg(origin)::text = ANY(applicable_origins)))
+  AND (applicable_product_ids IS NULL OR (sqlc.narg(product_id)::uuid IS NOT NULL AND sqlc.narg(product_id)::uuid = ANY(applicable_product_ids)))
+  AND (applicable_meter_keys IS NULL OR (sqlc.narg(meter_key)::text IS NOT NULL AND sqlc.narg(meter_key)::text = ANY(applicable_meter_keys)))
+ORDER BY priority ASC,
+         (applicable_product_ids IS NOT NULL OR applicable_meter_keys IS NOT NULL OR applicable_origins IS NOT NULL) DESC,
+         expires_at ASC NULLS LAST, created_at ASC, id ASC
+FOR UPDATE;
+
+-- name: ListLiveWalletGrants :many
+-- All live grants (effective, unexpired, not voided) with an amount left, in
+-- spending order, without scope predicates: used by multi-line/multi-meter
+-- drawdown planning and balance projection.
+SELECT id, amount, priority, expires_at, created_at, remaining AS available, funding_source, source,
+       applicable_product_ids, applicable_meter_keys, applicable_origins
+FROM billing.credit_grants
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= sqlc.arg(as_of)::timestamptz
+  AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+ORDER BY priority ASC,
+         (applicable_product_ids IS NOT NULL OR applicable_meter_keys IS NOT NULL OR applicable_origins IS NOT NULL) DESC,
+         expires_at ASC NULLS LAST, created_at ASC, id ASC;
+
+-- name: LockLiveWalletGrants :many
+-- ListLiveWalletGrants, locked in spending order for a multi-allocation draw.
+SELECT id, amount, priority, expires_at, created_at, remaining AS available, funding_source, source,
+       applicable_product_ids, applicable_meter_keys, applicable_origins
+FROM billing.credit_grants
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= sqlc.arg(as_of)::timestamptz
+  AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+ORDER BY priority ASC,
+         (applicable_product_ids IS NOT NULL OR applicable_meter_keys IS NOT NULL OR applicable_origins IS NOT NULL) DESC,
+         expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE;
 
 -- name: ListLapsedWalletGrants :many
@@ -123,7 +170,9 @@ WITH given AS (
       AND (x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[]) OR x.occurred_at >= sqlc.arg(since)::timestamptz)
     GROUP BY x.grant_id
 )
-SELECT g.id, g.origin_grant_id, g.effective_at, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
+SELECT g.id, g.origin_grant_id, g.effective_at, g.expires_at,
+       g.applicable_product_ids, g.applicable_meter_keys, g.applicable_origins,
+       COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
 FROM recent d
 JOIN billing.credit_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = d.grant_id
 CROSS JOIN LATERAL (
@@ -133,7 +182,9 @@ CROSS JOIN LATERAL (
       AND x.type = 'spend' AND x.amount < 0 AND x.operation = sqlc.arg(operation)::text
 ) t
 LEFT JOIN given ON given.origin = g.id::text
-ORDER BY d.paid_them DESC, d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
+ORDER BY d.paid_them DESC, d.last_drawn_at DESC, g.priority DESC,
+         (g.applicable_product_ids IS NOT NULL OR g.applicable_meter_keys IS NOT NULL OR g.applicable_origins IS NOT NULL) ASC,
+         g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
 
 -- name: CreditExpiryDueBy :one
 -- CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
@@ -175,6 +226,7 @@ WITH page AS (
 )
 SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
+       g.applicable_product_ids, g.applicable_meter_keys, g.applicable_origins,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
@@ -191,6 +243,7 @@ ORDER BY g.created_at DESC, g.id DESC;
 -- The merchant's named wallet grants, newest first.
 SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
+       g.applicable_product_ids, g.applicable_meter_keys, g.applicable_origins,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
@@ -207,6 +260,7 @@ ORDER BY g.created_at DESC, g.id DESC;
 -- name: GetWalletGrant :one
 SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
+       g.applicable_product_ids, g.applicable_meter_keys, g.applicable_origins,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g

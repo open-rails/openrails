@@ -55,23 +55,29 @@ func (id *CreditTransactionID) UnmarshalText(text []byte) error {
 // CreateCreditGrantParams grants a customer prepaid credit, in a registry
 // currency or a merchant's pricing unit. SourceID identifies the grant per customer
 // and must be reproducible across retries: an identical retry returns the
-// existing grant (Replayed), one whose amount, currency, expiry, priority or
-// named funding source differs is ErrIdempotencyKeyReused; a retry that names no funding source or priority
-// matches the grant's. Source labels where the credit came from; Invoker
-// records who granted it (default: the customer), at most 512 bytes.
-// Priority orders spending, 0 to 255, lowest first; absent, a staff grant
-// takes 1, before paid credit's 2.
+// existing grant (Replayed), one whose amount, currency, expiry, priority,
+// applicability scope or named funding source differs is ErrIdempotencyKeyReused;
+// a retry that names no funding source or priority matches the grant's. Source
+// labels where the credit came from; Invoker records who granted it (default:
+// the customer), at most 512 bytes. Priority orders spending, 0 to 255, lowest
+// first; absent, a staff grant takes 1, before paid credit's 2.
+// ApplicableProductIDs, ApplicableMeterKeys and ApplicableOrigins optionally
+// restrict what the grant may pay (each empty or nil is unrestricted on that
+// axis; scoped grants burn before unrestricted credit within the same priority).
 type CreateCreditGrantParams struct {
-	CustomerID    CustomerID         `json:"customer_id"`
-	Currency      catalog.Currency   `json:"currency"`
-	Amount        catalog.Decimal    `json:"amount"`
-	SourceID      string             `json:"source_id"`
-	Source        string             `json:"source"`
-	FundingSource CreditGrantFunding `json:"funding_source,omitempty"`
-	Priority      *int               `json:"priority,omitempty"`
-	Invoker       string             `json:"invoker,omitempty"`
-	ExpiresAt     *time.Time         `json:"expires_at,omitempty"`
-	Description   *string            `json:"description,omitempty"`
+	CustomerID           CustomerID         `json:"customer_id"`
+	Currency             catalog.Currency   `json:"currency"`
+	Amount               catalog.Decimal    `json:"amount"`
+	SourceID             string             `json:"source_id"`
+	Source               string             `json:"source"`
+	FundingSource        CreditGrantFunding `json:"funding_source,omitempty"`
+	Priority             *int               `json:"priority,omitempty"`
+	Invoker              string             `json:"invoker,omitempty"`
+	ExpiresAt            *time.Time         `json:"expires_at,omitempty"`
+	Description          *string            `json:"description,omitempty"`
+	ApplicableProductIDs []ProductID        `json:"applicable_product_ids,omitempty"`
+	ApplicableMeterKeys  []string           `json:"applicable_meter_keys,omitempty"`
+	ApplicableOrigins    []InvoiceOrigin    `json:"applicable_origins,omitempty"`
 }
 
 // CreditGrantFunding is where a staff grant's units came from: given by the
@@ -115,35 +121,41 @@ const (
 )
 
 // CreditGrant is one grant of prepaid credit in a customer's credit balance, spent
-// in priority order (lowest first), then soonest expiry, then oldest. Amount
+// in priority order (lowest first), then scoped grants before unrestricted ones,
+// then soonest expiry, then oldest. Amount
 // is its face value; RemainingAmount what is left, and the spent, expired
 // and refunded amounts what left it. RefundedAmount is what settled refunds
 // and chargebacks took. PaidAmount and PaidCurrency are what was paid for
 // it: 0 and null for a free grant. Its money follows what was paid, pro rata
 // as its face is spent. SourceID is the funding's id: the payment that
-// bought it, or the caller's key. Replayed: a create that found the grant
+// bought it, or the caller's key. ApplicableProductIDs, ApplicableMeterKeys
+// and ApplicableOrigins are its optional applicability scopes (null when
+// unrestricted on that axis). Replayed: a create that found the grant
 // already made.
 type CreditGrant struct {
-	ID              CreditGrantID       `json:"id"`
-	CustomerID      CustomerID          `json:"customer_id"`
-	Currency        catalog.Currency    `json:"currency"`
-	Amount          catalog.Decimal     `json:"amount"`
-	SpentAmount     catalog.Decimal     `json:"spent_amount"`
-	RemainingAmount catalog.Decimal     `json:"remaining_amount"`
-	ExpiredAmount   catalog.Decimal     `json:"expired_amount"`
-	RefundedAmount  catalog.Decimal     `json:"refunded_amount"`
-	Priority        int                 `json:"priority"`
-	Status          CreditGrantStatus   `json:"status"`
-	FundingSource   CreditFundingSource `json:"funding_source"`
-	PaidAmount      catalog.Decimal     `json:"paid_amount"`
-	PaidCurrency    *catalog.Currency   `json:"paid_currency"`
-	SourceID        *string             `json:"source_id"`
-	Description     *string             `json:"description"`
-	EffectiveAt     time.Time           `json:"effective_at"`
-	ExpiresAt       *time.Time          `json:"expires_at"`
-	VoidedAt        *time.Time          `json:"voided_at"`
-	CreatedAt       time.Time           `json:"created_at"`
-	Replayed        bool                `json:"replayed"`
+	ID                   CreditGrantID       `json:"id"`
+	CustomerID           CustomerID          `json:"customer_id"`
+	Currency             catalog.Currency    `json:"currency"`
+	Amount               catalog.Decimal     `json:"amount"`
+	SpentAmount          catalog.Decimal     `json:"spent_amount"`
+	RemainingAmount      catalog.Decimal     `json:"remaining_amount"`
+	ExpiredAmount        catalog.Decimal     `json:"expired_amount"`
+	RefundedAmount       catalog.Decimal     `json:"refunded_amount"`
+	Priority             int                 `json:"priority"`
+	Status               CreditGrantStatus   `json:"status"`
+	FundingSource        CreditFundingSource `json:"funding_source"`
+	PaidAmount           catalog.Decimal     `json:"paid_amount"`
+	PaidCurrency         *catalog.Currency   `json:"paid_currency"`
+	SourceID             *string             `json:"source_id"`
+	Description          *string             `json:"description"`
+	ApplicableProductIDs []ProductID         `json:"applicable_product_ids"`
+	ApplicableMeterKeys  []string            `json:"applicable_meter_keys"`
+	ApplicableOrigins    []InvoiceOrigin     `json:"applicable_origins"`
+	EffectiveAt          time.Time           `json:"effective_at"`
+	ExpiresAt            *time.Time          `json:"expires_at"`
+	VoidedAt             *time.Time          `json:"voided_at"`
+	CreatedAt            time.Time           `json:"created_at"`
+	Replayed             bool                `json:"replayed"`
 }
 
 // CreditGrantListParams filters a customer's credit grants, newest first.

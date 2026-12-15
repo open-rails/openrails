@@ -129,19 +129,21 @@ type OpeningAgreementPayload struct {
 }
 
 type ImportDeclaredPayload struct {
-	CollectionPolicy   models.CollectionPolicy
-	Rail               models.Rail
-	RailSubscriptionID string
-	PriceID            uuid.UUID
-	ProductID          uuid.UUID
-	Status             models.SubscriptionStatus
-	StartedAt          *time.Time
-	PeriodStart        *time.Time
-	PeriodEnd          *time.Time
-	CanceledAt         *time.Time
-	EndedAt            *time.Time
-	EndReason          *models.EndReason
-	CancelAtPeriodEnd  bool
+	CollectionPolicy              models.CollectionPolicy
+	Rail                          models.Rail
+	RailSubscriptionID            string
+	PriceID                       uuid.UUID
+	ProductID                     uuid.UUID
+	AccessDurationHoursSnapshot   *int
+	ProviderAccessDefaultSnapshot *bool
+	Status                        models.SubscriptionStatus
+	StartedAt                     *time.Time
+	PeriodStart                   *time.Time
+	PeriodEnd                     *time.Time
+	CanceledAt                    *time.Time
+	EndedAt                       *time.Time
+	EndReason                     *models.EndReason
+	CancelAtPeriodEnd             bool
 }
 
 type ProviderReadPayload struct {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -55,6 +56,9 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	}
 	deposits := make([]ledger.DepositParams, len(items))
 	seen := make(map[[2]string]bool, len(items))
+	var allProductIDs []uuid.UUID
+	productIDSeen := map[uuid.UUID]bool{}
+	needMeters := false
 	for i, item := range items {
 		param := func(field string) string { return apperr.ItemParam(i, field) }
 		if item.CustomerID.IsZero() {
@@ -142,10 +146,95 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if amount <= 0 {
 			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
 		}
+		if len(item.ApplicableProductIDs) > ledger.MaxScopeItems {
+			return nil, apperr.Invalidf("applicable_product_ids accepts at most %d products", ledger.MaxScopeItems).WithParam(param("applicable_product_ids"))
+		}
+		var productUUIDs []uuid.UUID
+		for _, pid := range item.ApplicableProductIDs {
+			if pid.IsZero() {
+				return nil, apperr.Invalidf("applicable_product_ids must not contain a zero product_id").WithParam(param("applicable_product_ids"))
+			}
+			productUUIDs = append(productUUIDs, pid.UUID())
+		}
+		if len(item.ApplicableMeterKeys) > ledger.MaxScopeItems {
+			return nil, apperr.Invalidf("applicable_meter_keys accepts at most %d meters", ledger.MaxScopeItems).WithParam(param("applicable_meter_keys"))
+		}
+		for _, k := range item.ApplicableMeterKeys {
+			if strings.TrimSpace(k) == "" || strings.TrimSpace(k) != k {
+				return nil, apperr.Invalidf("applicable_meter_keys must not contain blank meter keys").WithParam(param("applicable_meter_keys"))
+			}
+			if k == "rated-spend" {
+				return nil, apperr.Invalidf("applicable_meter_keys must not name %q", "rated-spend").WithParam(param("applicable_meter_keys"))
+			}
+		}
+		for _, o := range item.ApplicableOrigins {
+			if !ledger.ValidInvoiceOrigin(o) {
+				return nil, apperr.Invalidf("applicable_origins contains invalid origin %q", o).WithParam(param("applicable_origins"))
+			}
+		}
+		scope := ledger.CanonicalizeGrantScope(ledger.GrantScope{
+			ProductIDs: productUUIDs,
+			MeterKeys:  item.ApplicableMeterKeys,
+			Origins:    item.ApplicableOrigins,
+		})
+		if len(scope.MeterKeys) > 0 && len(scope.Origins) > 0 && !slices.Contains(scope.Origins, billing.InvoiceOriginUsage) {
+			return nil, apperr.Invalidf("applicable_meter_keys requires applicable_origins to include %q", billing.InvoiceOriginUsage).WithParam(param("applicable_origins"))
+		}
+		for _, pid := range scope.ProductIDs {
+			if !productIDSeen[pid] {
+				productIDSeen[pid] = true
+				allProductIDs = append(allProductIDs, pid)
+			}
+		}
+		if len(scope.MeterKeys) > 0 {
+			needMeters = true
+		}
 		deposits[i] = ledger.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
 			Funding: funding, Priority: item.Priority,
+			ApplicableProductIDs: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: scope.Origins,
+		}
+	}
+	if len(allProductIDs) > 0 || needMeters {
+		mid, merr := merchant.Require(ctx)
+		if merr != nil {
+			return nil, merr
+		}
+		q := s.rt.DB.Gen(ctx)
+		if len(allProductIDs) > 0 {
+			rows, perr := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: allProductIDs})
+			if perr != nil {
+				return nil, perr
+			}
+			known := make(map[uuid.UUID]bool, len(rows))
+			for _, row := range rows {
+				known[row.ID] = true
+			}
+			for i, dep := range deposits {
+				for _, pid := range dep.ApplicableProductIDs {
+					if !known[pid] {
+						return nil, apperr.Invalidf("unknown product_id %s in applicable_product_ids", billing.ProductID(pid)).WithParam(apperr.ItemParam(i, "applicable_product_ids"))
+					}
+				}
+			}
+		}
+		if needMeters {
+			meters, merr := q.ListCatalogMeters(ctx, mid.UUID())
+			if merr != nil {
+				return nil, merr
+			}
+			known := make(map[string]bool, len(meters))
+			for _, m := range meters {
+				known[m.Key] = true
+			}
+			for i, dep := range deposits {
+				for _, k := range dep.ApplicableMeterKeys {
+					if !known[k] {
+						return nil, apperr.Invalidf("unknown meter key %q in applicable_meter_keys", k).WithParam(apperr.ItemParam(i, "applicable_meter_keys"))
+					}
+				}
+			}
 		}
 	}
 	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)

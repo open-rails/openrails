@@ -239,14 +239,14 @@ func Of(rp ratecard.RatePrice) ChargeModel {
 	return cm
 }
 
-// ForCell is the per-unit ChargeModel of one matrix cell: the cell's
+// ForCell is the per-unit ChargeModel of one matrix cell key: the cell's
 // unit_amount with the price's divisor and rounding, and the cell's cap or else
 // the price's. It is false when the price is not a matrix or has no such cell.
-func ForCell(rp ratecard.RatePrice, dimValue string) (ChargeModel, bool) {
+func ForCell(rp ratecard.RatePrice, cellKey string) (ChargeModel, bool) {
 	if rp.PerUnit == nil || rp.PerUnit.Matrix == nil {
 		return ChargeModel{}, false
 	}
-	cell, ok := rp.PerUnit.Matrix.Cells[dimValue]
+	cell, ok := rp.PerUnit.Matrix.Cells[cellKey]
 	if !ok {
 		return ChargeModel{}, false
 	}

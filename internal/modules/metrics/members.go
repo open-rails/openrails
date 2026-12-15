@@ -196,7 +196,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
     UNION ALL
     SELECT b.customer_id, b.product_id` + sc.unit("b") + `, 'subscription'::text AS source_type,
            b.win_start AS starts_at, b.renews_at AS ends_at, b.subscription_id,
-           COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, b.access_revoked_at), 'infinity'::timestamptz) AS closes_at
+           COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, sup.superseded_at, b.access_revoked_at), 'infinity'::timestamptz) AS closes_at
     FROM (
       SELECT o.customer_id, l.product_id` + sc.keyCol("l") + `, s.id AS subscription_id,
              COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) AS win_start,
@@ -215,16 +215,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                s.calendar_anchor_at,
                NULL::timestamptz,
                o.due_at
-             ) AS raw_end,
-             (SELECT MIN(ch.occurred_at)
-              FROM billing.subscription_changes ch
-              JOIN billing.prices tp ON tp.merchant_id = ch.merchant_id AND tp.id = ch.to_price_id
-              WHERE ch.merchant_id = s.merchant_id
-                AND ch.subscription_id = s.id
-                AND ch.kind IN ('price', 'item_updated')
-                AND tp.product_id <> l.product_id
-                AND ch.occurred_at >= COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at)
-             ) AS superseded_at
+             ) AS raw_end
       FROM billing.invoices o
       JOIN billing.invoice_lines l
         ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -239,15 +230,26 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
         ON pay.merchant_id = o.merchant_id AND pay.id = o.payment_id AND pay.deleted_at IS NULL
       WHERE o.merchant_id = @m
         AND o.status = 'paid'
-        AND (o.period_ends_at > ` + lo + `::timestamptz OR o.period_ends_at IS NULL OR l.access_duration_hours IS NOT NULL OR s.access_duration_hours_snapshot IS NOT NULL)
+        AND (o.period_ends_at > ` + lo + `::timestamptz OR l.service_ends_at > ` + lo + `::timestamptz OR (o.period_ends_at IS NULL AND l.service_ends_at IS NULL) OR (COALESCE(l.access_duration_hours, s.access_duration_hours_snapshot) IS NOT NULL AND COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) + make_interval(hours => COALESCE(l.access_duration_hours, s.access_duration_hours_snapshot)) > ` + lo + `::timestamptz))
         AND COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) IS NOT NULL
         AND COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) <= ` + hi + `::timestamptz
         AND (l.service_ended_at IS NULL OR l.service_ended_at > ` + lo + `::timestamptz)
         AND (s.ended_at IS NULL OR COALESCE(s.end_reason, '') = 'upgrade' OR s.ended_at > ` + lo + `::timestamptz)
         AND pay.reversal_kind IS DISTINCT FROM 'chargeback'` + sc.in("l") + `
     ) b
+    LEFT JOIN LATERAL (
+      SELECT MIN(ch.occurred_at) AS superseded_at
+      FROM billing.subscription_changes ch
+      JOIN billing.prices tp ON tp.merchant_id = ch.merchant_id AND tp.id = ch.to_price_id
+      WHERE ch.merchant_id = @m
+        AND ch.subscription_id = b.subscription_id
+        AND ch.kind IN ('price', 'item_updated')
+        AND tp.product_id <> b.product_id
+        AND ch.occurred_at >= b.win_start
+    ) sup ON true
     WHERE NOT (b.ended_clamp IS NOT NULL AND b.win_start >= b.ended_clamp)
-      AND COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, b.access_revoked_at), 'infinity'::timestamptz) > ` + lo + `::timestamptz
+      AND COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.access_revoked_at), 'infinity'::timestamptz) > ` + lo + `::timestamptz
+      AND (sup.superseded_at IS NULL OR sup.superseded_at > ` + lo + `::timestamptz)
     UNION ALL
     SELECT c.customer_id, c.product_id` + sc.unit("c") + `,
            CASE WHEN c.is_grace THEN 'grace'::text ELSE 'subscription'::text END AS source_type,
@@ -289,30 +291,49 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                  ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
                )
              END) AS base_end
-      FROM billing.subscription_items si
-      JOIN billing.subscriptions s
-        ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL
+      FROM (
+        SELECT s.merchant_id, s.id, s.customer_id, s.status, s.collection_policy,
+               s.cancel_at_period_end, s.canceled_at, s.end_reason, s.ended_at,
+               s.provider_read_at, s.calendar_anchor_at, s.current_period_starts_at,
+               s.current_period_ends_at, s.started_at, s.created_at, s.grace_cutoff_at,
+               s.price_id
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = @m AND s.deleted_at IS NULL
+          AND s.status <> 'ended' AND s.status IN ('active', 'past_due')
+        UNION ALL
+        SELECT s.merchant_id, s.id, s.customer_id, s.status, s.collection_policy,
+               s.cancel_at_period_end, s.canceled_at, s.end_reason, s.ended_at,
+               s.provider_read_at, s.calendar_anchor_at, s.current_period_starts_at,
+               s.current_period_ends_at, s.started_at, s.created_at, s.grace_cutoff_at,
+               s.price_id
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = @m AND s.deleted_at IS NULL
+          AND s.status = 'ended' AND s.provider_read_at IS NULL
+          AND s.collection_policy <> 'engine'
+          AND s.ended_at IS NOT NULL AND s.ended_at > ` + lo + `::timestamptz
+      ) s
+      JOIN billing.subscription_items si
+        ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL` + sc.in("si") + `
       LEFT JOIN billing.prices pr
         ON pr.merchant_id = s.merchant_id AND pr.id = COALESCE(si.price_id, s.price_id)
       LEFT JOIN LATERAL (
-        SELECT COALESCE(
-                 (SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
-                  WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id),
-                 (SELECT MAX(bh.ends_at) FROM billing.product_access bh
-                  WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-                    AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
-               ) AS as_of,
+        SELECT COALESCE(ir_agg.imp_as_of, bh_agg.max_end) AS as_of,
                CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL THEN
-                 (NOT EXISTS (SELECT 1 FROM billing.product_access bh
-                              WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-                                AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
-                  OR EXISTS (SELECT 1 FROM billing.product_access bh
-                             WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-                               AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                               AND (bh.ends_at IS NULL OR bh.ends_at >= COALESCE(
-                                 (SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
-                                  WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id), bh.ends_at))))
+                 (NOT bh_agg.has_any OR bh_agg.has_keep)
                ELSE true END AS keeps_book_access
+        FROM (
+          SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) AS imp_as_of
+          FROM billing.import_records ir
+          WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
+        ) ir_agg
+        LEFT JOIN LATERAL (
+          SELECT MAX(bh.ends_at) AS max_end,
+                 count(*) > 0 AS has_any,
+                 COALESCE(bool_or(bh.revoked_at IS NULL AND (bh.ends_at IS NULL OR bh.ends_at >= COALESCE(ir_agg.imp_as_of, bh.ends_at))), false) AS has_keep
+          FROM billing.product_access bh
+          WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
+            AND bh.source_id = s.id::text AND bh.deleted_at IS NULL
+        ) bh_agg ON true
       ) bk ON s.collection_policy <> 'engine' AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
       LEFT JOIN LATERAL (
         SELECT (s.collection_policy = 'engine' AND s.status = 'active' AND EXISTS (
@@ -323,12 +344,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
         )) AS in_flight
       ) inf ON true
-      WHERE si.merchant_id = @m
-        AND si.removed_at IS NULL
-        AND (
-          s.status IN ('active', 'past_due')
-          OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.collection_policy <> 'engine' AND bk.as_of IS NOT NULL AND s.ended_at IS NOT NULL AND s.ended_at > ` + lo + `::timestamptz)
-        )` + sc.in("si") + `
+      WHERE (s.status <> 'ended' OR bk.as_of IS NOT NULL)
     ) c
     WHERE c.win_start IS NOT NULL
       AND c.win_start <= ` + hi + `::timestamptz
@@ -338,47 +354,57 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
            g2.grace_start AS starts_at, g2.grace_end AS ends_at, g2.subscription_id,
            COALESCE(g2.grace_end, 'infinity'::timestamptz) AS closes_at
     FROM (
-      SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, s.id AS subscription_id,
-             COALESCE(
-               billing.derive_sub_period_end(
-                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                 s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
-               ),
-               s.current_period_ends_at
-             ) AS grace_start,
-             LEAST(s.grace_cutoff_at, billing.derive_sub_item_window_end(
-               s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
-               s.end_reason, s.ended_at, s.provider_read_at,
-               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-               s.calendar_anchor_at, si.is_primary,
-               s.current_period_starts_at, s.current_period_ends_at,
+      SELECT g1.customer_id, g1.product_id` + sc.unit("g1") + `, g1.subscription_id,
+             g1.grace_start,
+             LEAST(g1.grace_cutoff_at, billing.derive_sub_item_window_end(
+               g1.status, g1.collection_policy, g1.cancel_at_period_end, g1.canceled_at,
+               g1.end_reason, g1.ended_at, g1.provider_read_at,
+               g1.provider_access_default_snapshot, g1.access_duration_hours_snapshot,
+               g1.calendar_anchor_at, g1.is_primary,
+               g1.current_period_starts_at, g1.current_period_ends_at,
                pr.billing_interval_months, pr.billing_interval_hours,
                NULL::timestamptz, true, inf.in_flight, false,
                ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
              )) AS grace_end
-      FROM billing.subscription_items si
-      JOIN billing.subscriptions s
-        ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL
+      FROM (
+        SELECT s.merchant_id, s.customer_id, si.product_id` + sc.keyCol("si") + `, s.id AS subscription_id,
+               s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+               s.end_reason, s.ended_at, s.provider_read_at,
+               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+               s.calendar_anchor_at, si.is_primary,
+               s.current_period_starts_at, s.current_period_ends_at, s.grace_cutoff_at,
+               COALESCE(si.price_id, s.price_id) AS price_id,
+               COALESCE(
+                 billing.derive_sub_period_end(
+                   si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                   s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
+                 ),
+                 s.current_period_ends_at
+               ) AS grace_start
+        FROM billing.subscription_items si
+        JOIN billing.subscriptions s
+          ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL
+        WHERE si.merchant_id = @m
+          AND si.removed_at IS NULL
+          AND s.status = 'active'
+          AND NOT s.cancel_at_period_end
+          AND s.current_period_ends_at IS NOT NULL` + sc.in("si") + `
+      ) g1
       LEFT JOIN billing.prices pr
-        ON pr.merchant_id = s.merchant_id AND pr.id = COALESCE(si.price_id, s.price_id)
+        ON pr.merchant_id = g1.merchant_id AND pr.id = g1.price_id
       LEFT JOIN LATERAL (
-        SELECT (s.collection_policy = 'engine' AND EXISTS (
+        SELECT (g1.collection_policy = 'engine' AND EXISTS (
           SELECT 1 FROM billing.actions a
-          WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+          WHERE a.merchant_id = g1.merchant_id AND a.subscription_id = g1.subscription_id
             AND a.intent_type = 'subscription_collection'
             AND a.status IN ('in_flight', 'unknown_needs_verify')
             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
         )) AS in_flight
       ) inf ON true
-      WHERE si.merchant_id = @m
-        AND si.removed_at IS NULL
-        AND s.status = 'active'
-        AND NOT s.cancel_at_period_end
-        AND s.current_period_ends_at IS NOT NULL` + sc.in("si") + `
+      WHERE g1.grace_start IS NOT NULL
+        AND g1.grace_start <= ` + hi + `::timestamptz
     ) g2
-    WHERE g2.grace_start IS NOT NULL
-      AND g2.grace_start <= ` + hi + `::timestamptz
-      AND COALESCE(g2.grace_end, 'infinity'::timestamptz) > g2.grace_start
+    WHERE COALESCE(g2.grace_end, 'infinity'::timestamptz) > g2.grace_start
       AND COALESCE(g2.grace_end, 'infinity'::timestamptz) > ` + lo + `::timestamptz
     UNION ALL
     SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, 'subscription'::text AS source_type,
@@ -401,7 +427,12 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
       AND NOT EXISTS (
         SELECT 1 FROM billing.invoices o
         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
-        WHERE o.merchant_id = s.merchant_id AND o.status = 'paid' AND l.source IS NULL AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+        WHERE o.merchant_id = s.merchant_id AND o.status = 'paid' AND o.subscription_id = s.id AND l.source IS NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM billing.invoice_lines l
+        JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+        WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.source IS NULL AND o.status = 'paid' AND o.subscription_id IS NULL
       )` + sc.in("si") + `
   ) x
   WHERE x.starts_at < x.closes_at
@@ -479,11 +510,17 @@ func memberSegments(edges, asOf, lo, hi, suspDunning, suspHeld string, sc produc
              ELSE interval '1 month'
            END AS cadence
     FROM s
-    JOIN cards cv ON cv.method = s.method
+    JOIN (
+      SELECT w.subscription_id, max(w.renews) AS max_renews
+      FROM w
+      WHERE w.subscription_id IS NOT NULL AND w.source_type = 'subscription'
+      GROUP BY w.subscription_id
+      HAVING max(w.renews) IS NOT NULL
+    ) wr ON wr.subscription_id = s.id
+    JOIN cards cv ON cv.method = s.method AND cv.expires_at <= wr.max_renews
     LEFT JOIN billing.prices price ON price.merchant_id = @m AND price.id = s.price_id
     LEFT JOIN LATERAL ` + mrrhistory.PriceCycleSQL("price") + ` pcy ON price.id IS NOT NULL
     LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = @m AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key
-    WHERE cv.expires_at <= (SELECT max(w.renews) FROM w WHERE w.subscription_id = s.id AND w.source_type = 'subscription')
   ) sc
   WHERE (sc.status = 'active' AND (
           (sc.current_period_starts_at IS NOT NULL AND sc.current_period_starts_at >= sc.expires_at)

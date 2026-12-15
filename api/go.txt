@@ -1987,6 +1987,9 @@ pkg openrails/billing, type CreateCreditGrantBatchResult struct
 pkg openrails/billing, type CreateCreditGrantBatchResult struct, Items []CreditGrant `json:"items"`
 pkg openrails/billing, type CreateCreditGrantParams struct
 pkg openrails/billing, type CreateCreditGrantParams struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type CreateCreditGrantParams struct, ApplicableMeterKeys []string `json:"applicable_meter_keys,omitempty"`
+pkg openrails/billing, type CreateCreditGrantParams struct, ApplicableOrigins []InvoiceOrigin `json:"applicable_origins,omitempty"`
+pkg openrails/billing, type CreateCreditGrantParams struct, ApplicableProductIDs []ProductID `json:"applicable_product_ids,omitempty"`
 pkg openrails/billing, type CreateCreditGrantParams struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CreateCreditGrantParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateCreditGrantParams struct, Description *string `json:"description,omitempty"`
@@ -2205,6 +2208,9 @@ pkg openrails/billing, type CreditBalance struct, Unit *PricingUnit `json:"unit"
 pkg openrails/billing, type CreditFundingSource string
 pkg openrails/billing, type CreditGrant struct
 pkg openrails/billing, type CreditGrant struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type CreditGrant struct, ApplicableMeterKeys []string `json:"applicable_meter_keys"`
+pkg openrails/billing, type CreditGrant struct, ApplicableOrigins []InvoiceOrigin `json:"applicable_origins"`
+pkg openrails/billing, type CreditGrant struct, ApplicableProductIDs []ProductID `json:"applicable_product_ids"`
 pkg openrails/billing, type CreditGrant struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type CreditGrant struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CreditGrant struct, CustomerID CustomerID `json:"customer_id"`
@@ -6162,10 +6168,13 @@ pkg openrails/catalog, const AggregationUniqueCount Aggregation = "unique_count"
 pkg openrails/catalog, const ApplicationSchemaVersion untyped int = 1
 pkg openrails/catalog, const BalanceAllowance untyped string = "balance"
 pkg openrails/catalog, const BillingPeriodInterval string = "billing_period"
+pkg openrails/catalog, const MatrixCellSeparator untyped rune = 124
+pkg openrails/catalog, const MatrixWildcard string = "*"
 pkg openrails/catalog, const MaxAllowanceLevels untyped int = 32
 pkg openrails/catalog, const MaxApplicationBytes untyped int = 1048576
 pkg openrails/catalog, const MaxApplicationItems untyped int = 2000
 pkg openrails/catalog, const MaxEntitlementReplacements untyped int = 100
+pkg openrails/catalog, const MaxMatrixDimensions untyped int = 8
 pkg openrails/catalog, const MaxQuantity untyped int = 10000
 pkg openrails/catalog, const MaxRateUsagePeriodSeconds untyped int = 604800
 pkg openrails/catalog, const MaxShippingMeasure untyped int = 100000000
@@ -6203,15 +6212,18 @@ pkg openrails/catalog, const UnitScale untyped int = 6
 pkg openrails/catalog, func AllowanceSpends(string, string) (Spends, error)
 pkg openrails/catalog, func AmountScale(Currency) (int, error)
 pkg openrails/catalog, func Currencies() []CurrencyUnits
+pkg openrails/catalog, func EncodeMatrixCellKey(...string) string
 pkg openrails/catalog, func FormatAllowanceAmount(int64, string, int) AllowanceAmount
 pkg openrails/catalog, func FormatDecimal(int64, int) Decimal
 pkg openrails/catalog, func FormatQuantity(int64) Decimal
+pkg openrails/catalog, func MatchMatrixCell[V any](map[string]V, []string) (string, V, bool)
 pkg openrails/catalog, func Null[T any]() Field[T]
 pkg openrails/catalog, func ParseAmount(string) (Amount, error)
 pkg openrails/catalog, func ParseAmountIn(string, Currency) (int64, error)
 pkg openrails/catalog, func ParseApplicationJSON([]byte) (*Application, error)
 pkg openrails/catalog, func ParseApplicationYAML([]byte) (*Application, error)
 pkg openrails/catalog, func ParseCurrency(string) (Currency, error)
+pkg openrails/catalog, func ParseMatrixCellKey(string, int) ([]string, error)
 pkg openrails/catalog, func ParseQuantity(string) (int64, error)
 pkg openrails/catalog, func ReadFile(string) (*Application, error)
 pkg openrails/catalog, func Value[T any](T) Field[T]
@@ -6359,7 +6371,7 @@ pkg openrails/catalog, type Field struct, Value T
 pkg openrails/catalog, type Field[T any] struct
 pkg openrails/catalog, type Matrix struct
 pkg openrails/catalog, type Matrix struct, Cells map[string]MatrixCell `json:"cells"`
-pkg openrails/catalog, type Matrix struct, Dimension string `json:"dimension"`
+pkg openrails/catalog, type Matrix struct, Dimensions []string `json:"dimensions"`
 pkg openrails/catalog, type MatrixCell struct
 pkg openrails/catalog, type MatrixCell struct, MaximumAmount Decimal `json:"maximum_amount,omitempty"`
 pkg openrails/catalog, type MatrixCell struct, UnitAmount Decimal `json:"unit_amount"`

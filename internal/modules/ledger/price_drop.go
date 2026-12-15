@@ -161,7 +161,8 @@ func (s *Service) giveCredit(ctx context.Context, q *gen.Queries, a *usageAccoun
 		}
 		give -= take
 		origin := creditOrigin(t.grant.ID, t.grant.OriginGrantID)
-		if _, err := book.giveBack(ctx, a.customer, a.currency, take, coord, fallKey(coord, t.grant.ID, origin), a.now, t.grant.ExpiresAt, false, &invoice, nil, origin); err != nil {
+		scope := grantScopeFromColumns(t.grant.ApplicableProductIds, t.grant.ApplicableMeterKeys, t.grant.ApplicableOrigins)
+		if _, err := book.giveBack(ctx, a.customer, a.currency, take, coord, fallKey(coord, t.grant.ID, origin), a.now, t.grant.ExpiresAt, false, &invoice, nil, origin, scope); err != nil {
 			return err
 		}
 		moved = true
@@ -174,7 +175,8 @@ func (s *Service) giveCredit(ctx context.Context, q *gen.Queries, a *usageAccoun
 	}
 	for _, t := range plan.lapsed {
 		origin := creditOrigin(t.grant.ID, t.grant.OriginGrantID)
-		if _, err := book.giveBack(ctx, a.customer, a.currency, t.amount, coord, fallKey(coord, t.grant.ID, origin), t.grant.EffectiveAt, t.grant.ExpiresAt, true, &invoice, nil, origin); err != nil {
+		scope := grantScopeFromColumns(t.grant.ApplicableProductIds, t.grant.ApplicableMeterKeys, t.grant.ApplicableOrigins)
+		if _, err := book.giveBack(ctx, a.customer, a.currency, t.amount, coord, fallKey(coord, t.grant.ID, origin), t.grant.EffectiveAt, t.grant.ExpiresAt, true, &invoice, nil, origin, scope); err != nil {
 			return err
 		}
 	}
@@ -258,36 +260,4 @@ func (s *Service) returnCash(ctx context.Context, q *gen.Queries, a *usageAccoun
 	}
 	return q.AddUsagePriceDropLine(ctx, gen.AddUsagePriceDropLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: a.draft.ID, CustomerID: a.customer,
 		Description: "price drop returned on earlier invoices", Source: priceDropSource, Amount: amount, Now: a.now})
-}
-
-// lineCredits is what credit paid of each of the posting's lines and running
-// charges: of what rose, paid, in line order (periods in order, then the
-// running charges); of each fallen period, its credit share given back
-// across its falling lines.
-func (r *posting) lineCredits(paid int64, fallen map[int64]int64) (lines, charges []int64) {
-	lines = make([]int64, len(r.lines))
-	for _, p := range r.periods {
-		left := min(paid, max(p.amount, 0))
-		paid -= left
-		if p.amount < 0 {
-			left = fallen[p.start.UnixMicro()]
-		}
-		for i := p.first; i < p.last && left > 0; i++ {
-			switch amount := r.lines[i].Amount; {
-			case p.amount > 0 && amount > 0:
-				lines[i] = min(amount, left)
-				left -= lines[i]
-			case p.amount < 0 && amount < 0:
-				back := min(-amount, left)
-				lines[i] = -back
-				left -= back
-			}
-		}
-	}
-	charges = make([]int64, len(r.charges))
-	for i, c := range r.charges {
-		charges[i] = min(c.amount, paid)
-		paid -= charges[i]
-	}
-	return lines, charges
 }

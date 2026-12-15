@@ -1,10 +1,12 @@
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -82,6 +84,11 @@ type Issue struct {
 	// EffectiveAt zero is now; ExpiresAt nil never lapses.
 	EffectiveAt time.Time
 	ExpiresAt   *time.Time
+	// ApplicableProductIDs, ApplicableMeterKeys and ApplicableOrigins optionally
+	// restrict what this grant may pay; empty/nil means unrestricted on that axis.
+	ApplicableProductIDs []uuid.UUID
+	ApplicableMeterKeys  []string
+	ApplicableOrigins    []billing.InvoiceOrigin
 }
 
 // priority is the grant's spending priority.
@@ -115,7 +122,329 @@ func (in Issue) validate() error {
 	case in.Source == "" || in.Invoker == "":
 		return fmt.Errorf("balance: a grant needs its source and invoker")
 	}
+	return ValidateGrantScope(GrantScope{
+		ProductIDs: in.ApplicableProductIDs,
+		MeterKeys:  in.ApplicableMeterKeys,
+		Origins:    in.ApplicableOrigins,
+	})
+}
+
+// ValidInvoiceOrigin reports whether origin is a recognized billing.InvoiceOrigin.
+func ValidInvoiceOrigin(origin billing.InvoiceOrigin) bool {
+	switch origin {
+	case billing.InvoiceOriginCheckout, billing.InvoiceOriginMerchant, billing.InvoiceOriginSubscription, billing.InvoiceOriginUsage:
+		return true
+	}
+	return false
+}
+
+// ValidateGrantScope checks a credit grant's applicability scope invariants.
+func ValidateGrantScope(scope GrantScope) error {
+	if len(scope.ProductIDs) > MaxScopeItems {
+		return fmt.Errorf("balance: applicable_product_ids accepts at most %d products", MaxScopeItems)
+	}
+	for _, id := range scope.ProductIDs {
+		if id == uuid.Nil {
+			return fmt.Errorf("balance: applicable_product_ids must not contain a zero UUID")
+		}
+	}
+	if len(scope.MeterKeys) > MaxScopeItems {
+		return fmt.Errorf("balance: applicable_meter_keys accepts at most %d meters", MaxScopeItems)
+	}
+	for _, k := range scope.MeterKeys {
+		if strings.TrimSpace(k) == "" || k != strings.TrimSpace(k) {
+			return fmt.Errorf("balance: applicable_meter_keys must not contain blank meter keys")
+		}
+		if k == "rated-spend" {
+			return fmt.Errorf("balance: applicable_meter_keys must not name %q", "rated-spend")
+		}
+	}
+	hasUsage := false
+	for _, o := range scope.Origins {
+		if !ValidInvoiceOrigin(o) {
+			return fmt.Errorf("balance: invalid applicable_origin %q", o)
+		}
+		if o == billing.InvoiceOriginUsage {
+			hasUsage = true
+		}
+	}
+	if len(scope.MeterKeys) > 0 && len(scope.Origins) > 0 && !hasUsage {
+		return fmt.Errorf("balance: applicable_meter_keys requires applicable_origins to include %q", billing.InvoiceOriginUsage)
+	}
 	return nil
+}
+
+// CanonicalizeGrantScope deduplicates, sorts, and normalizes empty slices to
+// nil on all three applicability scope axes.
+func CanonicalizeGrantScope(scope GrantScope) GrantScope {
+	return GrantScope{
+		ProductIDs: canonicalProductIDs(scope.ProductIDs),
+		MeterKeys:  canonicalStrings(scope.MeterKeys),
+		Origins:    canonicalOrigins(scope.Origins),
+	}
+}
+
+func canonicalProductIDs(ids []uuid.UUID) []uuid.UUID {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := slices.Clone(ids)
+	slices.SortFunc(out, compareUUID)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func canonicalStrings(vals []string) []string {
+	if len(vals) == 0 {
+		return nil
+	}
+	out := slices.Clone(vals)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func canonicalOrigins(origins []billing.InvoiceOrigin) []billing.InvoiceOrigin {
+	if len(origins) == 0 {
+		return nil
+	}
+	out := slices.Clone(origins)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func originsToStrings(origins []billing.InvoiceOrigin) []string {
+	canon := canonicalOrigins(origins)
+	if len(canon) == 0 {
+		return nil
+	}
+	out := make([]string, len(canon))
+	for i, o := range canon {
+		out[i] = string(o)
+	}
+	return out
+}
+
+func originsFromStrings(raw []string) []billing.InvoiceOrigin {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]billing.InvoiceOrigin, len(raw))
+	for i, s := range raw {
+		out[i] = billing.InvoiceOrigin(s)
+	}
+	return canonicalOrigins(out)
+}
+
+func grantScopeFromColumns(productIDs []uuid.UUID, meterKeys, origins []string) GrantScope {
+	return GrantScope{
+		ProductIDs: canonicalProductIDs(productIDs),
+		MeterKeys:  canonicalStrings(meterKeys),
+		Origins:    originsFromStrings(origins),
+	}
+}
+
+// MatchesScope reports whether a grant with grantScope may pay a target draw
+// context. Evaluation is strictly fail-closed: every restricted axis on the
+// grant must be explicitly present and matched on target.
+func MatchesScope(grantScope GrantScope, target DrawScope) bool {
+	if len(grantScope.Origins) > 0 {
+		if target.Origin == "" || !slices.Contains(grantScope.Origins, target.Origin) {
+			return false
+		}
+	}
+	if len(grantScope.ProductIDs) > 0 {
+		if target.ProductID == nil || *target.ProductID == uuid.Nil || !slices.Contains(grantScope.ProductIDs, *target.ProductID) {
+			return false
+		}
+	}
+	if len(grantScope.MeterKeys) > 0 {
+		if target.MeterKey == "" || !slices.Contains(grantScope.MeterKeys, target.MeterKey) {
+			return false
+		}
+	}
+	return true
+}
+
+// SpendableGrant is a live grant row used by pure drawdown planning
+// (PlanScopedDraw).
+type SpendableGrant struct {
+	ID            uuid.UUID
+	Priority      int16
+	ExpiresAt     *time.Time
+	CreatedAt     time.Time
+	Available     int64
+	FundingSource string
+	Source        string
+	Scope         GrantScope
+}
+
+// DrawLeg is the merged drawdown amount from one grant across all allocations
+// in a single atomic spend (at most one leg per grant_id).
+type DrawLeg struct {
+	GrantID uuid.UUID
+	Amount  int64
+}
+
+// ScopedDrawPlan is the result of planning a multi-allocation drawdown against
+// a customer's live grants in waterfall order.
+type ScopedDrawPlan struct {
+	// Credited holds the exact amount credited to each input allocation,
+	// aligned by index with the allocations slice.
+	Credited []int64
+	// Total is the sum of Credited (and equals the sum of Legs' amounts).
+	Total int64
+	// Legs holds the merged drawdown per grant in waterfall order (at most one
+	// leg per grant_id, every leg Amount > 0).
+	Legs []DrawLeg
+}
+
+// SpendableGrantsFromLive converts ListLiveWalletGrantsRow rows to SpendableGrant.
+func SpendableGrantsFromLive(rows []gen.ListLiveWalletGrantsRow) []SpendableGrant {
+	out := make([]SpendableGrant, len(rows))
+	for i, r := range rows {
+		out[i] = SpendableGrant{
+			ID:            r.ID,
+			Priority:      r.Priority,
+			ExpiresAt:     r.ExpiresAt,
+			CreatedAt:     r.CreatedAt,
+			Available:     r.Available,
+			FundingSource: r.FundingSource,
+			Source:        r.Source,
+			Scope:         grantScopeFromColumns(r.ApplicableProductIds, r.ApplicableMeterKeys, r.ApplicableOrigins),
+		}
+	}
+	return out
+}
+
+// SpendableGrantsFromLocked converts LockLiveWalletGrantsRow rows to SpendableGrant.
+func SpendableGrantsFromLocked(rows []gen.LockLiveWalletGrantsRow) []SpendableGrant {
+	out := make([]SpendableGrant, len(rows))
+	for i, r := range rows {
+		out[i] = SpendableGrant{
+			ID:            r.ID,
+			Priority:      r.Priority,
+			ExpiresAt:     r.ExpiresAt,
+			CreatedAt:     r.CreatedAt,
+			Available:     r.Available,
+			FundingSource: r.FundingSource,
+			Source:        r.Source,
+			Scope:         grantScopeFromColumns(r.ApplicableProductIds, r.ApplicableMeterKeys, r.ApplicableOrigins),
+		}
+	}
+	return out
+}
+
+func compareGrantsWaterfall(a, b SpendableGrant) int {
+	if c := cmp.Compare(a.Priority, b.Priority); c != 0 {
+		return c
+	}
+	aScoped, bScoped := a.Scope.IsScoped(), b.Scope.IsScoped()
+	if aScoped != bScoped {
+		if aScoped {
+			return -1
+		}
+		return 1
+	}
+	if c := compareOptionalTimeNullsLast(a.ExpiresAt, b.ExpiresAt); c != 0 {
+		return c
+	}
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
+	}
+	return compareUUID(a.ID, b.ID)
+}
+
+func compareOptionalTimeNullsLast(a, b *time.Time) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	default:
+		return a.Compare(*b)
+	}
+}
+
+// PlanScopedDraw computes the deterministic multi-allocation drawdown plan in
+// waterfall order (priority ASC, scoped before unrestricted, expires_at ASC
+// NULLS LAST, created_at ASC, id ASC). It returns per-allocation credited
+// amounts and merged per-grant draw legs (at most one leg per grant_id).
+func PlanScopedDraw(grants []SpendableGrant, allocations []ScopedAllocation, excludeRecurring bool) ScopedDrawPlan {
+	return PlanScopedDrawCapped(grants, allocations, excludeRecurring, math.MaxInt64)
+}
+
+// PlanScopedDrawCapped is PlanScopedDraw bounded to draw at most maxTotal in
+// aggregate across all allocations while preserving waterfall order.
+func PlanScopedDrawCapped(grants []SpendableGrant, allocations []ScopedAllocation, excludeRecurring bool, maxTotal int64) ScopedDrawPlan {
+	plan := ScopedDrawPlan{
+		Credited: make([]int64, len(allocations)),
+	}
+	if len(grants) == 0 || len(allocations) == 0 || maxTotal <= 0 {
+		return plan
+	}
+	remaining := make([]int64, len(allocations))
+	var totalNeed int64
+	for i, a := range allocations {
+		if a.Amount > 0 {
+			remaining[i] = a.Amount
+			totalNeed = satAdd(totalNeed, a.Amount)
+		}
+	}
+	if totalNeed <= 0 {
+		return plan
+	}
+	ordered := slices.Clone(grants)
+	slices.SortFunc(ordered, compareGrantsWaterfall)
+
+	budget := min(totalNeed, maxTotal)
+	for _, g := range ordered {
+		if budget == 0 {
+			break
+		}
+		if g.Available <= 0 {
+			continue
+		}
+		if excludeRecurring && (g.FundingSource == string(Recurring) || g.Source == "allowance") {
+			continue
+		}
+		avail := g.Available
+		var legAmount int64
+		for i, a := range allocations {
+			if avail == 0 || budget == 0 {
+				break
+			}
+			if remaining[i] <= 0 || !MatchesScope(g.Scope, a.Scope) {
+				continue
+			}
+			take := min(avail, remaining[i], budget)
+			if take <= 0 {
+				continue
+			}
+			avail -= take
+			remaining[i] -= take
+			budget -= take
+			plan.Credited[i] += take
+			legAmount += take
+		}
+		if legAmount > 0 {
+			plan.Total += legAmount
+			plan.Legs = append(plan.Legs, DrawLeg{GrantID: g.ID, Amount: legAmount})
+		}
+	}
+	return plan
 }
 
 // UnitScale is the decimal scale a grant of code is written at: the registry's
@@ -215,11 +544,17 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 	if in.Description != nil && *in.Description == "" {
 		in.Description = nil
 	}
+	scope := CanonicalizeGrantScope(GrantScope{
+		ProductIDs: in.ApplicableProductIDs,
+		MeterKeys:  in.ApplicableMeterKeys,
+		Origins:    in.ApplicableOrigins,
+	})
 	grant, err := b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
 		MerchantID: b.merchant, CustomerID: in.Customer, Currency: in.Currency, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
 		Priority: int16(in.priority()), FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency, // #nosec G115 -- validated 0 to 255
 		Source: in.Source, SourceID: sourceID, Invoker: in.Invoker, ProductID: in.Product, InvoiceLineID: in.InvoiceLine,
 		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt,
+		ApplicableProductIds: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: originsToStrings(scope.Origins),
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the grant: %w", err)
@@ -269,7 +604,10 @@ func (b *Book) SettleOverdraft(ctx context.Context, customer uuid.UUID, currency
 	if w.Overdraft == 0 {
 		return 0, nil
 	}
-	grants, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now()})
+	usageOrigin := string(billing.InvoiceOriginUsage)
+	grants, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{
+		MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now(), Origin: &usageOrigin,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("balance: list grants: %w", err)
 	}
@@ -308,11 +646,13 @@ const DuplicateRefundReturnKeyPrefix = "dupr-return:"
 // RestoreDuplicateRefund issues a failed refund slice on the terms of the original free grant.
 func (b *Book) RestoreDuplicateRefund(ctx context.Context, from gen.BillingCreditGrant, amount int64, sourceID string) error {
 	priority := int(from.Priority)
+	scope := grantScopeFromColumns(from.ApplicableProductIds, from.ApplicableMeterKeys, from.ApplicableOrigins)
 	_, err := b.Issue(ctx, Issue{
 		Customer: from.CustomerID, Currency: from.Currency, Amount: amount,
 		Funding: FundingSource(from.FundingSource), Priority: &priority,
 		Source: DuplicateRefundReturnSource, SourceID: sourceID, Invoker: "openrails",
 		Description: from.Description, ExpiresAt: from.ExpiresAt,
+		ApplicableProductIDs: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: scope.Origins,
 	})
 	return err
 }
@@ -326,7 +666,7 @@ func (b *Book) RestoreDuplicateRefund(ctx context.Context, from gen.BillingCredi
 // id alone for what no draw explains. A replay finds the grant already given.
 func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, expiresAt *time.Time,
 	invoice *uuid.UUID) (gen.BillingCreditGrant, error) {
-	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, b.now(), expiresAt, false, invoice, nil, nil)
+	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, b.now(), expiresAt, false, invoice, nil, nil, GrantScope{})
 }
 
 // Draw names the spends that drew credit into something that may give it
@@ -393,7 +733,8 @@ func (b *Book) GiveBackDrawn(ctx context.Context, customer uuid.UUID, currency s
 		if lapsed {
 			effective = grant.EffectiveAt
 		}
-		_, err = b.giveBack(ctx, customer, currency, parts[id], coord, key, effective, grant.ExpiresAt, lapsed, invoice, &grant, origin)
+		scope := grantScopeFromColumns(grant.ApplicableProductIds, grant.ApplicableMeterKeys, grant.ApplicableOrigins)
+		_, err = b.giveBack(ctx, customer, currency, parts[id], coord, key, effective, grant.ExpiresAt, lapsed, invoice, &grant, origin, scope)
 		if err != nil {
 			return err
 		}
@@ -409,7 +750,7 @@ func creditOrigin(id uuid.UUID, origin *uuid.UUID) *uuid.UUID {
 }
 
 func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective time.Time, expiresAt *time.Time,
-	lapsed bool, invoice *uuid.UUID, from *gen.BillingCreditGrant, origin *uuid.UUID) (gen.BillingCreditGrant, error) {
+	lapsed bool, invoice *uuid.UUID, from *gen.BillingCreditGrant, origin *uuid.UUID, scope GrantScope) (gen.BillingCreditGrant, error) {
 	coord.SourceID = sourceID + "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingCreditGrant{}, err
@@ -429,10 +770,14 @@ func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return grant, err
 	}
+	canonScope := CanonicalizeGrantScope(scope)
 	in := gen.InsertWalletGrantParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
 		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: effective, ExpiresAt: expiresAt,
-		OriginGrantID: origin,
+		OriginGrantID:        origin,
+		ApplicableProductIds: canonScope.ProductIDs,
+		ApplicableMeterKeys:  canonScope.MeterKeys,
+		ApplicableOrigins:    originsToStrings(canonScope.Origins),
 	}
 	movement := Spend
 	if from != nil {
@@ -479,26 +824,68 @@ func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string
 	return grant, nil
 }
 
-// Line is an invoice line a spend of credit pays, priced in the grant's unit:
-// its movements name its invoice.
+// SpendLine is an invoice line a spend of credit pays, carrying its invoice
+// and applicability scope: its movements name its invoice.
 type SpendLine struct {
 	Invoice     uuid.UUID
 	InvoiceLine uuid.UUID
 	Product     *uuid.UUID
+	Origin      billing.InvoiceOrigin
+	MeterKey    string
+}
+
+// Scope returns the drawdown scope represented by l (empty/fail-closed if nil).
+func (l *SpendLine) Scope() DrawScope {
+	if l == nil {
+		return DrawScope{}
+	}
+	var productID *uuid.UUID
+	if l.Product != nil && *l.Product != uuid.Nil {
+		p := *l.Product
+		productID = &p
+	}
+	return DrawScope{
+		Origin:    l.Origin,
+		ProductID: productID,
+		MeterKey:  l.MeterKey,
+	}
+}
+
+func scopeOriginArg(origin billing.InvoiceOrigin) *string {
+	if origin == "" {
+		return nil
+	}
+	s := string(origin)
+	return &s
+}
+
+func scopeProductArg(id *uuid.UUID) *uuid.UUID {
+	if id == nil || *id == uuid.Nil {
+		return nil
+	}
+	p := *id
+	return &p
+}
+
+func scopeStringArg(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // Spend consumes amount from the customer's live grants in spending order
-// (priority, then the soonest expiry, none last, then the oldest), locked in
-// that order: one spend per grant drawn, each at the caller's key. It is the
-// one spending path; every read that projects spending uses the same order.
-// Nothing is applied unless the grants cover amount; compose inside a
-// transaction.
+// (priority, then scoped before unrestricted, then the soonest expiry, none
+// last, then the oldest), locked in that order: one spend per grant drawn,
+// each at the caller's key. It is the one spending path; every read that
+// projects spending uses the same order. Nothing is applied unless the grants
+// cover amount; compose inside a transaction.
 func (b *Book) Spend(ctx context.Context, customer uuid.UUID, currency string, amount int64, invoker, resource string, coord Coord) (bool, error) {
 	return b.SpendInto(ctx, customer, currency, amount, invoker, resource, coord, nil)
 }
 
 // SpendInto is Spend paying an invoice line priced in the grant's unit; nil is
-// usage.
+// an unscoped draw (matches unrestricted grants only).
 func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency string, amount int64, invoker, resource string, coord Coord, into *SpendLine) (applied bool, err error) {
 	if amount <= 0 {
 		return false, fmt.Errorf("balance: spend amount must be positive, got %d", amount)
@@ -510,8 +897,10 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 	if prior, err := b.atKey(ctx, customer, currency, Spend, coord); err != nil || len(prior) > 0 {
 		return false, err
 	}
+	scope := into.Scope()
 	grants, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now(), LiveAt: b.liveAt,
+		Origin: scopeOriginArg(scope.Origin), ProductID: scopeProductArg(scope.ProductID), MeterKey: scopeStringArg(scope.MeterKey),
 	})
 	if err != nil {
 		return false, fmt.Errorf("balance: list grants: %w", err)
@@ -558,6 +947,67 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 		left -= take
 	}
 	return applied, nil
+}
+
+// SpendAllocations draws as much as matching live grants cover across
+// allocations under one idempotency coordinate: it locks live grants via
+// LockLiveWalletGrants, plans with PlanScopedDraw, and posts at most one
+// credit_transactions row per grant_id.
+func (b *Book) SpendAllocations(ctx context.Context, customer uuid.UUID, currency string, allocations []ScopedAllocation, invoker, resource string, coord Coord, invoice *uuid.UUID) (ScopedDrawPlan, bool, error) {
+	return b.spendAllocations(ctx, customer, currency, allocations, math.MaxInt64, invoker, resource, coord, invoice)
+}
+
+// SpendAllocationsUpTo is SpendAllocations bounded to draw at most maxTotal in
+// aggregate across all allocations.
+func (b *Book) SpendAllocationsUpTo(ctx context.Context, customer uuid.UUID, currency string, allocations []ScopedAllocation, maxTotal int64, invoker, resource string, coord Coord, invoice *uuid.UUID) (ScopedDrawPlan, bool, error) {
+	return b.spendAllocations(ctx, customer, currency, allocations, maxTotal, invoker, resource, coord, invoice)
+}
+
+func (b *Book) spendAllocations(ctx context.Context, customer uuid.UUID, currency string, allocations []ScopedAllocation, maxTotal int64, invoker, resource string, coord Coord, invoice *uuid.UUID) (ScopedDrawPlan, bool, error) {
+	empty := ScopedDrawPlan{Credited: make([]int64, len(allocations))}
+	if len(allocations) == 0 || maxTotal <= 0 {
+		return empty, false, nil
+	}
+	hasPositive := false
+	for _, a := range allocations {
+		if a.Amount > 0 {
+			hasPositive = true
+			break
+		}
+	}
+	if !hasPositive {
+		return empty, false, nil
+	}
+	if err := b.LockCustomer(ctx, customer); err != nil {
+		return empty, false, err
+	}
+	// A spend committed at this key replays, whatever grants it drew.
+	if prior, err := b.atKey(ctx, customer, currency, Spend, coord); err != nil || len(prior) > 0 {
+		return empty, false, err
+	}
+	rows, err := b.q.LockLiveWalletGrants(ctx, gen.LockLiveWalletGrantsParams{
+		MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now(), LiveAt: b.liveAt,
+	})
+	if err != nil {
+		return empty, false, fmt.Errorf("balance: list grants: %w", err)
+	}
+	plan := PlanScopedDrawCapped(SpendableGrantsFromLocked(rows), allocations, b.excludeRecurring, maxTotal)
+	if plan.Total == 0 {
+		return plan, false, nil
+	}
+	var applied bool
+	for _, leg := range plan.Legs {
+		inv, res := invoker, resource
+		_, grantApplied, err := b.Post(ctx, Transaction{
+			Customer: customer, Currency: currency, Type: Spend, Grant: leg.GrantID, Amount: -leg.Amount,
+			Coord: coord, Invoker: &inv, Resource: &res, Invoice: invoice,
+		})
+		if err != nil {
+			return plan, applied, fmt.Errorf("balance: spend from grant %s: %w", leg.GrantID, err)
+		}
+		applied = applied || grantApplied
+	}
+	return plan, applied, nil
 }
 
 // SettleRunningCharges posts the customer's usage before an instant and what

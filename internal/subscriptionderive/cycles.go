@@ -406,6 +406,17 @@ func resolveStage1(ci canonicalInput) stage1State {
 				if p.ProductID != uuid.Nil {
 					st.productID = p.ProductID
 				}
+				if p.ProviderAccessDefaultSnapshot != nil {
+					st.providerAccessDefaultSnapshot = *p.ProviderAccessDefaultSnapshot
+					if *p.ProviderAccessDefaultSnapshot {
+						st.accessDurationHoursSnapshot = nil
+					} else {
+						st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+					}
+				} else if p.AccessDurationHoursSnapshot != nil {
+					st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+					st.providerAccessDefaultSnapshot = false
+				}
 				if p.Status != "" {
 					st.importStatus = p.Status
 				}

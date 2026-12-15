@@ -136,7 +136,7 @@ const meteredPriceSchema = priceIdentitySchema.extend({
           maximum_amount: amount.optional(),
           matrix: z
             .object({
-              dimension: z.string(),
+              dimensions: z.array(z.string()),
               cells: z
                 .record(
                   z.string(),

@@ -216,7 +216,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 				}
 				if hasBalance {
 					if readOnlySystem {
-						avail, aerr := previewFiatCredit(ctx, q, mid.UUID(), sub.CustomerID, terms.Currency, terms.Amount-creditedAmount, admittedAt)
+						avail, aerr := previewFiatCredit(ctx, q, mid.UUID(), sub.CustomerID, terms.Currency, renewalTermsAllocations(terms, creditedAmount), admittedAt)
 						if aerr != nil {
 							return aerr
 						}
@@ -232,13 +232,14 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 						if oerr != nil {
 							return oerr
 						}
-						need := max(inv.Total-inv.CreditedAmount, 0)
-						if need > 0 {
-							drawn, derr := drawFiatCredit(ctx, d, admittedAt, sub.CustomerID, inv.Currency, need, "renewal", ledger.Coord{
+						allocs := renewalTermsAllocations(terms, inv.CreditedAmount)
+						if len(allocs) > 0 {
+							invID := inv.ID
+							drawn, derr := drawFiatCredit(ctx, d, admittedAt, sub.CustomerID, inv.Currency, allocs, "renewal", ledger.Coord{
 								Operation: ledger.OpInvoice,
 								Source:    "renewal_credit",
 								SourceID:  fmt.Sprintf("%s:%d", inv.ID, inv.CreditedAmount),
-							}, &ledger.SpendLine{Invoice: inv.ID})
+							}, &invID)
 							if derr != nil {
 								return derr
 							}

@@ -26,7 +26,7 @@ func TestSettlementPricesEveryAcceptedUsageModel(t *testing.T) {
 		want  int64
 	}{
 		"per_unit":  {price: ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{UnitAmount: 3}}, want: 12},
-		"matrix":    {price: ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{Matrix: &ratecard.Matrix{Dimension: "model", Cells: map[string]ratecard.MatrixCell{"large": {UnitAmount: 5}}}}}, cell: "large", want: 20},
+		"matrix":    {price: ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{Matrix: &ratecard.Matrix{Dimensions: []string{"model"}, Cells: map[string]ratecard.MatrixCell{"large": {UnitAmount: 5}}}}}, cell: "large", want: 20},
 		"graduated": {price: ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []ratecard.RateTier{{UpTo: &ten, UnitAmount: 2}, {UnitAmount: 1}}}}, want: 8},
 		"package":   {price: ratecard.RatePrice{Model: catalog.ModelPackage, Package: &ratecard.PackagePrice{Amount: 7, PackageSize: 3 * catalog.Unit}}, want: 14},
 		"dynamic":   {price: ratecard.RatePrice{Model: catalog.ModelDynamic}, want: stated},
@@ -112,4 +112,83 @@ func TestUsageRatesAtThePlanHeldWhenItOccurred(t *testing.T) {
 	var refused *apperr.Error
 	require.ErrorAs(t, err, &refused, "a meter only plans price, with no default, refuses a customer holding none")
 	require.Equal(t, billing.CodeUsageNotPriced, refused.Code)
+}
+
+func TestUsageQuantitiesMultiDimensionMatrix(t *testing.T) {
+	card := ratingCard{
+		MeterKey:      "tokens",
+		EventType:     "llm",
+		ValueProperty: "tokens",
+		Aggregation:   catalog.AggregationSum,
+		Dimensions: map[string]string{
+			"model":  "model",
+			"region": "$.meta.region",
+			"tier":   "tier",
+		},
+		Price: ratecard.RatePrice{
+			Model: catalog.ModelPerUnit,
+			PerUnit: &ratecard.PerUnitPrice{
+				Matrix: &ratecard.Matrix{
+					Dimensions: []string{"model", "region", "tier"},
+					Cells: map[string]ratecard.MatrixCell{
+						"gpt-4o|us-east|batch": {UnitAmount: 2},
+						"gpt-4o|us-east|*":     {UnitAmount: 4},
+						"gpt-4o|*|batch":       {UnitAmount: 5},
+						"*|us-east|batch":      {UnitAmount: 6},
+						`a\|b|*|*`:             {UnitAmount: 9},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, catalogrules.ValidateUsagePrice("tokens", &card.Price))
+	require.NoError(t, catalogrules.ValidateDimensions("tokens", card.Dimensions, nil, &card.Price))
+
+	rateEvent := func(props map[string]any) (string, int64, error) {
+		qs, err := usageQuantities([]ratingCard{card}, eventFields{Event: catalogrules.Event{Properties: props}})
+		if err != nil {
+			return "", 0, err
+		}
+		require.Len(t, qs, 1)
+		cost, err := qs[0].price(0)
+		return qs[0].cell, cost, err
+	}
+
+	// Exact 3D match: 3 tokens * 2 = 6.
+	cell, cost, err := rateEvent(map[string]any{"tokens": 3, "model": "gpt-4o", "meta": map[string]any{"region": "us-east"}, "tier": "batch"})
+	require.NoError(t, err)
+	require.Equal(t, "gpt-4o|us-east|batch", cell)
+	require.Equal(t, int64(6), cost)
+
+	// 2-exact wildcard: gpt-4o|us-east|* wins for unknown tier (3 * 4 = 12).
+	cell, cost, err = rateEvent(map[string]any{"tokens": 3, "model": "gpt-4o", "meta": map[string]any{"region": "us-east"}, "tier": "realtime"})
+	require.NoError(t, err)
+	require.Equal(t, "gpt-4o|us-east|*", cell)
+	require.Equal(t, int64(12), cost)
+
+	// 2-exact wildcard: gpt-4o|*|batch wins for other region (3 * 5 = 15).
+	cell, cost, err = rateEvent(map[string]any{"tokens": 3, "model": "gpt-4o", "meta": map[string]any{"region": "eu-west"}, "tier": "batch"})
+	require.NoError(t, err)
+	require.Equal(t, "gpt-4o|*|batch", cell)
+	require.Equal(t, int64(15), cost)
+
+	// 2-exact wildcard: *|us-east|batch wins for other model (3 * 6 = 18).
+	cell, cost, err = rateEvent(map[string]any{"tokens": 3, "model": "claude", "meta": map[string]any{"region": "us-east"}, "tier": "batch"})
+	require.NoError(t, err)
+	require.Equal(t, "*|us-east|batch", cell)
+	require.Equal(t, int64(18), cost)
+
+	// Escaped pipe in dimension value matches `a\|b|*|*` (3 * 9 = 27).
+	cell, cost, err = rateEvent(map[string]any{"tokens": 3, "model": "a|b", "meta": map[string]any{"region": "ap-south"}, "tier": "realtime"})
+	require.NoError(t, err)
+	require.Equal(t, `a\|b|*|*`, cell)
+	require.Equal(t, int64(27), cost)
+
+	// Unpriced event refused with usage_not_priced; missing dimension names its field.
+	_, _, err = rateEvent(map[string]any{"tokens": 3, "model": "claude", "tier": "realtime"})
+	var refused *apperr.Error
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, billing.CodeUsageNotPriced, refused.Code)
+	require.Equal(t, "properties.meta.region", refused.Param)
+	require.ErrorContains(t, err, `meter "tokens" has no price for model|region|tier`)
 }

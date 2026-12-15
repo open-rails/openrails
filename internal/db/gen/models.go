@@ -448,6 +448,12 @@ type BillingCreditGrant struct {
 	CreatedAt time.Time
 	// The original grant that funded returned credit, across any number of returns.
 	OriginGrantID *uuid.UUID
+	// Optional product IDs this grant may pay; NULL applies to any product.
+	ApplicableProductIds []uuid.UUID
+	// Optional meter keys this grant may pay on usage charges; NULL applies to any meter.
+	ApplicableMeterKeys []string
+	// Optional invoice origins this grant may pay (checkout, merchant, subscription, usage); NULL applies to any origin.
+	ApplicableOrigins []string
 }
 
 // Immutable GAAP / EU-VAT credit notes adjusting finalized invoices with gapless per-merchant CN-000001 numbering and cash refund, wallet credit balance, open-invoice reduction, or out-of-band allocations. Retention: permanent, never pruned.

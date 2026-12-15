@@ -576,6 +576,9 @@ export type CreateCreditGrantParams = {
   invoker?: string
   expires_at?: string
   description?: string
+  applicable_product_ids?: string[]
+  applicable_meter_keys?: string[]
+  applicable_origins?: ("checkout" | "merchant" | "subscription" | "usage")[]
 }
 
 export type CreateCreditNoteParams = {
@@ -860,6 +863,9 @@ export type CreditGrant = {
   paid_currency: string | null
   source_id: string | null
   description: string | null
+  applicable_product_ids: string[]
+  applicable_meter_keys: string[]
+  applicable_origins: ("checkout" | "merchant" | "subscription" | "usage")[]
   effective_at: string
   expires_at: string | null
   voided_at: string | null
@@ -2125,7 +2131,7 @@ export type MandateSubscription = {
 }
 
 export type Matrix = {
-  dimension: string
+  dimensions: string[]
   cells: Record<string, MatrixCell> | null
 }
 
@@ -2140,7 +2146,7 @@ export type MatrixCellDocument = {
 }
 
 export type MatrixDocument = {
-  dimension: string
+  dimensions: string[]
   cells: Record<string, MatrixCellDocument> | null
 }
 

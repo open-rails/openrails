@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -325,6 +326,10 @@ type DepositParams struct {
 	// funding (a free grant's before a paid one's), and a replay that leaves
 	// it nil matches whatever the grant recorded.
 	Priority *int
+	// Optional applicability scopes (nil/empty means unrestricted on that axis).
+	ApplicableProductIDs []uuid.UUID
+	ApplicableMeterKeys  []string
+	ApplicableOrigins    []billing.InvoiceOrigin
 	// Internal fulfillment terms: duration is anchored to the first grant, including on replay.
 	expiryHours int
 }
@@ -475,6 +480,14 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 		return nil, err
 	}
 	customerID := customer.UUID()
+	scope := CanonicalizeGrantScope(GrantScope{
+		ProductIDs: params.ApplicableProductIDs,
+		MeterKeys:  params.ApplicableMeterKeys,
+		Origins:    params.ApplicableOrigins,
+	})
+	if err := ValidateGrantScope(scope); err != nil {
+		return nil, err
+	}
 	bal, err := s.lockAccount(ctx, q, customer, cur)
 	if err != nil {
 		return nil, err
@@ -512,6 +525,19 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
 					Field: "priority", Committed: existing.Priority, Retried: *params.Priority}
 			}
+			existingScope := grantScopeFromColumns(existing.ApplicableProductIds, existing.ApplicableMeterKeys, existing.ApplicableOrigins)
+			if !slices.Equal(existingScope.ProductIDs, scope.ProductIDs) {
+				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
+					Field: "applicable_product_ids", Committed: existingScope.ProductIDs, Retried: scope.ProductIDs}
+			}
+			if !slices.Equal(existingScope.MeterKeys, scope.MeterKeys) {
+				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
+					Field: "applicable_meter_keys", Committed: existingScope.MeterKeys, Retried: scope.MeterKeys}
+			}
+			if !slices.Equal(existingScope.Origins, scope.Origins) {
+				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
+					Field: "applicable_origins", Committed: existingScope.Origins, Retried: scope.Origins}
+			}
 			replayed := walletGrantTxn(existing)
 			replayed.Replayed = true
 			return replayed, nil
@@ -540,6 +566,7 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 		Customer: customerID, Currency: cur, Amount: params.Amount, Funding: funding, Priority: params.Priority,
 		Source: params.Source, SourceID: derefStr(params.SourceID), Invoker: invoker,
 		Description: params.Description, EffectiveAt: now, ExpiresAt: expiresAt,
+		ApplicableProductIDs: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: scope.Origins,
 	}
 	if funding.Paid() {
 		issue.PaidAmount, issue.PaidCurrency = params.Amount, &cur
@@ -596,46 +623,6 @@ func walletGrantTxn(grant gen.BillingCreditGrant) *models.MoneyTransaction {
 		CreatedAt:       grant.CreatedAt,
 		UpdatedAt:       grant.CreatedAt,
 	}
-}
-
-// withdrawBalanceAndBlocks debits amount from the customer's prepaid balance by
-// spending wallet grants FIFO (soonest-expiring first), one credit_spend transfer
-// per grant at the caller's coordinate. The available/credit-line gate is the
-// caller's job; this fails only if the grants cannot cover amount. Returns the
-// derived balance after the debit.
-func (s *Service) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
-	cur := normalizeCurrency(currency)
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return 0, false, err
-	}
-	tenantID := tid.UUID()
-	customerID := customer.UUID()
-	// Lock + serialize, then derive the balance under the lock.
-	bal, err := s.lockAccount(ctx, q, customer, cur)
-	if err != nil {
-		return 0, false, err
-	}
-	if bal.Balance < amount {
-		return 0, false, ErrInsufficientCredits
-	}
-	var into *SpendLine
-	if s.posting != nil && s.posting.invoice != uuid.Nil {
-		into = &SpendLine{Invoice: s.posting.invoice}
-	}
-	applied, err = s.walletGrants(q, tenantID).SpendInto(ctx, customerID, cur, amount, invokerID, "", key.Coord(), into)
-	if err != nil {
-		if errors.Is(err, ErrInsufficientCredits) {
-			return 0, false, ErrInsufficientCredits
-		}
-		return 0, false, err
-	}
-	if !applied {
-		// The coordinate was already committed: the balance never moved in this
-		// call, so the pre-debit snapshot IS the current balance.
-		return bal.Balance, false, nil
-	}
-	return bal.Balance - amount, true, nil
 }
 
 // lockBalance is the per-customer spend mutex: it ensures the customers row

@@ -917,6 +917,7 @@ type periodNet struct {
 // version in a pricing period.
 type postedLine struct {
 	periodStartsAt, periodEndsAt time.Time
+	productID                    uuid.UUID
 	postingLine
 }
 
@@ -953,7 +954,12 @@ func (r *posting) priceUsage(versions priceVersions, posted, taken periodTotals,
 		}
 		net := periodNet{start: period, first: len(r.lines), amount: amount}
 		for _, l := range lines {
-			r.lines = append(r.lines, postedLine{periodStartsAt: period, periodEndsAt: ends[period], postingLine: l})
+			r.lines = append(r.lines, postedLine{
+				periodStartsAt: period,
+				periodEndsAt:   ends[period],
+				productID:      versions[l.key.version].price.product,
+				postingLine:    l,
+			})
 		}
 		net.last = len(r.lines)
 		r.periods = append(r.periods, net)
@@ -1023,23 +1029,34 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	if err != nil {
 		return err
 	}
-	// draw takes amount from the grants live before the posting's cut; what
-	// they cannot pay is owed, or in a unit overdrawn.
-	draw := func(amount int64) (spent, owed int64, err error) {
-		if amount <= 0 {
-			return 0, 0, nil
+	// draw takes what rose beyond netted from the grants live before the
+	// posting's cut, scoped per metered line (product + meter) and running
+	// charge (usage origin); what matching grants cannot pay is owed, or in a
+	// unit overdrawn.
+	draw := func(netted int64) (spent, owed int64, credits, chargeCredits []int64, err error) {
+		allocs, targets, lineCreds, chgCreds := r.buildAllocations(netted, falls.credit)
+		if len(allocs) == 0 {
+			return 0, 0, lineCreds, chgCreds, nil
 		}
 		key := MustIdempotencyKey(coord.Operation, coord.Source, coord.SourceID)
-		spent, owed, applied, err := book.spendBalanceThenOwedTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, amount)
+		drawPlan, owed, applied, err := book.spendBalanceThenOwedAllocationsTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, allocs)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, nil, nil, err
 		}
-		if spent > 0 && !applied {
-			return 0, 0, fmt.Errorf("usage invoice %s: the wallet already held posting %s", invoice, coord.SourceID)
+		if drawPlan.Total > 0 && !applied {
+			return 0, 0, nil, nil, fmt.Errorf("usage invoice %s: the wallet already held posting %s", invoice, coord.SourceID)
 		}
-		return spent, owed, nil
+		for idx, t := range targets {
+			if t.charge {
+				chgCreds[t.index] += drawPlan.Credited[idx]
+			} else {
+				lineCreds[t.index] += drawPlan.Credited[idx]
+			}
+		}
+		return drawPlan.Total, owed, lineCreds, chgCreds, nil
 	}
-	var total, due, paid int64
+	var total, due int64
+	var credits, chargeCredits []int64
 	if IsMerchantUnit(a.currency) {
 		off, err := s.reduceUnitOverdraft(ctx, q, a, falls.unpaid)
 		if err != nil {
@@ -1050,7 +1067,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return err
 		}
 		netted := min(rise, plan.back())
-		spent, _, err := draw(rise - netted)
+		_, _, credits, chargeCredits, err = draw(netted)
 		if err != nil {
 			return err
 		}
@@ -1061,14 +1078,15 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		if err := s.giveCredit(ctx, q, a, coord, plan, netted+reduce); err != nil {
 			return err
 		}
-		total, paid = rise-falls.amount, netted+spent
+		total = rise - falls.amount
 	} else {
 		plan, err := s.planCredit(ctx, q, a, falls.creditShare, falls.invoices, r.fellSince())
 		if err != nil {
 			return err
 		}
 		netted := min(rise, plan.back())
-		spent, owed, err := draw(rise - netted)
+		var owed int64
+		_, owed, credits, chargeCredits, err = draw(netted)
 		if err != nil {
 			return err
 		}
@@ -1082,9 +1100,8 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 				return err
 			}
 		}
-		total, due, paid = rise-falls.amount+falls.unpaid-took, owed-took, netted+spent
+		total, due = rise-falls.amount+falls.unpaid-took, owed-took
 	}
-	credits, chargeCredits := r.lineCredits(paid, falls.credit)
 	for i, l := range r.lines {
 		var cell *string
 		if l.key.cell != "" {
@@ -1113,6 +1130,73 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		return s.queueUsageBilling(ctx, q, a.customer, a.currency)
 	}
 	return nil
+}
+
+type postingAllocTarget struct {
+	charge bool
+	index  int
+}
+
+// buildAllocations prepares per-line and per-charge credit arrays (including
+// fallen periods' credit shares and netted credit from falls) together with the
+// remaining ScopedAllocations to draw from live grants.
+func (r *posting) buildAllocations(netted int64, fallen map[int64]int64) (allocs []ScopedAllocation, targets []postingAllocTarget, credits, chargeCredits []int64) {
+	credits = make([]int64, len(r.lines))
+	chargeCredits = make([]int64, len(r.charges))
+	netRem := netted
+	for _, p := range r.periods {
+		if p.amount < 0 {
+			left := fallen[p.start.UnixMicro()]
+			for i := p.first; i < p.last && left > 0; i++ {
+				if amount := r.lines[i].Amount; amount < 0 {
+					back := min(-amount, left)
+					credits[i] = -back
+					left -= back
+				}
+			}
+			continue
+		}
+		periodRem := p.amount
+		for i := p.first; i < p.last && periodRem > 0; i++ {
+			amount := r.lines[i].Amount
+			if amount <= 0 {
+				continue
+			}
+			lineRise := min(amount, periodRem)
+			periodRem -= lineRise
+			fromNet := min(netRem, lineRise)
+			netRem -= fromNet
+			credits[i] = fromNet
+			if need := lineRise - fromNet; need > 0 {
+				var prodID *uuid.UUID
+				if r.lines[i].productID != uuid.Nil {
+					pid := r.lines[i].productID
+					prodID = &pid
+				}
+				allocs = append(allocs, ScopedAllocation{
+					Scope:  DrawScope{Origin: billing.InvoiceOriginUsage, ProductID: prodID, MeterKey: r.lines[i].key.meter},
+					Amount: need,
+				})
+				targets = append(targets, postingAllocTarget{index: i})
+			}
+		}
+	}
+	for i, c := range r.charges {
+		if c.amount <= 0 {
+			continue
+		}
+		fromNet := min(netRem, c.amount)
+		netRem -= fromNet
+		chargeCredits[i] = fromNet
+		if need := c.amount - fromNet; need > 0 {
+			allocs = append(allocs, ScopedAllocation{
+				Scope:  DrawScope{Origin: billing.InvoiceOriginUsage},
+				Amount: need,
+			})
+			targets = append(targets, postingAllocTarget{charge: true, index: i})
+		}
+	}
+	return allocs, targets, credits, chargeCredits
 }
 
 // reduceUnitOverdraft takes up to amount off a merchant unit's wallet

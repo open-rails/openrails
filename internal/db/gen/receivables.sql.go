@@ -81,7 +81,20 @@ func (q *Queries) ChooseReceivableBillingMode(ctx context.Context, arg ChooseRec
 
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
-    COALESCE(w.balance, 0)::bigint AS balance,
+    GREATEST(
+        COALESCE(w.balance, 0) - COALESCE((
+            SELECT sum(g.remaining)::bigint
+            FROM billing.credit_grants g
+            WHERE g.merchant_id = c.merchant_id
+              AND g.customer_id = c.id
+              AND g.currency = $1::text
+              AND g.remaining > 0
+              AND g.voided_at IS NULL
+              AND g.applicable_origins IS NOT NULL
+              AND NOT ('usage' = ANY(g.applicable_origins))
+        ), 0),
+        0
+    )::bigint AS balance,
     COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
@@ -585,7 +598,7 @@ func (q *Queries) ListReceivablesByCustomer(ctx context.Context, arg ListReceiva
 const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
-    COALESCE(w.balance, 0)::bigint AS balance,
+    GREATEST(COALESCE(w.balance, 0) - COALESCE(nu.non_usage, 0), 0)::bigint AS balance,
     COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -594,6 +607,18 @@ SELECT
 FROM unnest($1::uuid[]) AS c(id)
 LEFT JOIN billing.credit_balances w
   ON w.merchant_id = $2::uuid AND w.customer_id = c.id AND w.currency = $3::text
+LEFT JOIN (
+    SELECT customer_id, sum(remaining)::bigint AS non_usage
+    FROM billing.credit_grants
+    WHERE merchant_id = $2::uuid
+      AND customer_id = ANY($1::uuid[])
+      AND currency = $3::text
+      AND remaining > 0
+      AND voided_at IS NULL
+      AND applicable_origins IS NOT NULL
+      AND NOT ('usage' = ANY(applicable_origins))
+    GROUP BY customer_id
+) nu ON nu.customer_id = c.id
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = $2::uuid AND u.customer_id = c.id AND u.currency = $3::text
 LEFT JOIN billing.receivables r

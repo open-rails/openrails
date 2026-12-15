@@ -686,17 +686,21 @@ func shadowBuildInput(
 		}
 	}
 
-	var activeCadence PriceCadence
+	activeCadence := PriceCadence{
+		ProductID:             sub.ProductID,
+		AccessDurationHours:   shadowIntPtrFromInt32(sub.AccessDurationHoursSnapshot),
+		ProviderAccessDefault: sub.ProviderAccessDefaultSnapshot,
+	}
 	if sub.PriceID != nil {
 		if pc, ok := priceCache[*sub.PriceID]; ok {
-			activeCadence = pc
-		} else {
-			activeCadence = PriceCadence{
-				PriceID:               *sub.PriceID,
-				ProductID:             sub.ProductID,
-				AccessDurationHours:   shadowIntPtrFromInt32(sub.AccessDurationHoursSnapshot),
-				ProviderAccessDefault: sub.ProviderAccessDefaultSnapshot,
+			activeCadence.PriceID = pc.PriceID
+			if pc.ProductID != uuid.Nil {
+				activeCadence.ProductID = pc.ProductID
 			}
+			activeCadence.CycleHours = pc.CycleHours
+			activeCadence.CycleMonths = pc.CycleMonths
+		} else {
+			activeCadence.PriceID = *sub.PriceID
 		}
 	}
 
@@ -1029,19 +1033,21 @@ func shadowDecodeFacts(rows []gen.ListSubscriptionFactsBySubscriptionIDsRow) []F
 
 		case FactImportDeclared:
 			f.ImportDecl = &ImportDeclaredPayload{
-				CollectionPolicy:   models.CollectionPolicy(shadowJSONString(raw, "collection_policy")),
-				Rail:               models.Rail(shadowJSONString(raw, "rail")),
-				RailSubscriptionID: shadowJSONString(raw, "rail_subscription_id"),
-				PriceID:            shadowJSONUUID(raw, "price_id", r.PriceID),
-				ProductID:          shadowJSONUUID(raw, "product_id", r.ProductID),
-				Status:             models.SubscriptionStatus(shadowJSONString(raw, "status")),
-				StartedAt:          shadowJSONTimePtr(raw, "started_at"),
-				PeriodStart:        shadowJSONTimePtr(raw, "current_period_starts_at", "period_start"),
-				PeriodEnd:          shadowJSONTimePtr(raw, "current_period_ends_at", "period_end"),
-				CanceledAt:         shadowJSONTimePtr(raw, "canceled_at"),
-				EndedAt:            shadowJSONTimePtr(raw, "ended_at"),
-				EndReason:          shadowEndReasonPtr(r.EndReason, shadowJSONString(raw, "end_reason")),
-				CancelAtPeriodEnd:  shadowJSONBool(raw, "cancel_at_period_end"),
+				CollectionPolicy:              models.CollectionPolicy(shadowJSONString(raw, "collection_policy")),
+				Rail:                          models.Rail(shadowJSONString(raw, "rail")),
+				RailSubscriptionID:            shadowJSONString(raw, "rail_subscription_id"),
+				PriceID:                       shadowJSONUUID(raw, "price_id", r.PriceID),
+				ProductID:                     shadowJSONUUID(raw, "product_id", r.ProductID),
+				AccessDurationHoursSnapshot:   shadowJSONIntPtr(raw, "access_duration_hours_snapshot"),
+				ProviderAccessDefaultSnapshot: shadowJSONBoolPtr(raw, "provider_access_default_snapshot"),
+				Status:                        models.SubscriptionStatus(shadowJSONString(raw, "status")),
+				StartedAt:                     shadowJSONTimePtr(raw, "started_at"),
+				PeriodStart:                   shadowJSONTimePtr(raw, "current_period_starts_at", "period_start"),
+				PeriodEnd:                     shadowJSONTimePtr(raw, "current_period_ends_at", "period_end"),
+				CanceledAt:                    shadowJSONTimePtr(raw, "canceled_at"),
+				EndedAt:                       shadowJSONTimePtr(raw, "ended_at"),
+				EndReason:                     shadowEndReasonPtr(r.EndReason, shadowJSONString(raw, "end_reason")),
+				CancelAtPeriodEnd:             shadowJSONBool(raw, "cancel_at_period_end"),
 			}
 
 		case FactProviderReadSettled:
@@ -1687,17 +1693,24 @@ func shadowJSONString(m map[string]json.RawMessage, keys ...string) string {
 }
 
 func shadowJSONBool(m map[string]json.RawMessage, keys ...string) bool {
+	if p := shadowJSONBoolPtr(m, keys...); p != nil {
+		return *p
+	}
+	return false
+}
+
+func shadowJSONBoolPtr(m map[string]json.RawMessage, keys ...string) *bool {
 	for _, k := range keys {
 		raw, ok := m[k]
-		if !ok || len(raw) == 0 {
+		if !ok || len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
 		var b bool
 		if json.Unmarshal(raw, &b) == nil {
-			return b
+			return &b
 		}
 	}
-	return false
+	return nil
 }
 
 func shadowJSONInt(m map[string]json.RawMessage, keys ...string) int {

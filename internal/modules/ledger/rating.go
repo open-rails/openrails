@@ -256,11 +256,26 @@ func usageQuantities(cards []ratingCard, ev eventFields) ([]usageQuantity, error
 		}
 		cell := ""
 		if m := card.matrix(); m != nil {
-			value, field := ev.Text(meter.Property(m.Dimension))
-			if _, ok := m.Cells[value]; !ok {
-				return nil, usageNotPriced(field, "meter %q has no price for %s %q", card.MeterKey, m.Dimension, value)
+			values := make([]string, len(m.Dimensions))
+			field, missingField := "", ""
+			for i, dim := range m.Dimensions {
+				v, f := ev.Text(meter.Property(dim))
+				values[i] = v
+				if i == 0 {
+					field = f
+				}
+				if v == "" && missingField == "" {
+					missingField = f
+				}
 			}
-			cell = value
+			if missingField != "" {
+				field = missingField
+			}
+			matched, _, ok := catalog.MatchMatrixCell(m.Cells, values)
+			if !ok {
+				return nil, usageNotPriced(field, "meter %q has no price for %s %q", card.MeterKey, strings.Join(m.Dimensions, "|"), catalog.EncodeMatrixCellKey(values...))
+			}
+			cell = matched
 		}
 		out = append(out, usageQuantity{card: card, cell: cell, quantity: quantity, stated: ev.Amount})
 	}

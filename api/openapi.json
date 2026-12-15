@@ -12398,7 +12398,7 @@
           "admin"
         ],
         "operationId": "CreateCreditGrant",
-        "description": "CreateCreditGrant grants prepaid credit to one customer. SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set; one with a different amount, currency, expiry or funding source is refused with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateCreditGrant grants prepaid credit to one customer, optionally scoped to specific products, meters or invoice origins. SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set; one with a different amount, currency, expiry, priority, scope or funding source is refused with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -12596,7 +12596,7 @@
           "admin"
         ],
         "operationId": "CreateCreditGrants",
-        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each grant may optionally be scoped to specific products, meters or invoice origins. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry, priority, scope or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -25527,6 +25527,30 @@
           },
           "description": {
             "type": "string"
+          },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
           }
         }
       },
@@ -26529,6 +26553,30 @@
               }
             ]
           },
+          "applicable_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_meter_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applicable_origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "merchant",
+                "subscription",
+                "usage"
+              ]
+            }
+          },
           "effective_at": {
             "type": "string",
             "format": "date-time"
@@ -26579,6 +26627,9 @@
           "paid_currency",
           "source_id",
           "description",
+          "applicable_product_ids",
+          "applicable_meter_keys",
+          "applicable_origins",
           "effective_at",
           "expires_at",
           "voided_at",
@@ -33181,8 +33232,11 @@
       "Matrix": {
         "type": "object",
         "properties": {
-          "dimension": {
-            "type": "string"
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "cells": {
             "oneOf": [
@@ -33199,7 +33253,7 @@
           }
         },
         "required": [
-          "dimension",
+          "dimensions",
           "cells"
         ]
       },
@@ -33248,8 +33302,11 @@
       "MatrixDocument": {
         "type": "object",
         "properties": {
-          "dimension": {
-            "type": "string"
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "cells": {
             "oneOf": [
@@ -33266,7 +33323,7 @@
           }
         },
         "required": [
-          "dimension",
+          "dimensions",
           "cells"
         ]
       },
