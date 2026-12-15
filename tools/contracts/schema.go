@@ -54,8 +54,9 @@ func sqlcDB(ctx context.Context, admin string) error {
 // baseline is the first release whose migrations never change: from it a
 // schema change is a new migration, applied in place.
 // Owner decision (2026-12-15): compacted migrations 0001..0010 into a single
-// pre-launch 0001_schema.up.sql baseline ahead of v0.296.2.
-const baseline = "v0.296.2"
+// pre-launch 0001_schema.up.sql baseline. v0.296.2 was released from master
+// on the earlier chain, so the RC baseline is its own release, v0.296.3.
+const baseline = "v0.296.3"
 
 // latestRelease is the newest release tag on origin, fetched, or "" when none
 // is baseline or later.
