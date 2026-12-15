@@ -1063,11 +1063,6 @@ type LockChargebackCustomersParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A chargeback decides its charge: OpenRails' refunds of it that never left
-// for their provider (no refund_sent_at fence) are released, newest first, as
-// far as the chargeback needs room beside its other reversals; the rest are
-// still sent. A booked chargeback's replay releases nothing more. Call under
-// LockPaymentForRefund.
 // A chargeback can release conversion credit owned by another customer.
 func (q *Queries) LockChargebackCustomers(ctx context.Context, arg LockChargebackCustomersParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, lockChargebackCustomers, arg.MerchantID, arg.CustomerID, arg.PaymentID)
