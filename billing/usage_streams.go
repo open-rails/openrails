@@ -230,9 +230,10 @@ type ViewCount struct {
 // ViewMeteredPrice is a meter as the catalog declares it and the money rate
 // card that prices it; Price's quantities count micro-units.
 type ViewMeteredPrice struct {
-	Currency      catalog.Currency    `json:"currency,omitempty"`
-	PriceID       PriceID             `json:"price_id,omitzero"`
-	Meter         string              `json:"meter"`
+	Currency                catalog.Currency        `json:"currency,omitempty"`
+	PriceID                 PriceID                 `json:"price_id,omitzero"`
+	CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
+	Meter                   string                  `json:"meter"`
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`

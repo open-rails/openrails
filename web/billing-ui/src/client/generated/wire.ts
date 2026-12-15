@@ -612,6 +612,16 @@ export type CreateCustomerParams = {
   customer_id?: string
 }
 
+export type CreateCustomerPriceOverrideParams = {
+  meter_key?: string
+  currency?: string
+  dimension_filter?: Record<string, string[]>
+  pricing?: RatePrice
+  effective_from?: string
+  effective_until?: string
+  reason?: string
+}
+
 export type CreateCustomerSessionParams = {
   customer_id?: string
   scopes?: ("checkout" | "portal" | "read_only")[]
@@ -749,6 +759,8 @@ export type CreatePriceParams = {
   currency?: string
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
+  effective_from?: string
+  effective_until?: string
   archived?: boolean
   expected_revision?: number
 }
@@ -1114,6 +1126,22 @@ export type CustomerPaymentSummary = {
   currency: string
   net_paid_amount: string
   first_paid_at: string | null
+}
+
+export type CustomerPriceOverride = {
+  id: string
+  customer_id: string
+  meter_key: string
+  currency?: string
+  dimension_filter: Record<string, string[]> | null
+  pricing: RatePrice
+  effective_from: string
+  effective_until: string | null
+  superseded_at: string | null
+  superseded_by: string | null
+  reason: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type CustomerSession = {
@@ -1966,6 +1994,7 @@ export type InvoiceContact = {
 export type InvoiceLine = {
   id: string
   price_id: string | null
+  customer_price_override_id?: string
   product_id: string | null
   source: string | null
   description: string
@@ -3071,6 +3100,8 @@ export type Price = {
   currency?: string
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
+  effective_from?: string
+  effective_until?: string
   provider: PriceProvider | null
   subscribers?: PriceSubscribers
   created_at: string
@@ -4110,6 +4141,11 @@ export type SubscriptionTerms = {
   source: "price" | "provider"
 }
 
+export type SupersedeCustomerPriceOverrideParams = {
+  replacement?: CreateCustomerPriceOverrideParams
+  reason?: string
+}
+
 export type SyncUsageParams = {
   session_id?: string
   events?: UsageEvent[]
@@ -4355,6 +4391,7 @@ export type UpdatePaymentMethodParams = {
 export type UpdatePriceParams = {
   archived?: boolean | null
   sell_via?: ("card" | "solana")[] | null
+  effective_until?: string | null
   expected_revision?: number
 }
 
@@ -4613,6 +4650,7 @@ export type ViewCount = {
 export type ViewMeteredPrice = {
   currency?: string
   price_id?: string
+  customer_price_override_id?: string
   meter: string
   event_type: string
   value_property: string

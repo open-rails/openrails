@@ -144,3 +144,36 @@ func TestCorrectionThrottleDeltas(t *testing.T) {
 		t.Fatalf("levels after idempotent amend = %+v, want rolling=8 fixed=1", rd[0].Levels)
 	}
 }
+
+func TestViewCardsFromRatingCustomerPriceOverride(t *testing.T) {
+	reg, err := currency.NewRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideID := billing.CustomerPriceOverrideID(uuid.MustParse("01900000-0000-7000-8000-000000000099"))
+	cards, bounds, err := viewCardsFromRating(reg, []ratingCard{
+		{
+			Version:                 overrideID.UUID(),
+			CustomerPriceOverrideID: overrideID,
+			Currency:                "USD",
+			MeterKey:                "tokens",
+			EventType:               "llm",
+			ValueProperty:           "tokens",
+			Aggregation:             catalog.AggregationSum,
+			Filter:                  map[string][]string{"model": {"gpt-4"}},
+			Price:                   ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{UnitAmount: 10_000, DivideBy: 1}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("viewCardsFromRating override failed: %v", err)
+	}
+	if len(cards) != 1 || len(bounds) != 1 {
+		t.Fatalf("got %d cards, %d bounds; want 1, 1", len(cards), len(bounds))
+	}
+	if cards[0].PriceID != "" {
+		t.Fatalf("override card must not populate PriceID, got %q", cards[0].PriceID)
+	}
+	if cards[0].CustomerPriceOverrideID != overrideID {
+		t.Fatalf("CustomerPriceOverrideID = %s, want %s", cards[0].CustomerPriceOverrideID, overrideID)
+	}
+}

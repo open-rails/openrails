@@ -120,6 +120,8 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		if err := FromJSONB(p.MeteredTerms, &m.Metered.MeteredTerms, "prices.metered_terms"); err != nil {
 			return nil, err
 		}
+		m.EffectiveFrom = p.EffectiveFrom
+		m.EffectiveUntil = p.EffectiveUntil
 	} else if p.Amount != nil {
 		m.Amount = *p.Amount
 	}

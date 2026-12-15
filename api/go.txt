@@ -73,6 +73,7 @@ pkg openrails, method (Customers) Create(context.Context, billing.CreateCustomer
 pkg openrails, method (Customers) CreateAddress(context.Context, billing.CustomerID, billing.CreateCustomerAddressParams) (*billing.CustomerAddress, error)
 pkg openrails, method (Customers) CreateCreditGrant(context.Context, billing.CreateCreditGrantParams) (*billing.CreditGrant, error)
 pkg openrails, method (Customers) CreateDiscount(context.Context, billing.CustomerID, billing.CreateCustomerDiscountParams) (*billing.CustomerDiscount, error)
+pkg openrails, method (Customers) CreatePriceOverride(context.Context, billing.CustomerID, billing.CreateCustomerPriceOverrideParams) (*billing.CustomerPriceOverride, error)
 pkg openrails, method (Customers) CreateSession(context.Context, billing.CreateCustomerSessionParams) (*billing.CustomerSession, error)
 pkg openrails, method (Customers) CreateToken(context.Context, billing.CustomerTokenParams) (*billing.CustomerToken, error)
 pkg openrails, method (Customers) Credit(context.Context, []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error)
@@ -83,13 +84,16 @@ pkg openrails, method (Customers) Get(context.Context, billing.CustomerID) (*bil
 pkg openrails, method (Customers) GetAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.CustomerAddress, error)
 pkg openrails, method (Customers) GetCreditBalance(context.Context, billing.CustomerID, billing.GetCreditBalanceParams) (*billing.CreditBalance, error)
 pkg openrails, method (Customers) GetCreditGrant(context.Context, billing.CreditGrantID) (*billing.CreditGrant, error)
+pkg openrails, method (Customers) GetPriceOverride(context.Context, billing.CustomerID, billing.CustomerPriceOverrideID) (*billing.CustomerPriceOverride, error)
 pkg openrails, method (Customers) List(context.Context, billing.CustomerListParams) iter.Seq2[billing.Customer, error]
 pkg openrails, method (Customers) ListAddresses(context.Context, billing.CustomerID) iter.Seq2[billing.CustomerAddress, error]
 pkg openrails, method (Customers) ListCreditGrants(context.Context, billing.CreditGrantListParams) iter.Seq2[billing.CreditGrant, error]
 pkg openrails, method (Customers) ListCreditTransactions(context.Context, billing.CustomerID, billing.CreditTransactionListParams) iter.Seq2[billing.CreditTransaction, error]
 pkg openrails, method (Customers) ListDiscounts(context.Context, billing.CustomerID, billing.CustomerDiscountListParams) iter.Seq2[billing.CustomerDiscount, error]
+pkg openrails, method (Customers) ListPriceOverrides(context.Context, billing.CustomerID, billing.CustomerPriceOverrideListParams) iter.Seq2[billing.CustomerPriceOverride, error]
 pkg openrails, method (Customers) RevokeDiscount(context.Context, billing.CustomerID, billing.CustomerDiscountID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) RevokeSession(context.Context, billing.CustomerSessionID) (*billing.DeleteResult, error)
+pkg openrails, method (Customers) SupersedePriceOverride(context.Context, billing.CustomerID, billing.CustomerPriceOverrideID, billing.SupersedeCustomerPriceOverrideParams) (*billing.CustomerPriceOverride, error)
 pkg openrails, method (Customers) Update(context.Context, billing.CustomerID, billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error)
 pkg openrails, method (Customers) UpdateAddress(context.Context, billing.CustomerID, billing.AddressID, billing.UpdateCustomerAddressParams) (*billing.CustomerAddress, error)
 pkg openrails, method (Discounts) Create(context.Context, billing.CreateDiscountParams) (*billing.Discount, error)
@@ -1193,6 +1197,7 @@ pkg openrails/billing, func ParseCreditNoteLineID(string) (CreditNoteLineID, err
 pkg openrails/billing, func ParseCreditTransactionID(string) (CreditTransactionID, error)
 pkg openrails/billing, func ParseCustomerDiscountID(string) (CustomerDiscountID, error)
 pkg openrails/billing, func ParseCustomerID(string) (CustomerID, error)
+pkg openrails/billing, func ParseCustomerPriceOverrideID(string) (CustomerPriceOverrideID, error)
 pkg openrails/billing, func ParseCustomerSessionID(string) (CustomerSessionID, error)
 pkg openrails/billing, func ParseDiscountCodeID(string) (DiscountCodeID, error)
 pkg openrails/billing, func ParseDiscountID(string) (DiscountID, error)
@@ -1264,6 +1269,7 @@ pkg openrails/billing, method (*CreditNoteLineID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CreditTransactionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerDiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*CustomerPriceOverrideID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerSessionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DiscountCodeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DiscountID) UnmarshalText([]byte) error
@@ -1355,6 +1361,10 @@ pkg openrails/billing, method (CustomerID) IsZero() bool
 pkg openrails/billing, method (CustomerID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CustomerID) String() string
 pkg openrails/billing, method (CustomerID) UUID() uuid.UUID
+pkg openrails/billing, method (CustomerPriceOverrideID) IsZero() bool
+pkg openrails/billing, method (CustomerPriceOverrideID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (CustomerPriceOverrideID) String() string
+pkg openrails/billing, method (CustomerPriceOverrideID) UUID() uuid.UUID
 pkg openrails/billing, method (CustomerSessionID) IsZero() bool
 pkg openrails/billing, method (CustomerSessionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CustomerSessionID) String() string
@@ -2022,6 +2032,14 @@ pkg openrails/billing, type CreateCustomerDiscountParams struct, DiscountID Disc
 pkg openrails/billing, type CreateCustomerDiscountParams struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
 pkg openrails/billing, type CreateCustomerParams struct
 pkg openrails/billing, type CreateCustomerParams struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, DimensionFilter map[string][]string `json:"dimension_filter,omitempty"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, EffectiveFrom time.Time `json:"effective_from"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, EffectiveUntil *time.Time `json:"effective_until,omitempty"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, MeterKey string `json:"meter_key"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, Pricing catalog.RatePrice `json:"pricing"`
+pkg openrails/billing, type CreateCustomerPriceOverrideParams struct, Reason *string `json:"reason,omitempty"`
 pkg openrails/billing, type CreateCustomerSessionParams struct
 pkg openrails/billing, type CreateCustomerSessionParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateCustomerSessionParams struct, ExpiresInSeconds *int `json:"expires_in_seconds,omitempty"`
@@ -2121,6 +2139,8 @@ pkg openrails/billing, type CreatePriceMigrationParams struct, ToPriceID PriceID
 pkg openrails/billing, type CreatePriceParams struct
 pkg openrails/billing, type CreatePriceParams struct, Archived bool `json:"archived,omitempty"`
 pkg openrails/billing, type CreatePriceParams struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type CreatePriceParams struct, EffectiveFrom *time.Time `json:"effective_from,omitempty"`
+pkg openrails/billing, type CreatePriceParams struct, EffectiveUntil *time.Time `json:"effective_until,omitempty"`
 pkg openrails/billing, type CreatePriceParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type CreatePriceParams struct, Key string `json:"key,omitempty"`
 pkg openrails/billing, type CreatePriceParams struct, Kind catalog.PriceKind `json:"kind"`
@@ -2468,6 +2488,27 @@ pkg openrails/billing, type CustomerPaymentSummary struct
 pkg openrails/billing, type CustomerPaymentSummary struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CustomerPaymentSummary struct, FirstPaidAt *time.Time `json:"first_paid_at"`
 pkg openrails/billing, type CustomerPaymentSummary struct, NetPaidAmount catalog.Decimal `json:"net_paid_amount"`
+pkg openrails/billing, type CustomerPriceOverride struct
+pkg openrails/billing, type CustomerPriceOverride struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type CustomerPriceOverride struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type CustomerPriceOverride struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerPriceOverride struct, DimensionFilter map[string][]string `json:"dimension_filter"`
+pkg openrails/billing, type CustomerPriceOverride struct, EffectiveFrom time.Time `json:"effective_from"`
+pkg openrails/billing, type CustomerPriceOverride struct, EffectiveUntil *time.Time `json:"effective_until"`
+pkg openrails/billing, type CustomerPriceOverride struct, ID CustomerPriceOverrideID `json:"id"`
+pkg openrails/billing, type CustomerPriceOverride struct, MeterKey string `json:"meter_key"`
+pkg openrails/billing, type CustomerPriceOverride struct, Pricing catalog.RatePrice `json:"pricing"`
+pkg openrails/billing, type CustomerPriceOverride struct, Reason *string `json:"reason"`
+pkg openrails/billing, type CustomerPriceOverride struct, SupersededAt *time.Time `json:"superseded_at"`
+pkg openrails/billing, type CustomerPriceOverride struct, SupersededBy *CustomerPriceOverrideID `json:"superseded_by"`
+pkg openrails/billing, type CustomerPriceOverride struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type CustomerPriceOverrideID [16]byte
+pkg openrails/billing, type CustomerPriceOverrideListParams struct
+pkg openrails/billing, type CustomerPriceOverrideListParams struct, AsOf *time.Time `form:"as_of"`
+pkg openrails/billing, type CustomerPriceOverrideListParams struct, EffectiveAt *time.Time `form:"effective_at"`
+pkg openrails/billing, type CustomerPriceOverrideListParams struct, IncludeSuperseded bool `form:"include_superseded"`
+pkg openrails/billing, type CustomerPriceOverrideListParams struct, MeterKey string `form:"meter_key"`
+pkg openrails/billing, type CustomerPriceOverrideListParams struct, embedded PageRequest
 pkg openrails/billing, type CustomerProof struct
 pkg openrails/billing, type CustomerProof struct, CustomerID CustomerID
 pkg openrails/billing, type CustomerProof struct, Issuer *string
@@ -3347,6 +3388,7 @@ pkg openrails/billing, type InvoiceLine struct, AccessDurationHours *int `json:"
 pkg openrails/billing, type InvoiceLine struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type InvoiceLine struct, BillingIntervalHours *int `json:"billing_interval_hours"`
 pkg openrails/billing, type InvoiceLine struct, BillingIntervalMonths *int `json:"billing_interval_months"`
+pkg openrails/billing, type InvoiceLine struct, CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
 pkg openrails/billing, type InvoiceLine struct, Description string `json:"description"`
 pkg openrails/billing, type InvoiceLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type InvoiceLine struct, EntitlementGrantID *EntitlementGrantID `json:"entitlement_grant_id"`
@@ -4444,6 +4486,8 @@ pkg openrails/billing, type Price struct
 pkg openrails/billing, type Price struct, Archived bool `json:"archived"`
 pkg openrails/billing, type Price struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Price struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type Price struct, EffectiveFrom *time.Time `json:"effective_from,omitempty"`
+pkg openrails/billing, type Price struct, EffectiveUntil *time.Time `json:"effective_until,omitempty"`
 pkg openrails/billing, type Price struct, ID PriceID `json:"id"`
 pkg openrails/billing, type Price struct, Key string `json:"key"`
 pkg openrails/billing, type Price struct, Kind catalog.PriceKind `json:"kind"`
@@ -4469,6 +4513,7 @@ pkg openrails/billing, type PriceKeyMovement struct, Price Price `json:"price"`
 pkg openrails/billing, type PriceListParams struct
 pkg openrails/billing, type PriceListParams struct, Archived *bool `form:"archived"`
 pkg openrails/billing, type PriceListParams struct, Currency catalog.Currency `form:"currency"`
+pkg openrails/billing, type PriceListParams struct, EffectiveAt *time.Time `form:"effective_at"`
 pkg openrails/billing, type PriceListParams struct, IDs []PriceID `form:"ids,comma"`
 pkg openrails/billing, type PriceListParams struct, Key string `form:"key"`
 pkg openrails/billing, type PriceListParams struct, Kind catalog.PriceKind `form:"kind"`
@@ -5467,6 +5512,9 @@ pkg openrails/billing, type SubscriptionTerms struct, IntervalMonths *int `json:
 pkg openrails/billing, type SubscriptionTerms struct, MonthlyAmount catalog.Decimal `json:"monthly_amount"`
 pkg openrails/billing, type SubscriptionTerms struct, Source SubscriptionTermsSource `json:"source"`
 pkg openrails/billing, type SubscriptionTermsSource string
+pkg openrails/billing, type SupersedeCustomerPriceOverrideParams struct
+pkg openrails/billing, type SupersedeCustomerPriceOverrideParams struct, Reason *string `json:"reason,omitempty"`
+pkg openrails/billing, type SupersedeCustomerPriceOverrideParams struct, Replacement *CreateCustomerPriceOverrideParams `json:"replacement,omitempty"`
 pkg openrails/billing, type SyncStatus string
 pkg openrails/billing, type SyncUsageParams struct
 pkg openrails/billing, type SyncUsageParams struct, Close bool `json:"close,omitempty"`
@@ -5790,6 +5838,7 @@ pkg openrails/billing, type UpdatePaymentMethodParams struct, ExpYear *int `json
 pkg openrails/billing, type UpdatePaymentMethodParams struct, Reusable *bool `json:"reusable,omitempty"`
 pkg openrails/billing, type UpdatePriceParams struct
 pkg openrails/billing, type UpdatePriceParams struct, Archived catalog.Field[bool] `json:"archived,omitzero"`
+pkg openrails/billing, type UpdatePriceParams struct, EffectiveUntil catalog.Field[time.Time] `json:"effective_until,omitzero"`
 pkg openrails/billing, type UpdatePriceParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type UpdatePriceParams struct, SellVia catalog.Field[[]catalog.SellVia] `json:"sell_via,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct
@@ -6034,6 +6083,7 @@ pkg openrails/billing, type ViewCount struct, ValueProperty string `json:"value_
 pkg openrails/billing, type ViewMeteredPrice struct
 pkg openrails/billing, type ViewMeteredPrice struct, Aggregation catalog.Aggregation `json:"aggregation"`
 pkg openrails/billing, type ViewMeteredPrice struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type ViewMeteredPrice struct, CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
 pkg openrails/billing, type ViewMeteredPrice struct, Dimensions map[string]string `json:"dimensions"`
 pkg openrails/billing, type ViewMeteredPrice struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewMeteredPrice struct, Filter map[string][]string `json:"filter"`

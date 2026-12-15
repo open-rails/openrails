@@ -86,7 +86,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "shipping_profile", "shipping_spec", "entitlements", "required_entitlements", "credit_grant"},
-	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
+	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "effective_from", "effective_until", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:     {"event_type", "value_property", "aggregation", "unit", "dimensions"},
 	billing.CatalogObjectAllowance: {"meter", "amount", "levels", "usage_period", "overage", "overrun", "max_rollover_amount", "min_rollover_amount", "preserve_overage_at_reset"},
 	billing.CatalogObjectGrant:     {"entitlements"},
@@ -236,9 +236,9 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	}
 	for _, p := range prices {
 		obj := priceObject(productKeys[p.ProductID], p.Key)
-		// Rows come oldest version first: the key's current version is its live
-		// one, or else its newest.
-		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" {
+		// Rows come oldest version first: the key's current version is its
+		// newest live one, or else its newest archived one.
+		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" && p.Archived {
 			continue
 		}
 		if p.Kind == string(catalogwire.PriceMetered) {
@@ -247,7 +247,14 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
 			}
 			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
-				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "currency": catalogJSON(models.DerefStr(p.Currency)), "archived": catalogJSON(p.Archived), "metered": catalogJSON(price)}}
+				fields: map[string]json.RawMessage{
+					"kind":            catalogJSON(p.Kind),
+					"currency":        catalogJSON(models.DerefStr(p.Currency)),
+					"archived":        catalogJSON(p.Archived),
+					"metered":         catalogJSON(price),
+					"effective_from":  catalogJSON(p.EffectiveFrom),
+					"effective_until": catalogJSON(p.EffectiveUntil),
+				}}
 			continue
 		}
 		customer := json.RawMessage("null")

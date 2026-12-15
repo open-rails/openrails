@@ -91,14 +91,14 @@ func priceLookup(err error) error {
 }
 
 func catalogWrite(err error) error {
-	if db.IsUniqueViolation(err) {
+	if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
 		return ErrCatalogConflict
 	}
 	return err
 }
 
 // priceConflict is ErrCatalogConflict naming the price (param: its document
-// path) and, for a unique violation, the constraint it hit.
+// path) and, for a unique or exclusion violation, the constraint it hit.
 func priceConflict(err error, productKey, key string, w priceWrite) error {
 	what := fmt.Sprintf("price %q of product %q", key, productKey)
 	section := "prices"
@@ -109,6 +109,8 @@ func priceConflict(err error, productKey, key string, w priceWrite) error {
 		}
 	}
 	if constraint, ok := db.UniqueViolation(err); ok && constraint != "" {
+		what += " collides on " + constraint
+	} else if constraint, ok := db.ExclusionViolation(err); ok && constraint != "" {
 		what += " collides on " + constraint
 	}
 	return fmt.Errorf("%s: %w", what, ErrCatalogConflict.WithParam(fmt.Sprintf("products.%s.%s.%s", productKey, section, key)))

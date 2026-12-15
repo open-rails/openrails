@@ -103,6 +103,31 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0009Rewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0009_bitemporal_pricing_and_overrides.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.prices",
+		"CREATE FUNCTION tenant_billing.guard_price_terms()",
+		"CREATE FUNCTION tenant_billing.guard_metered_price_window_overlap()",
+		"CREATE TABLE tenant_billing.customer_price_overrides",
+		"CREATE FUNCTION tenant_billing.guard_customer_price_override_facts()",
+		"CREATE FUNCTION tenant_billing.guard_customer_price_override_overlap()",
+		"CREATE FUNCTION tenant_billing.guard_usage_totals_price_ref()",
+		"ALTER TABLE tenant_billing.invoice_lines",
+		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

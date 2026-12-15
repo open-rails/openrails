@@ -634,6 +634,31 @@ type BillingCustomerDiscount struct {
 	UpdatedAt         time.Time
 }
 
+// Bi-temporal per-customer negotiated metered rate overrides. Rows are immutable once written; retiring or replacing stamps superseded_at and optional superseded_by. Retention: permanent, never pruned.
+type BillingCustomerPriceOverride struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	MeterKey   string
+	// Currency of the override's amounts; NULL only for dynamic pricing.
+	Currency *string
+	// Optional dimension predicate (canonicalized sorted values) narrowing which meter events this override matches; {} matches all events on the meter.
+	DimensionFilter []byte
+	// Rate card pricing terms (ratecard.RatePrice) in native units.
+	Pricing []byte
+	// Inclusive valid-time start for events rated by this override.
+	EffectiveFrom time.Time
+	// Exclusive valid-time end for events rated by this override; NULL means open-ended.
+	EffectiveUntil *time.Time
+	// Transaction-time instant when this override was superseded; NULL while active.
+	SupersededAt *time.Time
+	// Optional replacement override that superseded this row.
+	SupersededBy *uuid.UUID
+	Reason       *string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
 // Short-lived opaque browser sessions for customers on /v1/me/*; only the SHA-256 digest of the bearer secret is stored. Retention: rows are deleted 24 hours after expires_at.
 type BillingCustomerSession struct {
 	MerchantID uuid.UUID
@@ -1165,6 +1190,8 @@ type BillingInvoiceLine struct {
 	TaxInclusiveAmount int64
 	// The subscription item this invoice line billed or produced; NULL on non-subscription lines.
 	SubscriptionItemID *uuid.UUID
+	// The customer price override that priced a metered usage line; NULL on catalog-priced and non-metered lines.
+	CustomerPriceOverrideID *uuid.UUID
 }
 
 // Immutable tax breakdown lines recorded when an invoice is finalized or settled. Retention: permanent, never pruned.
@@ -1621,6 +1648,10 @@ type BillingPrice struct {
 	MeteredTerms []byte
 	// Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key's revision is its versions plus their edits.
 	Edits int64
+	// Inclusive start of when a metered price version rates usage; NULL means unbounded in the past. Always NULL on fixed prices.
+	EffectiveFrom *time.Time
+	// Exclusive end of when a metered price version rates usage; NULL means open-ended. Always NULL on fixed prices.
+	EffectiveUntil *time.Time
 }
 
 // A rule moving the subscribers of one price, or of every version of a price key but the target that existed at creation, to another price: each subscription created by created_at moves at its first renewal on or after greatest(effective_at, notice_ends_at). Moves are computed, never stored. Retention: permanent, never pruned.
@@ -2451,7 +2482,7 @@ type BillingUsageTotal struct {
 	MeterKey     string
 	// The meter's matrix cell; empty without one.
 	Cell string
-	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
+	// The immutable metered price version or customer price override in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
 	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
 	Quantity  int64

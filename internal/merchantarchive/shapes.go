@@ -92,6 +92,7 @@ var columnShapes = func() map[string]shape {
 		"checkout_session_lines.credit_grant":     open("amount:amount"),
 		"prices.customer_amount":                  open("min_amount:amount max_amount:amount"),
 		"prices.metered_terms":                    open("").with(map[string]shape{"pricing": rate}),
+		"customer_price_overrides.pricing":        rate,
 		"price_psp_bindings.configuration":        open("amount_base_units:amount"),
 		"invoices.discount_snapshot":              open("amount:amount"),
 		"usage_event_corrections.before_snapshot": usageSnapshot,

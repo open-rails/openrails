@@ -1108,8 +1108,17 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			c := l.key.cell
 			cell = &c
 		}
+		vc := versions[l.key.version]
+		var priceID, overrideID *uuid.UUID
+		if vc.override {
+			id := vc.termsID
+			overrideID = &id
+		} else {
+			id := vc.termsID
+			priceID = &id
+		}
 		if err := q.AddUsageMeteredLine(ctx, gen.AddUsageMeteredLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: a.customer,
-			Source: meteredSource(l.key.meter), Amount: l.Amount, PriceID: versions[l.key.version].termsID, Cell: cell,
+			Source: meteredSource(l.key.meter), Amount: l.Amount, PriceID: priceID, CustomerPriceOverrideID: overrideID, Cell: cell,
 			PeriodStartsAt: l.periodStartsAt, PeriodEndsAt: l.periodEndsAt,
 			Quantity: l.Quantity, Credit: credits[i], Now: now}); err != nil {
 			return err

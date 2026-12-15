@@ -4742,6 +4742,14 @@
             }
           },
           {
+            "name": "effective_at",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "ids",
             "in": "query",
             "style": "form",
@@ -12222,6 +12230,367 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/price-overrides": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCustomerPriceOverride",
+        "description": "CreateCustomerPriceOverride creates a bi-temporal per-customer negotiated metered rate override without modifying the merchant's catalog.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerPriceOverrideParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCustomerPriceOverrides",
+        "description": "ListCustomerPriceOverrides lists a customer's metered price overrides, newest first, with optional meter, effective_at, as_of, and include_superseded filters.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effective_at",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "include_superseded",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "meter_key",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerPriceOverride"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/price-overrides/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCustomerPriceOverride",
+        "description": "GetCustomerPriceOverride reads one customer price override.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/price-overrides/{id}/supersede": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "SupersedeCustomerPriceOverride",
+        "description": "SupersedeCustomerPriceOverride retires an active customer price override and optionally creates an atomic replacement linked via superseded_by.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupersedeCustomerPriceOverrideParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPriceOverride"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
         ]
       }
     },
@@ -25649,6 +26018,40 @@
           }
         }
       },
+      "CreateCustomerPriceOverrideParams": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "dimension_filter": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "CreateCustomerSessionParams": {
         "type": "object",
         "properties": {
@@ -26123,6 +26526,14 @@
           },
           "metered": {
             "$ref": "#/components/schemas/MeteredPrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
           },
           "archived": {
             "type": "boolean"
@@ -27855,6 +28266,110 @@
           "currency",
           "net_paid_amount",
           "first_paid_at"
+        ]
+      },
+      "CustomerPriceOverride": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "meter_key": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "dimension_filter": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/RatePrice"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "superseded_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "superseded_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "meter_key",
+          "dimension_filter",
+          "pricing",
+          "effective_from",
+          "effective_until",
+          "superseded_at",
+          "superseded_by",
+          "reason",
+          "created_at",
+          "updated_at"
         ]
       },
       "CustomerSession": {
@@ -32234,6 +32749,9 @@
                 "type": "null"
               }
             ]
+          },
+          "customer_price_override_id": {
+            "type": "string"
           },
           "product_id": {
             "oneOf": [
@@ -38057,6 +38575,14 @@
           "metered": {
             "$ref": "#/components/schemas/MeteredPrice"
           },
+          "effective_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_until": {
+            "type": "string",
+            "format": "date-time"
+          },
           "provider": {
             "oneOf": [
               {
@@ -42923,6 +43449,17 @@
           "source"
         ]
       },
+      "SupersedeCustomerPriceOverrideParams": {
+        "type": "object",
+        "properties": {
+          "replacement": {
+            "$ref": "#/components/schemas/CreateCustomerPriceOverrideParams"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "SyncUsageParams": {
         "type": "object",
         "properties": {
@@ -43911,6 +44448,17 @@
                     "solana"
                   ]
                 }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "effective_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -45340,6 +45888,9 @@
             "type": "string"
           },
           "price_id": {
+            "type": "string"
+          },
+          "customer_price_override_id": {
             "type": "string"
           },
           "meter": {

@@ -728,6 +728,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	rt.SubscriptionRepo = subscriptionRepo
 	rt.ProductService = productService
 	rt.PriceService = priceService
+	rt.CustomerPriceOverrides = catalog.NewCustomerPriceOverrideService(database, clock)
 	rt.PaymentService = paymentService
 	rt.EntitlementService = entitlementService
 	rt.RailPaymentMethodService = railPMService

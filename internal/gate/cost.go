@@ -42,8 +42,9 @@ func gateUnitScale(unitScales map[string]int, unit string) (int, bool) {
 }
 
 type moneyCard struct {
-	meter metering.Meter
-	card  catalog.MeteredPrice
+	meter  metering.Meter
+	card   catalog.MeteredPrice
+	bounds map[string]parsedPriceBound
 }
 
 // pricing is how a gate costs requests of one event type in one currency:
@@ -81,10 +82,20 @@ func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
 		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, nil)
 		p.units[c.Allowance] = metering.Definition{Key: c.Allowance, Meter: c.Meter}
 	}
+	meterCounts := map[string]int{}
 	for _, rc := range v.MeteredPrices {
 		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.Dimensions)
 		if c := normalizeCurrency(string(rc.Currency)); c == "" || c == p.currency {
 			p.money = append(p.money, moneyCard{meter: m, card: catalog.MeteredPrice{Meter: rc.Meter, MeteredTerms: catalog.MeteredTerms{Filter: rc.Filter, Pricing: rc.Price}}})
+			meterCounts[rc.Meter]++
+		}
+	}
+	for i := range p.money {
+		if meterCounts[p.money[i].card.Meter] <= 1 {
+			continue
+		}
+		if cb, ok := cardBoundsFromRatePrice(p.money[i].card.Pricing, p.currency, unitScales); ok {
+			p.money[i].bounds = cb
 		}
 	}
 	for _, b := range v.PriceBounds {
@@ -237,13 +248,23 @@ func (p *pricing) moneyCost(r request, included free) (int64, error) {
 		return 0, errUnpriced
 	}
 	var total int64
+	var ratedMeters map[string]bool
+	if len(p.money) > 1 {
+		ratedMeters = make(map[string]bool, len(p.money))
+	}
 	for _, mc := range p.money {
+		if ratedMeters != nil && ratedMeters[mc.card.Meter] {
+			continue
+		}
 		q, cell, counted, err := metering.Measure(mc.meter, mc.card, *r.usage)
 		if err != nil {
 			return 0, statusOf(metering.UnderUsage(err))
 		}
 		if !counted {
 			continue
+		}
+		if ratedMeters != nil {
+			ratedMeters[mc.card.Meter] = true
 		}
 		billable := q
 		if included != nil {
@@ -257,7 +278,16 @@ func (p *pricing) moneyCost(r request, included free) (int64, error) {
 				}
 			}
 		} else {
-			b, ok := p.bounds[boundKey{mc.card.Meter, cell}]
+			var (
+				b  parsedPriceBound
+				ok bool
+			)
+			if mc.bounds != nil {
+				b, ok = mc.bounds[cell]
+			}
+			if !ok {
+				b, ok = p.bounds[boundKey{mc.card.Meter, cell}]
+			}
 			if !ok || b.DivideBy <= 0 || b.PackageSize <= 0 {
 				return 0, errUnpriced
 			}
@@ -271,6 +301,57 @@ func (p *pricing) moneyCost(r request, included free) (int64, error) {
 		total += c
 	}
 	return total, nil
+}
+
+// cardBoundsFromRatePrice derives per-card marginal price bounds directly from
+// a card's wire RatePrice when multiple prioritized cards share one meter (e.g.
+// a dimension-filtered customer override plus a fallback catalog card).
+func cardBoundsFromRatePrice(rp catalog.RatePrice, cur string, unitScales map[string]int) (map[string]parsedPriceBound, bool) {
+	switch {
+	case rp.PerUnit != nil:
+		divide := max(rp.PerUnit.DivideBy, 1) * catalog.Unit
+		if rp.PerUnit.Matrix == nil {
+			if rp.PerUnit.UnitAmount == "" {
+				return nil, false
+			}
+			amt, err := parseAmount(rp.PerUnit.UnitAmount, cur, unitScales)
+			if err != nil {
+				return nil, false
+			}
+			return map[string]parsedPriceBound{"": {UnitAmount: amt, DivideBy: divide, PackageSize: 1}}, true
+		}
+		out := make(map[string]parsedPriceBound, len(rp.PerUnit.Matrix.Cells))
+		for cell, cp := range rp.PerUnit.Matrix.Cells {
+			amt, err := parseAmount(cp.UnitAmount, cur, unitScales)
+			if err != nil {
+				return nil, false
+			}
+			out[cell] = parsedPriceBound{UnitAmount: amt, DivideBy: divide, PackageSize: 1}
+		}
+		return out, true
+	case rp.Tiered != nil && len(rp.Tiered.Tiers) > 0:
+		var top int64
+		for _, t := range rp.Tiered.Tiers {
+			amt, err := parseAmount(t.UnitAmount, cur, unitScales)
+			if err != nil {
+				return nil, false
+			}
+			top = max(top, amt)
+		}
+		return map[string]parsedPriceBound{"": {UnitAmount: top, DivideBy: catalog.Unit, PackageSize: 1}}, true
+	case rp.Package != nil && rp.Package.Amount != "":
+		amt, err := parseAmount(rp.Package.Amount, cur, unitScales)
+		if err != nil {
+			return nil, false
+		}
+		size, err := rp.Package.PackageSize.ParseQuantity()
+		if err != nil || size <= 0 {
+			size = 1
+		}
+		return map[string]parsedPriceBound{"": {UnitAmount: amt, DivideBy: size, PackageSize: size}}, true
+	default:
+		return nil, false
+	}
 }
 
 const maxGateAmount = int64(^uint64(0) >> 1)

@@ -335,7 +335,7 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 	if err != nil {
 		return nil, err
 	}
-	pricing, err := b.usagePricing(ctx, q, policy)
+	pricing, err := b.usagePricing(ctx, q, policy, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -367,12 +367,13 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 		if b.Results[i].Err != nil {
 			continue
 		}
-		cards, err := pricing.cardsFor(it.Customer.UUID(), it.EventType, it.Currency, it.OccurredAt)
+		ev := catalogrules.Event{Properties: it.Properties}
+		cards, err := pricing.resolveForEvent(it.Customer.UUID(), it.EventType, it.Currency, it.OccurredAt, ev)
 		if err != nil {
 			b.Results[i].Err = err
 			continue
 		}
-		quantities, err := usageQuantities(cards, eventFields{Event: catalogrules.Event{Properties: it.Properties}, Amount: it.Amount})
+		quantities, err := usageQuantities(cards, eventFields{Event: ev, Amount: it.Amount})
 		if err != nil {
 			b.Results[i].Err = settleRefusal(err)
 			continue
@@ -400,9 +401,10 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 	return stamped, nil
 }
 
-// usagePricing reads what prices the batch's priced items: the live metered
-// prices of their event types and their customers' plans over their times.
-func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries, policy allowances.AccessPolicy) (*usagePricing, error) {
+// usagePricing reads what prices the batch's priced items: the metered prices
+// and customer price overrides of their event types and their customers' plans
+// over their times, as known at asOf.
+func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries, policy allowances.AccessPolicy, asOf time.Time) (*usagePricing, error) {
 	var eventTypes []string
 	var customers []uuid.UUID
 	var since, until time.Time
@@ -425,7 +427,7 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries, policy a
 			until = it.OccurredAt
 		}
 	}
-	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until, policy)
+	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until, asOf, policy)
 }
 
 // locateItems adds what each item counts to the rate allowances the customer

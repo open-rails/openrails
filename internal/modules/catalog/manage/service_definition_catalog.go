@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -655,16 +656,20 @@ func (s *Service) createPriceLinks(ctx context.Context, product *models.Product,
 }
 
 // UpdatePriceRequest is the engine's price patch: nil fields are left as
-// they are; SetSellVia writes SellVia (nil: every method).
+// they are; SetSellVia writes SellVia (nil: every method); SetEffectiveUntil
+// writes EffectiveUntil on a metered price (nil: open-ended).
 type UpdatePriceRequest struct {
-	Archived   *bool
-	SellVia    []catalogwire.SellVia
-	SetSellVia bool
+	Archived          *bool
+	SellVia           []catalogwire.SellVia
+	SetSellVia        bool
+	EffectiveUntil    *time.Time
+	SetEffectiveUntil bool
 	// ExpectedRevision refuses the edit unless the price key is at it.
 	ExpectedRevision *int64
 }
 
-// pricePatch reads a merge patch: a null sell_via sells through every method.
+// pricePatch reads a merge patch: a null sell_via sells through every method;
+// a null effective_until makes a metered price open-ended.
 func pricePatch(p billing.UpdatePriceParams) (UpdatePriceRequest, error) {
 	var req UpdatePriceRequest
 	if p.Archived.Null {
@@ -678,6 +683,13 @@ func pricePatch(p billing.UpdatePriceParams) (UpdatePriceRequest, error) {
 			return req, apperr.Invalidf("%v", err)
 		}
 		req.SetSellVia, req.SellVia = true, p.SellVia.Value
+	}
+	if p.EffectiveUntil.Set {
+		req.SetEffectiveUntil = true
+		if !p.EffectiveUntil.Null {
+			t := p.EffectiveUntil.Value.UTC()
+			req.EffectiveUntil = &t
+		}
 	}
 	req.ExpectedRevision = p.ExpectedRevision
 	return req, nil
@@ -732,6 +744,12 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 	if req.SetSellVia && existing.Metered != nil {
 		return nil, apperr.Invalidf("sell_via is only for fixed prices")
 	}
+	if req.SetEffectiveUntil && existing.Metered == nil {
+		return nil, apperr.Invalidf("effective_until is only for metered prices").WithParam("effective_until")
+	}
+	if req.SetEffectiveUntil && req.EffectiveUntil != nil && existing.EffectiveFrom != nil && !req.EffectiveUntil.After(*existing.EffectiveFrom) {
+		return nil, apperr.Invalidf("effective_until must be strictly after effective_from").WithParam("effective_until")
+	}
 	priceID := existing.ID
 	updated, err := catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*models.Price, error) {
 		prices, err := scoped.requirePriceService()
@@ -767,6 +785,11 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 				}
 			}
 			if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
+				return nil, priceLookup(err)
+			}
+		}
+		if req.SetEffectiveUntil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil) {
+			if err := prices.SetEffectiveUntil(ctx, priceID, req.EffectiveUntil); err != nil {
 				return nil, priceLookup(err)
 			}
 		}
@@ -829,9 +852,20 @@ func defaultRecurringAccess(req *billing.CreatePriceParams) {
 }
 
 func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePriceParams) error {
+	if req.EffectiveFrom != nil {
+		t := req.EffectiveFrom.UTC()
+		req.EffectiveFrom = &t
+	}
+	if req.EffectiveUntil != nil {
+		t := req.EffectiveUntil.UTC()
+		req.EffectiveUntil = &t
+	}
 	if req.Kind == catalogwire.PriceMetered {
 		_, err := meteredTerms(reg, *req)
 		return err
+	}
+	if req.EffectiveFrom != nil || req.EffectiveUntil != nil {
+		return apperr.Invalidf("effective_from and effective_until are only for metered prices")
 	}
 	if req.Kind != catalogwire.PriceFixed || req.FixedPriceTerms == nil || req.Metered != nil {
 		return apperr.Invalidf("a fixed price requires fixed terms")
@@ -955,9 +989,16 @@ func samePriceTerms(p billing.Price, req billing.CreatePriceParams) bool {
 		return false
 	}
 	if req.Metered != nil {
-		return reflect.DeepEqual(p.Metered, req.Metered)
+		return reflect.DeepEqual(p.Metered, req.Metered) && sameTimePtr(p.EffectiveFrom, req.EffectiveFrom)
 	}
 	return p.FixedPriceTerms != nil && req.FixedPriceTerms != nil && p.UnitAmount == req.UnitAmount &&
 		reflect.DeepEqual(p.BillingIntervalHours, req.BillingIntervalHours) && reflect.DeepEqual(p.BillingIntervalMonths, req.BillingIntervalMonths) && reflect.DeepEqual(p.AccessDurationHours, req.AccessDurationHours) &&
 		reflect.DeepEqual(p.CustomerAmount, req.CustomerAmount) && reflect.DeepEqual(p.Quantity, req.Quantity)
+}
+
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }

@@ -153,6 +153,7 @@ type Runtime struct {
 	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
+	CustomerPriceOverrides   *catalog.CustomerPriceOverrideService
 	PaymentService           *payments.PaymentService
 	RailPaymentMethodService *payments.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their

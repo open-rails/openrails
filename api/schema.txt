@@ -9,6 +9,7 @@ migration 0005_payment_chargeback_id.up.sql sha256:516e53f7f5290db33db32b9d96ae3
 migration 0006_usage_price_reactivations.up.sql sha256:f3227cdd403d12b8699d10d21059bbaeef34949ecab8d58845934c0a565e8398
 migration 0007_members_query_indexes.up.sql sha256:495ebf2471a2224fb825946ead51c459f771cd91bc5b80eab01a76df702ef6c8
 migration 0008_scoped_credit_grants.up.sql sha256:90d7e6666d08e557e372f1e98679ab1bba22b01e46213f162ce9a4722c6f254c
+migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b911928328d70d089daa303c0f2698e98a8615404c672182ca41
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -861,6 +862,42 @@ table billing.customer_discounts
   index CREATE UNIQUE INDEX customer_discounts_pkey ON billing.customer_discounts USING btree (merchant_id, id)
   index CREATE INDEX customer_discounts_terminal_updated_at_idx ON billing.customer_discounts USING btree (merchant_id, updated_at) WHERE (status = ANY (ARRAY['expired'::text, 'revoked'::text]))
 
+table billing.customer_price_overrides
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column merchant_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column meter_key text NOT NULL
+  column currency text
+  column dimension_filter jsonb NOT NULL DEFAULT '{}'::jsonb
+  column pricing jsonb NOT NULL
+  column effective_from timestamp with time zone NOT NULL
+  column effective_until timestamp with time zone
+  column superseded_at timestamp with time zone
+  column superseded_by uuid
+  column reason text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint customer_price_overrides_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint customer_price_overrides_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint customer_price_overrides_dimension_filter_check CHECK ((jsonb_typeof(dimension_filter) = 'object'::text))
+  constraint customer_price_overrides_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint customer_price_overrides_meter_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters(merchant_id, key) ON DELETE RESTRICT
+  constraint customer_price_overrides_meter_key_check CHECK ((btrim(meter_key) <> ''::text))
+  constraint customer_price_overrides_not_self_superseded_check CHECK (((superseded_by IS NULL) OR (superseded_by <> id)))
+  constraint customer_price_overrides_pkey PRIMARY KEY (merchant_id, id)
+  constraint customer_price_overrides_pricing_check CHECK ((jsonb_typeof(pricing) = 'object'::text))
+  constraint customer_price_overrides_reason_check CHECK (((reason IS NULL) OR ((btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024))))
+  constraint customer_price_overrides_superseded_by_fkey FOREIGN KEY (merchant_id, superseded_by) REFERENCES billing.customer_price_overrides(merchant_id, id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+  constraint customer_price_overrides_superseded_check CHECK (((superseded_by IS NULL) OR (superseded_at IS NOT NULL)))
+  constraint customer_price_overrides_window_check CHECK (((effective_until IS NULL) OR (effective_until > effective_from)))
+  index CREATE INDEX customer_price_overrides_bitemporal_idx ON billing.customer_price_overrides USING btree (merchant_id, customer_id, meter_key, created_at, superseded_at)
+  index CREATE INDEX customer_price_overrides_customer_created_idx ON billing.customer_price_overrides USING btree (merchant_id, customer_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX customer_price_overrides_pkey ON billing.customer_price_overrides USING btree (merchant_id, id)
+  index CREATE INDEX customer_price_overrides_rating_idx ON billing.customer_price_overrides USING btree (merchant_id, customer_id, meter_key, effective_from) WHERE (superseded_at IS NULL)
+  trigger CREATE TRIGGER guard_customer_price_override_facts BEFORE DELETE OR UPDATE ON billing.customer_price_overrides FOR EACH ROW EXECUTE FUNCTION billing.guard_customer_price_override_facts()
+  trigger CREATE TRIGGER guard_customer_price_override_overlap BEFORE INSERT OR UPDATE ON billing.customer_price_overrides FOR EACH ROW EXECUTE FUNCTION billing.guard_customer_price_override_overlap()
+  trigger CREATE TRIGGER no_customer_price_overrides_truncate BEFORE TRUNCATE ON billing.customer_price_overrides FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
 table billing.customer_sessions
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1507,6 +1544,7 @@ table billing.invoice_lines
   column tax_amount bigint NOT NULL DEFAULT 0
   column tax_inclusive_amount bigint NOT NULL DEFAULT 0
   column subscription_item_id uuid
+  column customer_price_override_id uuid
   constraint invoice_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint invoice_lines_amount_check CHECK ((((NOT provider_amount) AND (unit_amount >= 0) AND (amount = (unit_amount * COALESCE(quantity, 1)))) OR (provider_amount AND ((amount >= 0) OR (source = 'provider_adjustment'::text))) OR ((metered_quantity IS NOT NULL) AND (NOT provider_amount) AND (amount = unit_amount)) OR ((source = ANY (ARRAY['price_drop'::text, 'forgiven'::text])) AND (NOT provider_amount) AND (quantity IS NULL) AND (amount = unit_amount))))
   constraint invoice_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
@@ -1515,6 +1553,7 @@ table billing.invoice_lines
   constraint invoice_lines_check CHECK (((discount_amount >= 0) AND (discount_amount <= GREATEST(amount, (0)::bigint))))
   constraint invoice_lines_claim_key_check CHECK (((claim_key IS NOT NULL) = (ownership = 'unique'::text)))
   constraint invoice_lines_credit_check CHECK (((credit IS NOT NULL) = ((metered_quantity IS NOT NULL) OR (usage_session_id IS NOT NULL))))
+  constraint invoice_lines_customer_price_override_fkey FOREIGN KEY (merchant_id, customer_price_override_id) REFERENCES billing.customer_price_overrides(merchant_id, id) ON DELETE RESTRICT
   constraint invoice_lines_description_check CHECK ((description <> ''::text))
   constraint invoice_lines_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE CASCADE
   constraint invoice_lines_invoice_id_position_key UNIQUE (merchant_id, invoice_id, "position")
@@ -1536,12 +1575,13 @@ table billing.invoice_lines
   constraint invoice_lines_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
   constraint invoice_lines_tax_amount_check CHECK ((tax_amount >= 0))
   constraint invoice_lines_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
-  constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR ((price_id IS NOT NULL) AND (period_starts_at IS NOT NULL))) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
+  constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR (((price_id IS NOT NULL) <> (customer_price_override_id IS NOT NULL)) AND (period_starts_at IS NOT NULL))) AND ((customer_price_override_id IS NULL) OR (metered_quantity IS NOT NULL)) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   constraint invoice_lines_usage_session_id_fkey FOREIGN KEY (merchant_id, usage_session_id) REFERENCES billing.usage_sessions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
+  index CREATE INDEX invoice_lines_customer_price_override_id_idx ON billing.invoice_lines USING btree (merchant_id, customer_price_override_id) WHERE (customer_price_override_id IS NOT NULL)
   index CREATE INDEX invoice_lines_customer_product_sub_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, product_id, service_ends_at) INCLUDE (invoice_id, subscription_id, subscription_item_id, service_starts_at, service_ended_at, quantity, access_duration_hours, provider_access_default, billing_interval_months, billing_interval_hours, amount) WHERE ((product_id IS NOT NULL) AND (source IS NULL))
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
-  index CREATE UNIQUE INDEX invoice_lines_metered_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, period_starts_at, price_id, cell) NULLS NOT DISTINCT WHERE (metered_quantity IS NOT NULL)
+  index CREATE UNIQUE INDEX invoice_lines_metered_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, period_starts_at, price_id, customer_price_override_id, cell) NULLS NOT DISTINCT WHERE (metered_quantity IS NOT NULL)
   index CREATE UNIQUE INDEX invoice_lines_pkey ON billing.invoice_lines USING btree (merchant_id, id)
   index CREATE INDEX invoice_lines_price_id_idx ON billing.invoice_lines USING btree (merchant_id, price_id)
   index CREATE INDEX invoice_lines_product_access_id_idx ON billing.invoice_lines USING btree (merchant_id, product_access_id) WHERE (product_access_id IS NOT NULL)
@@ -2412,6 +2452,8 @@ table billing.prices
   column meter_key text
   column metered_terms jsonb
   column edits bigint NOT NULL
+  column effective_from timestamp with time zone
+  column effective_until timestamp with time zone
   constraint prices_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint prices_amount_check CHECK ((amount >= 0))
   constraint prices_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
@@ -2420,6 +2462,8 @@ table billing.prices
   constraint prices_customer_amount_terms_check CHECK (((customer_amount IS NULL) OR ((jsonb_typeof(customer_amount) = 'object'::text) AND (amount = 0) AND (billing_interval_hours IS NULL) AND (access_duration_hours IS NULL) AND (customer_amount ? 'min_amount'::text) AND (customer_amount ? 'max_amount'::text) AND COALESCE((((customer_amount ->> 'min_amount'::text))::bigint > 0), false) AND COALESCE((((customer_amount ->> 'max_amount'::text))::bigint >= ((customer_amount ->> 'min_amount'::text))::bigint), false))))
   constraint prices_deleted_archived_check CHECK (((deleted_at IS NULL) OR archived))
   constraint prices_edits_check CHECK ((edits >= 0))
+  constraint prices_effective_metered_only_check CHECK (((kind = 'metered'::text) OR ((effective_from IS NULL) AND (effective_until IS NULL))))
+  constraint prices_effective_window_check CHECK (((effective_from IS NULL) OR (effective_until IS NULL) OR (effective_until > effective_from)))
   constraint prices_id_product_id_key UNIQUE (merchant_id, id, product_id)
   constraint prices_key_check CHECK ((btrim(key) <> ''::text))
   constraint prices_kind_check CHECK ((kind = ANY (ARRAY['fixed'::text, 'metered'::text])))
@@ -2435,16 +2479,18 @@ table billing.prices
   constraint prices_quantity_terms_check CHECK (((quantity IS NULL) OR ((jsonb_typeof(quantity) = 'object'::text) AND (billing_interval_hours IS NOT NULL) AND (customer_amount IS NULL) AND (quantity ? 'min'::text) AND (quantity ? 'max'::text) AND COALESCE((((quantity ->> 'min'::text))::integer >= 1), false) AND COALESCE(((((quantity ->> 'max'::text))::integer >= ((quantity ->> 'min'::text))::integer) AND (((quantity ->> 'max'::text))::integer <= 10000)), false))))
   constraint prices_revision_check CHECK ((revision >= 0))
   constraint prices_sell_via_check CHECK (((sell_via IS NULL) OR ((NOT provider_owned) AND (cardinality(sell_via) > 0) AND (sell_via <@ ARRAY['card'::text, 'solana'::text]))))
-  index CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices USING btree (merchant_id, meter_key, product_id) WHERE ((kind = 'metered'::text) AND (NOT archived))
+  index CREATE INDEX prices_active_meter_idx ON billing.prices USING btree (merchant_id, meter_key, product_id, effective_from) WHERE ((kind = 'metered'::text) AND (NOT archived))
   index CREATE INDEX prices_archived_created_at_id_idx ON billing.prices USING btree (merchant_id, archived, created_at DESC, id DESC)
   index CREATE INDEX prices_created_at_id_idx ON billing.prices USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX prices_id_product_id_key ON billing.prices USING btree (merchant_id, id, product_id)
-  index CREATE UNIQUE INDEX prices_key_key ON billing.prices USING btree (merchant_id, product_id, key) WHERE (NOT archived)
+  index CREATE UNIQUE INDEX prices_key_key ON billing.prices USING btree (merchant_id, product_id, key) WHERE ((kind = 'fixed'::text) AND (NOT archived))
+  index CREATE INDEX prices_metered_key_window_idx ON billing.prices USING btree (merchant_id, product_id, key, effective_from) WHERE ((kind = 'metered'::text) AND (NOT archived))
   index CREATE UNIQUE INDEX prices_pkey ON billing.prices USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX prices_product_amount_window_key ON billing.prices USING btree (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT WHERE (kind = 'fixed'::text)
   index CREATE UNIQUE INDEX prices_product_key_revision_key ON billing.prices USING btree (merchant_id, product_id, key, revision)
   index CREATE INDEX prices_public_id_idx ON billing.prices USING btree (merchant_id, sha256((public_id)::bytea))
-  trigger CREATE TRIGGER immutable_price_terms BEFORE DELETE OR UPDATE ON billing.prices FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('archived', 'updated_at', 'deleted_at', 'sell_via', 'edits')
+  trigger CREATE TRIGGER guard_metered_price_window_overlap BEFORE INSERT OR UPDATE ON billing.prices FOR EACH ROW EXECUTE FUNCTION billing.guard_metered_price_window_overlap()
+  trigger CREATE TRIGGER immutable_price_terms BEFORE DELETE OR UPDATE ON billing.prices FOR EACH ROW EXECUTE FUNCTION billing.guard_price_terms()
   trigger CREATE TRIGGER no_price_truncate BEFORE TRUNCATE ON billing.prices FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.product_access
@@ -3545,11 +3591,11 @@ table billing.usage_totals
   constraint usage_totals_meter_key_check CHECK ((btrim(meter_key) <> ''::text))
   constraint usage_totals_period_check CHECK ((period_ends_at > period_starts_at))
   constraint usage_totals_pkey PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id)
-  constraint usage_totals_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices(merchant_id, id)
   constraint usage_totals_quantity_check CHECK ((quantity >= 0))
   constraint usage_totals_stated_check CHECK ((stated >= 0))
   index CREATE INDEX usage_totals_closed_idx ON billing.usage_totals USING btree (merchant_id, period_starts_at)
   index CREATE UNIQUE INDEX usage_totals_pkey ON billing.usage_totals USING btree (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id)
+  trigger CREATE TRIGGER guard_usage_totals_price_ref BEFORE INSERT OR UPDATE OF merchant_id, price_id ON billing.usage_totals FOR EACH ROW EXECUTE FUNCTION billing.guard_usage_totals_price_ref()
 
 table billing.webhook_events
   column merchant_id uuid NOT NULL
@@ -3994,6 +4040,71 @@ function billing.guard_credit_note_immutability()
   END;
   $function$
 
+function billing.guard_customer_price_override_facts()
+  CREATE OR REPLACE FUNCTION billing.guard_customer_price_override_facts()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be rewritten', TG_TABLE_NAME
+              USING ERRCODE = '23514';
+      END IF;
+      IF (to_jsonb(NEW) - ARRAY['superseded_at', 'superseded_by', 'updated_at'])
+          IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['superseded_at', 'superseded_by', 'updated_at']) THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be rewritten', TG_TABLE_NAME
+              USING ERRCODE = '23514';
+      END IF;
+      IF OLD.superseded_at IS NOT NULL AND (
+          NEW.superseded_at IS DISTINCT FROM OLD.superseded_at
+          OR NEW.superseded_by IS DISTINCT FROM OLD.superseded_by
+      ) THEN
+          RAISE EXCEPTION 'superseded customer price override cannot be modified'
+              USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
+
+function billing.guard_customer_price_override_overlap()
+  CREATE OR REPLACE FUNCTION billing.guard_customer_price_override_overlap()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  DECLARE
+      new_range tstzrange;
+  BEGIN
+      IF NEW.superseded_at IS NOT NULL THEN
+          RETURN NEW;
+      END IF;
+      PERFORM pg_advisory_xact_lock(
+          hashtextextended('openrails.customer_price_override:' || NEW.merchant_id::text || ':' || NEW.customer_id::text || ':' || NEW.meter_key, 0)
+      );
+      new_range := pg_catalog.tstzrange(
+          NEW.effective_from,
+          COALESCE(NEW.effective_until, 'infinity'::timestamptz),
+          '[)'
+      );
+      IF EXISTS (
+          SELECT 1 FROM billing.customer_price_overrides o
+          WHERE o.merchant_id = NEW.merchant_id
+            AND o.customer_id = NEW.customer_id
+            AND o.meter_key = NEW.meter_key
+            AND o.currency IS NOT DISTINCT FROM NEW.currency
+            AND o.dimension_filter = NEW.dimension_filter
+            AND o.superseded_at IS NULL
+            AND o.id <> NEW.id
+            AND pg_catalog.tstzrange(o.effective_from, COALESCE(o.effective_until, 'infinity'::timestamptz), '[)') && new_range
+      ) THEN
+          RAISE EXCEPTION 'overlapping effective windows for customer price override on meter %', NEW.meter_key
+              USING ERRCODE = '23P01', CONSTRAINT = 'customer_price_overrides_window_excl';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
+
 function billing.guard_destructive_action_state()
   CREATE OR REPLACE FUNCTION billing.guard_destructive_action_state()
    RETURNS trigger
@@ -4131,6 +4242,74 @@ function billing.guard_merchant_group_binding()
   END;
   $function$
 
+function billing.guard_metered_price_window_overlap()
+  CREATE OR REPLACE FUNCTION billing.guard_metered_price_window_overlap()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  DECLARE
+      new_range tstzrange;
+      h1 bigint;
+      h2 bigint;
+  BEGIN
+      IF NEW.kind <> 'metered' OR NEW.archived THEN
+          RETURN NEW;
+      END IF;
+      h1 := hashtextextended('openrails.metered_price_key_window:' || NEW.merchant_id::text || ':' || NEW.product_id::text || ':' || NEW.key, 0);
+      h2 := hashtextextended('openrails.metered_price_meter_window:' || NEW.merchant_id::text || ':' || NEW.product_id::text || ':' || NEW.meter_key, 0);
+      IF h1 <= h2 THEN
+          PERFORM pg_advisory_xact_lock(h1);
+          IF h2 <> h1 THEN
+              PERFORM pg_advisory_xact_lock(h2);
+          END IF;
+      ELSE
+          PERFORM pg_advisory_xact_lock(h2);
+          PERFORM pg_advisory_xact_lock(h1);
+      END IF;
+      new_range := pg_catalog.tstzrange(
+          COALESCE(NEW.effective_from, '-infinity'::timestamptz),
+          COALESCE(NEW.effective_until, 'infinity'::timestamptz),
+          '[)'
+      );
+      IF EXISTS (
+          SELECT 1 FROM billing.prices p
+          WHERE p.merchant_id = NEW.merchant_id
+            AND p.product_id = NEW.product_id
+            AND p.key = NEW.key
+            AND p.kind = 'metered'
+            AND NOT p.archived
+            AND p.id <> NEW.id
+            AND pg_catalog.tstzrange(
+                COALESCE(p.effective_from, '-infinity'::timestamptz),
+                COALESCE(p.effective_until, 'infinity'::timestamptz),
+                '[)'
+            ) && new_range
+      ) THEN
+          RAISE EXCEPTION 'overlapping effective windows for metered price key % on product %', NEW.key, NEW.product_id
+              USING ERRCODE = '23P01', CONSTRAINT = 'prices_metered_key_window_excl';
+      END IF;
+      IF EXISTS (
+          SELECT 1 FROM billing.prices p
+          WHERE p.merchant_id = NEW.merchant_id
+            AND p.product_id = NEW.product_id
+            AND p.meter_key = NEW.meter_key
+            AND p.kind = 'metered'
+            AND NOT p.archived
+            AND p.id <> NEW.id
+            AND pg_catalog.tstzrange(
+                COALESCE(p.effective_from, '-infinity'::timestamptz),
+                COALESCE(p.effective_until, 'infinity'::timestamptz),
+                '[)'
+            ) && new_range
+      ) THEN
+          RAISE EXCEPTION 'overlapping effective windows for metered price on meter % and product %', NEW.meter_key, NEW.product_id
+              USING ERRCODE = '23P01', CONSTRAINT = 'prices_metered_meter_window_excl';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
+
 function billing.guard_payment_method_status()
   CREATE OR REPLACE FUNCTION billing.guard_payment_method_status()
    RETURNS trigger
@@ -4168,6 +4347,32 @@ function billing.guard_payment_reversal_currency()
         AND p.id = NEW.refunded_payment_id;
       IF orig_currency IS NOT NULL AND orig_currency <> NEW.currency THEN
           RAISE EXCEPTION 'payment reversal currency % does not match original payment currency %', NEW.currency, orig_currency
+              USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
+
+function billing.guard_price_terms()
+  CREATE OR REPLACE FUNCTION billing.guard_price_terms()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  DECLARE
+      mutable_cols text[];
+  BEGIN
+      IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be rewritten', TG_TABLE_NAME
+              USING ERRCODE = '23514';
+      END IF;
+      IF OLD.kind = 'metered' THEN
+          mutable_cols := ARRAY['archived', 'updated_at', 'deleted_at', 'sell_via', 'edits', 'effective_until'];
+      ELSE
+          mutable_cols := ARRAY['archived', 'updated_at', 'deleted_at', 'sell_via', 'edits'];
+      END IF;
+      IF (to_jsonb(NEW) - mutable_cols) IS DISTINCT FROM (to_jsonb(OLD) - mutable_cols) THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be rewritten', TG_TABLE_NAME
               USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
@@ -4301,6 +4506,27 @@ function billing.guard_usage_event_correction_immutability()
           RETURN NEW;
       END IF;
       RAISE EXCEPTION 'immutable billing facts in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '23514';
+  END;
+  $function$
+
+function billing.guard_usage_totals_price_ref()
+  CREATE OR REPLACE FUNCTION billing.guard_usage_totals_price_ref()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF NOT EXISTS (
+          SELECT 1 FROM billing.prices p
+          WHERE p.merchant_id = NEW.merchant_id AND p.id = NEW.price_id AND p.kind = 'metered'
+      ) AND NOT EXISTS (
+          SELECT 1 FROM billing.customer_price_overrides o
+          WHERE o.merchant_id = NEW.merchant_id AND o.id = NEW.price_id
+      ) THEN
+          RAISE EXCEPTION 'usage_totals price_id % does not reference a metered price or customer price override', NEW.price_id
+              USING ERRCODE = '23503', CONSTRAINT = 'usage_totals_price_ref';
+      END IF;
+      RETURN NEW;
   END;
   $function$
 

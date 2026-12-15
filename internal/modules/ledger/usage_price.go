@@ -38,6 +38,7 @@ import (
 type versionCard struct {
 	card     ratingCard
 	termsID  uuid.UUID
+	override bool
 	price    priceChain
 	revision int64
 	edits    int64
@@ -91,7 +92,7 @@ func (s *Service) PricesInForce(ctx context.Context, q *gen.Queries, customers [
 	if err != nil {
 		return nil, err
 	}
-	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now, policy); err != nil {
+	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now, now, policy); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -160,7 +161,8 @@ func (p *PricesInForce) ViewCards(reg currency.Registry, customer uuid.UUID, eve
 	return cards, bounds, false, nil
 }
 
-// loadVersions reads the terms of price versions.
+// loadVersions reads the terms of price versions across both metered catalog
+// prices (and their reactivations) and customer price overrides.
 func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
 	out := priceVersions{}
 	slices.SortFunc(ids, compareUUID)
@@ -183,6 +185,41 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		}
 		out[r.VersionID] = versionCard{card: card, termsID: r.PriceID, price: priceChain{r.ProductID, r.Key},
 			revision: r.AfterRevision, edits: r.KeyEdits}
+	}
+	var missing []uuid.UUID
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		ovRows, err := q.ListUsageOverrideVersions(ctx, gen.ListUsageOverrideVersionsParams{MerchantID: merchantID, Ids: missing})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range ovRows {
+			var pricing ratecard.RatePrice
+			if err := json.Unmarshal(r.Pricing, &pricing); err != nil {
+				return nil, fmt.Errorf("customer price override %s pricing: %w", r.ID, err)
+			}
+			card := ratingCard{
+				Version:                 r.ID,
+				CustomerPriceOverrideID: billing.CustomerPriceOverrideID(r.ID),
+				MeterKey:                r.MeterKey,
+				Price:                   pricing,
+			}
+			if r.Currency != nil {
+				card.Currency = catalog.Currency(*r.Currency)
+			}
+			out[r.ID] = versionCard{
+				card:     card,
+				termsID:  r.ID,
+				override: true,
+				price:    priceChain{product: uuid.Nil, key: "cpo:" + r.ID.String()},
+				revision: r.EffectiveFrom.UnixMicro(),
+				edits:    r.CreatedAt.UnixMicro(),
+			}
+		}
 	}
 	return out, nil
 }

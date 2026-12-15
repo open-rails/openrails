@@ -14,6 +14,9 @@ SELECT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type,
        COALESCE(activation.id, price.id)::uuid AS price_version,
        price.currency,
        price.metered_terms,
+       price.effective_from,
+       price.effective_until,
+       price.created_at,
        product.id AS product_id,
        product.tier_group,
        product.tier_rank
@@ -21,6 +24,9 @@ FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND (price.effective_from IS NULL OR price.effective_from <= sqlc.arg(until)::timestamptz)
+ AND (price.effective_until IS NULL OR price.effective_until > sqlc.arg(since)::timestamptz)
+ AND (sqlc.narg(as_of)::timestamptz IS NULL OR price.created_at <= sqlc.narg(as_of)::timestamptz)
 JOIN billing.products product ON product.merchant_id = price.merchant_id AND product.id = price.product_id
 LEFT JOIN LATERAL (
     SELECT a.id FROM billing.usage_price_reactivations a
@@ -30,7 +36,7 @@ LEFT JOIN LATERAL (
 ) activation ON true
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[])
-ORDER BY cm.key, product.id;
+ORDER BY cm.key, product.id, price.effective_from ASC NULLS FIRST, price.created_at ASC, price.id ASC;
 
 -- When customers held products, over the windows that overlap [since, until]:
 -- each held from starts_at until the earlier of ends_at and revoked_at.
@@ -203,14 +209,23 @@ FROM (
 ORDER BY w.customer_id, w.product_id, w.starts_at;
 
 -- name: ListEventTypeCurrencies :many
--- The currencies the merchant's metered prices price each event type in, in
--- one read: a usage event naming no currency takes the one its type is
--- priced in. A null currency is a price in any money currency.
+-- The currencies the merchant's metered prices and customer price overrides
+-- price each event type in, in one read: a usage event naming no currency
+-- takes the one its type is priced in. A null currency is a price in any money
+-- currency.
 SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency
 FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
+WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[])
+UNION
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency
+FROM billing.catalog_meters cm
+JOIN billing.customer_price_overrides ov
+  ON ov.merchant_id = cm.merchant_id AND ov.meter_key = cm.key
+ AND ov.superseded_at IS NULL
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[]);
 

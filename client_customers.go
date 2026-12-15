@@ -174,6 +174,30 @@ func (g Customers) RevokeDiscount(ctx context.Context, id billing.CustomerID, at
 	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customers/{customer_id}/discounts/{attachment_id}", []string{id.String(), attachmentID.String()}, "", nil)
 }
 
+// CreatePriceOverride creates a bi-temporal per-customer negotiated metered
+// rate override without cloning catalog products.
+func (g Customers) CreatePriceOverride(ctx context.Context, id billing.CustomerID, params billing.CreateCustomerPriceOverrideParams) (*billing.CustomerPriceOverride, error) {
+	return call[*billing.CustomerPriceOverride](ctx, g.c, "POST /v1/customers/{customer_id}/price-overrides", []string{id.String()}, "", params)
+}
+
+// ListPriceOverrides lists a customer's metered price overrides, newest first.
+func (g Customers) ListPriceOverrides(ctx context.Context, id billing.CustomerID, params billing.CustomerPriceOverrideListParams) iter.Seq2[billing.CustomerPriceOverride, error] {
+	return pages(&params.Cursor, func() (billing.ListPage[billing.CustomerPriceOverride], error) {
+		return call[billing.ListPage[billing.CustomerPriceOverride]](ctx, g.c, "GET /v1/customers/{customer_id}/price-overrides", []string{id.String()}, "", params)
+	})
+}
+
+// GetPriceOverride reads one customer price override.
+func (g Customers) GetPriceOverride(ctx context.Context, id billing.CustomerID, overrideID billing.CustomerPriceOverrideID) (*billing.CustomerPriceOverride, error) {
+	return call[*billing.CustomerPriceOverride](ctx, g.c, "GET /v1/customers/{customer_id}/price-overrides/{id}", []string{id.String(), overrideID.String()}, "", nil)
+}
+
+// SupersedePriceOverride retires an active customer price override and
+// optionally creates an atomic replacement linked via superseded_by.
+func (g Customers) SupersedePriceOverride(ctx context.Context, id billing.CustomerID, overrideID billing.CustomerPriceOverrideID, params billing.SupersedeCustomerPriceOverrideParams) (*billing.CustomerPriceOverride, error) {
+	return call[*billing.CustomerPriceOverride](ctx, g.c, "POST /v1/customers/{customer_id}/price-overrides/{id}/supersede", []string{id.String(), overrideID.String()}, "", params)
+}
+
 // CreateCreditGrant grants prepaid credit to one customer. SourceID makes its
 // retry answer the same grant.
 func (g Customers) CreateCreditGrant(ctx context.Context, params billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {

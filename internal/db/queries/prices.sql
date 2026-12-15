@@ -4,7 +4,7 @@
 INSERT INTO billing.prices (
     id, merchant_id, product_id, archived, amount, currency,
     access_duration_hours, billing_interval_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
-    revision, public_id, kind, meter_key, metered_terms, edits
+    revision, public_id, kind, meter_key, metered_terms, effective_from, effective_until, edits
 ) SELECT
     sqlc.arg(id),
     sqlc.arg(merchant_id)::uuid,
@@ -20,7 +20,8 @@ INSERT INTO billing.prices (
     sqlc.narg(provider_psp_id)::uuid, sqlc.narg(provider_snapshot)::jsonb, sqlc.narg(billing_interval_months)::int, sqlc.arg(provider_access_default)::boolean,
     sqlc.arg(created_at)::timestamptz, sqlc.arg(updated_at)::timestamptz,
     sqlc.arg(revision)::bigint, sqlc.arg(public_id)::text, sqlc.arg(kind)::text,
-    sqlc.narg(meter_key)::text, sqlc.narg(metered_terms)::jsonb, 0
+    sqlc.narg(meter_key)::text, sqlc.narg(metered_terms)::jsonb,
+    sqlc.narg(effective_from)::timestamptz, sqlc.narg(effective_until)::timestamptz, 0
 FROM billing.products catalog_product
 WHERE catalog_product.merchant_id=sqlc.arg(merchant_id)::uuid
   AND catalog_product.id=sqlc.arg(product_id)::uuid
@@ -76,6 +77,10 @@ WHERE price.merchant_id = sqlc.arg(merchant_id)::uuid AND price.deleted_at IS NU
   AND (sqlc.narg(kind)::text IS NULL OR price.kind = sqlc.narg(kind)::text)
   AND (sqlc.narg(recurring)::boolean IS NULL OR
        (price.kind = 'fixed' AND (price.billing_interval_hours IS NOT NULL OR price.billing_interval_months IS NOT NULL) = sqlc.narg(recurring)::boolean))
+  AND (sqlc.narg(effective_at)::timestamptz IS NULL OR (
+       (price.effective_from IS NULL OR price.effective_from <= sqlc.narg(effective_at)::timestamptz)
+       AND (price.effective_until IS NULL OR price.effective_until > sqlc.narg(effective_at)::timestamptz)
+  ))
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (price.created_at, price.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY price.created_at DESC, price.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
@@ -145,9 +150,33 @@ UPDATE billing.prices AS price SET
 FROM prior
 WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid AND price.kind = 'fixed' AND NOT price.provider_owned;
 
+-- name: SetPriceEffectiveUntil :execrows
+WITH prior AS (
+    SELECT effective_until FROM billing.prices
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+    FOR UPDATE
+)
+UPDATE billing.prices AS price SET
+    effective_until = sqlc.narg(effective_until)::timestamptz,
+    updated_at = now(),
+    edits = price.edits + (prior.effective_until IS DISTINCT FROM sqlc.narg(effective_until)::timestamptz)::int
+FROM prior
+WHERE price.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND price.id = sqlc.arg(id)::uuid
+  AND price.kind = 'metered';
+
 -- name: GetCurrentPriceByKey :one
 SELECT * FROM billing.prices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND NOT archived;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND NOT archived
+  AND (effective_from IS NULL OR effective_from <= now())
+  AND (effective_until IS NULL OR effective_until > now())
+ORDER BY effective_from DESC NULLS LAST, revision DESC, id DESC
+LIMIT 1;
+
+-- name: ListActivePricesByKey :many
+SELECT * FROM billing.prices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text AND NOT archived
+ORDER BY effective_from ASC NULLS FIRST, revision ASC, id ASC;
 
 -- name: GetCurrentPriceByProductKey :one
 SELECT price.* FROM billing.prices price
@@ -182,7 +211,8 @@ SELECT * FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid
   AND key = sqlc.arg(key)::text AND kind = 'metered'
   AND meter_key = sqlc.arg(meter_key)::text AND currency IS NOT DISTINCT FROM sqlc.narg(currency)::text
-  AND metered_terms = sqlc.arg(metered_terms)::jsonb;
+  AND metered_terms = sqlc.arg(metered_terms)::jsonb
+  AND effective_from IS NOT DISTINCT FROM sqlc.narg(effective_from)::timestamptz;
 
 -- name: ListActivePricesForMeter :many
 SELECT * FROM billing.prices

@@ -303,9 +303,14 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 			line.EntitlementGrantID = &id
 		}
 		line.Usage = usageLine(l)
-		if line.Usage != nil && l.PriceID != nil {
-			price := o.PriceReferences[*l.PriceID]
-			line.PriceID = &price
+		if line.Usage != nil {
+			if l.PriceID != nil {
+				price := o.PriceReferences[*l.PriceID]
+				line.PriceID = &price
+			}
+			if l.CustomerPriceOverrideID != nil {
+				line.CustomerPriceOverrideID = billing.CustomerPriceOverrideID(*l.CustomerPriceOverrideID)
+			}
 		}
 		out.Lines = append(out.Lines, line)
 	}
