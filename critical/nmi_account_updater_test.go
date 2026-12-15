@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/nmimock"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/stretchr/testify/require"
@@ -84,6 +88,83 @@ func providerCancelCount(t *testing.T, a *authorityWorld, sub billing.Subscripti
 // sends a summary naming them: OpenRails reads each named vault, and a
 // schedule waiting on a reissued card resumes on it.
 func TestNMIAccountUpdater(t *testing.T) {
+	t.Run("OR-J12-S251/an-updater-read-cannot-overwrite-a-card-edited-or-moved-while-nmi-replies", func(t *testing.T) {
+		for _, remap := range []bool{false, true} {
+			name := "newer-edit"
+			if remap {
+				name = "different-vault"
+			}
+			t.Run(name, func(t *testing.T) {
+				c := newClaimWorld(t)
+				a, p := c.a, c.p
+				fleet := quietFleet(t, a.world)
+				psp := pspIDOf(t, a.alpha, "nmi")
+				card := saveStoredCard(t, a, a.aliceToken, psp, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}))
+				vault := p.core.Vault(vaultHolding(t, p, "4242"))
+				book := billing.DeclaredBilling{PaymentMethods: []billing.DeclaredPaymentMethod{
+					{SourceID: "card", Customer: card.CustomerID, Rail: billing.RailNMI, RailCustomerRef: vault.ID, RailMethodRef: vault.BillingID},
+				}}
+				require.Empty(t, c.post(t, book).Blocked)
+				version := func() int {
+					t.Helper()
+					var v int
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT version FROM "+booksTable(a.world, "payment_methods")+" WHERE merchant_id = $1 AND id = $2",
+						a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&v))
+					return v
+				}
+				before := version()
+				captured, release := make(chan struct{}), make(chan struct{})
+				releaseReply := sync.OnceFunc(func() { close(release) })
+				defer releaseReply()
+				var reads atomic.Int32
+				p.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/customers/"+vault.ID)
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					reply := serve()
+					if reads.Add(1) != 1 {
+						return reply, nil
+					}
+					close(captured)
+					select {
+					case <-release:
+						return reply, nil
+					case <-r.Context().Done():
+						reply.Body.Close()
+						return nil, r.Context().Err()
+					}
+				})
+				runAccountUpdater(t, a, p, nmimock.ACUUpdated, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Exp: "0936"})
+				select {
+				case <-captured:
+				case <-time.After(10 * time.Second):
+					t.Fatal("account updater did not read the old vault")
+				}
+				wantMonth := 2
+				if remap {
+					replacement := p.core.Vault(p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}))
+					book.PaymentMethods[0].RailCustomerRef, book.PaymentMethods[0].RailMethodRef = replacement.ID, replacement.BillingID
+					require.Equal(t, []string{"card"}, c.post(t, book).Updated)
+					wantMonth = 12
+				} else {
+					status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken,
+						billing.UpdatePaymentMethodParams{ExpMonth: ptr(2), ExpYear: ptr(2036)})
+					require.Equal(t, http.StatusOK, status, string(raw))
+				}
+				require.Equal(t, before+1, version())
+				releaseReply()
+				jobs := settle(t, fleet, webhooks.KindNMICardUpdate)
+				require.Len(t, jobs, 1)
+				if remap {
+					require.EqualValues(t, 1, reads.Load(), "the old vault is not read again")
+				} else {
+					require.EqualValues(t, 3, reads.Load(), "the updater re-reads after the edit's preflight read")
+					require.Equal(t, "0236", p.core.Vault(vault.ID).Card.Exp)
+				}
+				require.Equal(t, before+1, version(), "the stale read cannot create a card version")
+				require.Equal(t, ptr(wantMonth), storedCardByID(t, a, card.CustomerID, card.ID).Card.ExpMonth)
+			})
+		}
+	})
 	t.Run("OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
