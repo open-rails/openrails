@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -386,6 +387,9 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	}
 	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
+	}
+	if err := entitlements.RollCompsPastPaidRenewal(ctx, d.Tx(), invoice, now); err != nil {
+		return fmt.Errorf("roll comps for paid renewal %s: %w", invoiceID, err)
 	}
 	if invoice.SubscriptionID != nil {
 		if err := subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, q, merchantID, *invoice.SubscriptionID, &invoice.ID, attemptID, "renewal invoice paid", now); err != nil {
