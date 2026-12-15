@@ -309,7 +309,8 @@ func TestCardGuard(t *testing.T) {
 		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
-		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)
+		// Exercise an end time PostgreSQL rounds up to the next microsecond.
+		ended := iw.clock.Now().Add(-30 * 24 * time.Hour).Truncate(time.Microsecond).Add(750 * time.Nanosecond)
 		book := billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}}
 		// CCBill's own ids pass the Luhn check: they are no card numbers.
 		references := []string{"510000000000000008", "520000000000000007"}
@@ -324,7 +325,9 @@ func TestCardGuard(t *testing.T) {
 		result, err = iw.alphaRemote.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, result.Imported)
-		require.ElementsMatch(t, []string{"ccbill-0", "ccbill-1"}, result.Skipped)
+		require.ElementsMatch(t, []string{"ccbill-0", "ccbill-1"}, result.Skipped, "%+v", result)
+		require.Empty(t, result.Updated)
+		require.Empty(t, result.Blocked)
 		subscriptions, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alphaRemote, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, subscriptions.Items, 2)
