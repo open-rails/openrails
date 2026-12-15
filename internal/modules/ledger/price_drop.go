@@ -235,7 +235,7 @@ func (s *Service) returnCash(ctx context.Context, q *gen.Queries, a *usageAccoun
 		if err != nil {
 			return err
 		}
-		paid, err := q.ListCustomerCashSettlements(ctx, gen.ListCustomerCashSettlementsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+		paid, err := q.ListUsageCashSettlements(ctx, gen.ListUsageCashSettlementsParams{MerchantID: a.merchant, CustomerID: &a.customer, Currency: &a.currency})
 		if err != nil {
 			return err
 		}
@@ -243,7 +243,7 @@ func (s *Service) returnCash(ctx context.Context, q *gen.Queries, a *usageAccoun
 			if left == 0 {
 				break
 			}
-			refund := min(max(p.Settled-p.Returned-p.Reversed, 0), left)
+			refund := min(p.Room, left)
 			if refund <= 0 {
 				continue
 			}

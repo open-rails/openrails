@@ -92,12 +92,17 @@ func TestNMIChargebackCard(t *testing.T) {
 
 func receiveNMIChargebackForCard(t *testing.T, a *authorityWorld, charge billing.Payment, ref, last4 string) billing.Dispute {
 	t.Helper()
+	return reportNMIChargeback(t, a, ref, "10.00", "", charge.CreatedAt, last4)
+}
+
+func reportNMIChargeback(t *testing.T, a *authorityWorld, ref, amount, transactionID string, date time.Time, last4 string) billing.Dispute {
+	t.Helper()
 	status, body := nmiSignedDelivery(t, a, map[string]any{
 		"event_id": ref, "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
 			"chargebacks": []map[string]string{{
-				"id": ref, "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************" + last4,
-				"amount": "10.00", "reason_code": "10.4", "reason": "Fraud",
+				"id": ref, "transaction_id": transactionID, "date": date.UTC().Format(time.DateOnly), "cc_number": "************" + last4,
+				"amount": amount, "reason_code": "10.4", "reason": "Fraud",
 			}},
 		},
 	}, ref)

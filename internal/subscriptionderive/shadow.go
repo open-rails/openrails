@@ -1297,19 +1297,17 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	// Only chargebacks without a won dispute reverse the original charge.
-	chargebacked := make(map[uuid.UUID]bool)
-	disputeWon := make(map[uuid.UUID]bool)
-	for i := range rows {
-		r := rows[i]
-		if r.ReversalKind == nil || r.RefundedPaymentID == nil {
-			continue
+	credits := make(map[uuid.UUID]int64)
+	for _, r := range rows {
+		if r.ChargebackPaymentID != nil && shadowStrVal(r.Status) == "succeeded" {
+			credits[*r.ChargebackPaymentID] += r.Amount
 		}
-		switch *r.ReversalKind {
-		case "chargeback":
+	}
+	chargebacked := make(map[uuid.UUID]bool)
+	for _, r := range rows {
+		if shadowStrVal(r.ReversalKind) == "chargeback" && shadowStrVal(r.Status) == "succeeded" &&
+			r.RefundedPaymentID != nil && -r.Amount > credits[r.ID] {
 			chargebacked[*r.RefundedPaymentID] = true
-		case "dispute_reversal":
-			disputeWon[*r.RefundedPaymentID] = true
 		}
 	}
 
@@ -1320,7 +1318,7 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 		if r.ReversalKind != nil {
 			continue
 		}
-		isReversed := chargebacked[r.ID] && !disputeWon[r.ID]
+		isReversed := chargebacked[r.ID]
 		if isReversed && r.InvoiceID != nil {
 			reversedInvoices[*r.InvoiceID] = true
 		}

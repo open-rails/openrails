@@ -44,13 +44,16 @@ const (
 // positive for a charge or dispute reversal, negative for a refund or
 // chargeback. Rail and PSPID are null off-rail.
 type Payment struct {
-	ID             PaymentID        `json:"id"`
-	Kind           PaymentKind      `json:"kind"`
-	Status         PaymentStatus    `json:"status"`
-	Amount         catalog.Decimal  `json:"amount"`
-	AmountRefunded catalog.Decimal  `json:"amount_refunded"`
-	Currency       catalog.Currency `json:"currency"`
-	CustomerID     CustomerID       `json:"customer_id"`
+	ID     PaymentID       `json:"id"`
+	Kind   PaymentKind     `json:"kind"`
+	Status PaymentStatus   `json:"status"`
+	Amount catalog.Decimal `json:"amount"`
+	// AmountRefunded is the magnitude of net settled reversals.
+	AmountRefunded catalog.Decimal `json:"amount_refunded"`
+	// RefundableAmount is the current refund ceiling on charge detail.
+	RefundableAmount *catalog.Decimal `json:"refundable_amount"`
+	Currency         catalog.Currency `json:"currency"`
+	CustomerID       CustomerID       `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
 	// null when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact"`
@@ -64,6 +67,8 @@ type Payment struct {
 	TransactionID     string             `json:"transaction_id"`
 	Card              *CardDetails       `json:"card"`
 	RefundedPaymentID *PaymentID         `json:"refunded_payment_id"`
+	// ChargebackPaymentID identifies the debit repaid by an issuer credit.
+	ChargebackPaymentID *PaymentID `json:"chargeback_payment_id"`
 	// Reason is the merchant's stated reason for a refund, or for a change
 	// staff charged at the customer's request.
 	Reason *string `json:"reason"`

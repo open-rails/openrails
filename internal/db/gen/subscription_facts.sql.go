@@ -1122,6 +1122,7 @@ SELECT
     status,
     reversal_kind,
     refunded_payment_id,
+    chargeback_payment_id,
     refund_reason,
     occurred_at,
     created_at
@@ -1138,23 +1139,24 @@ type ListSubscriptionPaymentsForDerivationParams struct {
 }
 
 type ListSubscriptionPaymentsForDerivationRow struct {
-	ID                uuid.UUID
-	SubscriptionID    *uuid.UUID
-	InvoiceID         *uuid.UUID
-	CheckoutSessionID *uuid.UUID
-	PspID             *uuid.UUID
-	PaymentMethodID   *uuid.UUID
-	Channel           string
-	Rail              *string
-	TransactionID     string
-	Amount            int64
-	Currency          string
-	Status            *string
-	ReversalKind      *string
-	RefundedPaymentID *uuid.UUID
-	RefundReason      *string
-	OccurredAt        time.Time
-	CreatedAt         time.Time
+	ID                  uuid.UUID
+	SubscriptionID      *uuid.UUID
+	InvoiceID           *uuid.UUID
+	CheckoutSessionID   *uuid.UUID
+	PspID               *uuid.UUID
+	PaymentMethodID     *uuid.UUID
+	Channel             string
+	Rail                *string
+	TransactionID       string
+	Amount              int64
+	Currency            string
+	Status              *string
+	ReversalKind        *string
+	RefundedPaymentID   *uuid.UUID
+	ChargebackPaymentID *uuid.UUID
+	RefundReason        *string
+	OccurredAt          time.Time
+	CreatedAt           time.Time
 }
 
 func (q *Queries) ListSubscriptionPaymentsForDerivation(ctx context.Context, arg ListSubscriptionPaymentsForDerivationParams) ([]ListSubscriptionPaymentsForDerivationRow, error) {
@@ -1181,6 +1183,7 @@ func (q *Queries) ListSubscriptionPaymentsForDerivation(ctx context.Context, arg
 			&i.Status,
 			&i.ReversalKind,
 			&i.RefundedPaymentID,
+			&i.ChargebackPaymentID,
 			&i.RefundReason,
 			&i.OccurredAt,
 			&i.CreatedAt,

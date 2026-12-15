@@ -261,7 +261,7 @@ export const ja: BillingUiMessageBundle = {
     status: "状態",
     amount: "金額",
     refund: "返金",
-    refundedAmount: "{amount} 返金済み",
+    netReversedAmount: "純取消額 {amount}",
     page: "{page}ページ",
     rail: {
       card: "カード",

@@ -252,9 +252,9 @@ func TestRevenueReversals(t *testing.T) {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 3)
-		require.Equal(t, map[string]int64{"payment": 100_000_000, "refund": -40_000_000, "chargeback": -60_000_000, "dispute_won": 60_000_000},
+		require.Equal(t, map[string]int64{"payment": 100_000_000, "refund": -40_000_000, "chargeback": -60_000_000, "dispute_reversal": 60_000_000},
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window(a.world),
-				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_won"}}}), "cash", "cash_kind"), "each dollar once")
+				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_reversal"}}}), "cash", "cash_kind"), "each dollar once")
 		require.Equal(t, map[billing.CreditTransactionType]int64{billing.CreditTransactionDeposit: 25_000_000, billing.CreditTransactionRefund: -25_000_000},
 			balanceMoves(t, a.alpha, m.customer, walletUnit))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
@@ -475,7 +475,7 @@ func TestRevenueReversals(t *testing.T) {
 	t.Run("OR-J41-S35/a-recovery-naming-no-chargeback-restores-the-oldest-and-never-fails", func(t *testing.T) {
 		m := newMixedSale(t)
 		a := m.a
-		payment := m.buy(t, "unnamed-recovery")
+		payment := m.buy(t, "linked-recovery")
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
@@ -492,16 +492,15 @@ func TestRevenueReversals(t *testing.T) {
 		require.EqualValues(t, 12_500_000, creditAdjustmentUnits(t, a.world, early.ID))
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
-		// A won dispute's recovery that names neither commits, and restores
-		// the one that occurred first: its share of the grant's cash, which no
+		// An issuer credit names the earlier chargeback and restores its share of the grant's cash, which no
 		// units come back with.
 		original, err := service.GetByID(ctx, payment.UUID())
 		require.NoError(t, err)
 		kind := payments.ReversalDisputeReversal
 		recovery := uuid.New()
 		require.NoError(t, service.Create(ctx, &gen.BillingPayment{
-			ID: recovery, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-			TransactionID: "won-unnamed", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
+			ID: recovery, ChargebackPaymentID: &early.ID, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
+			TransactionID: "issuer-credit", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
 			Status: new(payments.PaymentStatusSucceededValue), OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)

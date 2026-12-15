@@ -29,9 +29,51 @@ import (
 // calling OpenRails' signature parser or settlement code to build the oracle.
 func stripeNotice(t *testing.T, id, kind string, object stripemock.Object) []byte {
 	t.Helper()
+	if strings.HasPrefix(kind, "charge.dispute.") {
+		object = stripeFixtureBalanceTransactions(t, object)
+	}
 	body, err := json.Marshal(map[string]any{"id": id, "object": "event", "type": kind, "created": time.Now().Unix(), "livemode": false, "data": map[string]any{"object": object}})
 	require.NoError(t, err)
 	return body
+}
+
+// stripeFixtureBalanceTransactions supplies Stripe's cash evidence for the
+// ordinary full-dispute fixtures. Scenarios about claim-only or partial
+// movements set their own balance_transactions.
+func stripeFixtureBalanceTransactions(t *testing.T, obj stripemock.Object) stripemock.Object {
+	t.Helper()
+	if _, explicit := obj["balance_transactions"]; explicit {
+		return obj
+	}
+	status, _ := obj["status"].(string)
+	if status != "needs_response" && status != "under_review" && status != "lost" && status != "won" {
+		return obj
+	}
+	raw, err := json.Marshal(obj)
+	require.NoError(t, err)
+	var d struct {
+		ID                   string
+		Amount               int64
+		Currency             string
+		Created              int64
+		PaymentMethodDetails struct {
+			Card struct {
+				CaseType string `json:"case_type"`
+			}
+		} `json:"payment_method_details"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &d))
+	if d.ID == "" || d.Amount <= 0 || d.PaymentMethodDetails.Card.CaseType == "resolution" || d.PaymentMethodDetails.Card.CaseType == "block" {
+		return obj
+	}
+	moves := []stripemock.Object{{"id": "txn_fixture_debit_" + d.ID, "amount": -d.Amount, "currency": d.Currency, "created": d.Created, "reporting_category": "dispute"}}
+	if status == "won" {
+		moves = append(moves, stripemock.Object{"id": "txn_fixture_credit_" + d.ID, "amount": d.Amount, "currency": d.Currency, "created": d.Created, "reporting_category": "dispute_reversal"})
+	}
+	var out stripemock.Object
+	require.NoError(t, json.Unmarshal(raw, &out))
+	out["balance_transactions"] = moves
+	return out
 }
 
 func stripeSignature(body []byte, secret string) string {

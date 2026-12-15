@@ -232,12 +232,16 @@ func (s *Service) keptPurchaseStands(ctx context.Context, params map[string]any)
 	case access.PaymentID == nil:
 		return nil
 	}
-	refunded, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, *access.PaymentID)
+	charge, err := s.rt.PaymentService.GetByID(ctx, *access.PaymentID)
 	if err != nil {
-		return fmt.Errorf("re-read the refunds of the purchase kept, payment %s: %w", billing.PaymentID(*access.PaymentID), err)
+		return err
 	}
-	if refunded > 0 {
-		return factsMovedf("the purchase kept, payment %s, was refunded", billing.PaymentID(*access.PaymentID))
+	totals, err := s.rt.PaymentService.ChargeReversals(ctx, charge.ID)
+	if err != nil {
+		return fmt.Errorf("re-read reversals for kept payment %s: %w", billing.PaymentID(charge.ID), err)
+	}
+	if totals.RefundRoom < charge.Amount {
+		return factsMovedf("kept payment %s has reversals", billing.PaymentID(charge.ID))
 	}
 	return nil
 }
@@ -577,11 +581,11 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 		if pay.OccurredAt.Before(since) {
 			return nil
 		}
-		returned, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, pay.ID)
+		room, err := s.rt.PaymentService.RefundRoom(ctx, pay)
 		if err != nil {
 			return fmt.Errorf("read refund total for %s: %w", refundPayID, err)
 		}
-		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, models.DerefStr(pay.Rail), plan)
+		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, pay.Amount-room, models.DerefStr(pay.Rail), plan)
 	}
 	var afterAt *time.Time
 	if plan.dup.Status == models.StatusEnded {

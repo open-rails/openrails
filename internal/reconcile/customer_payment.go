@@ -244,10 +244,7 @@ func RecordCustomerReversal(ctx context.Context, database *db.DB, merchantID, ps
 			if err != nil {
 				return false, false, "", err
 			}
-			original, err = pickUniqueReversalCandidate(ctx, svc, custRows, scopeSub, t, currency, false)
-			if err != nil {
-				return false, false, "", err
-			}
+			original = pickUniqueReversalCandidate(custRows, scopeSub, t, currency, false)
 		}
 	}
 	if original == nil {
@@ -275,6 +272,9 @@ func RecordCustomerReversal(ctx context.Context, database *db.DB, merchantID, ps
 		}
 		if errors.Is(err, payments.ErrRefundExceedsPayment) {
 			return false, false, "refund_exceeds_payment", nil
+		}
+		if errors.Is(err, payments.ErrMovementMismatch) {
+			return false, false, "invalid_reversal_amount", nil
 		}
 		return false, false, "", err
 	}

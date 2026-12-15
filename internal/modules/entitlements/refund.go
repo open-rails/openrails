@@ -66,7 +66,7 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 				}
 				if models.IsMixedMembershipPeriod(invoice, lines, captured) {
 					if !rule.ConfirmedCash {
-						refunds, err := q.ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &paymentID})
+						refunds, err := q.ListReversalsForPayment(ctx, gen.ListReversalsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &paymentID})
 						if err != nil {
 							return err
 						}

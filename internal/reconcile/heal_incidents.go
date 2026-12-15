@@ -112,18 +112,12 @@ func healOneChargeAfterCancel(ctx context.Context, q *gen.Queries, mid uuid.UUID
 	if pay.Amount <= 0 || pay.ReversalKind != nil || pay.RefundedPaymentID != nil {
 		return closeStaleIncident(ctx, q, mid, inc.ID, "payment is not a positive charge")
 	}
-	refunds, err := q.ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: mid, RefundedPaymentID: &pay.ID})
+	totals, err := q.ChargeReversalTotals(ctx, gen.ChargeReversalTotalsParams{MerchantID: mid, PaymentIds: []uuid.UUID{pay.ID}})
 	if err != nil {
-		return fmt.Errorf("sum refunds for payment %s: %w", pay.ID, err)
+		return fmt.Errorf("sum reversals for payment %s: %w", pay.ID, err)
 	}
-	var refunded int64
-	for _, r := range refunds {
-		if models.DerefStr(r.Status) == "succeeded" {
-			refunded += -r.Amount
-		}
-	}
-	if refunded >= pay.Amount {
-		return closeStaleIncident(ctx, q, mid, inc.ID, "charge already refunded")
+	if len(totals) > 0 && totals[0].NetReversed >= pay.Amount {
+		return closeStaleIncident(ctx, q, mid, inc.ID, "charge has no settled cash left")
 	}
 	if !incidents.WithinRefundWindow(pay.OccurredAt, now) {
 		return closeStaleIncident(ctx, q, mid, inc.ID, "charge outside 180-day refund window")

@@ -1376,7 +1376,7 @@ type BillingPayment struct {
 	CustomerID uuid.UUID
 	// PSP that took this charge. Set exactly when channel = rail (payments_channel_psp_check).
 	PspID *uuid.UUID
-	// Discriminates mirror rows: refund | chargeback | dispute_reversal (dispute won). NULL on a charge.
+	// Refund, chargeback debit or issuer credit. NULL on an original charge.
 	ReversalKind *string
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
@@ -1401,6 +1401,8 @@ type BillingPayment struct {
 	// External tax reversal id recorded by the durable tax reversal worker for a standalone refund.
 	ExternalTaxReversalID *string
 	AccessRevokedAt       *time.Time
+	// The chargeback debit repaid by this issuer credit.
+	ChargebackPaymentID *uuid.UUID
 }
 
 // Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: permanent, never pruned.
@@ -2336,8 +2338,11 @@ type BillingUsageLinePosting struct {
 	LineID     uuid.UUID
 	Amount     int64
 	// When the write added it: its usage accrued then, or at its line's period end if that is earlier.
-	PostedAt  time.Time
-	CreatedAt time.Time
+	PostedAt            time.Time
+	CreatedAt           time.Time
+	AdjustmentPaymentID *uuid.UUID
+	// Reopened debt resolved by the linked payment movement, including cash reimbursed or held.
+	AdjustmentPrincipal *int64
 }
 
 // Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: resolved or expired failures are deleted 90 days after resolved_at.

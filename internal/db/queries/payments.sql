@@ -6,7 +6,7 @@ INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, currency,
     status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
     card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
-    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount
+    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount, chargeback_payment_id
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
@@ -17,7 +17,7 @@ INSERT INTO billing.payments (
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
     sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid,
-    sqlc.narg(tax_reversed_amount)::bigint
+    sqlc.narg(tax_reversed_amount)::bigint, sqlc.narg(chargeback_payment_id)::uuid
 );
 
 -- name: CreatePaymentIfNotExists :execrows
@@ -25,7 +25,7 @@ INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, currency,
     status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
     card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
-    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount
+    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount, chargeback_payment_id
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
@@ -36,7 +36,7 @@ INSERT INTO billing.payments (
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
     sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid,
-    sqlc.narg(tax_reversed_amount)::bigint
+    sqlc.narg(tax_reversed_amount)::bigint, sqlc.narg(chargeback_payment_id)::uuid
 )
 ON CONFLICT DO NOTHING;
 
@@ -71,7 +71,7 @@ CROSS JOIN LATERAL (
     ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
     LIMIT 1
 ) previous
-WHERE previous.amount = (
+WHERE previous.amount <= (
     SELECT -sum(r.amount)
     FROM billing.payments r
     WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
@@ -79,7 +79,7 @@ WHERE previous.amount = (
       AND r.occurred_at <= renewal.occurred_at
 );
 
--- name: ListRefundsForPayment :many
+-- name: ListReversalsForPayment :many
 SELECT * FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = $1
   AND deleted_at IS NULL
@@ -94,27 +94,35 @@ WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid
   AND purch.transaction_id = sqlc.arg(transaction_id)::text
   AND purch.deleted_at IS NULL;
 
--- name: ListRefundRowsForTotal :many
-SELECT amount, status FROM billing.payments
-WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = $1
-  AND deleted_at IS NULL;
+-- name: HasPendingRefundForPayment :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.payments
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = sqlc.arg(payment_id)::uuid
+      AND reversal_kind = 'refund' AND status = 'pending' AND deleted_at IS NULL
+)::boolean;
 
--- Customer history needs completed display totals, not pending refund reservations.
--- Scope ownership through the original charge before aggregating linked refunds.
--- name: GetPaymentRefundTotals :many
--- Completed reversals against each listed charge, net, including those outside
--- the page the charges came from: a won dispute gives back what its chargeback
--- took.
-SELECT original.id AS payment_id, GREATEST(-sum(refund.amount::numeric), 0)::bigint AS amount_refunded
-FROM billing.payments original
-JOIN billing.payments refund ON refund.refunded_payment_id = original.id
-    AND refund.merchant_id = sqlc.arg(merchant_id)::uuid
-WHERE original.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND original.id = ANY(sqlc.arg(payment_ids)::uuid[])
-    AND original.amount > 0 AND original.refunded_payment_id IS NULL
-    AND original.deleted_at IS NULL AND refund.deleted_at IS NULL
-    AND refund.status = 'succeeded'
-GROUP BY original.id;
+-- name: ChargeReversalTotals :many
+-- Calculate the signed settled total and bounded room at the charge level.
+-- ReservationsFit includes the reservation already held by the worker.
+-- Numeric sums keep intermediate values exact.
+SELECT c.id AS payment_id, GREATEST(-r.settled, 0)::bigint AS net_reversed,
+       LEAST(c.amount, GREATEST(c.amount + r.settled - r.reserved, 0))::bigint AS refund_room,
+       (c.amount + r.settled - r.reserved >= 0)::boolean AS reservations_fit
+FROM billing.payments c
+CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'succeeded'), 0) AS settled,
+           COALESCE(-SUM(p.amount) FILTER (WHERE p.reversal_kind = 'refund' AND p.status = 'pending'), 0) AS reserved
+    FROM billing.payments p
+    WHERE p.merchant_id = c.merchant_id AND p.refunded_payment_id = c.id AND p.deleted_at IS NULL
+) r
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = ANY(sqlc.arg(payment_ids)::uuid[])
+    AND c.reversal_kind IS NULL AND c.amount > 0 AND c.deleted_at IS NULL;
+
+-- name: ChargebackCreditFits :one
+SELECT (COALESCE(SUM(amount), 0) + sqlc.arg(credit_amount)::bigint <= sqlc.arg(debit_amount)::bigint)::boolean
+FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND chargeback_payment_id = sqlc.arg(debit_id)::uuid
+  AND reversal_kind = 'dispute_reversal' AND status = 'succeeded' AND deleted_at IS NULL;
 
 -- name: LinkRefundedPayment :execrows
 UPDATE billing.payments
@@ -125,7 +133,7 @@ WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1 AND refunde
 -- name: GetRefundByAdminIdempotencyKey :one
 SELECT * FROM billing.payments purch
 WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.refunded_payment_id = $1
-  AND purch.metadata ->> 'admin_refund_idempotency_key' = sqlc.arg(idem_key)::text
+  AND purch.reversal_kind = 'refund' AND purch.metadata ->> 'admin_refund_idempotency_key' = sqlc.arg(idem_key)::text
   AND purch.deleted_at IS NULL
 LIMIT 1;
 
@@ -147,6 +155,7 @@ SET transaction_id = $2, status = 'succeeded', metadata = $3, occurred_at = sqlc
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND refunded_payment_id IS NOT NULL
   AND amount < 0
+  AND reversal_kind = 'refund'
   AND status = 'pending'
   AND deleted_at IS NULL;
 
@@ -196,11 +205,16 @@ WITH charges AS (
                              AND l.subscription_id = sqlc.arg(subscription_id)::uuid
                              AND l.service_starts_at = sqlc.arg(period_start)::timestamptz)
 )
-SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
-       GREATEST(COALESCE((SELECT sum(c.amount) FROM charges c), 0)
-         + COALESCE((SELECT sum(r.amount) FROM billing.payments r JOIN charges c ON r.refunded_payment_id = c.id
-                     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-                       AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0), 0)::bigint AS kept;
+SELECT COALESCE(sum(c.amount), 0)::bigint AS charged,
+       COALESCE(sum(LEAST(c.amount, GREATEST(c.amount + r.net, 0))), 0)::bigint AS kept
+FROM charges c
+CROSS JOIN LATERAL (
+    SELECT COALESCE(sum(r.amount), 0) AS net
+    FROM billing.payments r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = c.id
+      AND (r.status = 'succeeded' OR (r.status = 'pending' AND r.reversal_kind = 'refund'))
+      AND r.deleted_at IS NULL
+) r;
 
 -- name: MarkRefundFailed :execrows
 -- A refund the PSP refused, or one OpenRails released unsent.
@@ -218,7 +232,7 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
     JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
       AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
     WHERE r.merchant_id = c.merchant_id AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
-      AND r.status = 'pending' AND r.deleted_at IS NULL
+      AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
   ))
 ORDER BY c.id
 FOR NO KEY UPDATE;
@@ -234,7 +248,7 @@ WITH unsent AS (
          COALESCE(sum(-r.amount) OVER (
            ORDER BY r.created_at DESC, r.id DESC
            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-         ), 0)::bigint AS newer_amount
+         ), 0) AS newer_amount
   FROM billing.payments r
   WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
     AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
@@ -246,13 +260,13 @@ WITH unsent AS (
         AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
 ),
 excess AS (
-  SELECT (sqlc.arg(chargeback_amount)::bigint + GREATEST(COALESCE((
-    SELECT sum(-p.amount)::bigint
+  SELECT -COALESCE((
+    SELECT sum(p.amount)
     FROM billing.payments p
     WHERE p.merchant_id = c.merchant_id AND p.refunded_payment_id = c.id
-      AND p.deleted_at IS NULL AND COALESCE(p.status, '') <> 'failed'
-      AND NOT (COALESCE(p.reversal_kind, '') = 'chargeback' AND p.transaction_id = sqlc.arg(chargeback_transaction_id)::text)
-  ), 0), 0) - c.amount)::bigint AS amount
+      AND p.deleted_at IS NULL
+      AND (p.status = 'succeeded' OR (p.status = 'pending' AND p.reversal_kind = 'refund'))
+  ), 0) - c.amount AS amount
   FROM billing.payments c
   WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(payment_id)::uuid
     AND c.deleted_at IS NULL
@@ -262,21 +276,6 @@ FROM unsent u, excess e
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = u.id
   AND u.newer_amount < e.amount
 RETURNING r.*;
-
--- name: SumReversalsKeptBesideChargeback :one
--- What a chargeback's booking leaves standing of a charge's reversals:
--- all but failed ones and the refunds that have not left, which
--- ReleaseUnsentRefundReservations releases as far as it needs room.
-SELECT COALESCE(sum(-r.amount), 0)::bigint AS kept
-FROM billing.payments r
-WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
-  AND r.deleted_at IS NULL AND COALESCE(r.status, '') <> 'failed'
-  AND NOT (r.reversal_kind = 'refund' AND r.status = 'pending' AND EXISTS (
-    SELECT 1 FROM billing.actions i
-    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
-      AND i.intent_type = 'refund'
-      AND i.payload->>'reservation_id' = r.id::text
-      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at')));
 
 -- name: ListPaymentsPage :many
 -- One page of payments, newest first by when the payment occurred (falling back
@@ -347,10 +346,10 @@ FROM (
           AND min(p.subscription_id::text) OVER () = max(p.subscription_id::text) OVER ())::boolean AS one_subscription
   FROM billing.payments p
   CROSS JOIN LATERAL (
-    SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)::bigint AS reversed
+    SELECT LEAST(p.amount, GREATEST(-COALESCE(sum(r.amount), 0), 0))::bigint AS reversed
     FROM billing.payments r
     WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
-      AND r.deleted_at IS NULL AND r.status <> 'failed'
+      AND r.deleted_at IS NULL AND r.status = 'succeeded'
   ) reversals
   -- The charge's card snapshot takes precedence over the customer's current cards.
   CROSS JOIN LATERAL (
@@ -486,3 +485,14 @@ activity AS (
 SELECT payment_method_id::uuid AS payment_method_id, max(at)::timestamptz AS latest_at
 FROM activity
 GROUP BY payment_method_id;
+
+
+-- name: ListCCBillChargebackCandidates :many
+SELECT * FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND amount >= sqlc.arg(debit_amount)::bigint
+  AND occurred_at <= sqlc.arg(observed_at)::timestamptz
+  AND reversal_kind IS NULL AND deleted_at IS NULL
+ORDER BY occurred_at DESC, id DESC
+LIMIT 2;

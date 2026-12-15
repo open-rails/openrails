@@ -3,6 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:4ee8a74f6471d4f900bcc965eabc51478389f74b5e43833095e691437f58a574
 migration 0002_payment_access_revoked_at.up.sql sha256:26f1b38a3f8b01d519f66a6f65c49ba26621e0833cbe05de3bcd064d580b51b9
+migration 0003_payment_chargeback_id.up.sql sha256:3cae4300e3be2f6ba177f5c0cecb6dc77cf7bcdf1bac7e228bd596987671a245
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2234,12 +2235,15 @@ table billing.payments
   column tax_reversed_amount bigint
   column external_tax_reversal_id text
   column access_revoked_at timestamp with time zone
+  column chargeback_payment_id uuid
   constraint payments_channel_check CHECK ((channel = ANY (ARRAY['rail'::text, 'manual'::text])))
   constraint payments_channel_psp_check CHECK ( CASE WHEN (channel = 'rail'::text) THEN ((rail IS NOT NULL) AND (psp_id IS NOT NULL)) ELSE ((rail IS NULL) AND (psp_id IS NULL)) END)
+  constraint payments_chargeback_payment_kind_check CHECK (((chargeback_payment_id IS NULL) OR (NOT (reversal_kind IS DISTINCT FROM 'dispute_reversal'::text))))
   constraint payments_check CHECK (((tax_reversed_amount IS NULL) OR ((reversal_kind = 'refund'::text) AND (tax_reversed_amount >= 0))))
   constraint payments_check1 CHECK (((external_tax_reversal_id IS NULL) OR ((reversal_kind = 'refund'::text) AND (external_tax_reversal_id <> ''::text))))
   constraint payments_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id)
   constraint payments_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint payments_customer_id_chargeback_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, chargeback_payment_id) REFERENCES billing.payments(merchant_id, customer_id, id)
   constraint payments_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payments_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint payments_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id)
@@ -2263,6 +2267,7 @@ table billing.payments
   constraint payments_token_type_check CHECK (((token_type IS NULL) OR (token_type = ANY (ARRAY['network_token'::text, 'pan_via_proxy'::text, 'psp_token'::text]))))
   index CREATE INDEX payments_access_revoked_at_idx ON billing.payments USING btree (merchant_id, customer_id, access_revoked_at) WHERE (access_revoked_at IS NOT NULL)
   index CREATE UNIQUE INDEX payments_channel_transaction_id_key ON billing.payments USING btree (merchant_id, channel, transaction_id) WHERE ((channel <> 'rail'::text) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_chargeback_payment_id_idx ON billing.payments USING btree (merchant_id, chargeback_payment_id) WHERE (chargeback_payment_id IS NOT NULL)
   index CREATE INDEX payments_created_at_id_idx ON billing.payments USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX payments_customer_id_id_key ON billing.payments USING btree (merchant_id, customer_id, id)
@@ -2279,7 +2284,6 @@ table billing.payments
   index CREATE INDEX payments_psp_occurred_at_idx ON billing.payments USING btree (merchant_id, psp_id, occurred_at) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX payments_rail_transaction_id_idx ON billing.payments USING btree (merchant_id, rail, transaction_id)
   index CREATE INDEX payments_refunded_payment_id_idx ON billing.payments USING btree (merchant_id, refunded_payment_id) WHERE (refunded_payment_id IS NOT NULL)
-  index CREATE INDEX payments_reverses_payment_id_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'reverses_payment_id'::text))) WHERE (reversal_kind = 'dispute_reversal'::text)
   index CREATE INDEX payments_subscription_id_idx ON billing.payments USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   trigger CREATE TRIGGER guard_payment_reversal_currency BEFORE INSERT OR UPDATE OF currency, refunded_payment_id ON billing.payments FOR EACH ROW WHEN ((new.refunded_payment_id IS NOT NULL)) EXECUTE FUNCTION billing.guard_payment_reversal_currency()
 
@@ -3375,9 +3379,14 @@ table billing.usage_line_postings
   column amount bigint NOT NULL
   column posted_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column adjustment_payment_id uuid
+  column adjustment_principal bigint
+  constraint usage_line_postings_adjustment_payment_fkey FOREIGN KEY (merchant_id, adjustment_payment_id) REFERENCES billing.payments(merchant_id, id)
+  constraint usage_line_postings_adjustment_principal_check CHECK ((((adjustment_payment_id IS NULL) AND (adjustment_principal IS NULL)) OR ((adjustment_payment_id IS NOT NULL) AND (adjustment_principal IS NOT NULL) AND (adjustment_principal > 0))))
   constraint usage_line_postings_line_id_fkey FOREIGN KEY (merchant_id, line_id) REFERENCES billing.invoice_lines(merchant_id, id) ON DELETE CASCADE
   constraint usage_line_postings_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint usage_line_postings_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE UNIQUE INDEX usage_line_postings_adjustment_payment_id_idx ON billing.usage_line_postings USING btree (merchant_id, adjustment_payment_id, line_id) WHERE (adjustment_payment_id IS NOT NULL)
   index CREATE INDEX usage_line_postings_line_id_idx ON billing.usage_line_postings USING btree (merchant_id, line_id)
   index CREATE UNIQUE INDEX usage_line_postings_pkey ON billing.usage_line_postings USING btree (merchant_id, id)
   index CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings USING btree (merchant_id, posted_at)

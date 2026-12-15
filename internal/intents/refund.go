@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -182,7 +183,14 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		if err != nil {
 			return err
 		}
-		if payments.PaymentStatusSucceeded(payments.StatusOf(reservation)) {
+		if models.DerefStr(reservation.ReversalKind) != payments.ReversalRefund ||
+			models.DerefUUID(reservation.RefundedPaymentID) != original.ID {
+			return errors.New("refund reservation does not belong to the charge")
+		}
+		if payments.StatusOf(reservation) == payments.PaymentStatusSucceededValue {
+			if reservation.TransactionID != providerRefundID {
+				return errors.New("refund reservation already settled with a different receipt")
+			}
 			return nil
 		}
 		// A provider notice recorded this refund first; keep that row and
@@ -193,8 +201,11 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		}
 		existingRecorded := false
 		if existing, err := svc.GetByPSPTransactionID(lookup, payments.RailOf(original), providerRefundID); err == nil && existing.ID != reservation.ID {
-			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
-				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
+			if models.DerefUUID(existing.RefundedPaymentID) != original.ID ||
+				models.DerefStr(existing.ReversalKind) != payments.ReversalRefund ||
+				payments.StatusOf(existing) != payments.PaymentStatusSucceededValue ||
+				existing.Amount != reservation.Amount || existing.Currency != reservation.Currency {
+				return fmt.Errorf("provider refund %s disagrees with the reservation", providerRefundID)
 			}
 			if _, err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
 				return err
@@ -215,7 +226,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 			}
 		}
 		if !p.KeepAccess && original.Amount > 0 {
-			settledNet, err := svc.GetSettledRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
+			settledNet, err := svc.SettledNetReversed(ctx, p.OriginalPaymentID)
 			if err != nil {
 				return err
 			}
@@ -384,8 +395,9 @@ var errRefundDisputed = errors.New("a dispute of the charge claims what the refu
 // SendFence is a refund's send fence as fenceSend left it: First when this
 // call stamped it, else another claim or an earlier attempt did, at At.
 type SendFence struct {
-	First bool
-	At    time.Time
+	First      bool
+	VerifyOnly bool
+	At         time.Time
 }
 
 // fenceSend is a refund's last check before its provider call, under the
@@ -422,12 +434,9 @@ func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingAct
 			return err
 		}
 		if stamped := EvidenceString(current, RefundSentKey); stamped != "" {
-			// Fences of one charge are serialized by its lock: this reads the
-			// stamp any other committed.
 			if prior, err := time.Parse(time.RFC3339Nano, stamped); err == nil {
 				fence.At = prior
 			}
-			return nil
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
 		original, err := svc.GetByID(ctx, p.OriginalPaymentID)
@@ -438,12 +447,16 @@ func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingAct
 		if err != nil {
 			return err
 		}
-		// The reservation is among the refunds counted.
-		returned, err := svc.GetRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
+		totals, err := svc.ChargeReversals(ctx, p.OriginalPaymentID)
 		if err != nil {
 			return err
 		}
-		if claimed > 0 && returned+claimed > original.Amount {
+		fits := totals.ReservationsFit && claimed <= totals.RefundRoom
+		if EvidenceString(current, RefundSentKey) != "" {
+			fence.VerifyOnly = !fits
+			return nil
+		}
+		if !fits {
 			return errRefundDisputed
 		}
 		fence.First, err = store.RecordProgressIfAbsent(ctx, intent.ID, RefundSentKey, at.UTC().Format(time.RFC3339Nano))

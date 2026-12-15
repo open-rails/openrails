@@ -138,6 +138,12 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		if err != nil {
 			return fmt.Errorf("lock order: %w", err)
 		}
+		if row.ReopensPaymentID != nil {
+			pending, err := q.ReopenedDebtPendingRefund(ctx, gen.ReopenedDebtPendingRefundParams{MerchantID: in.MerchantID, ChargebackID: *row.ReopensPaymentID})
+			if err != nil || pending {
+				return err
+			}
+		}
 		if !collectionLive(row, in.ID) {
 			due := collectible(row)
 			if due <= 0 || due != p.Amount || (row.Status != string(billing.InvoiceOpen) && row.Status != string(billing.InvoiceUncollectible)) {

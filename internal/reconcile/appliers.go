@@ -174,7 +174,7 @@ func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *gen.Bi
 		}
 		// An OpenRails refund still in flight may be this one: it is
 		// recorded as its own, never absorbed.
-		refunds, err := scoped.ListRefunds(ctx, original.ID)
+		refunds, err := scoped.ListReversals(ctx, original.ID)
 		if err != nil {
 			return err
 		}

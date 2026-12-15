@@ -1052,14 +1052,14 @@ SELECT pay.id,
        pay.occurred_at,
        pay.rail,
        pay.transaction_id,
-       COALESCE((
+       LEAST(pay.amount, GREATEST(COALESCE((
            SELECT -SUM(r.amount)
            FROM billing.payments r
            WHERE r.merchant_id = pay.merchant_id
              AND r.refunded_payment_id = pay.id
              AND r.status IN ('succeeded', 'pending')
              AND r.deleted_at IS NULL
-       ), 0)::bigint AS returned
+       ), 0), 0))::bigint AS returned
 FROM billing.payments pay
 WHERE pay.merchant_id = $1::uuid
   AND pay.subscription_id = $2::uuid

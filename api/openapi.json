@@ -35869,6 +35869,17 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "refundable_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "currency": {
             "type": "string"
           },
@@ -35971,6 +35982,16 @@
               }
             ]
           },
+          "chargeback_payment_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "oneOf": [
               {
@@ -36030,6 +36051,7 @@
           "status",
           "amount",
           "amount_refunded",
+          "refundable_amount",
           "currency",
           "customer_id",
           "customer_contact",
@@ -36042,6 +36064,7 @@
           "transaction_id",
           "card",
           "refunded_payment_id",
+          "chargeback_payment_id",
           "reason",
           "refund_reason",
           "tax_reversed_amount",

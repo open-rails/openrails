@@ -4072,6 +4072,7 @@ pkg openrails/billing, type Payment struct, Amount catalog.Decimal `json:"amount
 pkg openrails/billing, type Payment struct, AmountRefunded catalog.Decimal `json:"amount_refunded"`
 pkg openrails/billing, type Payment struct, Card *CardDetails `json:"card"`
 pkg openrails/billing, type Payment struct, Channel PaymentChannel `json:"channel"`
+pkg openrails/billing, type Payment struct, ChargebackPaymentID *PaymentID `json:"chargeback_payment_id"`
 pkg openrails/billing, type Payment struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
 pkg openrails/billing, type Payment struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Payment struct, Currency catalog.Currency `json:"currency"`
@@ -4084,6 +4085,7 @@ pkg openrails/billing, type Payment struct, PSPID *PSPID `json:"psp_id"`
 pkg openrails/billing, type Payment struct, Rail *Rail `json:"rail"`
 pkg openrails/billing, type Payment struct, Reason *string `json:"reason"`
 pkg openrails/billing, type Payment struct, RefundReason *RefundReason `json:"refund_reason"`
+pkg openrails/billing, type Payment struct, RefundableAmount *catalog.Decimal `json:"refundable_amount"`
 pkg openrails/billing, type Payment struct, RefundedPaymentID *PaymentID `json:"refunded_payment_id"`
 pkg openrails/billing, type Payment struct, Refunds []Payment `json:"refunds"`
 pkg openrails/billing, type Payment struct, Status PaymentStatus `json:"status"`

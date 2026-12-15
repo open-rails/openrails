@@ -84,15 +84,8 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 	if !ok {
 		return fmt.Errorf("chargeback of %s is not an amount in %s", evidence.Metadata.Amount, payment.Currency)
 	}
-	// A full chargeback keeps the batch's handling of a refunded charge.
-	if !resume && amount != payment.Amount {
-		kept, err := q.SumReversalsKeptBesideChargeback(ctx, gen.SumReversalsKeptBesideChargebackParams{MerchantID: mid.UUID(), PaymentID: payment.ID})
-		if err != nil {
-			return fmt.Errorf("check chargeback against charge: %w", err)
-		}
-		if amount+kept > payment.Amount {
-			return fmt.Errorf("chargeback of %s exceeds what charge %s has left after its refunds", evidence.Metadata.Amount, billing.PaymentID(payment.ID).String())
-		}
+	if amount <= 0 || amount > payment.Amount {
+		return fmt.Errorf("chargeback of %s exceeds original charge %s", evidence.Metadata.Amount, billing.PaymentID(payment.ID).String())
 	}
 	service := r.newWebhookService(d)
 	match, err := service.nmiChargebackMatchFromPayment(ctx, payment, amount)
