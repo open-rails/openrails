@@ -457,14 +457,27 @@ func TestNMICardEditOrdering(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
-			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}),
-		})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var card billing.PaymentMethod
-		require.NoError(t, json.Unmarshal(raw, &card))
+		saved := saveStoredCard(t, a, a.aliceToken, psps.Items[0].ID, journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}))
 		vault := vaultHolding(t, journal, "4242")
-		path := "/v1/me/payment-methods/" + card.ID.String()
+		// The imported record resolves to the saved card's NMI billing entry.
+		// Removing the saved record exercises the entry fence across local IDs.
+		imported, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:       a.clock.Now(),
+			DefaultPSP: billing.PSPRef{Key: "nmi"},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "vault-only", Customer: saved.CustomerID, Rail: billing.RailNMI, RailCustomerRef: vault},
+			},
+		})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%v", imported.Reasons)
+		mid := a.alpha.MerchantID()
+		methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		actions := pgx.Identifier{a.schema, "actions"}.Sanitize()
+		var editID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+
+			" WHERE merchant_id = $1 AND rail_customer_ref = $2 AND rail_method_ref IS NULL", mid.UUID(), vault).Scan(&editID))
+		require.NotEqual(t, saved.ID.UUID(), editID)
+		path := "/v1/me/payment-methods/" + billing.PaymentMethodID(editID).String()
 
 		applied, release := make(chan struct{}), make(chan struct{})
 		releaseReply := sync.OnceFunc(func() { close(release) })
@@ -506,12 +519,16 @@ func TestNMICardEditOrdering(t *testing.T) {
 		}
 		require.Equal(t, "0136", journal.core.Vault(vault).Card.Exp)
 		second := billing.UpdatePaymentMethodParams{ExpMonth: ptr(2), ExpYear: ptr(2036)}
-		status, raw = a.request(t, http.MethodPatch, path, a.aliceToken, second)
+		status, raw := a.request(t, http.MethodPatch, path, a.aliceToken, second)
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeProviderOutcomeUnknown))
-		status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+saved.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.EqualValues(t, 1, writes.Load())
+		var removals int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+actions+
+			" WHERE merchant_id = $1 AND idempotency_key = $2", mid.UUID(), intents.MethodDeleteKey(saved.ID.UUID())).Scan(&removals))
+		require.Zero(t, removals, "the edit fence refuses removal before admission")
 
 		releaseReply()
 		lost := <-first
@@ -522,10 +539,10 @@ func TestNMICardEditOrdering(t *testing.T) {
 		require.EqualValues(t, 1, writes.Load())
 
 		var id uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-			" WHERE merchant_id = $1 AND payment_method_id = $2 AND intent_type = $3", a.alpha.MerchantID().UUID(), card.ID.UUID(), intents.TypeNMICardEdit).Scan(&id))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+actions+
+			" WHERE merchant_id = $1 AND payment_method_id = $2 AND intent_type = $3", mid.UUID(), editID, intents.TypeNMICardEdit).Scan(&id))
 		rt := internalengine.Graph(a.engine).Runtime
-		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		ctx := merchant.WithID(t.Context(), mid)
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			row, err := rt.IntentRunner().VerifyByID(ctx, id)
 			if err == nil {
@@ -535,11 +552,12 @@ func TestNMICardEditOrdering(t *testing.T) {
 		}))
 		require.EqualValues(t, 1, writes.Load(), "verification only reads NMI")
 		var verifiedMonth int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT card_exp_month FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
-			" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&verifiedMonth))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT card_exp_month FROM "+methods+
+			" WHERE merchant_id = $1 AND id = $2", mid.UUID(), editID).Scan(&verifiedMonth))
 		require.Equal(t, 1, verifiedMonth, "the readback commits the first edit")
 		status, raw = a.request(t, http.MethodPatch, path, a.aliceToken, second)
 		require.Equal(t, http.StatusOK, status, string(raw))
+		var card billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &card))
 		require.NotNil(t, card.Card)
 		require.Equal(t, ptr(2), card.Card.ExpMonth)

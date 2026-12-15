@@ -884,8 +884,8 @@ func TestMerchantCardRemoval(t *testing.T) {
 		readAgain := func(reason string) {
 			t.Helper()
 			c.a.clock.Advance(time.Minute)
-			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-				return reconcile.QueuePSPReads(ctx, rt.DB, mid.UUID(), reason, []uuid.UUID{sub}, c.a.clock.Now())
+			require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return reconcile.QueuePSPReads(ctx, rt.DB.NewWithPgxTx(tx), mid.UUID(), reason, []uuid.UUID{sub}, c.a.clock.Now())
 			}))
 			_, err := v.ReadQueued(ctx, mid, psp)
 			require.NoError(t, err)
@@ -895,7 +895,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			return reconcile.MarkProviderScheduleAbsent(ctx, rt.DB.Gen(ctx), mid.UUID(), psp, models.RailNMI, m.schedule, c.now, reconcile.ObservationSourceRoster)
 		}))
 		checkHold(c.now, true)
-		readAgain("import")
+		readAgain(reconcile.PSPReadImport)
 		checkHold(c.a.clock.Now().Add(25*time.Hour), true)
 
 		c.p.core.Intercept(func(r *http.Request) bool {
@@ -903,10 +903,10 @@ func TestMerchantCardRemoval(t *testing.T) {
 		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 			return answer(r, http.StatusNotFound, `{"type":"notFound","error_code":"E_ROUTE_NOT_FOUND","message":"route not found"}`), nil
 		})
-		readAgain("import")
+		readAgain(reconcile.PSPReadImport)
 		checkHold(c.a.clock.Now(), true)
 		c.p.core.ClearIntercepts()
-		readAgain("import")
+		readAgain(reconcile.PSPReadImport)
 		require.Nil(t, c.stored(t, m).Read, "card removal evidence leaves the import unread")
 		require.Equal(t, "unresolved", c.scheduleRecord(t, m.schedule).State)
 		checkHold(c.a.clock.Now(), false)
