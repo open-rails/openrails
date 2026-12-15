@@ -126,10 +126,12 @@ func (s *Service) GetDuplicateResolution(ctx context.Context, id billing.Duplica
 }
 
 // ConvertDuplicateResolutionToRefund atomically debits remaining unspent credit
-// from the resolution's credit grant (under LockCustomerForSpend + FOR UPDATE)
-// and converts up to min(grant.Remaining, eligible 180d duplicate charges) into
+// from the resolution's grants (under LockCustomerForSpend + FOR UPDATE)
+// and converts up to the eligible 180-day duplicate charges into
 // cash refunds newest-first. Any charges older than 180 days or multi-charge
 // CCBill remain safely in the customer's prepaid credit balance.
+// A refund the customer never got gives its slice back as a new grant like
+// the original, and a later click converts it again.
 func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id billing.DuplicateResolutionID, params billing.ConvertDuplicateResolutionToRefundParams) (*billing.DuplicateResolutionRefundResult, error) {
 	if id.IsZero() {
 		return nil, apperr.Invalidf("duplicate resolution id is required").WithParam("id")
@@ -165,17 +167,34 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 	if err != nil {
 		return nil, err
 	}
-	preGrant, err := ledger.NewBook(q, mid.UUID(), s.now).Grant(ctx, initial.CreditGrantID)
-	if err != nil {
-		return nil, fmt.Errorf("load duplicate resolution credit grant: %w", err)
-	}
-	previewSlices, _, err := s.planDuplicateRefundSlices(ctx, q, mid.UUID(), initial, now)
+	_, preBudget, err := resolutionGrants(ctx, q, mid.UUID(), initial, now)
 	if err != nil {
 		return nil, err
 	}
-	if preGrant.Remaining > 0 && len(previewSlices) > 0 && s.rt.DestructiveAdmissions != nil {
+	previewSlices, duplicateCustomer, err := s.planDuplicateRefundSlices(ctx, q, mid.UUID(), initial, now)
+	if err != nil {
+		return nil, err
+	}
+	// Settle accrued usage before sizing the admissions and the exact debits.
+	if preBudget > 0 && len(previewSlices) > 0 {
+		err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			book := ledger.NewBook(s.rt.DB.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), func() time.Time { return now })
+			if err := book.LockCustomer(ctx, initial.CustomerID); err != nil {
+				return err
+			}
+			_, err := book.SettleRunningCharges(ctx, initial.CustomerID, initial.Currency, now)
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("settle usage before converting duplicate credit: %w", err)
+		}
+		_, preBudget, err = resolutionGrants(ctx, q, mid.UUID(), initial, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if preBudget > 0 && len(previewSlices) > 0 && s.rt.DestructiveAdmissions != nil {
 		var cmds []destructive.Command
-		preBudget := preGrant.Remaining
 		for _, sl := range previewSlices {
 			if preBudget <= 0 {
 				break
@@ -193,12 +212,9 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 				Reason:       reason,
 				RefundReason: billing.RefundDuplicate,
 			}
-			key := duplicateConversionRefundKey(initial.ID, sl.paymentID)
-			if replayed, rerr := s.RefundReplayed(ctx, sl.paymentID, key); rerr != nil {
-				return nil, rerr
-			} else if replayed {
-				preBudget -= sliceAmt
-				continue
+			key, err := duplicateConversionRefundKey(ctx, q, mid.UUID(), initial.ID, sl.paymentID)
+			if err != nil {
+				return nil, err
 			}
 			cmd, cerr := s.RefundCommand(ctx, sl.paymentID, req, key)
 			if cerr != nil {
@@ -218,18 +234,15 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 
 	var (
 		debitedTotal    int64
-		remainingAfter  int64
 		alreadySpent    bool
 		preparedRefunds []*adminRefundPrepared
-		refundIDs       []billing.PaymentID
-		updatedRow      gen.BillingDuplicateResolution
 	)
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.rt.DB.NewWithPgxTx(tx)
 		txq := txDB.Gen(ctx)
-		if _, err := txq.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+		if _, err := txq.LockCustomersForSpend(ctx, gen.LockCustomersForSpendParams{
 			MerchantID: mid.UUID(),
-			ID:         initial.CustomerID,
+			Ids:        []uuid.UUID{initial.CustomerID, duplicateCustomer},
 		}); err != nil {
 			return err
 		}
@@ -240,15 +253,12 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 		if err != nil {
 			return err
 		}
-		updatedRow = res
-		book := ledger.NewBook(txq, mid.UUID(), s.now)
-		grant, err := book.Grant(ctx, res.CreditGrantID)
+		grants, budget, err := resolutionGrants(ctx, txq, mid.UUID(), res, now)
 		if err != nil {
-			return fmt.Errorf("load duplicate resolution credit grant: %w", err)
+			return err
 		}
-		if grant.Remaining <= 0 {
+		if budget <= 0 {
 			alreadySpent = true
-			remainingAfter = 0
 			return nil
 		}
 
@@ -256,7 +266,7 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 		if err != nil {
 			return err
 		}
-		budget := grant.Remaining
+		book := ledger.NewBook(txq, mid.UUID(), s.now)
 		paymentService := payments.NewPaymentService(txDB, s.rt.Clock)
 		for _, sl := range slices {
 			if budget <= 0 {
@@ -275,7 +285,10 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 				Reason:       reason,
 				RefundReason: billing.RefundDuplicate,
 			}
-			key := duplicateConversionRefundKey(res.ID, sl.paymentID)
+			key, err := duplicateConversionRefundKey(ctx, txq, mid.UUID(), res.ID, sl.paymentID)
+			if err != nil {
+				return err
+			}
 			sliceCtx := ctx
 			if s.rt.DestructiveAdmissions != nil {
 				cmd, cerr := s.RefundCommand(ctx, sl.paymentID, req, key)
@@ -288,7 +301,7 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 					return aerr
 				}
 			}
-			prep, perr := s.prepareRefund(sliceCtx, txDB, paymentService, sl.paymentID, req, key, nil)
+			prep, perr := s.prepareRefund(sliceCtx, txDB, paymentService, sl.paymentID, req, key, nil, res.ID)
 			if perr != nil {
 				return perr
 			}
@@ -301,29 +314,37 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 				pid := prep.reservationID
 				txPaymentID = &pid
 			}
-			if err := book.RefundGrant(ctx, res.CreditGrantID, sliceAmt, ledger.Coord{
+			coord := ledger.Coord{
 				Operation: ledger.OpCreditAdjustment,
 				Source:    "duplicate_refund_conversion",
 				SourceID:  fmt.Sprintf("%s:%s:%s", res.ID, sl.paymentID, prep.reservationID),
-			}, txPaymentID); err != nil {
-				return fmt.Errorf("debit duplicate resolution credit grant: %w", err)
+			}
+			left := sliceAmt
+			for i := range grants {
+				if left == 0 {
+					break
+				}
+				grant := &grants[i]
+				take := min(left, grant.Remaining)
+				if take == 0 {
+					continue
+				}
+				if err := book.DebitRefundGrant(ctx, *grant, take, coord, txPaymentID); err != nil {
+					return fmt.Errorf("debit duplicate resolution credit grant: %w", err)
+				}
+				grant.Remaining -= take
+				left -= take
 			}
 			budget -= sliceAmt
 			debitedTotal += sliceAmt
 			preparedRefunds = append(preparedRefunds, prep)
-			refundIDs = append(refundIDs, billing.PaymentID(prep.reservationID))
 		}
-		reloadedGrant, err := book.Grant(ctx, res.CreditGrantID)
-		if err != nil {
-			return err
-		}
-		remainingAfter = reloadedGrant.Remaining
 		if debitedTotal > 0 {
 			nextStatus := billing.DuplicateResolutionPartiallyRefunded
-			if remainingAfter == 0 || res.RefundedAmount+debitedTotal >= res.CreditAmount {
+			if budget == 0 {
 				nextStatus = billing.DuplicateResolutionRefunded
 			}
-			updatedRow, err = txq.RecordDuplicateResolutionRefund(ctx, gen.RecordDuplicateResolutionRefundParams{
+			_, err = txq.RecordDuplicateResolutionRefund(ctx, gen.RecordDuplicateResolutionRefundParams{
 				MerchantID: mid.UUID(),
 				ID:         res.ID,
 				Delta:      debitedTotal,
@@ -349,20 +370,41 @@ func (s *Service) ConvertDuplicateResolutionToRefund(ctx context.Context, id bil
 		}
 	}
 
-	view, err := s.duplicateResolutionView(ctx, s.rt.DB.Gen(ctx), mid.UUID(), updatedRow)
+	updatedRow, err := q.GetDuplicateResolution(ctx, gen.GetDuplicateResolutionParams{MerchantID: mid.UUID(), ID: id.UUID()})
+	if err != nil {
+		return nil, fmt.Errorf("reload duplicate resolution: %w", err)
+	}
+	view, err := s.duplicateResolutionView(ctx, q, mid.UUID(), updatedRow)
 	if err != nil {
 		return nil, err
 	}
+	reservationIDs := make([]uuid.UUID, 0, len(preparedRefunds))
+	for _, prep := range preparedRefunds {
+		reservationIDs = append(reservationIDs, prep.reservationID)
+	}
+	reservations, err := q.ListPaymentsByIDs(ctx, gen.ListPaymentsByIDsParams{MerchantID: mid.UUID(), Ids: reservationIDs})
+	if err != nil {
+		return nil, fmt.Errorf("read conversion refund outcomes: %w", err)
+	}
 	money := moneyutil.Wire{}
-	if refundIDs == nil {
-		refundIDs = []billing.PaymentID{}
+	outcome := func(status string) billing.DuplicateResolutionRefundOutcome {
+		ids := []billing.PaymentID{}
+		var total int64
+		for i := range reservations {
+			r := &reservations[i]
+			if payments.StatusOf(r) == status {
+				total -= r.Amount
+				ids = append(ids, billing.PaymentID(r.ID))
+			}
+		}
+		return billing.DuplicateResolutionRefundOutcome{Amount: money.Amount(total, updatedRow.Currency), RefundIDs: ids}
 	}
 	out := &billing.DuplicateResolutionRefundResult{
 		Resolution:      view,
-		DebitedAmount:   money.Amount(debitedTotal, updatedRow.Currency),
-		RemainingCredit: money.Amount(remainingAfter, updatedRow.Currency),
-		RefundCount:     len(refundIDs),
-		RefundIDs:       refundIDs,
+		Settled:         outcome(payments.PaymentStatusSucceededValue),
+		Pending:         outcome(payments.PaymentStatusPendingValue),
+		Returned:        outcome(payments.PaymentStatusFailedValue),
+		RemainingCredit: view.RemainingCredit,
 		AlreadySpent:    alreadySpent,
 	}
 	if money.Err != nil {
@@ -376,8 +418,32 @@ type duplicateRefundSlice struct {
 	amount    int64
 }
 
-func duplicateConversionRefundKey(resID, paymentID uuid.UUID) string {
-	return fmt.Sprintf("dupr-refund:%s:%s", resID, paymentID)
+func duplicateConversionRefundKey(ctx context.Context, q *gen.Queries, merchantID, resID, paymentID uuid.UUID) (string, error) {
+	key := "dupr-refund:" + resID.String() + ":" + paymentID.String()
+	last, err := q.GetLastDuplicateConversionRefund(ctx, gen.GetLastDuplicateConversionRefundParams{
+		MerchantID: merchantID, ResolutionID: resID, PaymentID: paymentID,
+	})
+	if db.IsNotFound(err) {
+		return key, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load last duplicate conversion refund: %w", err)
+	}
+	return key + ":after:" + last.String(), nil
+}
+
+func resolutionGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, res gen.BillingDuplicateResolution, now time.Time) ([]gen.BillingCreditGrant, int64, error) {
+	grants, err := q.ListDuplicateResolutionGrants(ctx, gen.ListDuplicateResolutionGrantsParams{
+		MerchantID: merchantID, CustomerID: res.CustomerID, GrantID: res.CreditGrantID, ResolutionID: res.ID, AsOf: now, Currency: res.Currency,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list duplicate resolution grants: %w", err)
+	}
+	var remaining int64
+	for _, grant := range grants {
+		remaining += grant.Remaining
+	}
+	return grants, remaining, nil
 }
 
 func (s *Service) planDuplicateRefundSlices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, res gen.BillingDuplicateResolution, now time.Time) ([]duplicateRefundSlice, uuid.UUID, error) {
@@ -424,13 +490,11 @@ func (s *Service) planDuplicateRefundSlices(ctx context.Context, q *gen.Queries,
 }
 
 func (s *Service) duplicateResolutionView(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, row gen.BillingDuplicateResolution) (billing.DuplicateResolution, error) {
-	var remaining int64
-	if grant, err := ledger.NewBook(q, merchantID, s.now).Grant(ctx, row.CreditGrantID); err == nil {
-		remaining = grant.Remaining
-	} else if !db.IsNotFound(err) {
+	now := s.now().UTC()
+	_, remaining, err := resolutionGrants(ctx, q, merchantID, row, now)
+	if err != nil {
 		return billing.DuplicateResolution{}, err
 	}
-	now := s.now().UTC()
 	slices, _, err := s.planDuplicateRefundSlices(ctx, q, merchantID, row, now)
 	if err != nil {
 		return billing.DuplicateResolution{}, err

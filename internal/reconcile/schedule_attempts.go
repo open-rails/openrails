@@ -15,24 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// recordScheduleAttempts records a provider schedule's own charges as rebill
-// attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
-// provider-owned one. A charge a backfill placed on a cycle's invoice
-// attempted that cycle and names its invoice; an approved pre-schedule renewal
-// (or renewal decline) anchors onto its billing cycle so historical rebills
-// match declines on the same renewal_due_at without turning initial charges
-// into synthetic rebill attempts. Otherwise the first charge at or after the
-// paid period's end is that renewal's rebill, later ones its retries; a
-// renewal's cycle is its price's, never the period's width, and without one
-// only the first renewal is placed. An attempt's amount and currency are the
-// provider's (an accounting amount in its own currency), unknown when it
-// states none, its renewal then billing the price. OpenRails' own retries
-// share these transaction ids and are recorded when they complete.
-// RecordScheduleAttempts records provider-observed charge attempts on sub.
-func RecordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
-	return recordScheduleAttempts(ctx, q, sub, txns)
-}
-
 func isPlacedRenewal(t RemoteTransaction) bool {
 	if t.PlacedInvoice == nil || t.ObservedBill == nil {
 		return false
@@ -107,6 +89,19 @@ func resolveAttemptRenewal(t RemoteTransaction, hasPeriodEnd bool, due, cycleAnc
 	}
 }
 
+// recordScheduleAttempts records a provider schedule's own charges as rebill
+// attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
+// provider-owned one. A charge a backfill placed on a cycle's invoice
+// attempted that cycle and names its invoice; an approved pre-schedule renewal
+// (or renewal decline) anchors onto its billing cycle so historical rebills
+// match declines on the same renewal_due_at without turning initial charges
+// into synthetic rebill attempts. Otherwise the first charge at or after the
+// paid period's end is that renewal's rebill, later ones its retries; a
+// renewal's cycle is its price's, never the period's width, and without one
+// only the first renewal is placed. An attempt's amount and currency are the
+// provider's (an accounting amount in its own currency), unknown when it
+// states none, its renewal then billing the price. OpenRails' own retries
+// share these transaction ids and are recorded when they complete.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := payments.OwnerOf(sub.CollectionPolicy)
 	if owner != payments.OwnerNMISchedule && owner != payments.OwnerProvider {

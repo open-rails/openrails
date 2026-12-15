@@ -247,6 +247,17 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
   AND pa.ends_at > sqlc.arg(at)::timestamptz
 ORDER BY pa.starts_at, pa.id;
 
+-- name: ListDurationCompWindowsEndingAfter :many
+-- A customer's live duration-based staff comps of a product ending after at,
+-- in start order.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at > sqlc.arg(at)::timestamptz
+  AND pa.requested_ends_at IS NULL AND pa.grant_reason IN ('comp','staff')
+ORDER BY pa.starts_at, pa.id;
+
 -- name: MoveGrantWindow :many
 -- Moves a live free grant to start at starts_at, its length kept; the end its
 -- request named (requested_ends_at) stays.
@@ -662,6 +673,7 @@ JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 LEFT JOIN billing.subscription_changes pt
   ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(invoice_id)::uuid IS NULL OR l.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
   AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR l.customer_id = ANY (sqlc.narg(customer_ids)::uuid[]))
@@ -677,7 +689,7 @@ WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
            AND COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) >= s.ended_at)
 ORDER BY COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) DESC, o.id DESC, l."position" ASC
-LIMIT sqlc.arg(fetch_limit)::int;
+LIMIT sqlc.narg(fetch_limit)::int;
 
 -- name: ListProductAccessViews :many
 SELECT pa.*, p.key AS product_key, p.display_name AS product_name
@@ -750,9 +762,9 @@ SELECT candidate.product_id::uuid AS product_id, (
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
                               AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
                         )
-                        FROM billing.invoices o
-                        JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
-                        WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+                        FROM billing.invoice_lines l
+                        JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
+                        WHERE l.merchant_id = s.merchant_id AND l.customer_id = s.customer_id
                           AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
                           AND COALESCE(o.subscription_id, l.subscription_id) = s.id
                         ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
@@ -762,6 +774,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                     sqlc.arg(suspend_when_held)::boolean,
                     sqlc.arg(at)::timestamptz
                 ) AS w_end
+            OFFSET 0
         ) d
         WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid AND si.product_id = candidate.product_id
           AND si.removed_at IS NULL
@@ -772,7 +785,7 @@ SELECT candidate.product_id::uuid AS product_id, (
         FROM billing.invoice_lines l
         JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
         JOIN billing.subscriptions s
-          ON s.merchant_id = l.merchant_id AND s.id = COALESCE(o.subscription_id, l.subscription_id) AND s.deleted_at IS NULL
+          ON s.merchant_id = o.merchant_id AND s.id = COALESCE(o.subscription_id, l.subscription_id) AND s.deleted_at IS NULL
         LEFT JOIN billing.subscription_changes pt
           ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
         CROSS JOIN LATERAL (SELECT COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) AS line_start) ls
@@ -782,60 +795,58 @@ SELECT candidate.product_id::uuid AS product_id, (
                 l.billing_interval_months, l.billing_interval_hours, l.access_duration_hours,
                 l.provider_access_default, s.calendar_anchor_at, pt.from_due_at,
                 CASE WHEN s.terms_source = 'order:' || o.id::text THEN s.terms_due_at END
-            ) AS raw_end,
-            (SELECT min(sc.occurred_at)
-             FROM billing.subscription_changes sc
-             JOIN billing.prices tp ON tp.merchant_id = sc.merchant_id AND tp.id = sc.to_price_id
-             WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
-               AND sc.kind IN ('price', 'item_updated')
-               AND sc.occurred_at >= ls.line_start
-               AND tp.product_id <> l.product_id
-               AND (
-                   (sc.kind = 'price' AND (l.subscription_item_id IS NULL OR EXISTS (
-                       SELECT 1 FROM billing.subscription_items si_p
-                       WHERE si_p.merchant_id = l.merchant_id AND si_p.id = l.subscription_item_id AND si_p.is_primary
-                   )))
-                   OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
-               )) AS superseded_at
+            ) AS raw_end
+            WHERE ls.line_start <= sqlc.arg(at)::timestamptz
+              AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
+                       AND ls.line_start >= s.ended_at)
+              AND LEAST(l.service_ended_at, CASE
+                  WHEN s.status = 'ended' AND s.end_reason = 'chargeback'
+                      THEN COALESCE(s.canceled_at, s.ended_at, 'infinity'::timestamptz)
+                  WHEN s.status = 'ended' AND s.ended_at IS NOT NULL
+                       AND s.end_reason IS DISTINCT FROM 'upgrade'
+                       AND NOT (s.current_period_ends_at IS NOT NULL AND s.ended_at >= s.current_period_ends_at AND l.access_duration_hours IS NOT NULL AND l.access_duration_hours > 0)
+                      THEN s.ended_at
+                  ELSE 'infinity'::timestamptz
+              END) > sqlc.arg(at)::timestamptz
+              -- A valid invoice period end takes precedence unless the line has its own duration.
+              AND (o.period_ends_at IS NULL OR o.period_ends_at <= ls.line_start
+                   OR o.period_ends_at > sqlc.arg(at)::timestamptz OR l.access_duration_hours > 0)
+              AND NOT (
+                  s.status IN ('active', 'past_due')
+                  AND sqlc.arg(at)::timestamptz >= COALESCE(s.current_period_starts_at, s.started_at, s.created_at)
+                  AND EXISTS (
+                      SELECT 1 FROM billing.subscription_items si_cur
+                      WHERE si_cur.merchant_id = s.merchant_id AND si_cur.subscription_id = s.id
+                        AND si_cur.product_id = l.product_id AND si_cur.removed_at IS NULL
+                  )
+              )
+            OFFSET 0
         ) le
-        CROSS JOIN LATERAL (
-            SELECT LEAST(
-                le.raw_end,
-                COALESCE(l.service_ended_at, 'infinity'::timestamptz),
-                COALESCE(le.superseded_at, 'infinity'::timestamptz),
-                CASE
-                    WHEN s.status = 'ended' AND s.end_reason = 'chargeback'
-                        THEN COALESCE(s.canceled_at, s.ended_at, 'infinity'::timestamptz)
-                    WHEN s.status = 'ended' AND s.ended_at IS NOT NULL
-                         AND s.end_reason IS DISTINCT FROM 'upgrade'
-                         AND NOT (s.current_period_ends_at IS NOT NULL AND s.ended_at >= s.current_period_ends_at AND l.access_duration_hours IS NOT NULL AND l.access_duration_hours > 0)
-                        THEN s.ended_at
-                    ELSE 'infinity'::timestamptz
-                END
-            ) AS eff_end
-        ) ef
         WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.product_id = candidate.product_id
           AND l.source IS NULL AND l.amount >= 0
-          AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
-          AND NOT (
-              s.status IN ('active', 'past_due')
-              AND sqlc.arg(at)::timestamptz >= COALESCE(s.current_period_starts_at, s.started_at, s.created_at)
-              AND EXISTS (
-                  SELECT 1 FROM billing.subscription_items si_cur
-                  WHERE si_cur.merchant_id = s.merchant_id AND si_cur.subscription_id = s.id
-                    AND si_cur.product_id = l.product_id AND si_cur.removed_at IS NULL
+          AND CASE WHEN le.raw_end > sqlc.arg(at)::timestamptz THEN
+              NOT EXISTS (
+                  SELECT 1 FROM billing.subscription_changes sc
+                  JOIN billing.prices tp ON tp.merchant_id = sc.merchant_id AND tp.id = sc.to_price_id
+                  WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+                    AND sc.kind IN ('price', 'item_updated')
+                    AND sc.occurred_at BETWEEN ls.line_start AND sqlc.arg(at)::timestamptz
+                    AND tp.product_id <> l.product_id
+                    AND (
+                        (sc.kind = 'price' AND (l.subscription_item_id IS NULL OR EXISTS (
+                            SELECT 1 FROM billing.subscription_items si_p
+                            WHERE si_p.merchant_id = l.merchant_id AND si_p.id = l.subscription_item_id AND si_p.is_primary
+                        )))
+                        OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
+                    )
               )
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM billing.payments rp
-              WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-                AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
-          )
-          AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
-          AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
-                   AND ls.line_start >= s.ended_at)
-          AND ls.line_start <= sqlc.arg(at)::timestamptz AND ef.eff_end > sqlc.arg(at)::timestamptz AND ls.line_start < ef.eff_end
+              AND NOT EXISTS (
+                  SELECT 1 FROM billing.payments rp
+                  WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                    AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                    AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+              )
+          END
     ) holder
 )::bigint AS holders
 FROM unnest(sqlc.arg(product_ids)::uuid[]) AS candidate(product_id);

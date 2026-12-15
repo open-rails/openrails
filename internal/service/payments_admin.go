@@ -271,7 +271,7 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req bi
 		}
 		txDB := s.rt.DB.NewWithPgxTx(tx)
 		paymentService := payments.NewPaymentService(txDB, s.rt.Clock)
-		result, err := s.prepareRefund(ctx, txDB, paymentService, paymentID, req, idempotencyKey, nil)
+		result, err := s.prepareRefund(ctx, txDB, paymentService, paymentID, req, idempotencyKey, nil, uuid.Nil)
 		if err != nil {
 			return err
 		}
@@ -378,7 +378,7 @@ func refundAmountCents(currency string, amountNative int64) (moneyutil.Cents, er
 	return cents, nil
 }
 
-func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string, taxReversedOverride *int64) (*adminRefundPrepared, error) {
+func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string, taxReversedOverride *int64, duplicateResolutionID uuid.UUID) (*adminRefundPrepared, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -388,7 +388,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		return nil, api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	if existing, err := paymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey); err == nil {
-		if !adminRefundMatchesRequest(existing, req) {
+		if duplicateResolutionID != uuid.Nil || !adminRefundMatchesRequest(existing, req) {
 			return nil, refundKeyReused(existing)
 		}
 		intent, err := txDB.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{
@@ -476,6 +476,9 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	}
 
 	reservationMetadata := adminRefundMetadata(idempotencyKey, req, amount, "pending", "")
+	if duplicateResolutionID != uuid.Nil {
+		reservationMetadata[payments.DuplicateResolutionRefundMetadata] = duplicateResolutionID.String()
+	}
 	reservation, err := paymentService.ReserveRefundWithTax(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), amount, adminRefundReason(req), reservationMetadata, taxReversed)
 	if err != nil {
 		return nil, fmt.Errorf("reserve refund: %w", err)

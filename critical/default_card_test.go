@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,8 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -366,27 +373,95 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, previous.ID, agreed)
 	})
 
-	t.Run("OR-J12-S239/the-card-an-nmi-schedule-switched-off-is-removed-before-its-next-read", func(t *testing.T) {
+	t.Run("OR-J12-S239/a-confirmed-card-switch-records-the-vault-nmi-bills-and-frees-the-old-card", func(t *testing.T) {
 		a, j := newNMIWorld(t)
 		sub, current := followingSchedule(t, a, j)
 		require.Equal(t, []string{"succeeded"}, scheduleSwaps(t, a, sub.ID))
+		schedule := *sub.RailSubscriptionID
+		mid := a.alpha.MerchantID()
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		i := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID != current.ID })
 		require.GreaterOrEqual(t, i, 0)
 		old := methods.Items[i]
-		var vault string
+		var oldVault string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rail_customer_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), old.ID.UUID()).Scan(&vault))
-		var recorded string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref FROM "+pgx.Identifier{a.schema, "provider_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
-			a.alpha.MerchantID().UUID(), *sub.RailSubscriptionID).Scan(&recorded))
-		require.Equal(t, vault, recorded, "NMI was last read billing the old card")
+			mid.UUID(), old.ID.UUID()).Scan(&oldVault))
+		newVault := vaultHolding(t, j, "1881")
+		readMirror := func() (vault, source string, observedAt time.Time) {
+			t.Helper()
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref, observation_source, observed_at FROM "+pgx.Identifier{a.schema, "provider_schedules"}.Sanitize()+
+				" WHERE merchant_id = $1 AND rail_subscription_id = $2", mid.UUID(), schedule).Scan(&vault, &source, &observedAt))
+			return vault, source, observedAt
+		}
+		recorded, source, observedAt := readMirror()
+		require.Equal(t, newVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
+
+		rt := internalengine.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			return reconcile.MirrorProviderSchedule(ctx, rt.DB.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), reconcile.ProviderNMI, reconcile.RemoteSubscription{
+				RailSubscriptionID: schedule,
+				CustomerID:         oldVault,
+				Status:             reconcile.SubscriptionStatusActive,
+			}, observedAt.Add(-time.Minute), reconcile.ObservationSourceProbe, nil)
+		}))
+		recorded, source, _ = readMirror()
+		require.Equal(t, newVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
 
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+old.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Nil(t, j.core.Vault(vault))
-		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
+		require.Nil(t, j.core.Vault(oldVault))
+		require.Equal(t, newVault, j.core.Schedule(schedule).Vault)
+
+		a.clock.Advance(time.Minute)
+		third := saveStoredCard(t, a, a.aliceToken, sub.PSPID, j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "3773", Exp: "1235"}))
+		thirdVault := vaultHolding(t, j, "3773")
+		updatesBefore := len(j.core.ScheduleUpdates(schedule))
+		j.core.FailRequests(func(r *http.Request) bool {
+			return recordOf(schedule)(r) && len(j.core.ScheduleUpdates(schedule)) > updatesBefore
+		}, http.StatusServiceUnavailable, 1)
+		setDefaultCard(t, a, a.aliceToken, third.ID)
+
+		swapID := subscriptionOperation(t, a.world, intents.TypeNMIPaymentSourceUpdate, sub.ID)
+		var swapStatus string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", mid.UUID(), swapID).Scan(&swapStatus))
+		require.Equal(t, intents.StatusUnknownNeedsVerify, swapStatus)
+
+		j.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = time.Time{} })
+		runToEnd(t, a.world, swapID, intents.StatusSucceeded)
+		recorded, source, _ = readMirror()
+		require.Equal(t, thirdVault, recorded)
+		require.Equal(t, string(reconcile.ObservationSourceAction), source)
+		require.Equal(t, updatesBefore+1, len(j.core.ScheduleUpdates(schedule)))
+
+		// Both readers retain the vault NMI confirmed, even if a prior mirror
+		// observation still names the previous default.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "provider_schedules")+
+			" SET remote_customer_ref = $3, observed_at = $4 WHERE merchant_id = $1 AND rail_subscription_id = $2",
+			mid.UUID(), schedule, newVault, observedAt)
+		require.NoError(t, err)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}})
+			if err != nil {
+				return err
+			}
+			require.Len(t, facts, 2)
+			for _, card := range facts {
+				n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{
+					MerchantID: mid.UUID(), PaymentMethodID: card.ID,
+				})
+				if err != nil {
+					return err
+				}
+				require.EqualValues(t, 1, n, "card %s", card.ID)
+				require.True(t, card.HasUnlinkedNmiSchedule, "card %s", card.ID)
+			}
+			return nil
+		}))
 	})
 
 	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {
@@ -414,6 +489,65 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Equal(t, 1, approvedSales(j, "2992"))
 		require.Equal(t, &kept.ID, defaultCard(t, a.alpha, alice), "the customer kept their default")
+	})
+
+	t.Run("OR-J12-S247/a-schedule-is-not-moved-onto-a-card-whose-removal-is-admitted", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		sub, _ := importNMISchedule(t, a, j, catalog.Field[int]{}, nil)
+		originalVault := j.core.Schedule(*sub.RailSubscriptionID).Vault
+		card := saveStoredCard(t, a, a.aliceToken, billing.PSPID(pspIDs(t, a.alpha)["nmi"]), j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}))
+
+		// Establish a recurring lineage on card before switching writes readonly so
+		// VerifyNMIScheduleMove passes and the swap itself reaches ExecutePaymentSourceUpdate.
+		prod, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "swap-erasure-lineage", DisplayName: "Swap Erasure Lineage"})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: prod.ID, Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(9_990_000), BillingIntervalHours: ptr(720)},
+		})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID}},
+			ExpectedTotal: ptr(decUSD(9_990_000)),
+			KeepDefault:   true,
+			Payment:       &billing.PaymentParams{PaymentMethodID: &card.ID},
+		}, map[string]string{"Idempotency-Key": "swap-erasure-lineage"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Zero(t, scheduleUpdates(j))
+
+		armRetentionMerchant(t, a, ops.ProviderWritesReadOnly, false)
+
+		status, raw = a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &card.ID})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), billing.CodeResourceConflict)
+		require.Equal(t, []string{"pending"}, scheduleSwaps(t, a, sub.ID))
+		require.Zero(t, scheduleUpdates(j))
+
+		// Simulate a deletion admitted between the route's chargeable check and the swap's execution.
+		_, err = a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
+				" SET status = 'removed', erasure_operation_id = $3 WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID(), uuid.New())
+		require.NoError(t, err)
+
+		armRetentionMerchant(t, a, ops.ProviderWritesFull, true)
+
+		var swapID uuid.UUID
+		var nextAttempt time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT id, next_attempt_at FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_payment_source_update' ORDER BY created_at DESC, id DESC LIMIT 1",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&swapID, &nextAttempt))
+		if !a.clock.Now().After(nextAttempt) {
+			a.clock.advanceTo(nextAttempt.Add(time.Second))
+		}
+		runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+		_, err = runner.ExecuteDueByID(merchant.WithID(t.Context(), a.alpha.MerchantID()), swapID)
+		require.NoError(t, err)
+
+		require.Equal(t, []string{"failed_terminal"}, scheduleSwaps(t, a, sub.ID), "swap onto a card with an admitted removal must fail terminally")
+		require.Zero(t, scheduleUpdates(j), "NMI must receive no schedule update")
+		require.Equal(t, originalVault, j.core.Schedule(*sub.RailSubscriptionID).Vault, "NMI schedule must stay on its original vault")
 	})
 }
 

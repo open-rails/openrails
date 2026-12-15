@@ -201,7 +201,16 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 			return err
 		}
 
-		if _, err := transactionDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+		q := transactionDB.Gen(ctx)
+		var lockedCustomers []uuid.UUID
+		if reversalKind == ReversalChargeback {
+			lockedCustomers, err = q.LockChargebackCustomers(ctx, gen.LockChargebackCustomersParams{
+				MerchantID: mid.UUID(), CustomerID: original.CustomerID, PaymentID: originalPaymentID,
+			})
+			if err != nil {
+				return err
+			}
+		} else if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
 			return err
 		}
 		if _, err := transactionDB.Gen(ctx).LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
@@ -214,13 +223,19 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		if reversalKind == ReversalChargeback {
 			// Refunds that have not left yet are released, newest first, as
 			// far as the chargeback needs room; the rest are still sent.
-			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{
+			released, err := q.ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{
 				MerchantID:              mid.UUID(),
 				PaymentID:               originalPaymentID,
 				ChargebackAmount:        amount,
 				ChargebackTransactionID: refundTransactionID,
-			}); err != nil {
+			})
+			if err != nil {
 				return fmt.Errorf("release unsent refunds of a charged-back payment: %w", err)
+			}
+			for _, reservation := range released {
+				if err := ReturnConversionCredit(ctx, q, mid.UUID(), s.now(), reservation, lockedCustomers); err != nil {
+					return err
+				}
 			}
 		}
 		scoped := NewPaymentService(transactionDB, s.clock)
@@ -548,32 +563,49 @@ func (s *PaymentService) LinkRefundedPayment(ctx context.Context, paymentID, ori
 	})
 }
 
-// MarkRefundFailed releases a pending refund the PSP refused or OpenRails
-// never sent.
-func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) error {
+// MarkRefundFailed releases a pending refund and returns the reservation it released.
+func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) (*gen.BillingPayment, error) {
 	payment, err := s.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var released *gen.BillingPayment
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		scoped := NewPaymentService(d, s.clock)
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: payment.CustomerID}); err != nil {
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: payment.CustomerID}); err != nil {
 			return err
 		}
-		current, err := scoped.GetByID(ctx, id)
+		current, err := q.GetPaymentForChange(ctx, gen.GetPaymentForChangeParams{MerchantID: mid.UUID(), ID: id})
 		if err != nil {
 			return err
 		}
-		if status := StatusOf(current); status != PaymentStatusPendingValue && status != PaymentStatusFailedValue {
-			return errors.New("a succeeded refund cannot be released")
+		switch StatusOf(&current) {
+		case PaymentStatusFailedValue:
+			return nil
+		case PaymentStatusPendingValue:
+		default:
+			return errors.New("only a pending refund can be released")
 		}
-		return scoped.markRefundFailed(ctx, id)
+		n, err := q.MarkRefundFailed(ctx, gen.MarkRefundFailedParams{MerchantID: mid.UUID(), ID: id})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("only a pending refund can be released")
+		}
+		released = &current
+		return scoped.changed(ctx, mid.UUID(), id, &current)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return released, nil
 }
 
 // ApplyRefundAccessPolicy applies the same payment-scoped rule to imported,

@@ -3419,6 +3419,50 @@ func (q *Queries) LockActionForTierCompletion(ctx context.Context, arg LockActio
 	return i, err
 }
 
+const lockConversionRefundCustomers = `-- name: LockConversionRefundCustomers :many
+SELECT c.id
+FROM billing.customers c
+WHERE c.merchant_id = $1::uuid
+  AND c.id IN (
+    SELECT unnest(ARRAY[d.customer_id, r.customer_id])
+    FROM billing.actions i
+    JOIN billing.payments r ON r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+      AND r.id::text = i.payload->>'reservation_id'
+    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
+      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
+    WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[])
+      AND i.intent_type = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  )
+ORDER BY c.id
+FOR NO KEY UPDATE
+`
+
+type LockConversionRefundCustomersParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Lock both the credit owner and the payment owner before releasing conversion refunds.
+func (q *Queries) LockConversionRefundCustomers(ctx context.Context, arg LockConversionRefundCustomersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockConversionRefundCustomers, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markActionFailedRetryable = `-- name: MarkActionFailedRetryable :execrows
 UPDATE billing.actions
 SET status = 'failed_retryable',
@@ -4036,13 +4080,14 @@ func (q *Queries) RecoverAbandonedActionByID(ctx context.Context, arg RecoverAba
 	return result.RowsAffected(), nil
 }
 
-const releaseCanceledRefundReservations = `-- name: ReleaseCanceledRefundReservations :execrows
+const releaseCanceledRefundReservations = `-- name: ReleaseCanceledRefundReservations :many
 UPDATE billing.payments r SET status = 'failed'
 FROM billing.actions i
 WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[]) AND i.status IN ('superseded', 'discarded')
   AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
   AND r.id::text = i.payload->>'reservation_id'
   AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+RETURNING r.id, r.channel, r.rail, r.transaction_id, r.amount, r.currency, r.status, r.subscription_id, r.refunded_payment_id, r.metadata, r.occurred_at, r.created_at, r.card_brand, r.card_last4, r.merchant_id, r.customer_id, r.psp_id, r.reversal_kind, r.token_type, r.deleted_at, r.invoice_id, r.checkout_session_id, r.refund_reason, r.payment_method_id, r.receivable_change, r.receivable_change_at, r.recovery_held, r.tax_reversed_amount, r.external_tax_reversal_id
 `
 
 type ReleaseCanceledRefundReservationsParams struct {
@@ -4051,13 +4096,55 @@ type ReleaseCanceledRefundReservationsParams struct {
 }
 
 // The pending reservations of the refunds a cancel superseded: never sent,
-// what they held is refundable again.
-func (q *Queries) ReleaseCanceledRefundReservations(ctx context.Context, arg ReleaseCanceledRefundReservationsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseCanceledRefundReservations, arg.MerchantID, arg.Ids)
+// what they held is refundable again. It returns those it released.
+func (q *Queries) ReleaseCanceledRefundReservations(ctx context.Context, arg ReleaseCanceledRefundReservationsParams) ([]BillingPayment, error) {
+	rows, err := q.db.Query(ctx, releaseCanceledRefundReservations, arg.MerchantID, arg.Ids)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingPayment
+	for rows.Next() {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.Metadata,
+			&i.OccurredAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
+			&i.TaxReversedAmount,
+			&i.ExternalTaxReversalID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const releaseUnknownActionClaim = `-- name: ReleaseUnknownActionClaim :one

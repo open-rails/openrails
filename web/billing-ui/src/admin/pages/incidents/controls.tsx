@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import { useAdminServices } from "#orba/context"
-import { useAdminUpdates, useCatalogWrites } from "#orba/lib/capabilities"
+import { useAccess, useCatalogWrites } from "#orba/lib/capabilities"
 import { Link } from "#orba/router"
 import type { Incident } from "#orck/wire"
 
@@ -40,7 +40,7 @@ export function IncidentControls({
   const queryClient = useQueryClient()
   const canUpdate = useIncidentUpdates(f)
   const catalogWrites = useCatalogWrites()
-  const customerUpdates = useAdminUpdates()
+  const resets = useAccess()?.hold_resets
   const may = useActionGrant()
   const acknowledge = useMutation(
     adminMutations.acknowledgeIncident(queryClient)
@@ -64,11 +64,17 @@ export function IncidentControls({
   const price = unmappedPrice(f)
   const held = holdActions(f).filter(may)
   const hold = Boolean(f.hold) && !personReset(f)
-  // An erasure hold also needs the customer manager's authority, so whoever
-  // erases cannot release erasures alone.
+  // A breaker trip or an erasure hold is reset only by a signed-in person
+  // holding its scope's reset authority (GET /v1/access hold_resets).
+  const resettable =
+    f.type === "hold.erasures"
+      ? resets?.merchant_erasures
+      : f.deployment
+        ? resets?.deployment_breaker
+        : resets?.merchant_breaker
   const resolvable =
     canUpdate &&
-    (f.type !== "hold.erasures" || customerUpdates) &&
+    (!personReset(f) || (Boolean(resettable) && !f.hold_opened_by_caller)) &&
     !kept(f) &&
     !hold &&
     f.status !== "resolved"

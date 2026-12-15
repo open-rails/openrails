@@ -1043,6 +1043,47 @@ func (q *Queries) LockAdminRefund(ctx context.Context, lockKey int64) error {
 	return err
 }
 
+const lockChargebackCustomers = `-- name: LockChargebackCustomers :many
+SELECT c.id FROM billing.customers c
+WHERE c.merchant_id = $1::uuid
+  AND (c.id = $2::uuid OR c.id IN (
+    SELECT d.customer_id FROM billing.payments r
+    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
+      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
+    WHERE r.merchant_id = c.merchant_id AND r.refunded_payment_id = $3::uuid
+      AND r.status = 'pending' AND r.deleted_at IS NULL
+  ))
+ORDER BY c.id
+FOR NO KEY UPDATE
+`
+
+type LockChargebackCustomersParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// A chargeback can release conversion credit owned by another customer.
+func (q *Queries) LockChargebackCustomers(ctx context.Context, arg LockChargebackCustomersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockChargebackCustomers, arg.MerchantID, arg.CustomerID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPaymentForRefund = `-- name: LockPaymentForRefund :one
 SELECT id FROM billing.payments
 WHERE merchant_id=$1::uuid AND id=$2::uuid
@@ -1065,7 +1106,7 @@ func (q *Queries) LockPaymentForRefund(ctx context.Context, arg LockPaymentForRe
 const markRefundFailed = `-- name: MarkRefundFailed :execrows
 UPDATE billing.payments SET status = 'failed'
 WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
+  AND reversal_kind = 'refund' AND status = 'pending'
   AND deleted_at IS NULL
 `
 
@@ -1294,7 +1335,7 @@ UPDATE billing.payments r SET status = 'failed'
 FROM unsent u, excess e
 WHERE r.merchant_id = $1::uuid AND r.id = u.id
   AND u.newer_amount < e.amount
-RETURNING r.id
+RETURNING r.id, r.channel, r.rail, r.transaction_id, r.amount, r.currency, r.status, r.subscription_id, r.refunded_payment_id, r.metadata, r.occurred_at, r.created_at, r.card_brand, r.card_last4, r.merchant_id, r.customer_id, r.psp_id, r.reversal_kind, r.token_type, r.deleted_at, r.invoice_id, r.checkout_session_id, r.refund_reason, r.payment_method_id, r.receivable_change, r.receivable_change_at, r.recovery_held, r.tax_reversed_amount, r.external_tax_reversal_id
 `
 
 type ReleaseUnsentRefundReservationsParams struct {
@@ -1309,7 +1350,7 @@ type ReleaseUnsentRefundReservationsParams struct {
 // far as the chargeback needs room beside its other reversals; the rest are
 // still sent. A booked chargeback's replay releases nothing more. Call under
 // LockPaymentForRefund.
-func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]uuid.UUID, error) {
+func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]BillingPayment, error) {
 	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations,
 		arg.MerchantID,
 		arg.PaymentID,
@@ -1320,13 +1361,43 @@ func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg Relea
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []BillingPayment
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.Metadata,
+			&i.OccurredAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
+			&i.TaxReversedAmount,
+			&i.ExternalTaxReversalID,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

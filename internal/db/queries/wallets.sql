@@ -137,6 +137,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND operation = sqlc.arg(operation)::text AND source = sqlc.arg(source)::text AND source_id = sqlc.arg(source_id)::text
 ORDER BY created_at, id;
 
+-- name: ListInvoiceWalletDraws :many
+-- The spends an operation's draws at a source took for an invoice, oldest
+-- first: a renewal draws once per admission, each at its own key.
+SELECT * FROM billing.credit_transactions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND invoice_id = sqlc.arg(invoice_id)::uuid
+  AND type = 'spend' AND amount < 0 AND operation = sqlc.arg(operation)::text AND source = sqlc.arg(source)::text
+ORDER BY created_at, id;
+
 -- name: ListGrantUnitScales :many
 -- The scale each of the merchant's own units' grants were written at.
 SELECT DISTINCT currency::text AS unit, unit_scale::int AS scale

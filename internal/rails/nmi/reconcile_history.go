@@ -614,9 +614,6 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if err := pullSubscriptionStartBack(ctx, d, current, txns, unresolved, now); err != nil {
 			return fmt.Errorf("pull start back for %s: %w", billing.SubscriptionID(sub), err)
 		}
-		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
-			return err
-		}
 		if current.Status.Live() && current.CollectionPolicy != models.CollectionPolicyEngine && current.CurrentPeriodEndsAt != nil {
 			if _, err := lc.ReprojectAndSync(ctx, d, sub, now, subscriptions.ReprojectOptions{}); err != nil {
 				return fmt.Errorf("reproject %s from its charges: %w", billing.SubscriptionID(sub), err)

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -62,6 +63,11 @@ func NewNMIPaymentSourceUpdateHandler(d *db.DB, resolver NMIClientResolver, cloc
 func (h *NMIPaymentSourceUpdateHandler) Type() string { return intents.TypeNMIPaymentSourceUpdate }
 func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
+}
+
+// Card retention and deletion use the confirmed vault when the mirror is older.
+func (*NMIPaymentSourceUpdateHandler) PrunePolicy() (keepPayload, keepEvidence bool) {
+	return false, true
 }
 
 func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
@@ -160,6 +166,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 
 	// Read-first: already billing the new vault IS success (a prior attempt's
 	// write landed, or an interrupted finalize) — zero provider writes.
+	readAt := h.now()
 	remote, found, err := client.GetSubscription(ctx, psid)
 	if err != nil {
 		return intents.Retryable("provider read before update failed: " + err.Error())
@@ -168,90 +175,28 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		return intents.Terminal(fmt.Sprintf("recurring record %s gone at provider (canceled/tombstoned); payment-source update cannot apply — repair: subscription lifecycle owns this, no local change made", psid))
 	}
 	if strings.TrimSpace(remote.CustomerVaultID) == newRailCustomerRef {
-		if err := h.finalize(ctx, intent, p); err != nil {
+		if err := h.finalize(ctx, intent, p, remote, readAt); err != nil {
 			return intents.Ambiguous("provider already bills the new vault, but local finalize failed: " + err.Error())
 		}
 		return intents.Succeeded(map[string]any{"verified_already_pointing": true, "rail_subscription_id": psid, "new_vault_id": newRailCustomerRef})
 	}
 
 	if err := client.UpdateSubscriptionPaymentSource(ctx, psid, newRailCustomerRef); err != nil {
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
-			return intents.Parked("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, nmiint.ErrNotDispatched):
-			return intents.Retryable("payment-source update not dispatched: " + err.Error())
-		case nmiint.IsTransportAmbiguous(err):
-			// The update MAY have landed; the verifier resolves via reads.
-			return intents.Ambiguous("payment-source update outcome unknown: " + err.Error())
-		default:
-			// A clean rejection leaves the schedule on the old card NMI was
-			// just read billing. While the subscription still follows this
-			// swap's default, that card becomes its own before the terminal
-			// error is reported.
-			old := strings.TrimSpace(p.OldRailCustomerRef)
-			if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(remote.CustomerVaultID) == old {
-				if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					d := h.DB.NewWithPgxTx(tx)
-					repo := subscriptions.NewSubscriptionRepo(d)
-					sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
-					if err != nil {
-						return err
-					}
-					if sub.PaymentMethodID != nil {
-						return nil
-					}
-					def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-					if err != nil || def == nil || *def != p.NewPaymentMethodID {
-						return err
-					}
-					now := h.now()
-					q := d.Gen(ctx)
-					by := subscriptionlog.By(ctx, "")
-					factAt := now.UTC()
-					if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
-						MerchantID:      sub.MerchantID,
-						SubscriptionIds: []uuid.UUID{sub.ID},
-					}); ferr == nil {
-						for i := range facts {
-							if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
-								continue
-							}
-							if !facts[i].EffectiveAt.UTC().Before(factAt) {
-								factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
-							}
-						}
-					}
-					if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-						MerchantID:      sub.MerchantID,
-						SubscriptionID:  sub.ID,
-						FactType:        subscriptionlog.FactPaymentMethodUpdated,
-						EffectiveAt:     factAt,
-						ObservedAt:      now.UTC(),
-						DedupeKey:       "nmi_pm_swap_keep_old:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
-						Source:          "system",
-						PaymentMethodID: p.OldPaymentMethodID,
-						Payload: map[string]any{
-							"payment_method_id": p.OldPaymentMethodID,
-							"replaced":          false,
-						},
-					}); err != nil {
-						return err
-					}
-					reprojNow := now.UTC()
-					if factAt.After(reprojNow) {
-						reprojNow = factAt
-					}
-					_, err = subscriptions.ReprojectEngine(ctx, d, sub, reprojNow, by, subscriptionlog.WithSkipVerification())
-					return err
-				}); err != nil {
-					return intents.Retryable("keep subscription on its old payment method: " + err.Error())
-				}
-			}
-			return intents.TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": intents.EvidenceCodeProviderRefused})
-		}
+		return h.writeErrorOutcome(ctx, intent, p, remote.CustomerVaultID, err)
 	}
 
-	if err := h.finalize(ctx, intent, p); err != nil {
+	readAt = h.now()
+	back, found, err := client.GetSubscription(ctx, psid)
+	if err != nil {
+		return intents.Ambiguous("updated at provider; read-back failed: " + err.Error())
+	}
+	if !found {
+		return intents.Ambiguous(fmt.Sprintf("updated at provider; read-back found recurring record %s gone", psid))
+	}
+	if got := strings.TrimSpace(back.CustomerVaultID); got != newRailCustomerRef {
+		return intents.Ambiguous(fmt.Sprintf("updated at provider; read-back reports vault %s, expected %s", got, newRailCustomerRef))
+	}
+	if err := h.finalize(ctx, intent, p, back, readAt); err != nil {
 		// The provider update DID happen; the verifier retries finalize (its
 		// read will see the new vault).
 		return intents.Ambiguous("updated at provider, but local finalize failed: " + err.Error())
@@ -262,6 +207,83 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		"new_vault_id":         newRailCustomerRef,
 		"old_vault_id":         p.OldRailCustomerRef,
 	})
+}
+
+func (h *NMIPaymentSourceUpdateHandler) writeErrorOutcome(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, currentVault string, err error) intents.Outcome {
+	switch classifyNMIWriteError(err, nmiWriteReadOnly|nmiWriteNotDispatched|nmiWriteTransportAmbiguous) {
+	case nmiWriteReadOnly:
+		return intents.Parked("nmi provider writes blocked (readonly write posture)")
+	case nmiWriteNotDispatched:
+		return intents.Retryable("payment-source update not dispatched: " + err.Error())
+	case nmiWriteTransportAmbiguous:
+		// The update MAY have landed; the verifier resolves via reads.
+		return intents.Ambiguous("payment-source update outcome unknown: " + err.Error())
+	default:
+		// A clean rejection leaves the schedule on the old card NMI was
+		// just read billing. While the subscription still follows this
+		// swap's default, that card becomes its own before the terminal
+		// error is reported.
+		old := strings.TrimSpace(p.OldRailCustomerRef)
+		if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(currentVault) == old {
+			if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				d := h.DB.NewWithPgxTx(tx)
+				repo := subscriptions.NewSubscriptionRepo(d)
+				sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
+				if err != nil {
+					return err
+				}
+				if sub.PaymentMethodID != nil {
+					return nil
+				}
+				def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+				if err != nil || def == nil || *def != p.NewPaymentMethodID {
+					return err
+				}
+				now := h.now()
+				q := d.Gen(ctx)
+				by := subscriptionlog.By(ctx, "")
+				factAt := now.UTC()
+				if facts, ferr := q.ListSubscriptionFactsBySubscriptionIDs(ctx, gen.ListSubscriptionFactsBySubscriptionIDsParams{
+					MerchantID:      sub.MerchantID,
+					SubscriptionIds: []uuid.UUID{sub.ID},
+				}); ferr == nil {
+					for i := range facts {
+						if facts[i].FactType == subscriptionlog.FactProviderTermsObserved {
+							continue
+						}
+						if !facts[i].EffectiveAt.UTC().Before(factAt) {
+							factAt = facts[i].EffectiveAt.UTC().Add(time.Microsecond)
+						}
+					}
+				}
+				if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
+					MerchantID:      sub.MerchantID,
+					SubscriptionID:  sub.ID,
+					FactType:        subscriptionlog.FactPaymentMethodUpdated,
+					EffectiveAt:     factAt,
+					ObservedAt:      now.UTC(),
+					DedupeKey:       "nmi_pm_swap_keep_old:" + intent.ID.String() + ":" + uuidutil.NewV7().String(),
+					Source:          "system",
+					PaymentMethodID: p.OldPaymentMethodID,
+					Payload: map[string]any{
+						"payment_method_id": p.OldPaymentMethodID,
+						"replaced":          false,
+					},
+				}); err != nil {
+					return err
+				}
+				reprojNow := now.UTC()
+				if factAt.After(reprojNow) {
+					reprojNow = factAt
+				}
+				_, err = subscriptions.ReprojectEngine(ctx, d, sub, reprojNow, by, subscriptionlog.WithSkipVerification())
+				return err
+			}); err != nil {
+				return intents.Retryable("keep subscription on its old payment method: " + err.Error())
+			}
+		}
+		return intents.TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": intents.EvidenceCodeProviderRefused})
+	}
 }
 
 // Verify resolves an ambiguous swap via the recurring record's CURRENT vault:
@@ -289,6 +311,7 @@ func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.B
 	if !ok {
 		return intents.Ambiguous(fmt.Sprintf("nmi client not configured for provider %q; cannot verify", intent.Rail))
 	}
+	readAt := h.now()
 	remote, found, err := client.GetSubscription(ctx, psid)
 	if err != nil {
 		return intents.Ambiguous("provider read failed: " + err.Error())
@@ -299,7 +322,7 @@ func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.B
 	cur := strings.TrimSpace(remote.CustomerVaultID)
 	switch {
 	case cur == newRailCustomerRef:
-		if err := h.finalize(ctx, intent, p); err != nil {
+		if err := h.finalize(ctx, intent, p, remote, readAt); err != nil {
 			return intents.Ambiguous("verified new vault at provider, but local finalize failed: " + err.Error())
 		}
 		return intents.Succeeded(map[string]any{"verified_new_vault": true, "rail_subscription_id": psid, "new_vault_id": newRailCustomerRef})
@@ -355,7 +378,7 @@ type providerAccountPin struct {
 // pinProviderAccount re-establishes the same-PSP invariant where provider
 // traffic is sent. Under FOR SHARE on the target method (conflicting with the
 // custody remap's FOR UPDATE, so the two serialize) it re-reads the
-// subscription and the target and requires
+// subscription and target, refuses pending or completed erasure, and requires
 //
 //	subscription.psp_id == intent.psp_id == payload.new_psp_id == target.psp_id
 //
@@ -413,6 +436,10 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 			refused = ptr(intents.TerminalWithEvidence(subscriptions.ErrPaymentMethodNotPSPVaulted.Error(), map[string]any{"code": string(subscriptions.ErrPaymentMethodNotPSPVaulted.Code)}))
 			return nil
 		}
+		if targetFound && (locked.ErasureOperationID != nil || locked.ErasedAt != nil) {
+			refused = ptr(intents.Terminal("target payment method is being removed or has been erased"))
+			return nil
+		}
 		pin = providerAccountPin{sub: sub, newRailCustomerRef: ref}
 		return nil
 	})
@@ -420,12 +447,14 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 }
 
 // finalize points the local subscription at the new payment method (its own
-// card, or none to follow the default) — only ever called AFTER the provider
-// side is confirmed. Idempotent; a subscription row gone out-of-band leaves
-// nothing to finalize. Customer-origin swaps may resume dunning; staff swaps
-// preserve it. The recurring mandate moves with it, citing the new card's recurring
-// lineage, else the verification the swap carries.
-func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload) error {
+// card, or none to follow the default) and records the vault NMI was read
+// billing as an action observation of the schedule mirror — only ever called
+// AFTER the provider side is confirmed. Idempotent; a subscription row gone
+// out-of-band leaves nothing to finalize. Customer-origin swaps may resume
+// dunning; staff swaps preserve it. The recurring mandate moves with it,
+// citing the new card's recurring lineage, else the verification the swap
+// carries.
+func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload, read nmiint.V5Subscription, readAt time.Time) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		repo := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx))
@@ -435,6 +464,17 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 				return nil
 			}
 			return err
+		}
+		if reconcile.IsMirrorableSubscription(sub) && sub.PspID != uuid.Nil {
+			if err := reconcile.MirrorProviderSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, *nmiTerms(read, true, readAt), readAt, reconcile.ObservationSourceAction, nil); err != nil {
+				return err
+			}
+			if err := q.RecordVerifiedNMIScheduleVault(ctx, gen.RecordVerifiedNMIScheduleVaultParams{
+				MerchantID: sub.MerchantID, PspID: sub.PspID, RailSubscriptionID: sub.RailSubscriptionID,
+				Vault: strings.TrimSpace(read.CustomerVaultID), ObservedAt: readAt,
+			}); err != nil {
+				return err
+			}
 		}
 		if !p.Follow && sub.PaymentMethodID != nil && *sub.PaymentMethodID == p.NewPaymentMethodID {
 			return nil

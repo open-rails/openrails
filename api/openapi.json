@@ -22706,6 +22706,9 @@
               "update"
             ]
           },
+          "hold_resets": {
+            "$ref": "#/components/schemas/HoldResets"
+          },
           "scope_id": {
             "type": "string"
           },
@@ -22770,6 +22773,7 @@
           "pending_actions",
           "metrics",
           "deployment_incidents",
+          "hold_resets",
           "scope_id",
           "catalog_source",
           "application_permissions"
@@ -29972,28 +29976,43 @@
           "updated_at"
         ]
       },
-      "DuplicateResolutionRefundResult": {
+      "DuplicateResolutionRefundOutcome": {
         "type": "object",
         "properties": {
-          "resolution": {
-            "$ref": "#/components/schemas/DuplicateResolution"
-          },
-          "debited_amount": {
+          "amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
-          },
-          "remaining_credit": {
-            "type": "string",
-            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
-          },
-          "refund_count": {
-            "type": "integer"
           },
           "refund_ids": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          }
+        },
+        "required": [
+          "amount",
+          "refund_ids"
+        ]
+      },
+      "DuplicateResolutionRefundResult": {
+        "type": "object",
+        "properties": {
+          "resolution": {
+            "$ref": "#/components/schemas/DuplicateResolution"
+          },
+          "settled": {
+            "$ref": "#/components/schemas/DuplicateResolutionRefundOutcome"
+          },
+          "pending": {
+            "$ref": "#/components/schemas/DuplicateResolutionRefundOutcome"
+          },
+          "returned": {
+            "$ref": "#/components/schemas/DuplicateResolutionRefundOutcome"
+          },
+          "remaining_credit": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "already_spent": {
             "type": "boolean"
@@ -30001,10 +30020,10 @@
         },
         "required": [
           "resolution",
-          "debited_amount",
+          "settled",
+          "pending",
+          "returned",
           "remaining_credit",
-          "refund_count",
-          "refund_ids",
           "already_spent"
         ]
       },
@@ -31181,6 +31200,25 @@
           "truncated"
         ]
       },
+      "HoldResets": {
+        "type": "object",
+        "properties": {
+          "merchant_breaker": {
+            "type": "boolean"
+          },
+          "merchant_erasures": {
+            "type": "boolean"
+          },
+          "deployment_breaker": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "merchant_breaker",
+          "merchant_erasures",
+          "deployment_breaker"
+        ]
+      },
       "HyperSwitchPatch": {
         "type": "object",
         "properties": {
@@ -31367,6 +31405,9 @@
               }
             ]
           },
+          "hold_opened_by_caller": {
+            "type": "boolean"
+          },
           "expires_at": {
             "oneOf": [
               {
@@ -31425,6 +31466,7 @@
           "resolved_by",
           "reason",
           "hold",
+          "hold_opened_by_caller",
           "expires_at",
           "import_id",
           "created_at",

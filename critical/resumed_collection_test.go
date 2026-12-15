@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -294,6 +295,11 @@ func TestResumedCollection(t *testing.T) {
 
 	t.Run("OR-J16-S92/an-nmi-dunning-attempt-within-three-days-of-the-next-rebill-passes-over-the-missed-period", func(t *testing.T) {
 		n := newResumedEnds(t)
+		comp, err := n.a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
+			CustomerID: n.sub.CustomerID, ProductID: n.sub.ProductID, Hours: ptr(14 * 24), Reason: billing.GrantReasonComp,
+		}}, openrails.WithIdempotencyKey("comp-over-the-missed-renewal"))
+		require.NoError(t, err)
+		require.Len(t, comp, 1)
 		nextDue := n.pause(t, 4, "202").Add(7 * 24 * time.Hour)
 		fleet := startFleet(t, n.a.world)
 		// First let overdueRenewals + psp_reads observe the missed renewal and enter past_due.
@@ -315,5 +321,12 @@ func TestResumedCollection(t *testing.T) {
 		require.Empty(t, n.p.charges(), "no NMI charge sent inside 72h cutoff")
 		require.Zero(t, n.intents(t, "provider_cancel", ""), "NMI schedule must not be canceled on proximity pass-over")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "customer keeps access while awaiting NMI's imminent rebill")
+		grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), n.a.alpha, "ListEntitlementGrants",
+			billing.EntitlementGrantListParams{IDs: []billing.EntitlementGrantID{comp[0].ID}})
+		require.NoError(t, err)
+		require.Len(t, grants.Items, 1)
+		sameInstant(t, comp[0].StartsAt, grants.Items[0].StartsAt)
+		require.NotNil(t, grants.Items[0].EndsAt)
+		sameInstant(t, *comp[0].EndsAt, *grants.Items[0].EndsAt)
 	})
 }

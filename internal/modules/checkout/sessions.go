@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
@@ -153,7 +152,7 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
 		return nil, err
 	}
-	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 {
+	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 && !quote.BuysCredit() {
 		credited, err := previewFiatCredit(ctx, q, mid.UUID(), customer, quote.Currency, quote.Total, now)
 		if err != nil {
 			return nil, err
@@ -527,7 +526,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := invoices.CalculateQuoteTaxWithOptions(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr, taxOpts); err != nil {
 			return err
 		}
-		if in.CustomerID != uuid.Nil && quote.Total > 0 {
+		if in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
 			credited, cerr := previewFiatCredit(ctx, q, merchantID, in.CustomerID, quote.Currency, quote.Total, now)
 			if cerr != nil {
 				return cerr
@@ -679,12 +678,8 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
-		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 {
-			drawn, derr := drawFiatCredit(ctx, txDB, s.deps.clock, in.CustomerID, quote.Currency, quote.Total, "checkout", ledger.Coord{
-				Operation: ledger.OpInvoice,
-				Source:    "checkout_credit",
-				SourceID:  "checkout:" + row.ID.String(),
-			}, nil)
+		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 && !quote.BuysCredit() {
+			drawn, derr := drawFiatCredit(ctx, txDB, s.deps.clock, in.CustomerID, quote.Currency, quote.Total, "checkout", checkoutCreditDraw(row.ID).Coord, nil)
 			if derr != nil {
 				return derr
 			}
@@ -1088,7 +1083,8 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 		return nil, ErrNotExpirable
 	}
 	if row.CreditedAmount > 0 && row.CustomerID != nil {
-		if err := restoreFiatCreditQ(ctx, q, row.MerchantID, clockwork.NewFakeClockAt(now), *row.CustomerID, models.DerefStr(row.Currency), row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
+		if err := restoreFiatCreditQ(ctx, q, row.MerchantID, clockwork.NewFakeClockAt(now), *row.CustomerID, models.DerefStr(row.Currency),
+			checkoutCreditDraw(row.ID), row.CreditedAmount, row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
 			return nil, err
 		}
 	}

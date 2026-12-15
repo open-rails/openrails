@@ -5,6 +5,7 @@ package critical_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
@@ -235,5 +236,203 @@ func TestCheckout(t *testing.T) {
 		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Equal(t, decUSD(5_000_000), funds.Balance)
+	})
+
+	// Expiring an abandoned checkout returns credit lapsing with each drawn grant
+	// and never revives a grant that has already expired.
+	t.Run("OR-J08-S143/an-abandoned-checkout-gives-credit-back-lapsing-with-the-grant-it-came-from", func(t *testing.T) {
+		a, _ := newNMIWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "item-s143", DisplayName: "Item S143", Ownership: catalog.OwnershipConsumable,
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "once-s143", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(a.alice)
+		now := a.clock.Now()
+		created, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+			{CustomerID: aliceID, Currency: "USD", Amount: decUSD(3_000_000), Source: "critical", SourceID: "s143-long", ExpiresAt: ptr(now.Add(10 * 24 * time.Hour))},
+			{CustomerID: aliceID, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "s143-short", ExpiresAt: ptr(now.Add(time.Hour))},
+		})
+		require.NoError(t, err)
+		require.Len(t, created, 2)
+		longGrant, shortGrant := created[0], created[1]
+		require.NotNil(t, longGrant.ExpiresAt)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, decUSD(10_000_000), session.Total)
+		require.Equal(t, decUSD(7_000_000), session.CreditedAmount)
+		require.Equal(t, decUSD(3_000_000), session.AmountDue)
+
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(0), funds.Balance)
+
+		a.clock.Advance(2 * time.Hour)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/expire", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		expired := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
+
+		funds, err = invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(3_000_000), funds.Balance)
+		require.Equal(t, decUSD(3_000_000), funds.AvailableAmount)
+
+		grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: aliceID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		var restoredLong *billing.CreditGrant
+		for i := range grantsPage.Items {
+			g := &grantsPage.Items[i]
+			if g.ID == longGrant.ID || g.ID == shortGrant.ID {
+				continue
+			}
+			if parseUSD(t, g.RemainingAmount) > 0 {
+				require.NotNil(t, g.ExpiresAt)
+			}
+			if g.Amount == decUSD(3_000_000) {
+				restoredLong = g
+			}
+		}
+		require.NotNil(t, restoredLong)
+		require.NotNil(t, restoredLong.ExpiresAt)
+		sameInstant(t, *longGrant.ExpiresAt, *restoredLong.ExpiresAt)
+		require.Equal(t, decUSD(3_000_000), restoredLong.RemainingAmount)
+		require.Equal(t, longGrant.FundingSource, restoredLong.FundingSource)
+		require.Equal(t, []string{"deposit:3000000"}, grantMoves(t, a.world, restoredLong.ID))
+		require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["revenue_adjustments"])
+	})
+
+	t.Run("OR-J08-S145/voiding-a-renewal-returns-credit-live-at-the-business-time", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t, behindWall(14*24*time.Hour, "compare the renewal cancellation against the store's clock"))
+		due := *sub.CurrentPeriodEndsAt
+		expiry := due.Add(24 * time.Hour)
+		issued, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: sub.CustomerID, Currency: "USD", Amount: decUSD(3_000_000), Source: "critical",
+			SourceID: "renewal-credit", ExpiresAt: &expiry,
+		}})
+		require.NoError(t, err)
+		p.core.SetDecline("4242", "202")
+		a.clock.advanceTo(due)
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		current := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.NotNil(t, current.Dunning.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *current.Dunning.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(3_000_000), invoice.CreditedAmount)
+
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Customer requested cancellation"})
+		require.NoError(t, err)
+		invoice, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceVoid, invoice.Status)
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: sub.CustomerID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		require.Len(t, grants.Items, 2)
+		for _, g := range grants.Items {
+			if g.ID == issued[0].ID {
+				require.Equal(t, decUSD(0), g.RemainingAmount)
+				continue
+			}
+			require.Equal(t, decUSD(3_000_000), g.RemainingAmount)
+			require.Equal(t, issued[0].FundingSource, g.FundingSource)
+			require.NotNil(t, g.ExpiresAt)
+			sameInstant(t, expiry, *g.ExpiresAt)
+		}
+	})
+
+	// Buying a credit pack never draws existing prepaid credit; the full price is
+	// charged by card and funded as a paid purchase grant.
+	t.Run("OR-J08-S144/credit-never-pays-for-a-credit-pack", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "pack-s144", DisplayName: "Credit Pack S144", Ownership: catalog.OwnershipConsumable,
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(decUSD(10_000_000)), ExpiresAfterDays: ptr(30)},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "pack-s144", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(a.alice)
+		created, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: aliceID, Currency: "USD", Amount: decUSD(20_000_000), Source: "critical", SourceID: "s144",
+		}})
+		require.NoError(t, err)
+		require.Len(t, created, 1)
+		staffGrant := created[0]
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, decUSD(10_000_000), session.Total)
+		require.Equal(t, decUSD(0), session.CreditedAmount)
+		require.Equal(t, decUSD(10_000_000), session.AmountDue)
+
+		pay := billing.PayParams{
+			ExpectedTotal: decUSD(10_000_000),
+			Payment: billing.PaymentParams{
+				Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}),
+				BillingDetails: billedTo("US", "10001"),
+			},
+			Reusable: ptr(true),
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "s144-pay"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
+		require.NotNil(t, paid.InvoiceID)
+
+		sales := journal.core.Sales()
+		require.Len(t, sales, 1)
+		require.Equal(t, "10.00", sales[0].Amount)
+
+		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *paid.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, decUSD(0), invoice.CreditedAmount)
+
+		grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: aliceID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		require.Len(t, grantsPage.Items, 2)
+		var gotStaff, gotPurchase *billing.CreditGrant
+		for i := range grantsPage.Items {
+			g := &grantsPage.Items[i]
+			if g.ID == staffGrant.ID {
+				gotStaff = g
+			} else {
+				gotPurchase = g
+			}
+		}
+		require.NotNil(t, gotStaff)
+		require.Equal(t, decUSD(20_000_000), gotStaff.RemainingAmount)
+		require.NotNil(t, gotPurchase)
+		require.Equal(t, billing.CreditFundingPurchase, gotPurchase.FundingSource)
+		require.Equal(t, decUSD(10_000_000), gotPurchase.Amount)
+		require.Equal(t, decUSD(10_000_000), gotPurchase.PaidAmount)
+
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(30_000_000), funds.Balance)
 	})
 }

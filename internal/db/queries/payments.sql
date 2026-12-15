@@ -206,8 +206,22 @@ SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
 -- A refund the PSP refused, or one OpenRails released unsent.
 UPDATE billing.payments SET status = 'failed'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
+  AND reversal_kind = 'refund' AND status = 'pending'
   AND deleted_at IS NULL;
+
+-- A chargeback can release conversion credit owned by another customer.
+-- name: LockChargebackCustomers :many
+SELECT c.id FROM billing.customers c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (c.id = sqlc.arg(customer_id)::uuid OR c.id IN (
+    SELECT d.customer_id FROM billing.payments r
+    JOIN billing.duplicate_resolutions d ON d.merchant_id = r.merchant_id
+      AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
+    WHERE r.merchant_id = c.merchant_id AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
+      AND r.status = 'pending' AND r.deleted_at IS NULL
+  ))
+ORDER BY c.id
+FOR NO KEY UPDATE;
 
 -- A chargeback decides its charge: OpenRails' refunds of it that never left
 -- for their provider (no refund_sent_at fence) are released, newest first, as
@@ -247,7 +261,7 @@ UPDATE billing.payments r SET status = 'failed'
 FROM unsent u, excess e
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = u.id
   AND u.newer_amount < e.amount
-RETURNING r.id;
+RETURNING r.*;
 
 -- name: SumReversalsKeptBesideChargeback :one
 -- What a chargeback's booking leaves standing of a charge's reversals:

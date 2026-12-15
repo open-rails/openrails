@@ -76,13 +76,20 @@ type ConvertDuplicateResolutionToRefundParams struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// DuplicateResolutionRefundOutcome describes the refund reservations sharing
+// one outcome and their total in the resolution's currency.
+type DuplicateResolutionRefundOutcome struct {
+	Amount    catalog.Decimal `json:"amount"`
+	RefundIDs []PaymentID     `json:"refund_ids"`
+}
+
 // DuplicateResolutionRefundResult reports what ConvertDuplicateResolutionToRefund
-// debited from the credit grant and queued as cash refunds.
+// settled as cash, still reserved for a refund, and returned to credit.
 type DuplicateResolutionRefundResult struct {
-	Resolution      DuplicateResolution `json:"resolution"`
-	DebitedAmount   catalog.Decimal     `json:"debited_amount"`
-	RemainingCredit catalog.Decimal     `json:"remaining_credit"`
-	RefundCount     int                 `json:"refund_count"`
-	RefundIDs       []PaymentID         `json:"refund_ids"`
-	AlreadySpent    bool                `json:"already_spent"`
+	Resolution      DuplicateResolution              `json:"resolution"`
+	Settled         DuplicateResolutionRefundOutcome `json:"settled"`
+	Pending         DuplicateResolutionRefundOutcome `json:"pending"`
+	Returned        DuplicateResolutionRefundOutcome `json:"returned"`
+	RemainingCredit catalog.Decimal                  `json:"remaining_credit"`
+	AlreadySpent    bool                             `json:"already_spent"`
 }

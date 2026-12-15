@@ -707,6 +707,42 @@ SELECT
               AND orig.payment_method_id = pm.id
         )
     )::boolean AS has_unresolved_refund,
+    EXISTS (
+        SELECT 1
+        FROM (
+            SELECT sub.id FROM billing.subscriptions sub
+            WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+              AND sub.provider_read_at IS NULL AND sub.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps
+                              WHERE ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+                                AND ps.rail_subscription_key = sub.rail_subscription_key AND ps.remote_customer_ref IS NOT NULL)
+            UNION
+            SELECT sub.id FROM billing.provider_schedules ps
+            JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
+              AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
+            WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
+            UNION
+            SELECT sub.id FROM billing.subscriptions sub
+            JOIN LATERAL (
+                SELECT a.executed_at, a.result_evidence->>'new_vault_id' AS vault
+                FROM billing.actions a
+                WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id AND a.psp_id = sub.psp_id
+                  AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
+                ORDER BY a.executed_at DESC, a.id DESC LIMIT 1
+            ) swap ON swap.vault = pm.rail_customer_ref
+            LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+              AND ps.rail_subscription_key = sub.rail_subscription_key
+            WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+              AND sub.deleted_at IS NULL AND (ps.observed_at IS NULL OR ps.observed_at < swap.executed_at)
+        ) candidate
+        JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
+        WHERE pm.custodian = 'nmi'
+          AND sub.collection_policy = 'nmi_schedule'
+          AND sub.payment_method_id IS NULL
+          AND sub.status IN ('active', 'past_due')
+          AND NOT sub.cancel_at_period_end
+          AND sub.deleted_at IS NULL
+    )::boolean AS has_unlinked_nmi_schedule,
     (CASE WHEN pm.psp_id IS NOT NULL AND pm.rail_customer_ref IS NOT NULL THEN
         (SELECT count(*)
          FROM billing.payment_methods other
@@ -783,6 +819,7 @@ type LoadCardRetentionFactsRow struct {
 	HasPendingOperation       bool
 	HasOpenPayable            bool
 	HasUnresolvedRefund       bool
+	HasUnlinkedNmiSchedule    bool
 	NativeVaultAliases        int64
 	CustodianAliases          int64
 }
@@ -834,6 +871,7 @@ func (q *Queries) LoadCardRetentionFacts(ctx context.Context, arg LoadCardRetent
 			&i.HasPendingOperation,
 			&i.HasOpenPayable,
 			&i.HasUnresolvedRefund,
+			&i.HasUnlinkedNmiSchedule,
 			&i.NativeVaultAliases,
 			&i.CustodianAliases,
 		); err != nil {

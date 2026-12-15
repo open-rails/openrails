@@ -125,7 +125,17 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 // views are rows as the API answers them, what an open hold holds counted
 // now.
 func views(ctx context.Context, q *gen.Queries, rows []gen.BillingIncident, now time.Time) ([]billing.Incident, error) {
-	return incidents.Views(ctx, q, rows, now)
+	out, err := incidents.Views(ctx, q, rows, now)
+	if err != nil {
+		return nil, err
+	}
+	actor, err := destructive.ActorFromContext(ctx)
+	if err == nil {
+		for i, row := range rows {
+			out[i].HoldOpenedByCaller = resetHold(row) && destructive.HoldOpenedBy(row, actor)
+		}
+	}
+	return out, nil
 }
 
 // incidentPosition is the list's keyset: severity rank, then age.

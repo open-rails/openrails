@@ -81,12 +81,11 @@ func RetryOnDeadlock(ctx context.Context, d *db.DB, fn func() error) error {
 	return err
 }
 
-// backfillSubscriptionPayments imports a subscription's provider-observed
-// successful charges we are missing, idempotent by transaction id (ON CONFLICT
-// DO NOTHING). Declines are attempts, not payments; refunds and chargebacks
-// are never charge rows. Bounded to lookbackCap. Returns the count inserted.
 // BackfillSubscriptionPayments imports a subscription's provider-observed
-// payments within lookbackCap.
+// payments within lookbackCap (idempotent by transaction id) and records the
+// provider schedule's charges as payment attempts (recordScheduleAttempts).
+// Declines are attempts, not payments; refunds and chargebacks are never
+// charge rows. Returns the count inserted.
 func BackfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
 	return backfillSubscriptionPayments(ctx, database, sub, txns, now, lookbackCap)
 }
@@ -164,13 +163,10 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			}
 			continue
 		}
-		// A Stripe decline is attempt history; its open invoice is the bill.
-		if t.ProviderBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
-			continue
-		}
-		// A decline is placed by its attempt, which names its invoice: one
-		// older than the attempts kept is placed nowhere.
-		if t.ProviderBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+		// Stripe decline attempts require their invoice. Schedule declines
+		// older than attempt retention have nothing to place.
+		if t.ProviderBill == nil && !t.Success &&
+			(sub.Rail == models.RailStripe || t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))) {
 			continue
 		}
 		var result observed.Result
@@ -191,6 +187,13 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				if err != nil {
 					return err
 				}
+				recordAttempt := func() error {
+					if t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) ||
+						t.HistoricalRenewalPayment == nil && !t.HistoricalRenewalDecline && (t.Success || t.PlacedInvoice == nil) {
+						return nil
+					}
+					return recordScheduleAttempts(ctx, d.Gen(ctx), current, []RemoteTransaction{*t})
+				}
 				if t.ProviderBill != nil {
 					bill, _, err := t.ProviderBill.Observe(ctx, d, current)
 					if err != nil {
@@ -201,8 +204,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 						return err
 					}
 					t.ObservedBill, done = &bill, true
-					if !t.Success && result.Invoice.Status != "open" {
-						t.CycleAlreadyPaid = true
+					if !t.Success {
+						t.CycleAlreadyPaid = result.Invoice.Status != "open"
+						if t.Type == TransactionTypeDecline && bill.Kind == "renewal" {
+							t.PlacedInvoice = &result.Invoice.ID
+						}
 					}
 					if t.Success && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 						if bill.Kind == "renewal" || bill.Kind == "" {
@@ -214,7 +220,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 							}
 						}
 					}
-					return nil
+					return recordAttempt()
 				}
 				currency := ledger.NormalizeCurrency(t.Currency)
 				if currency == "" {
@@ -273,7 +279,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 							}
 						}
 					}
-					return nil
+					return recordAttempt()
 				}
 				var bill observed.Bill
 				if history.Bill != nil {
@@ -294,7 +300,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 						}
 					}
 					done = true
-					return nil
+					return recordAttempt()
 				} else if err != nil {
 					return err
 				}
@@ -371,10 +377,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 						}
 					}
 				}
-				return nil
+				return recordAttempt()
 			})
 		})
 		if err != nil {
+			*t = origTxn
 			if ctx.Err() != nil || isDeadlockErr(err) {
 				return inserted, err
 			}

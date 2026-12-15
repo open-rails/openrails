@@ -17,7 +17,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -115,30 +114,7 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 		return intents.ParkedBeforeEffect(err.Error())
 	}
 	if err := client.DeleteRecurringSubscription(ctx, target.RailSubscriptionID); err != nil {
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
-			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, providerposture.ErrDisarmed):
-			return intents.UnprovenBeforeEffect(intent, "nmi takeover delete held by posture gate: "+err.Error())
-		case errors.Is(err, nmiint.ErrCredentialsRejected):
-			return nmiAuthDenialOutcome(intent.Attempts, "takeover delete_subscription", err)
-		case errors.Is(err, nmiint.ErrNotDispatched):
-			return intents.Retryable("takeover delete_subscription not dispatched: " + err.Error())
-		case isPermanentNMIV5Refusal(err):
-			stillPresent, perr := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
-			if perr != nil {
-				return intents.Ambiguous("takeover delete_subscription refused; status check failed: " + perr.Error())
-			}
-			if !stillPresent {
-				if ferr := h.finalizeTakeover(ctx, intent, target); ferr != nil {
-					return intents.Ambiguous("verified absent at provider, but local takeover failed: " + ferr.Error())
-				}
-				return intents.Succeeded(map[string]any{"verified_absent": true, "rail_subscription_id": target.RailSubscriptionID, "taken_over": true})
-			}
-			return intents.Terminal("takeover delete_subscription refused permanently by NMI: " + err.Error())
-		default:
-			return intents.Ambiguous("takeover delete_subscription failed: " + err.Error())
-		}
+		return h.deleteWriteOutcome(ctx, client, intent, target, err)
 	}
 
 	// Delete-before-flip: verify schedule absence at NMI before switching local
@@ -154,6 +130,33 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 		return intents.Ambiguous("verified deleted at provider, but local takeover failed: " + err.Error())
 	}
 	return intents.Succeeded(map[string]any{"deleted": true, "verified_absent": true, "rail_subscription_id": target.RailSubscriptionID, "taken_over": true})
+}
+
+func (h *NMIScheduleTakeoverHandler) deleteWriteOutcome(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, target intents.NMIScheduleTakeoverPayload, err error) intents.Outcome {
+	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteRefused) {
+	case nmiWriteReadOnly:
+		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+	case nmiWriteDisarmed:
+		return intents.UnprovenBeforeEffect(intent, "nmi takeover delete held by posture gate: "+err.Error())
+	case nmiWriteCredentialsRejected:
+		return nmiAuthDenialOutcome(intent.Attempts, "takeover delete_subscription", err)
+	case nmiWriteNotDispatched:
+		return intents.Retryable("takeover delete_subscription not dispatched: " + err.Error())
+	case nmiWriteRefused:
+		stillPresent, perr := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
+		if perr != nil {
+			return intents.Ambiguous("takeover delete_subscription refused; status check failed: " + perr.Error())
+		}
+		if !stillPresent {
+			if ferr := h.finalizeTakeover(ctx, intent, target); ferr != nil {
+				return intents.Ambiguous("verified absent at provider, but local takeover failed: " + ferr.Error())
+			}
+			return intents.Succeeded(map[string]any{"verified_absent": true, "rail_subscription_id": target.RailSubscriptionID, "taken_over": true})
+		}
+		return intents.Terminal("takeover delete_subscription refused permanently by NMI: " + err.Error())
+	default:
+		return intents.Ambiguous("takeover delete_subscription failed: " + err.Error())
+	}
 }
 
 func (h *NMIScheduleTakeoverHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {

@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // claimWorld is a merchant importing a book of weekly NMI schedules.
@@ -1367,6 +1368,100 @@ func TestImportBook(t *testing.T) {
 			a.alpha.MerchantID().UUID()).Scan(&pending))
 		require.Zero(t, pending, "each applied end is no longer pending")
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+	})
+
+	t.Run("OR-J61-S47/a-books-reason-and-date-survive-the-providers-later-reads", func(t *testing.T) {
+		c := newClaimWorld(t)
+		members, subs, ends, fleet := c.liveReadMembers(t, 1)
+		m, sub, end := members[0], subs[0], ends[0]
+
+		decided := c.now.Add(-2 * claimDay)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(m, "sub-held-0", &billing.DeclaredEnd{At: end, CanceledAt: &decided, EndReason: billing.EndReasonUser}),
+		}})
+		require.Equal(t, []string{"sub-held-0"}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-held-0"]))
+		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'end_reason' = 'user'", sub.ID.UUID()))
+
+		c.p.core.DeleteSchedule(m.schedule)
+		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.Advance(time.Hour)
+		ids := []billing.SubscriptionID{sub.ID}
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.stored(t, m).Status == "ended"
+		}, time.Minute, 100*time.Millisecond, "the provider read ends the subscription")
+		s := c.stored(t, m)
+		require.Equal(t, "user", s.EndReason)
+		require.NotNil(t, s.Canceled)
+		require.True(t, decided.Equal(*s.Canceled), "the read applies the book's decision date")
+		require.NotNil(t, s.Ended)
+		require.True(t, end.Equal(*s.Ended), "the end is the paid-through date")
+		require.Zero(t, c.count(t, "import_records", "pending_end IS NOT NULL"))
+
+		c.a.clock.Advance(time.Hour)
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+		}, time.Minute, 100*time.Millisecond, "the later provider read settles")
+		s = c.stored(t, m)
+		require.Equal(t, "user", s.EndReason, "a later read keeps the book's reason")
+		require.NotNil(t, s.Canceled, "a later read keeps the book's decision date")
+		require.True(t, decided.Equal(*s.Canceled), "a later read keeps the book's decision date (got %s, want %s)", *s.Canceled, decided)
+		require.NotNil(t, s.Ended, "a later read keeps the paid-through date")
+		require.True(t, end.Equal(*s.Ended), "a later read keeps the paid-through date (got %s, want %s)", *s.Ended, end)
+		require.Zero(t, c.count(t, "actions", "true"))
+		require.Empty(t, c.p.core.Calls())
+	})
+
+	t.Run("OR-J61-S56/a-stripe-cancel-date-keeps-the-books-reason-on-later-reads", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_held_end", "Membership")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_held_end", Product: "prod_held_end", Amount: 1500, Interval: "month"})
+		price := tw.mapStripe(t, tw.stripeProduct(t, "held-end", "member:held-end"), "stripe-held-end", "price_held_end")
+		start := tw.clock.Now().Add(-24 * time.Hour)
+		end := start.AddDate(0, 1, 0)
+		customer := customerOf(tw.alice)
+		remoteCustomer := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
+		schedule := tw.stripe.AddSubscription(remoteCustomer, "pm_held_end", "price_held_end", 1500, start, end)
+		tw.stripe.TagSubscription(schedule, "user_id", tw.alice.ID, start)
+		tw.invoicePaid(t, schedule)
+		completedOnce(t, tw.fleet, kindConverge)
+		sub := onlySubscription(t, tw.alpha, customer)
+		require.Equal(t, billing.SubscriptionActive, sub.Status)
+
+		bookDate := start.Add(time.Hour)
+		book := billing.DeclaredBilling{AsOf: tw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
+			Subscriptions: []billing.DeclaredSubscription{{
+				SourceID: "held-end", Customer: customer, Price: price.ID, Rail: billing.RailStripe, RailSubscriptionID: schedule,
+				End: &billing.DeclaredEnd{At: end, CanceledAt: &bookDate, EndReason: billing.EndReasonMerchant},
+			}},
+		}
+		got, err := tw.alpha.Merchant().Import(t.Context(), book)
+		require.NoError(t, err)
+		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(got.Reasons["held-end"]))
+
+		tw.clock.Advance(time.Hour)
+		providerDate := tw.clock.Now().Truncate(time.Second)
+		remote := tw.stripe.EndSubscription(schedule, "")
+		for range 2 {
+			before := lastJob(t, tw.fleet, kindConverge)
+			tw.send(t, "customer.subscription.deleted", remote)
+			completedOnce(t, tw.fleet, kindConverge)
+			require.Greater(t, lastJob(t, tw.fleet, kindConverge), before)
+			ended, err := tw.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionEnded, ended.Status)
+			require.NotNil(t, ended.CanceledAt)
+			sameInstant(t, providerDate, *ended.CanceledAt)
+			require.NotNil(t, ended.EndReason)
+			require.Equal(t, billing.EndReasonMerchant, *ended.EndReason)
+			tw.clock.Advance(time.Hour)
+		}
 	})
 
 	t.Run("OR-J61-S40/http-client-pages-billing-imports-over-1-mib-idempotently", func(t *testing.T) {

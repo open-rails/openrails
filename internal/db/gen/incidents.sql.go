@@ -1822,8 +1822,8 @@ UPDATE billing.incidents SET
     reason = CASE WHEN $1::boolean THEN NULL ELSE reason END,
     expires_at = CASE WHEN $1::boolean THEN $2::timestamptz ELSE expires_at END,
     items_dropped = CASE WHEN $1::boolean THEN 0 ELSE items_dropped END,
-    acknowledged_at = CASE WHEN $1::boolean OR $3::boolean THEN NULL ELSE acknowledged_at END,
-    acknowledged_by = CASE WHEN $1::boolean OR $3::boolean THEN NULL ELSE acknowledged_by END,
+    acknowledged_at = CASE WHEN $1::boolean OR $3::boolean OR $4::boolean THEN NULL ELSE acknowledged_at END,
+    acknowledged_by = CASE WHEN $1::boolean OR $3::boolean OR $4::boolean THEN NULL ELSE acknowledged_by END,
     snoozed_until = CASE WHEN $1::boolean OR $4::boolean OR $3::boolean THEN NULL ELSE snoozed_until END,
     severity = $5::text,
     needs_person = $6::boolean,
@@ -1854,9 +1854,9 @@ type SeeIncidentParams struct {
 
 // A locked incident seen again, as internal/incidents decided: reopen starts
 // a new episode, unacknowledged and unsnoozed; wake clears acknowledgement
-// and snooze on an open episode when brand-new unseen items arrive; an open
-// one keeps its gravest severity and needs a person once any sighting did,
-// and a graver one wakes from its snooze.
+// and snooze on an open episode when brand-new unseen items arrive. A graver
+// sighting also clears both. An open episode keeps its gravest severity and
+// needs a person once any sighting did.
 func (q *Queries) SeeIncident(ctx context.Context, arg SeeIncidentParams) (BillingIncident, error) {
 	row := q.db.QueryRow(ctx, seeIncident,
 		arg.Reopen,

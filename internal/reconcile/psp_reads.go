@@ -1850,9 +1850,6 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
 				return fmt.Errorf("record charges: %w", err)
 			}
-			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
-				return fmt.Errorf("record attempts: %w", err)
-			}
 		}
 	}
 	// The card details come before the stamp, so a read that settles the
@@ -1966,10 +1963,17 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 // linkBilledCard gives a subscription that names no card the one its
 // provider bills: the customer's stored card of those references, recorded
 // from the provider's read when OpenRails stores none. A card another
-// customer holds is not linked.
+// customer holds is not linked, nor is one on a vault being
+// deleted or erased.
 func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, billed PSPBilledCard, now time.Time) error {
 	q := d.Gen(ctx)
 	psp := sub.PspID
+	if err := payments.LockNativeVault(ctx, q, sub.MerchantID, psp, billed.CustomerRef); err != nil {
+		return err
+	}
+	if err := payments.RequireNativeVaultAvailable(ctx, q, sub.MerchantID, psp, billed.CustomerRef, billed.MethodRef); err != nil {
+		return err
+	}
 	existing, err := q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{MerchantID: sub.MerchantID, PspID: psp, RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef})
 	id := existing.ID
 	switch {

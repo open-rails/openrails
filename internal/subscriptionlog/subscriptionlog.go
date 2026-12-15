@@ -13,6 +13,7 @@ package subscriptionlog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -214,7 +215,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		}
 	}
 	if old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.DeletedAt, s.DeletedAt) {
-		if err := voidEndedRenewals(ctx, q, *s); err != nil {
+		if err := voidEndedRenewals(ctx, q, *s, s.UpdatedAt.UTC()); err != nil {
 			return err
 		}
 	}
@@ -483,16 +484,31 @@ func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertS
 }
 
 // dropPendingImportEnd drops the end a book left pending on a subscription
-// once a cancel that says why decides it by any path but its provider's
-// (a chargeback, a refund, a staff or member cancel, dunning): the book's end
-// is the weakest evidence. Its provider's own end takes it in the same write
-// (subscriptions.SubscriptionRepo.UpdateAt).
+// once a cancel that says why decides it (a chargeback, a refund, a staff or
+// member cancel, dunning): the book's end is the weakest evidence. An end that
+// shows the book's own reason, read from the pending end, keeps it
+// for claimAndAppendPendingImportEnd to record as an import fact.
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil || by.ProviderEnd || (s.Status != "ended" && !s.CancelAtPeriodEnd) || s.EndReason == nil || !models.EndReason(*s.EndReason).Reasoned() {
 		return nil
 	}
 	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameText(old.EndReason, s.EndReason) {
 		return nil
+	}
+	ends, err := q.ListPendingImportEnds(ctx, gen.ListPendingImportEndsParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	if err != nil {
+		return fmt.Errorf("list pending import ends of %s: %w", s.ID, err)
+	}
+	for _, raw := range ends {
+		var e struct {
+			EndReason string `json:"end_reason"`
+		}
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return fmt.Errorf("decode pending import end of %s: %w", s.ID, err)
+		}
+		if e.EndReason == *s.EndReason {
+			return nil
+		}
 	}
 	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {
 		return fmt.Errorf("drop the pending import end of %s: %w", s.ID, err)

@@ -607,7 +607,7 @@ func (s *Collector) validateProviderStripeItemPriceAndProduct(
 			return nil, nil, "", nil, apperr.New(http.StatusConflict, billing.CodeAlreadyOwned, "customer already holds this product or another product in its tier group")
 		}
 	}
-	missing, err := invoices.MissingEntitlements(ctx, s.deps.db.Gen(ctx), ic.sub.MerchantID, ic.sub.CustomerID, product, s.now())
+	missing, err := invoices.MissingEntitlements(ctx, s.deps.db, s.deps.db.Gen(ctx), ic.sub.MerchantID, ic.sub.CustomerID, product, s.now())
 	if err != nil {
 		return nil, nil, "", nil, err
 	}

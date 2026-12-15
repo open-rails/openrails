@@ -915,11 +915,12 @@ func TestMerchantConsoleActions(t *testing.T) {
 		})
 		quietFleet(t, a.world)
 		users := []billing.CustomerID{keptCustomer(t, a, "first-erased"), keptCustomer(t, a, "second-erased")}
+		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		opener := consoleStaff(t, a, "console-opener", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		for _, id := range users {
-			{
-				_, err := a.alphaRemote.Customers().Delete(t.Context(), id)
-				require.NoError(t, err)
-			}
+			status, raw := a.request(t, http.MethodDelete, "/v1/customers/"+id.String(), opener, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		state := func(target billing.CustomerID) string {
 			t.Helper()
@@ -933,13 +934,9 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Equal(t, "hour", hold.Evidence["window"])
 		require.EqualValues(t, 1, hold.Evidence["limit"])
 
-		// Configuration's manage shows Resolve; resolving an erasure hold also
-		// needs customer support's manage.
-		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
-		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}, "hold": hold.ID.String()}, nil,
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "opener": opener, "support": support}, "hold": hold.ID.String()}, nil,
 			"console-erasure-hold-resolves-for-one-who-also-manages-customers")
-		require.Equal(t, 2, counts["POST /v1/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
+		require.Equal(t, 1, counts["POST /v1/incidents/"+hold.ID.String()+"/resolve"], "only the eligible person submitted a reset")
 		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).Status)
 		eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
 			"the waiting erasure runs once the hold is resolved")

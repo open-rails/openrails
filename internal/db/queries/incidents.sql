@@ -51,9 +51,9 @@ RETURNING *;
 -- name: SeeIncident :one
 -- A locked incident seen again, as internal/incidents decided: reopen starts
 -- a new episode, unacknowledged and unsnoozed; wake clears acknowledgement
--- and snooze on an open episode when brand-new unseen items arrive; an open
--- one keeps its gravest severity and needs a person once any sighting did,
--- and a graver one wakes from its snooze.
+-- and snooze on an open episode when brand-new unseen items arrive. A graver
+-- sighting also clears both. An open episode keeps its gravest severity and
+-- needs a person once any sighting did.
 UPDATE billing.incidents SET
     state = CASE WHEN sqlc.arg(reopen)::boolean THEN 'open' ELSE state END,
     episode = CASE WHEN sqlc.arg(reopen)::boolean THEN episode + 1 ELSE episode END,
@@ -63,8 +63,8 @@ UPDATE billing.incidents SET
     reason = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE reason END,
     expires_at = CASE WHEN sqlc.arg(reopen)::boolean THEN sqlc.narg(expires_at)::timestamptz ELSE expires_at END,
     items_dropped = CASE WHEN sqlc.arg(reopen)::boolean THEN 0 ELSE items_dropped END,
-    acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(wake)::boolean THEN NULL ELSE acknowledged_at END,
-    acknowledged_by = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(wake)::boolean THEN NULL ELSE acknowledged_by END,
+    acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(wake)::boolean OR sqlc.arg(graver)::boolean THEN NULL ELSE acknowledged_at END,
+    acknowledged_by = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(wake)::boolean OR sqlc.arg(graver)::boolean THEN NULL ELSE acknowledged_by END,
     snoozed_until = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(graver)::boolean OR sqlc.arg(wake)::boolean THEN NULL ELSE snoozed_until END,
     severity = sqlc.arg(severity)::text,
     needs_person = sqlc.arg(needs_person)::boolean,

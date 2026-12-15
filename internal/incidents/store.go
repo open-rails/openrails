@@ -106,11 +106,11 @@ func SubjectKey(row gen.BillingIncident) string {
 // episode; a dismissed one stays dismissed while only previously seen items
 // recur, and reopens when a brand-new unseen open item arrives; an open one
 // clears its acknowledgement and snooze when a brand-new unseen open item
-// arrives, and one that grows graver wakes from its snooze. An incident whose
-// items all cleared resolves. A dismissed kept item (Type.Kept) stores what it
-// is seen with, its incident open or not, and opens nothing. It returns the
-// incident as it now stands, or none (uuid.Nil id) when only cleared items
-// were seen and no incident was open.
+// arrives or it grows graver. An incident whose items all cleared resolves.
+// A dismissed kept item (Type.Kept) stores what it is seen with, its incident
+// open or not, and opens nothing. It returns the incident as it now stands,
+// or none (uuid.Nil id) when only cleared items were seen and no incident
+// was open.
 func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row gen.BillingIncident, err error) {
 	t, ok := Lookup(in.Type)
 	if !ok {
@@ -251,7 +251,8 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 // see updates a locked incident seen again; seeing only cleared items
 // changes neither its severity nor whether it needs a person. A brand-new
 // unseen open item reopens a dismissed incident and clears acknowledgement
-// and snooze on an open incident so new failures are never silently muted.
+// and snooze on an open incident. An open incident that grows graver also
+// loses its acknowledgement and snooze.
 func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident, severity Severity, open, hasNewOpen bool) (gen.BillingIncident, error) {
 	// Dismissed stays so while only previously seen items recur; a brand-new
 	// unseen open item reopens it so future failures in a rolled-up bucket are

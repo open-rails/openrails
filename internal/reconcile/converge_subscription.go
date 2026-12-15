@@ -82,9 +82,6 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, _ *slog.Logge
 		return out, fmt.Errorf("converge subscription %s: backfill: %w", sub.ID, err)
 	}
 	out.Backfilled = backfilled
-	if err := recordScheduleAttempts(ctx, database.Gen(ctx), sub, txns); err != nil {
-		return out, fmt.Errorf("converge subscription %s: record schedule attempts: %w", sub.ID, err)
-	}
 	if remoteSub != nil && remoteSub.CustomerID != "" && rails.HasRemoteCustomer(sub.Rail) {
 		if err := payments.LinkPSPCustomer(ctx, database, sub.CustomerID, sub.PspID, remoteSub.CustomerID, now); err != nil {
 			return out, fmt.Errorf("converge subscription %s: materialize rail_customer: %w", sub.ID, err)

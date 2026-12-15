@@ -92,6 +92,10 @@ func prepare(v, branch, base string) error {
 	if cmd("", "git", "merge-base", "--is-ancestor", "origin/master", "origin/"+base) != nil {
 		return fmt.Errorf("%s is behind origin/master; update it first", base)
 	}
+	signer, err := releaseSigner("")
+	if err != nil {
+		return err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -100,28 +104,8 @@ func prepare(v, branch, base string) error {
 	if _, err := os.Stat(work); err == nil {
 		return fmt.Errorf("%s already exists; resume its owned release work", work)
 	}
-	if err := cmd("", "git", "worktree", "add", "--quiet", "-b", branch, work, "origin/"+base); err != nil {
+	if err := allocate(work, branch, base, signer.owner); err != nil {
 		return err
-	}
-	admin, err := out(work, "git", "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return err
-	}
-	baseSHA, err := out("", "git", "rev-parse", "origin/"+base)
-	if err != nil {
-		return err
-	}
-	owner, _ := json.MarshalIndent(map[string]string{
-		"owner": "Paul Fidika", "purpose": "Prepare the paired OpenRails release",
-		"branch": branch, "base": baseSHA, "worktree": work,
-	}, "", "  ")
-	if err := os.WriteFile(filepath.Join(admin, "OWNER.json"), append(owner, '\n'), 0o644); err != nil {
-		return err
-	}
-	for _, kv := range [][2]string{{"user.name", "Paul Fidika"}, {"user.email", "paul@fidika.com"}} {
-		if err := cmd(work, "git", "config", kv[0], kv[1]); err != nil {
-			return err
-		}
 	}
 	// Every module that requires the root or the server gets v, or its
 	// requirements fall behind the server's and go asks for go mod tidy.
@@ -162,7 +146,7 @@ func prepare(v, branch, base string) error {
 			return err
 		}
 	}
-	if err := cmd(work, "git", "commit", "--quiet", "-S", "-am", "Release "+v+": pin every module requiring the root or server to the paired root"); err != nil {
+	if err := signer.commit(work, "Release "+v+": pin every module requiring the root or server to the paired root"); err != nil {
 		return err
 	}
 	if err := cmd(work, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+branch); err != nil {
@@ -170,6 +154,27 @@ func prepare(v, branch, base string) error {
 	}
 	return cmd("", "gh", "pr", "create", "--base", "master", "--head", branch, "--title", "Release "+v,
 		"--body", "Pins every module requiring the root or server to the paired root. When its checks pass: `go -C tools run ./release publish "+v+"`.")
+}
+
+// allocate adds the release worktree on origin/base, without tracking (which
+// git would write to the shared config), and records its owner's receipt.
+func allocate(work, branch, base, owner string) error {
+	if err := cmd("", "git", "worktree", "add", "--quiet", "--no-track", "-b", branch, work, "origin/"+base); err != nil {
+		return err
+	}
+	admin, err := out(work, "git", "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	baseSHA, err := out("", "git", "rev-parse", "origin/"+base)
+	if err != nil {
+		return err
+	}
+	receipt, _ := json.MarshalIndent(map[string]string{
+		"owner": owner, "purpose": "Prepare the paired OpenRails release",
+		"branch": branch, "base": baseSHA, "worktree": work,
+	}, "", "  ")
+	return os.WriteFile(filepath.Join(admin, "OWNER.json"), append(receipt, '\n'), 0o644)
 }
 
 func publish(v, branch, note string, tags []string) error {
@@ -190,6 +195,9 @@ func publish(v, branch, note string, tags []string) error {
 	if state != head+" CLEAN" {
 		return fmt.Errorf("the %s PR is not green at %s (%s)", branch, head, state)
 	}
+	if _, err := releaser(""); err != nil {
+		return err
+	}
 	message := v
 	if note != "" {
 		message += ": " + note
@@ -206,6 +214,76 @@ func publish(v, branch, note string, tags []string) error {
 	// The release branch and worktree stay, with their qualification receipts.
 	fmt.Printf("release: %s at %s\n", strings.Join(tags, ", "), head[:9])
 	return nil
+}
+
+// releaser is the operator's own configured git identity, "Name <email>",
+// which signs the release commit and tags; the tool never writes git config.
+func releaser(dir string) (string, error) {
+	var ident string
+	for _, name := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		value, err := out(dir, "git", "-c", "user.useConfigOnly=true", "var", name)
+		if err != nil {
+			return "", fmt.Errorf("set your git user.name and user.email (the identity your signing key carries) before releasing: %w", err)
+		}
+		ident = value
+	}
+	return ident[:strings.LastIndexByte(ident, '>')+1], nil
+}
+
+type commitSigner struct {
+	author, owner string
+	options       []string
+}
+
+// releaseSigner captures the caller's identity and settings before Git
+// switches to the release branch and reevaluates its conditional includes.
+func releaseSigner(dir string) (commitSigner, error) {
+	owner, err := releaser(dir)
+	if err != nil {
+		return commitSigner{}, err
+	}
+	author, err := out(dir, "git", "-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT")
+	if err != nil {
+		return commitSigner{}, err
+	}
+	author = author[:strings.LastIndexByte(author, '>')+1]
+	name, email, _ := strings.Cut(owner, " <")
+	signer := commitSigner{author: author, owner: owner, options: []string{
+		"-c", "committer.name=" + name, "-c", "committer.email=" + strings.TrimSuffix(email, ">"),
+		"-c", "gpg.format=openpgp", "-c", "user.signingkey=" + owner,
+		"-c", "gpg.program=gpg", "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.program=ssh-keygen",
+		"-c", "gpg.ssh.defaultKeyCommand=",
+	}}
+	settings, err := out(dir, "git", "config", "--null", "--get-regexp", "^(user[.]signingkey|gpg[.](format|program|(openpgp|x509|ssh)[.]program|ssh[.]defaultkeycommand))$")
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return commitSigner{}, fmt.Errorf("read release signing configuration: %w", err)
+		}
+	}
+	values := strings.Split(strings.TrimSuffix(settings, "\x00"), "\x00")
+	format, hasKey := "openpgp", false
+	for _, value := range values {
+		key, value, ok := strings.Cut(value, "\n")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "gpg.format":
+			format = value
+		case "user.signingkey":
+			hasKey = value != ""
+		}
+		signer.options = append(signer.options, "-c", key+"="+value)
+	}
+	if format == "ssh" && !hasKey {
+		signer.options = append(signer.options, "-c", "user.signingkey=")
+	}
+	return signer, nil
+}
+
+func (s commitSigner) commit(dir, message string) error {
+	return cmd(dir, "git", append(s.options, "commit", "--quiet", "-S", "--author", s.author, "-am", message)...)
 }
 
 func createSignedTags(runCmd func(dir, name string, args ...string) error, v, message, head string, tags []string) ([]string, error) {

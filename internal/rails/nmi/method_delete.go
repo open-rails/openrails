@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -189,28 +188,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		err = client.DeleteCustomerVault(ctx, nmiint.DeleteCustomerVaultData{CustomerVaultID: vaultID})
 	}
 	if err != nil {
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
-			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, providerposture.ErrDisarmed):
-			return intents.UnprovenBeforeEffect(intent, "nmi vault delete held by posture gate: "+err.Error())
-		case errors.Is(err, nmiint.ErrCredentialsRejected):
-			if intent.PspID != nil && *intent.PspID != uuid.Nil {
-				return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
-			}
-			if intent.Attempts >= nmiDenialMaxAttempts {
-				return intents.Terminal(intents.NMIDeleteCredentialRejected)
-			}
-			return intents.Retryable(intents.NMIDeleteCredentialRejected)
-		case errors.Is(err, nmiint.ErrNotDispatched):
-			return intents.Retryable("vault delete not dispatched: " + err.Error())
-		case errors.Is(err, nmiint.ErrV5NotFound), nmiint.IsTransportAmbiguous(err):
-			return intents.Ambiguous("vault delete outcome unknown: " + err.Error())
-		case isPermanentNMIV5Refusal(err):
-			return intents.Terminal("vault delete refused permanently by NMI: " + err.Error())
-		default:
-			return intents.Retryable("vault delete rejected cleanly: " + err.Error())
-		}
+		return cardDeleteWriteOutcome(intent, err)
 	}
 
 	evidence := map[string]any{"deleted": true, "vault_id": vaultID}
@@ -218,6 +196,31 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		evidence["scoped_to_billing_entry"] = pm.RailMethodRef
 	}
 	return h.complete(ctx, intent, p, evidence)
+}
+
+func cardDeleteWriteOutcome(intent gen.BillingAction, err error) intents.Outcome {
+	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteNotFound|nmiWriteTransportAmbiguous|nmiWriteRefused) {
+	case nmiWriteReadOnly:
+		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+	case nmiWriteDisarmed:
+		return intents.UnprovenBeforeEffect(intent, "nmi vault delete held by posture gate: "+err.Error())
+	case nmiWriteCredentialsRejected:
+		if intent.PspID != nil && *intent.PspID != uuid.Nil {
+			return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+		}
+		if intent.Attempts >= nmiDenialMaxAttempts {
+			return intents.Terminal(intents.NMIDeleteCredentialRejected)
+		}
+		return intents.Retryable(intents.NMIDeleteCredentialRejected)
+	case nmiWriteNotDispatched:
+		return intents.Retryable("vault delete not dispatched: " + err.Error())
+	case nmiWriteNotFound, nmiWriteTransportAmbiguous:
+		return intents.Ambiguous("vault delete outcome unknown: " + err.Error())
+	case nmiWriteRefused:
+		return intents.Terminal("vault delete refused permanently by NMI: " + err.Error())
+	default:
+		return intents.Retryable("vault delete rejected cleanly: " + err.Error())
+	}
 }
 
 func (h *MethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
@@ -455,33 +458,38 @@ func (h *MethodDeleteAdapter) executeRetired(ctx context.Context, intent gen.Bil
 		return intents.ParkedBeforeEffect(err.Error())
 	}
 	if err := h.EraseRetiredCredential(ctx, rc, p.BillingEntryOnly); err != nil {
-		switch {
-		case errors.Is(err, nmiint.ErrProviderReadOnly):
-			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, providerposture.ErrDisarmed):
-			return intents.UnprovenBeforeEffect(intent, "nmi retired credential delete held by posture gate: "+err.Error())
-		case errors.Is(err, nmiint.ErrCredentialsRejected):
-			if intent.PspID != nil && *intent.PspID != uuid.Nil {
-				return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
-			}
-			return intents.Retryable(intents.NMIDeleteCredentialRejected)
-		case errors.Is(err, payments.ErrPaymentMethodVaultUnqualified):
-			return intents.ParkedBeforeEffect(intents.NMIDeleteVaultUnqualified)
-		case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
-			return intents.ParkedBeforeEffect(err.Error())
-		case errors.Is(err, nmiint.ErrNotDispatched):
-			return intents.Retryable("retired vault delete not dispatched: " + err.Error())
-		case isPermanentNMIV5Refusal(err):
-			return intents.Terminal("retired vault delete refused permanently by NMI: " + err.Error())
-		default:
-			return intents.Ambiguous("retired vault delete outcome unknown: " + err.Error())
-		}
+		return retiredDeleteWriteOutcome(intent, err)
 	}
 	extra := map[string]any{"vault_id": p.RailCustomerRef}
 	if p.BillingEntryOnly {
 		extra["scoped_to_billing_entry"] = p.RailMethodRef
 	}
 	return intents.CompleteRetiredCredentialDelete(ctx, h.DB, intent, p, h.Clock.Now(), extra)
+}
+
+func retiredDeleteWriteOutcome(intent gen.BillingAction, err error) intents.Outcome {
+	class := classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteRefused)
+	switch {
+	case class == nmiWriteReadOnly:
+		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+	case class == nmiWriteDisarmed:
+		return intents.UnprovenBeforeEffect(intent, "nmi retired credential delete held by posture gate: "+err.Error())
+	case class == nmiWriteCredentialsRejected:
+		if intent.PspID != nil && *intent.PspID != uuid.Nil {
+			return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+		}
+		return intents.Retryable(intents.NMIDeleteCredentialRejected)
+	case errors.Is(err, payments.ErrPaymentMethodVaultUnqualified):
+		return intents.ParkedBeforeEffect(intents.NMIDeleteVaultUnqualified)
+	case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
+		return intents.ParkedBeforeEffect(err.Error())
+	case class == nmiWriteNotDispatched:
+		return intents.Retryable("retired vault delete not dispatched: " + err.Error())
+	case class == nmiWriteRefused:
+		return intents.Terminal("retired vault delete refused permanently by NMI: " + err.Error())
+	default:
+		return intents.Ambiguous("retired vault delete outcome unknown: " + err.Error())
+	}
 }
 
 func nmiDeleteCredentialProof(intent gen.BillingAction, client *nmiint.NMIClient) string {

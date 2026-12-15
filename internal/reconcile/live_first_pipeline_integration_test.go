@@ -181,7 +181,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	require.NoError(t, err)
 
 	// Record hot-window payment for subPaid (now - 10d) and hot-window decline for subDeclined (now - 3d)
-	// via the same BackfillSubscriptionPayments / RecordScheduleAttempts path that StepHistory uses.
+	// via the same BackfillSubscriptionPayments / recordScheduleAttempts path that StepHistory uses.
 	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
 		repo := subscriptions.NewSubscriptionRepo(database)
 		paidSub, err := repo.GetByID(ctx, subPaid)
@@ -211,7 +211,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 			DeclineCode:    "200",
 			DeclineReason:  "Declined",
 		}}
-		require.NoError(t, RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), declSub, declTxns))
+		require.NoError(t, recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), declSub, declTxns))
 
 		overdueDeclSub, err := repo.GetByID(ctx, subOverdueDeclined)
 		require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 			DeclineCode:    "200",
 			DeclineReason:  "Declined",
 		}}
-		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), overdueDeclSub, overdueDeclTxns)
+		return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), overdueDeclSub, overdueDeclTxns)
 	})
 	require.NoError(t, err)
 
@@ -515,7 +515,7 @@ func TestRecordScheduleAttemptsCycleAnchorUnverified(t *testing.T) {
 			{TransactionID: "retry_2", SubscriptionID: "s_retry", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: expectedCycleDue.Add(3 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
 			{TransactionID: "retry_3", SubscriptionID: "s_retry", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: expectedCycleDue.Add(7 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
 		}
-		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
+		return recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
 	})
 	require.NoError(t, err)
 
@@ -603,7 +603,7 @@ func TestAdoptPaymentMethodFillMissingOnlyTOCTOU(t *testing.T) {
 	require.Equal(t, int16(2029), *gotYear)
 }
 
-func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
+func TestBackfillRecordsScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 	database, schema := testReconcilePostgresWithRiver(t, "reconcile_hist_att")
 	ctx := t.Context()
 	now := time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)
@@ -661,14 +661,14 @@ func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// BackfillSubscriptionPayments alone records the schedule's payment_attempts.
 	runHistoryBatch := func(subID uuid.UUID, txns []RemoteTransaction) {
 		t.Helper()
 		err := database.RunInMerchantConn(mctx, func(ctx context.Context) error {
 			sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 			require.NoError(t, err)
 			_, err = BackfillSubscriptionPayments(ctx, database, sub, txns, now, HistoryLookback)
-			require.NoError(t, err)
-			return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
+			return err
 		})
 		require.NoError(t, err)
 	}
@@ -846,7 +846,7 @@ func TestBackfillPaymentCardsRefundsAndEndedSubAttempts(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, replayed)
 
-		require.NoError(t, RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns))
+		require.NoError(t, recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns))
 
 		// One-off customer payment also stamps card_brand/card_last4 and records an initial attempt.
 		oneOff := &RemoteTransaction{

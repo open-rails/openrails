@@ -446,6 +446,70 @@ func (q *Queries) ListGrantUnitScales(ctx context.Context, arg ListGrantUnitScal
 	return items, nil
 }
 
+const listInvoiceWalletDraws = `-- name: ListInvoiceWalletDraws :many
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.credit_transactions
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND currency = $3::text AND invoice_id = $4::uuid
+  AND type = 'spend' AND amount < 0 AND operation = $5::text AND source = $6::text
+ORDER BY created_at, id
+`
+
+type ListInvoiceWalletDrawsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	InvoiceID  uuid.UUID
+	Operation  string
+	Source     string
+}
+
+// The spends an operation's draws at a source took for an invoice, oldest
+// first: a renewal draws once per admission, each at its own key.
+func (q *Queries) ListInvoiceWalletDraws(ctx context.Context, arg ListInvoiceWalletDrawsParams) ([]BillingCreditTransaction, error) {
+	rows, err := q.db.Query(ctx, listInvoiceWalletDraws,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.InvoiceID,
+		arg.Operation,
+		arg.Source,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCreditTransaction
+	for rows.Next() {
+		var i BillingCreditTransaction
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.Type,
+			&i.GrantID,
+			&i.Amount,
+			&i.EndingBalance,
+			&i.InvoiceID,
+			&i.PaymentID,
+			&i.Operation,
+			&i.Source,
+			&i.SourceID,
+			&i.Invoker,
+			&i.Resource,
+			&i.OccurredAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWalletDrifts = `-- name: ListWalletDrifts :many
 SELECT COALESCE(w.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(w.currency, x.currency)::text AS currency,
        COALESCE(w.balance, 0)::bigint AS stored, COALESCE(x.amount, 0)::bigint AS logged,

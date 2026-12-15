@@ -579,6 +579,18 @@ func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customerID}); err != nil {
+			return err
+		}
+		if err := payments.LockNativeVault(ctx, q, merchantID, psp, vault); err != nil {
+			return err
+		}
+		if err := payments.RequireNativeVaultAvailable(ctx, q, merchantID, psp, vault, primary.BillingID); err != nil {
+			if errors.Is(err, payments.ErrPaymentMethodDeleteProcessing) || errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) {
+				return nil
+			}
+			return err
+		}
 		pmID := existingID
 		if pmID != uuid.Nil {
 			full, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{

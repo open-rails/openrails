@@ -413,7 +413,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 				}
 				refundTaxOverride = &t
 			}
-			prep, err := s.prepareRefund(ctx, txDB, paymentService, refundTargetID, refundReq, refundKey, refundTaxOverride)
+			prep, err := s.prepareRefund(ctx, txDB, paymentService, refundTargetID, refundReq, refundKey, refundTaxOverride, uuid.Nil)
 			if err != nil {
 				return err
 			}

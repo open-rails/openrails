@@ -56,11 +56,11 @@ func raiseRenewalAfterRefund(ctx context.Context, q *gen.Queries, old, s *gen.Bi
 // invoices the engine collects, each told to the host once (invoice.voided).
 // Each write of a subscription's status or deletion calls it in its
 // transaction; a live subscription's invoices are left alone.
-func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
+func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscription, at time.Time) error {
 	if s.Status != "ended" && !s.CancelAtPeriodEnd && s.DeletedAt == nil {
 		return nil
 	}
-	voided, err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	voided, err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, Now: at})
 	if err != nil {
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
 	}
@@ -88,17 +88,14 @@ func VoidPassedOverRenewals(ctx context.Context, q *gen.Queries, arg gen.VoidPas
 
 func recordVoidedRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, v gen.VoidEndedRenewalInvoicesRow) error {
 	if v.CreditedAmount > 0 && moneyutil.RequireFiatCurrency(v.Currency) == nil {
-		at := time.Now().UTC()
-		if v.VoidedAt != nil {
-			at = v.VoidedAt.UTC()
-		}
 		key := "void_renewal:" + v.ID.String()
-		book := ledger.NewBook(q, merchantID, func() time.Time { return at })
-		if _, err := book.GiveBack(ctx, v.CustomerID, v.Currency, v.CreditedAmount, ledger.Coord{
-			Operation: ledger.OpCreditAdjustment,
+		book := ledger.NewBook(q, merchantID, func() time.Time { return *v.VoidedAt })
+		draw := ledger.Draw{Coord: ledger.Coord{Operation: ledger.OpInvoice, Source: "renewal_credit"}, Invoice: v.ID}
+		if err := book.GiveBackDrawn(ctx, v.CustomerID, v.Currency, draw, v.CreditedAmount, v.CreditedAmount, ledger.Coord{
+			Operation: ledger.OpCreditRelease,
 			Source:    "void_renewal",
 			SourceID:  key,
-		}, key, nil, &v.ID); err != nil {
+		}, &v.ID); err != nil {
 			return fmt.Errorf("renewals: restore voided renewal %s credited balance: %w", v.ID, err)
 		}
 	}

@@ -373,6 +373,16 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 	return Action{Origin: r.Origin, ID: r.ID, MerchantID: r.MerchantID, Kind: Kind(r.Kind), Target: r.Target, Key: r.ActionKey, Digest: r.RequestDigest, Units: r.Units, Actor: Actor{Issuer: r.ActorIssuer, ID: r.ActorID, Credential: text(r.Credential)}, State: State(r.State), AdmittedAt: r.AdmittedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Result: text(r.Result), ImportRecords: r.ImportRecordIds}
 }
 
+// HoldOpenedBy reports whether actor is the person whose action opened f.
+func HoldOpenedBy(f gen.BillingIncident, actor Actor) bool {
+	var trigger struct {
+		Trigger Actor `json:"trigger"`
+	}
+	_ = json.Unmarshal(f.Evidence, &trigger)
+	t := trigger.Trigger
+	return t.ID == actor.ID && (t.Issuer == actor.Issuer || t.Issuer == UnqualifiedActorIssuer)
+}
+
 // Reset is actor's resolution of an open breaker trip or erasure hold f,
 // with why, recorded as theirs (issuer|id), called only after the boundary
 // proves their authority over it: the merchant's configuration manager for
@@ -392,11 +402,7 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 	if f.Type != incidents.HoldBreaker && f.Type != incidents.HoldErasures {
 		return gen.BillingIncident{}, fmt.Errorf("incident %s is no breaker trip or erasure hold", f.ID)
 	}
-	var trigger struct {
-		Trigger Actor `json:"trigger"`
-	}
-	_ = json.Unmarshal(f.Evidence, &trigger)
-	if t := trigger.Trigger; t.ID == actor.ID && (t.Issuer == actor.Issuer || t.Issuer == UnqualifiedActorIssuer) {
+	if HoldOpenedBy(f, actor) {
 		return gen.BillingIncident{}, ErrSelfClear
 	}
 	scope := uuid.Nil

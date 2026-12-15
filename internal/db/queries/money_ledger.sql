@@ -10,3 +10,10 @@
 SELECT id FROM billing.customers
 WHERE id = $1 AND merchant_id = $2
 FOR NO KEY UPDATE;
+
+-- name: LockCustomersForSpend :many
+-- Take the spend locks in order when a transaction touches two customers.
+SELECT id FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id
+FOR NO KEY UPDATE;

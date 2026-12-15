@@ -542,7 +542,8 @@ func (s *Service) commitSessionUpdate(
 			newCredited = newTotal
 			if row.CustomerID != nil {
 				adjID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("checkout_adjust:%s:%d", row.ID, row.Revision)))
-				if err := restoreFiatCredit(ctx, txDB, s.deps.clock, *row.CustomerID, models.DerefStr(row.Currency), excess, "checkout_adjust", "checkout_adjust:"+adjID.String(), nil); err != nil {
+				if err := restoreFiatCredit(ctx, txDB, s.deps.clock, *row.CustomerID, models.DerefStr(row.Currency),
+					checkoutCreditDraw(row.ID), row.CreditedAmount, excess, "checkout_adjust", "checkout_adjust:"+adjID.String(), nil); err != nil {
 					return err
 				}
 			}

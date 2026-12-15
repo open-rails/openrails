@@ -2311,25 +2311,15 @@ test("console-erasure-hold-resolves-for-one-who-also-manages-customers", async (
   await expect(page).toHaveURL(new RegExp(`/console/ops/incidents/${fx.hold}$`))
   const controls = page.getByTestId("incident-controls")
   await expect(controls.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
-  // Configuration's manage alone is refused.
-  await controls.getByRole("button", { name: "Resolve" }).click()
-  const reset = page.getByRole("dialog")
-  await reset.getByRole("textbox").fill("Reviewed the erasures")
-  await reset
-    .getByRole("button", { name: "Mark resolved", exact: true })
-    .click()
-  await expect(
-    page.locator("[data-sonner-toast]", {
-      hasText: "Your role doesn't allow this.",
-    })
-  ).toBeVisible()
-  // The open dialog hides the page from its role queries until it closes.
-  await reset.getByRole("button", { name: "Cancel" }).click()
-  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(1)
+  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(0)
 
-  // Customer support's manage beside it resolves it, and the erasures run.
+  await open(page, `/ops/incidents/${fx.hold}`, "opener")
+  await expect(controls.getByRole("button", { name: "Acknowledge" })).toBeVisible()
+  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+
   await open(page, `/ops/incidents/${fx.hold}`, "support")
   await controls.getByRole("button", { name: "Resolve" }).click()
+  const reset = page.getByRole("dialog")
   await reset.getByRole("textbox").fill("Reviewed the erasures")
   await reset
     .getByRole("button", { name: "Mark resolved", exact: true })
@@ -2697,4 +2687,29 @@ test("console-deployment-incidents-are-roots-alone", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
     "Incident not found"
   )
+})
+
+test("console-offers-resolve-only-where-a-hold-reset-works", async ({
+  page,
+}) => {
+  const fx = await fixture<{ deployment: string; erasures: string }>(page)
+  const controls = page.getByTestId("incident-controls")
+  const acknowledge = controls.getByRole("button", { name: "Acknowledge" })
+  const resolve = controls.getByRole("button", { name: "Resolve" })
+
+  await open(page, `/ops/incidents/${fx.erasures}`, "configOnly")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+
+  await open(page, `/ops/incidents/${fx.deployment}`, "rootManager")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+  await open(page, `/ops/incidents/${fx.erasures}`, "rootManager")
+  await expect(acknowledge).toBeVisible()
+  await expect(resolve).toHaveCount(0)
+
+  await open(page, `/ops/incidents/${fx.deployment}`, "unlocker")
+  await expect(resolve).toBeVisible()
+  await open(page, `/ops/incidents/${fx.erasures}`, "unlocker")
+  await expect(resolve).toBeVisible()
 })

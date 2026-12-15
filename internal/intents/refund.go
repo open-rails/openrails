@@ -196,7 +196,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
 				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
 			}
-			if err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
+			if _, err := svc.MarkRefundFailed(ctx, p.ReservationID); err != nil {
 				return err
 			}
 			existingRecorded = true
@@ -343,10 +343,22 @@ func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.Billing
 func (r RefundReservations) Terminally(ctx context.Context, intent gen.BillingAction, p RefundPayload, reason string, evidence map[string]any) Outcome {
 	if err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
+		q := txDB.Gen(ctx)
+		lockedCustomers, err := q.LockConversionRefundCustomers(ctx, gen.LockConversionRefundCustomersParams{MerchantID: intent.MerchantID, Ids: []uuid.UUID{intent.ID}})
+		if err != nil {
+			return fmt.Errorf("lock conversion refund customers: %w", err)
+		}
+		svc := payments.NewPaymentService(txDB, r.Clock)
+		released, err := svc.MarkRefundFailed(ctx, p.ReservationID)
+		if err != nil {
 			return err
 		}
-		_, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
+		if released != nil {
+			if err := payments.ReturnConversionCredit(ctx, q, intent.MerchantID, r.Clock.Now(), *released, lockedCustomers); err != nil {
+				return err
+			}
+		}
+		_, err = incidents.ClearSubject(ctx, q, intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")

@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -145,8 +144,7 @@ func TestImportedNMIExpectedRenewalRevenueNotZero(t *testing.T) {
 			sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 			require.NoError(t, err)
 			_, err = reconcile.BackfillSubscriptionPayments(ctx, database, sub, txns, now, reconcile.HistoryLookback)
-			require.NoError(t, err)
-			return reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
+			return err
 		})
 		require.NoError(t, err)
 	}

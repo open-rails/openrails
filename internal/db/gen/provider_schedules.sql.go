@@ -346,6 +346,37 @@ func (q *Queries) MarkProviderScheduleCanceled(ctx context.Context, arg MarkProv
 	return err
 }
 
+const recordVerifiedNMIScheduleVault = `-- name: RecordVerifiedNMIScheduleVault :exec
+INSERT INTO billing.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status,
+    remote_customer_ref, observed_at, observation_source)
+VALUES ($1::uuid, $2::uuid, 'nmi', $3::text,
+    'active', $4::text, $5::timestamptz, 'action')
+ON CONFLICT (merchant_id, psp_id, rail_subscription_key) DO UPDATE
+SET remote_customer_ref = EXCLUDED.remote_customer_ref, observed_at = EXCLUDED.observed_at,
+    observation_source = EXCLUDED.observation_source, updated_at = now()
+WHERE billing.provider_schedules.observed_at <= EXCLUDED.observed_at
+`
+
+type RecordVerifiedNMIScheduleVaultParams struct {
+	MerchantID         uuid.UUID
+	PspID              uuid.UUID
+	RailSubscriptionID string
+	Vault              string
+	ObservedAt         time.Time
+}
+
+// A confirmed swap proves the vault even when the read supplies no cadence.
+func (q *Queries) RecordVerifiedNMIScheduleVault(ctx context.Context, arg RecordVerifiedNMIScheduleVaultParams) error {
+	_, err := q.db.Exec(ctx, recordVerifiedNMIScheduleVault,
+		arg.MerchantID,
+		arg.PspID,
+		arg.RailSubscriptionID,
+		arg.Vault,
+		arg.ObservedAt,
+	)
+	return err
+}
+
 const upsertProviderSchedule = `-- name: UpsertProviderSchedule :exec
 
 INSERT INTO billing.provider_schedules (

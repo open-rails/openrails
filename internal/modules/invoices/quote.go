@@ -76,6 +76,16 @@ func (q *Quote) HasRecurring() bool {
 	return false
 }
 
+// BuysCredit reports whether any line of the quote buys credit.
+func (q *Quote) BuysCredit() bool {
+	for _, l := range q.Lines {
+		if l.Credit != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // QuotedLine is one priced line, or why it cannot be bought.
 type QuotedLine struct {
 	Price   *models.Price
@@ -834,7 +844,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		if err := refuseHeld(ctx, q, merchantID, customerID, out.Lines, uuid.Nil, false, at); err != nil {
 			return nil, err
 		}
-		if err := refuseUnentitled(ctx, q, merchantID, customerID, out.Lines, at); err != nil {
+		if err := refuseUnentitled(ctx, s.DB, q, merchantID, customerID, out.Lines, at, true); err != nil {
 			return nil, err
 		}
 	}

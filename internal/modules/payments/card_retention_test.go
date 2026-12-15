@@ -178,6 +178,7 @@ func TestEvaluateCardRetentionBlockers(t *testing.T) {
 			f.Custodian = models.CustodianPlatform
 			f.CustodianAliases = 1
 		}, "custodian_handle_shared_or_network_token"},
+		{"unlinked_nmi_schedule", func(f *gen.LoadCardRetentionFactsRow) { f.HasUnlinkedNmiSchedule = true }, "unlinked_nmi_schedule"},
 	}
 
 	for _, tc := range cases {

@@ -36,3 +36,36 @@ func (q *Queries) LockCustomerForSpend(ctx context.Context, arg LockCustomerForS
 	err := row.Scan(&id)
 	return id, err
 }
+
+const lockCustomersForSpend = `-- name: LockCustomersForSpend :many
+SELECT id FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+ORDER BY id
+FOR NO KEY UPDATE
+`
+
+type LockCustomersForSpendParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Take the spend locks in order when a transaction touches two customers.
+func (q *Queries) LockCustomersForSpend(ctx context.Context, arg LockCustomersForSpendParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockCustomersForSpend, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

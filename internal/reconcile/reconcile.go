@@ -176,7 +176,7 @@ type RemoteTransaction struct {
 	PlacedInvoice *uuid.UUID `json:"-"`
 	// HistoricalRenewalInvoice and HistoricalRenewalPayment link a settled
 	// pre-schedule renewal charge (SourceHistory with Kind == "renewal") so
-	// RecordScheduleAttempts records its approved rebill attempt without
+	// BackfillSubscriptionPayments records its approved rebill attempt without
 	// advancing current_period_ends_at past later periods.
 	HistoricalRenewalInvoice *uuid.UUID `json:"-"`
 	HistoricalRenewalPayment *uuid.UUID `json:"-"`
