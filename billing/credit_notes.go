@@ -82,6 +82,10 @@ type CreateCreditNoteParams struct {
 	RefundAmount *catalog.Decimal `json:"refund_amount,omitempty"`
 	// CreditAmount mints a customer wallet credit grant in the invoice's currency.
 	CreditAmount *catalog.Decimal `json:"credit_amount,omitempty"`
+	// ReturnPrepaidCredit returns the entire prepaid share of a single paid
+	// membership period. CreditAmount must match that share. Each returned
+	// lot inherits its original funding kind and expiry.
+	ReturnPrepaidCredit bool `json:"return_prepaid_credit,omitempty"`
 	// AppliedToInvoiceAmount reduces the remaining amount due on an open invoice.
 	AppliedToInvoiceAmount *catalog.Decimal `json:"applied_to_invoice_amount,omitempty"`
 	// OutOfBandAmount records credit settled outside OpenRails.
@@ -126,7 +130,8 @@ type CreditNote struct {
 	RefundActionID         *ProviderOperationID `json:"refund_action_id"`
 	// RefundStatus reports the linked refund payment's current status (pending,
 	// succeeded, or failed) when RefundPaymentID is set; nil otherwise.
-	RefundStatus  *PaymentStatus   `json:"refund_status"`
+	RefundStatus *PaymentStatus `json:"refund_status"`
+	// CreditGrantID identifies the first grant when several prepaid lots are returned.
 	CreditGrantID *CreditGrantID   `json:"credit_grant_id"`
 	Reason        CreditNoteReason `json:"reason"`
 	Memo          *string          `json:"memo"`

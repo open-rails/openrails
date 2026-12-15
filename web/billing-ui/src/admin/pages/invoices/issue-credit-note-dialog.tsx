@@ -19,8 +19,10 @@ import { DIALOG_WIDE } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
 import {
   currencyScale,
+  formatDate,
   formatScaledAmount,
   isZeroDecimal,
+  subDecimals,
   type UnitScales,
 } from "#orba/lib/format"
 import { useAdminUI } from "#orba/ui-context"
@@ -198,6 +200,18 @@ function CreditNoteFormBody({
   const isMerchantUnit = Boolean(
     currency && currencyScale(currency) === undefined
   )
+  const membershipLine = invoice?.lines.length === 1 ? invoice.lines[0] : null
+  const canReturnPrepaidCredit =
+    invoice?.status === "paid" &&
+    Boolean(invoice.payment.payment_id) &&
+    !isMerchantUnit &&
+    !isZeroDecimal(invoice.credited_amount) &&
+    (invoice.origin === "checkout" ||
+      (invoice.renewal != null && invoice.collection_owner === "engine")) &&
+    Boolean(
+      membershipLine?.billing_interval_hours ||
+        membershipLine?.billing_interval_months
+    )
 
   const initialDraft = React.useMemo(
     () => computeInitialDraft(invoice, unitScales),
@@ -222,6 +236,7 @@ function CreditNoteFormBody({
     initialDraft.allocations.outOfBand
   )
   const [creditExpiresAt, setCreditExpiresAt] = React.useState("")
+  const [returnPrepaidCredit, setReturnPrepaidCredit] = React.useState(false)
 
   const [previewState, setPreviewState] = React.useState<{
     data: CreditNotePreview | null
@@ -257,6 +272,7 @@ function CreditNoteFormBody({
         appliedAmount,
         outOfBandAmount,
         creditExpiresAt,
+        returnPrepaidCredit,
         reason,
         memo,
       }),
@@ -272,6 +288,7 @@ function CreditNoteFormBody({
       appliedAmount,
       outOfBandAmount,
       creditExpiresAt,
+      returnPrepaidCredit,
       reason,
       memo,
     ]
@@ -366,6 +383,7 @@ function CreditNoteFormBody({
     setCreditAmount(bucket === "credit" ? target : "")
     setAppliedAmount(bucket === "applied" ? target : "")
     setOutOfBandAmount(bucket === "out_of_band" ? target : "")
+    setReturnPrepaidCredit(false)
     if (bucket !== "credit") setCreditExpiresAt("")
   }
 
@@ -471,6 +489,47 @@ function CreditNoteFormBody({
         onRemoveLine={removeLine}
       />
 
+      {canReturnPrepaidCredit && invoice && (
+        <div className="grid gap-1">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={returnPrepaidCredit}
+              aria-describedby={adminId("cn-return-prepaid-help")}
+              onChange={(e) => {
+                setReturnPrepaidCredit(e.target.checked)
+                if (e.target.checked) {
+                  const cardShare = subDecimals(invoice.total, invoice.credited_amount)
+                  if (cardShare && canCashRefund) {
+                    setRefundAmount(
+                      toEditableScaledAmount(cardShare, invoice.currency, unitScales)
+                    )
+                  }
+                  setCreditAmount(
+                    toEditableScaledAmount(
+                      invoice.credited_amount,
+                      invoice.currency,
+                      unitScales
+                    )
+                  )
+                  setOutOfBandAmount("")
+                  setCreditExpiresAt("")
+                }
+              }}
+            />
+            Return {fmtMoney(invoice.credited_amount, invoice.currency)} in
+            original prepaid credit
+          </label>
+          <p id={adminId("cn-return-prepaid-help")} className="text-xs text-muted-foreground">
+            {invoice.renewal
+              ? `Period ${formatDate(invoice.renewal.period_starts_at)} to ${formatDate(invoice.renewal.period_ends_at)}. `
+              : `${membershipLine?.description ?? "Membership"} on this invoice. `}
+            Credit keeps its original expiry. Adjust the cash refund for any
+            money already returned. By default, access ends once both shares
+            are returned. Renewal stays scheduled.
+          </p>
+        </div>
+      )}
       <CreditNoteAllocationsSection
         isMerchantUnit={isMerchantUnit}
         refundExhausted={refundExhausted}
@@ -482,6 +541,7 @@ function CreditNoteFormBody({
         appliedAmount={appliedAmount}
         outOfBandAmount={outOfBandAmount}
         creditExpiresAt={creditExpiresAt}
+        returnPrepaidCredit={returnPrepaidCredit}
         onRefundChange={setRefundAmount}
         onCreditChange={setCreditAmount}
         onAppliedChange={setAppliedAmount}

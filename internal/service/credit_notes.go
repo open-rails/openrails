@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/creditnotes"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -63,7 +64,7 @@ func (s *Service) PreviewCreditNote(ctx context.Context, params billing.CreateCr
 		return nil, err
 	}
 	q := s.rt.DB.Gen(ctx)
-	state, err := s.loadCreditNoteInvoiceState(ctx, q, mid.UUID(), params.InvoiceID.UUID(), false)
+	state, err := s.loadCreditNoteInvoiceState(ctx, q, mid.UUID(), params, false)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +222,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 	}
 
 	// Pre-flight calculation to validate inputs and prepare durable refund admission if refund_amount > 0.
-	preState, err := s.loadCreditNoteInvoiceState(ctx, s.rt.DB.Gen(ctx), mid.UUID(), params.InvoiceID.UUID(), false)
+	preState, err := s.loadCreditNoteInvoiceState(ctx, s.rt.DB.Gen(ctx), mid.UUID(), params, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -301,7 +302,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: preComputed.CustomerID}); err != nil {
 			return err
 		}
-		state, err := s.loadCreditNoteInvoiceState(ctx, q, mid.UUID(), params.InvoiceID.UUID(), true)
+		state, err := s.loadCreditNoteInvoiceState(ctx, q, mid.UUID(), params, true)
 		if err != nil {
 			return err
 		}
@@ -344,7 +345,25 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 
 		// 1. Wallet credit allocation (atomic grant + wallet_transactions deposit).
 		var walletGrantID *uuid.UUID
-		if computed.CreditAmount > 0 {
+		if params.ReturnPrepaidCredit {
+			if err := book.ReturnInvoicePrepaidCredit(ctx, state.Invoice); err != nil {
+				return fmt.Errorf("return invoice prepaid credit: %w", err)
+			}
+			returns, err := q.ListPrepaidCreditReturns(ctx, gen.ListPrepaidCreditReturnsParams{MerchantID: mid.UUID(), InvoiceID: state.Invoice.ID})
+			if err != nil {
+				return err
+			}
+			walletGrantID = &returns[0].GrantID
+			payment, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: *state.Invoice.PaymentID})
+			if err != nil {
+				return err
+			}
+			if payments.MetadataOf(&payment)["refund_access_waiting_for_credit"] == true {
+				if err := entitlements.NewEntitlementService(txDB, s.rt.Clock).RevokeRefundedPaymentAccess(ctx, payment.ID, entitlements.RefundAccessPolicy{}); err != nil {
+					return err
+				}
+			}
+		} else if computed.CreditAmount > 0 {
 			invoker := "openrails"
 			if staff, ok := billingauth.StaffFromContext(ctx); ok {
 				if k := strings.TrimSpace(billingauth.InvokerKey(staff.Identity)); k != "" {
@@ -598,7 +617,8 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 	return &view, false, nil
 }
 
-func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID, lock bool) (creditnotes.InvoiceState, error) {
+func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, params billing.CreateCreditNoteParams, lock bool) (creditnotes.InvoiceState, error) {
+	invoiceID := params.InvoiceID.UUID()
 	var (
 		inv gen.BillingInvoice
 		err error
@@ -613,6 +633,23 @@ func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries
 	}
 	if err != nil {
 		return creditnotes.InvoiceState{}, err
+	}
+	var prepaidCreditReturned, prepaidCashRefundPending bool
+	if params.ReturnPrepaidCredit {
+		returns, err := q.ListPrepaidCreditReturns(ctx, gen.ListPrepaidCreditReturnsParams{MerchantID: merchantID, InvoiceID: invoiceID})
+		if err != nil {
+			return creditnotes.InvoiceState{}, err
+		}
+		prepaidCreditReturned = len(returns) > 0
+		if params.RefundAmount != nil && inv.PaymentID != nil {
+			refunds, err := q.ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: merchantID, RefundedPaymentID: inv.PaymentID})
+			if err != nil {
+				return creditnotes.InvoiceState{}, err
+			}
+			prepaidCashRefundPending = slices.ContainsFunc(refunds, func(refund gen.ListRefundRowsForTotalRow) bool {
+				return refund.Status != nil && *refund.Status == string(billing.PaymentPending)
+			})
+		}
 	}
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})
 	if err != nil {
@@ -685,6 +722,8 @@ func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries
 		PriorInvoiceTaxExclusiveReversed: taxSums.CnTaxReversed + standaloneExclTax,
 		PriorInvoiceTaxInclusiveReversed: taxSums.CnTaxInclusiveReversed + standaloneInclTax,
 		StandaloneRefunded:               standaloneRefunded,
+		PrepaidCreditReturned:            prepaidCreditReturned,
+		PrepaidCashRefundPending:         prepaidCashRefundPending,
 		PriorLineCredited:                priorLineCredited,
 		PriorLineTaxCredited:             priorLineTaxCredited,
 		PriorLineTaxInclusiveCredited:    priorLineTaxInclCredited,

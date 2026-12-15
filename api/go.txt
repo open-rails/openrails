@@ -2006,6 +2006,7 @@ pkg openrails/billing, type CreateCreditNoteParams struct, Memo *string `json:"m
 pkg openrails/billing, type CreateCreditNoteParams struct, OutOfBandAmount *catalog.Decimal `json:"out_of_band_amount,omitempty"`
 pkg openrails/billing, type CreateCreditNoteParams struct, Reason CreditNoteReason `json:"reason"`
 pkg openrails/billing, type CreateCreditNoteParams struct, RefundAmount *catalog.Decimal `json:"refund_amount,omitempty"`
+pkg openrails/billing, type CreateCreditNoteParams struct, ReturnPrepaidCredit bool `json:"return_prepaid_credit,omitempty"`
 pkg openrails/billing, type CreateCustomerAddressParams struct
 pkg openrails/billing, type CreateCustomerAddressParams struct, Address PostalAddress `json:"address"`
 pkg openrails/billing, type CreateCustomerAddressParams struct, Label *string `json:"label,omitempty"`

@@ -811,11 +811,13 @@ func (h *SubscriptionCollectionHandler) refundedRenewalAccess(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	revoke, err := merchantconfig.ProviderRefundRevokes(ctx, d, payment.Amount, payment.Amount)
+	revoke, waitForCredit, err := merchantconfig.ProviderRefundRevokes(ctx, d, payment.Amount, payment.Amount)
 	if err != nil || !revoke {
 		return err
 	}
-	return entitlements.NewEntitlementService(d, h.Clock).RevokeRefundedPaymentAccess(ctx, payment.ID)
+	return entitlements.NewEntitlementService(d, h.Clock).RevokeRefundedPaymentAccess(ctx, payment.ID, entitlements.RefundAccessPolicy{
+		WaitForCredit: waitForCredit, ConfirmedCash: true,
+	})
 }
 func (h *SubscriptionCollectionHandler) completeDeclined(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, refusal intents.RecurringDecline) intents.Outcome {
 	outcome := intents.TerminalWithEvidence("engine renewal declined", map[string]any{"declined": true, "response_code": refusal.ResponseCode})

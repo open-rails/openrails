@@ -126,7 +126,7 @@ WITH sub_products AS (
                         SELECT 1 FROM billing.payments rp
                         WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                           AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                          AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                          AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
                     )
                     FROM billing.invoices o
                     JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -189,7 +189,7 @@ WITH sub_products AS (
           SELECT 1 FROM billing.payments rp
           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+            AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
       )
       AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
       AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
@@ -285,7 +285,7 @@ WHERE current.merchant_id = sqlc.arg(merchant_id)::uuid AND current.customer_id 
                           SELECT 1 FROM billing.payments rp
                           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                            AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
                       )
                       FROM billing.invoices o
                       JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id

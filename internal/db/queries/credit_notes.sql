@@ -93,6 +93,18 @@ WHERE cn.merchant_id = sqlc.arg(merchant_id)::uuid
   AND l.invoice_line_id IS NOT NULL
 GROUP BY l.invoice_line_id;
 
+-- name: SumFailedPrepaidCreditNoteRefunds :one
+-- An unwind's wallet return stays booked while staff retry its failed cash leg.
+SELECT COALESCE(SUM(cn.refund_amount), 0)::bigint AS failed_amount
+FROM billing.credit_notes cn
+JOIN billing.payments p ON p.merchant_id = cn.merchant_id AND p.id = cn.refund_payment_id
+WHERE cn.merchant_id = sqlc.arg(merchant_id)::uuid AND cn.invoice_id = sqlc.arg(invoice_id)::uuid
+  AND p.refunded_payment_id = sqlc.arg(payment_id)::uuid AND p.status = 'failed' AND EXISTS (
+    SELECT 1 FROM billing.credit_transactions ct
+    WHERE ct.merchant_id = cn.merchant_id AND ct.invoice_id = cn.invoice_id AND ct.grant_id = cn.credit_grant_id
+      AND ct.type = 'deposit' AND ct.operation = 'credit_release' AND ct.source = 'prepaid_credit_return'
+  );
+
 -- name: ListInvoiceRefundablePayments :many
 -- Positive non-deleted rail payments on an invoice with their already-refunded
 -- (pending or succeeded) total, ordered with the invoice's own payment first.

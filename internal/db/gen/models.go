@@ -1400,6 +1400,7 @@ type BillingPayment struct {
 	TaxReversedAmount *int64
 	// External tax reversal id recorded by the durable tax reversal worker for a standalone refund.
 	ExternalTaxReversalID *string
+	AccessRevokedAt       *time.Time
 }
 
 // Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: permanent, never pruned.

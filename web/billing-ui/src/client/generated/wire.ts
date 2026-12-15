@@ -585,6 +585,7 @@ export type CreateCreditNoteParams = {
   lines?: CreditNoteLineParams[]
   refund_amount?: string
   credit_amount?: string
+  return_prepaid_credit?: boolean
   applied_to_invoice_amount?: string
   out_of_band_amount?: string
   credit_expires_at?: string

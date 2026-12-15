@@ -220,7 +220,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 				return err
 			}
 			if settledNet >= original.Amount {
-				if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID); err != nil {
+				if err := entitlements.NewEntitlementService(txDB, r.Clock).RevokeRefundedPaymentAccess(ctx, p.OriginalPaymentID, entitlements.RefundAccessPolicy{WaitForCredit: true}); err != nil {
 					return err
 				}
 			}
@@ -238,13 +238,20 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 					return lerr
 				}
 				if !linked {
-					pmtID := p.ReservationID
-					if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
-						MerchantID: intent.MerchantID,
-						InvoiceID:  inv.ID,
-						PaymentID:  &pmtID,
-					}); err != nil {
+					covered, err := q.SumFailedPrepaidCreditNoteRefunds(ctx, gen.SumFailedPrepaidCreditNoteRefundsParams{
+						MerchantID: intent.MerchantID, InvoiceID: inv.ID, PaymentID: original.ID,
+					})
+					if err != nil {
 						return err
+					}
+					if covered < -reservation.Amount {
+						if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
+							MerchantID: intent.MerchantID,
+							InvoiceID:  inv.ID,
+							PaymentID:  &p.ReservationID,
+						}); err != nil {
+							return err
+						}
 					}
 				}
 			} else if err != nil && !db.IsNotFound(err) {

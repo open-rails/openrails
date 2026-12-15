@@ -21,20 +21,22 @@ func NormalizeProviderRefundAccess(v billing.ProviderRefundAccess) (billing.Prov
 // ProviderRefundRevokes applies the merchant's provider_refund_access policy
 // to a refund made at the provider (its dashboard or API, not through
 // OpenRails): whether the refunded charge's access ends, given everything
-// refunded so far against what was captured. The default revokes on a full
-// refund.
-func ProviderRefundRevokes(ctx context.Context, d *db.DB, refunded, captured int64) (bool, error) {
+// refunded so far against what was captured. The default also waits for the
+// period's prepaid share to be returned.
+func ProviderRefundRevokes(ctx context.Context, d *db.DB, refunded, captured int64) (revoke, waitForCredit bool, err error) {
 	cfg, _, err := NewStore(d).Get(ctx)
 	if err != nil {
-		return false, fmt.Errorf("load provider refund policy: %w", err)
+		return false, false, fmt.Errorf("load provider refund policy: %w", err)
 	}
 	switch cfg.ProviderRefundAccess {
 	case billing.ProviderRefundKeep:
-		return false, nil
+		return false, false, nil
 	case billing.ProviderRefundRevokeOnAny:
-		return refunded > 0, nil
+		return refunded > 0, false, nil
+	case billing.ProviderRefundRevokeOnFull:
+		return captured > 0 && refunded >= captured, false, nil
 	default:
-		return captured > 0 && refunded >= captured, nil
+		return captured > 0 && refunded >= captured, true, nil
 	}
 }
 

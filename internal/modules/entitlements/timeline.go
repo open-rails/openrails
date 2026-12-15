@@ -84,7 +84,7 @@ func RollCompsPastPaidRenewal(ctx context.Context, tx pgx.Tx, invoice gen.Billin
 		if window.StartsAt.After(from) {
 			from = window.StartsAt
 		}
-		if window.RefundAccessRevoked || !window.EndsAt.After(from) {
+		if window.AccessRevokedAt != nil || !window.EndsAt.After(from) {
 			continue
 		}
 		if err := LockAccessTimeline(ctx, tx, invoice.CustomerID.String(), window.ProductID); err != nil {

@@ -12,6 +12,8 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -314,6 +316,12 @@ func TestInvoiceDunning(t *testing.T) {
 		feed.addRebill("0812233445566778801", paid.Add(-720*time.Hour))
 		armDestructive(t, a, true)
 		fleet := quietFleet(t, a.world)
+		// The import's roster read can stamp provider_read_at and settle a queued read.
+		eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted).First(1))
+			require.NoError(t, err)
+			return len(jobs.Jobs) > 0
+		}, 20*time.Second, 20*time.Millisecond, "the import's CCBill history read settles before the decline")
 		readsIdle(t, fleet)
 
 		// CCBill declines the rebill and retries it on its own dates.
@@ -334,8 +342,8 @@ func TestInvoiceDunning(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+
 			pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
-		a.clock.advanceTo(grace.Add(time.Minute))
 		asked := asks()
+		a.clock.advanceTo(grace.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool { return asks() > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from CCBill is a question to it, by id")

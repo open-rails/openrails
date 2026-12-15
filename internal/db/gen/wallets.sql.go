@@ -510,6 +510,43 @@ func (q *Queries) ListInvoiceWalletDraws(ctx context.Context, arg ListInvoiceWal
 	return items, nil
 }
 
+const listPrepaidCreditReturns = `-- name: ListPrepaidCreditReturns :many
+SELECT grant_id, amount FROM billing.credit_transactions
+WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+  AND type = 'deposit' AND operation = 'credit_release' AND source = 'prepaid_credit_return'
+ORDER BY created_at, id
+`
+
+type ListPrepaidCreditReturnsParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+}
+
+type ListPrepaidCreditReturnsRow struct {
+	GrantID uuid.UUID
+	Amount  int64
+}
+
+func (q *Queries) ListPrepaidCreditReturns(ctx context.Context, arg ListPrepaidCreditReturnsParams) ([]ListPrepaidCreditReturnsRow, error) {
+	rows, err := q.db.Query(ctx, listPrepaidCreditReturns, arg.MerchantID, arg.InvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPrepaidCreditReturnsRow
+	for rows.Next() {
+		var i ListPrepaidCreditReturnsRow
+		if err := rows.Scan(&i.GrantID, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWalletDrifts = `-- name: ListWalletDrifts :many
 SELECT COALESCE(w.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(w.currency, x.currency)::text AS currency,
        COALESCE(w.balance, 0)::bigint AS stored, COALESCE(x.amount, 0)::bigint AS logged,

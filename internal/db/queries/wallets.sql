@@ -146,6 +146,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND type = 'spend' AND amount < 0 AND operation = sqlc.arg(operation)::text AND source = sqlc.arg(source)::text
 ORDER BY created_at, id;
 
+-- name: ListPrepaidCreditReturns :many
+SELECT grant_id, amount FROM billing.credit_transactions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
+  AND type = 'deposit' AND operation = 'credit_release' AND source = 'prepaid_credit_return'
+ORDER BY created_at, id;
+
 -- name: ListGrantUnitScales :many
 -- The scale each of the merchant's own units' grants were written at.
 SELECT DISTINCT currency::text AS unit, unit_scale::int AS scale

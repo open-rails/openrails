@@ -790,6 +790,38 @@ func TestRefundRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("OR-J20-S225/a-full-refund-preserves-access-before-the-revocation", func(t *testing.T) {
+		a, _, sub := nmiEngineMembershipFor(t, 14*24)
+		armDestructive(t, a, true)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		payment := paid.Items[0]
+		revokedAt := payment.CreatedAt.Add(10 * 24 * time.Hour)
+		a.clock.advanceTo(revokedAt)
+
+		params := billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, Tenure: true}
+		before, err := a.alpha.Entitlements().Check(t.Context(), params)
+		require.NoError(t, err)
+		require.True(t, before.Entitlements["nmi:engine"])
+		require.Positive(t, before.Tenure["nmi:engine"])
+
+		refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Refund membership"}, openrails.WithIdempotencyKey("refund-membership"))
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentSucceeded, refund.Status)
+
+		params.At = payment.CreatedAt.Add(5 * 24 * time.Hour)
+		historical, err := a.alpha.Entitlements().Check(t.Context(), params)
+		require.NoError(t, err)
+		require.True(t, historical.Entitlements["nmi:engine"])
+
+		params.At = revokedAt
+		atRevocation, err := a.alpha.Entitlements().Check(t.Context(), params)
+		require.NoError(t, err)
+		require.False(t, atRevocation.Entitlements["nmi:engine"])
+		require.Equal(t, before.Tenure["nmi:engine"], atRevocation.Tenure["nmi:engine"])
+	})
+
 	t.Run("OR-J20-S10/an-nmi-void-revokes-only-the-period-its-sale-paid-for-and-the-membership-renews", func(t *testing.T) {
 		for _, name := range []string{"late", "latest"} {
 			t.Run(name, func(t *testing.T) {

@@ -345,7 +345,7 @@ type adminRefundPrepared struct {
 // max(invoice.Total - SUM(prior credit notes) - standalone non-CN refunds, 0).
 // Returns (0, false, nil) when the payment has no invoice or the invoice has no
 // credit notes.
-func invoiceCreditNoteRefundCeiling(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoiceID *uuid.UUID) (int64, bool, error) {
+func invoiceCreditNoteRefundCeiling(ctx context.Context, q *gen.Queries, merchantID, paymentID uuid.UUID, invoiceID *uuid.UUID) (int64, bool, error) {
 	if invoiceID == nil {
 		return 0, false, nil
 	}
@@ -364,7 +364,11 @@ func invoiceCreditNoteRefundCeiling(ctx context.Context, q *gen.Queries, merchan
 	if err != nil {
 		return 0, false, err
 	}
-	return max(inv.Total-priorCN-standalone, 0), true, nil
+	failedUnwindCash, err := q.SumFailedPrepaidCreditNoteRefunds(ctx, gen.SumFailedPrepaidCreditNoteRefundsParams{MerchantID: merchantID, InvoiceID: *invoiceID, PaymentID: paymentID})
+	if err != nil {
+		return 0, false, err
+	}
+	return max(inv.Total-(priorCN-failedUnwindCash)-standalone, 0), true, nil
 }
 
 // refundAmountCents converts a refund amount at the payment's currency scale to
@@ -408,7 +412,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	if err != nil {
 		return nil, fmt.Errorf("load refunded total: %w", err)
 	}
-	invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, txDB.Gen(ctx), mid.UUID(), payment.InvoiceID)
+	invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, txDB.Gen(ctx), mid.UUID(), paymentID, payment.InvoiceID)
 	if err != nil {
 		return nil, fmt.Errorf("load invoice credit note ceiling: %w", err)
 	}
@@ -752,7 +756,7 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 		if err != nil {
 			return destructive.Command{}, err
 		}
-		invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, s.rt.DB.Gen(ctx), mid.UUID(), payment.InvoiceID)
+		invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, s.rt.DB.Gen(ctx), mid.UUID(), paymentID, payment.InvoiceID)
 		if err != nil {
 			return destructive.Command{}, err
 		}

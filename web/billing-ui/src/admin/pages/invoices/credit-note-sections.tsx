@@ -191,6 +191,7 @@ export function CreditNoteAllocationsSection({
   appliedAmount,
   outOfBandAmount,
   creditExpiresAt,
+  returnPrepaidCredit,
   onRefundChange,
   onCreditChange,
   onAppliedChange,
@@ -208,6 +209,7 @@ export function CreditNoteAllocationsSection({
   appliedAmount: string
   outOfBandAmount: string
   creditExpiresAt: string
+  returnPrepaidCredit: boolean
   onRefundChange: (value: string) => void
   onCreditChange: (value: string) => void
   onAppliedChange: (value: string) => void
@@ -288,6 +290,7 @@ export function CreditNoteAllocationsSection({
             id={adminId("cn-credit-amount")}
             inputMode="decimal"
             value={creditAmount}
+            readOnly={returnPrepaidCredit}
             onChange={(e) => onCreditChange(e.target.value)}
             placeholder="0.00"
           />
@@ -327,19 +330,21 @@ export function CreditNoteAllocationsSection({
       {!canApplyToInvoice && applyDisabledReason && (
         <p className="text-xs text-muted-foreground">{applyDisabledReason}</p>
       )}
-      {creditAmount.trim() && !isZeroDecimal(creditAmount.trim()) && (
-        <div className="grid max-w-xs gap-1">
-          <Label htmlFor={adminId("cn-credit-expires")} className="text-xs">
-            Wallet credit expires (optional)
-          </Label>
-          <Input
-            id={adminId("cn-credit-expires")}
-            type="datetime-local"
-            value={creditExpiresAt}
-            onChange={(e) => onCreditExpiresChange(e.target.value)}
-          />
-        </div>
-      )}
+      {!returnPrepaidCredit &&
+        creditAmount.trim() &&
+        !isZeroDecimal(creditAmount.trim()) && (
+          <div className="grid max-w-xs gap-1">
+            <Label htmlFor={adminId("cn-credit-expires")} className="text-xs">
+              Wallet credit expires (optional)
+            </Label>
+            <Input
+              id={adminId("cn-credit-expires")}
+              type="datetime-local"
+              value={creditExpiresAt}
+              onChange={(e) => onCreditExpiresChange(e.target.value)}
+            />
+          </div>
+        )}
     </div>
   )
 }
