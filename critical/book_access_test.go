@@ -3,6 +3,8 @@
 package critical_test
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -15,7 +17,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -244,6 +249,169 @@ func TestBookAccess(t *testing.T) {
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub), "a live member's access is not cut at its paid-through")
 	})
 
+	t.Run("OR-J61-S48/a-books-cancel-of-a-live-nmi-schedule-goes-to-staff-review", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-3 * claimDay).Truncate(time.Second)
+		paid := start.Add(7 * claimDay)
+		dee := c.schedule(t, start, paid)
+		dee.customer = customerOf(c.a.alice)
+		c.p.core.AddScheduleSale(dee.schedule, start)
+		canceled := c.now.Add(-claimDay)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(dee, "sub-dee", &billing.DeclaredEnd{At: paid, CanceledAt: &canceled, EndReason: billing.EndReasonUser})}})
+		require.Equal(t, []string{"sub-dee"}, res.Imported, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, dee.customer).ID
+		armWorldDestructive(t, c.a.world, true)
+
+		mid := c.a.alpha.MerchantID()
+		psp := onlyPSP(t, c.a.alpha)
+		staleKey := intents.NMIDeleteIdempotencyKey(sub.UUID(), psp.UUID(), dee.schedule)
+		_, err := c.a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+
+			" SET deletion_scheduled_at = $3 WHERE merchant_id = $1 AND id = $2", mid.UUID(), sub.UUID(), c.a.clock.Now())
+		require.NoError(t, err)
+		var id uuid.UUID
+		err = c.a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{c.a.schema, "actions"}.Sanitize()+`
+			(merchant_id, rail, intent_type, subscription_id, customer_id, psp_id, payload, idempotency_key, next_attempt_at, origin, status)
+			VALUES ($1, 'nmi', 'provider_cancel', $2, $3, $4,
+				jsonb_build_object('user_id', $3::uuid::text, 'rail_subscription_id', $5::text), $6, $7, 'system', 'pending')
+			RETURNING id`,
+			mid.UUID(), sub.UUID(), dee.customer.UUID(), psp.UUID(), dee.schedule, staleKey, c.a.clock.Now()).Scan(&id)
+		require.NoError(t, err)
+
+		fleet := quietFleet(t, c.a.world)
+		_, err = fleet.Insert(t.Context(), jobargs.ProviderOperationArgs{MerchantID: mid.UUID(), IntentID: id}, jobargs.ProviderOperationOpts(c.a.clock.Now()))
+		require.NoError(t, err)
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.Equal(t, 1, c.count(t, "actions", "idempotency_key = $2 AND status = 'superseded'", staleKey))
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil))
+
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.stored(t, dee).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+		}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles Dee's subscription")
+		c.a.clock.advanceTo(start.Add(5*claimDay + time.Hour))
+		database := internalengine.Graph(c.a.engine).Runtime.DB
+		observe := func() {
+			require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				_, err := converge.NewConvergeEngine(database, c.a.clock).ObserveStillBilling(ctx, mid)
+				return err
+			}))
+		}
+		observe()
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+
+		s := c.stored(t, dee)
+		require.Equal(t, "active", s.Status)
+		require.True(t, s.CancelAtPeriodEnd)
+		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND deletion_scheduled_at IS NOT NULL", sub.UUID()))
+		require.Equal(t, 1, c.count(t, "actions", "idempotency_key = $2 AND status = 'superseded'", staleKey))
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status <> 'superseded'", sub.UUID()))
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil))
+		open := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+sub.UUID().String(), billing.IncidentOpen)
+		require.Len(t, open, 1)
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", open[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		local := items.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, sub.String(), local["subscription_id"])
+		c.accessUntil(t, dee, paid)
+
+		mine := mySubscription(t, c.a, sub)
+		require.True(t, mine.CancelAtPeriodEnd)
+		require.Equal(t, ptr(true), mine.CanCancel, "the book's end leaves a fresh cancel available")
+
+		stop := c.p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodDelete }, nmimock.HoldRequest)
+		defer stop.Release()
+		status, raw := c.a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", c.a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, ptr(false), mySubscription(t, c.a, sub).CanCancel)
+		wakeOperations(t, fleet)
+		select {
+		case <-stop.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the authenticated stop never reached NMI")
+		}
+		observe()
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+sub.UUID().String(), billing.IncidentOpen), 1, "the incident stays open while the stop is in flight")
+		stop.Release()
+		settleOperations(t, fleet)
+		require.Len(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil), 1, "the fresh cancel stops NMI")
+		c.accessUntil(t, dee, paid)
+		observe()
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+sub.UUID().String(), billing.IncidentOpen))
+	})
+
+	t.Run("OR-J61-S49/a-lapsed-imports-first-read-stays-dark-until-nmi-is-paid", func(t *testing.T) {
+		c := newClaimWorld(t)
+		day := c.now.Truncate(claimDay)
+		started := day.Add(-21 * claimDay)
+		next := day.Add(7 * claimDay)
+		m := c.schedule(t, started, next)
+		c.p.core.AddScheduleSale(m.schedule, started)
+		c.p.core.AddScheduleSale(m.schedule, started.Add(7*claimDay))
+		declined := c.p.core.AddScheduleSale(m.schedule, started.Add(14*claimDay))
+		c.p.core.EditSale(declined.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+
+		decl := c.subscription(m, "sub-lapsed-read", nil)
+		decl.StartedAt = &started
+		decl.History = []billing.DeclaredAccessWindow{{StartsAt: started, EndsAt: started.Add(14 * claimDay)}}
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{decl}})
+		require.Equal(t, []string{"sub-lapsed-read"}, res.Imported, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer).ID
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "the book shows that access lapsed")
+
+		fleet := quietFleet(t, c.a.world)
+		reads := func(previous *time.Time) {
+			eventually(t, func() bool {
+				wakeJobs(t, fleet, "openrails.psp_reads")
+				read := c.stored(t, m).Read
+				return read != nil && (previous == nil || read.After(*previous)) &&
+					c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles the lapsed subscription")
+		}
+		readAgain := func() {
+			previous := c.stored(t, m).Read
+			_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
+				PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub},
+			})
+			require.NoError(t, err)
+			reads(previous)
+		}
+
+		reads(nil)
+		require.Equal(t, "past_due", c.stored(t, m).Status)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "the first read preserves the lapse")
+
+		members := metricTable(t, c.a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"members"},
+			Range: &billing.MetricsRange{
+				From: c.now.Add(-time.Hour).Format(time.RFC3339),
+				To:   c.now.Add(time.Minute).Format(time.RFC3339),
+			},
+		})
+		require.Zero(t, whole(t, only(t, members)["members"]), "the lapse also excludes the customer from membership metrics")
+
+		c.a.clock.advanceTo(next.Add(2 * time.Hour))
+		declined = c.p.core.AddScheduleSale(m.schedule, next)
+		c.p.core.EditSale(declined.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = next.Add(7 * claimDay) })
+		require.NoError(t, c.p.persist(t.Context()))
+		readAgain()
+		require.Equal(t, "past_due", c.stored(t, m).Status)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a declined rebill preserves the lapse")
+
+		following := next.Add(7 * claimDay)
+		c.a.clock.advanceTo(following.Add(2 * time.Hour))
+		c.p.core.AddScheduleSale(m.schedule, following)
+		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = next.Add(14 * claimDay) })
+		require.NoError(t, c.p.persist(t.Context()))
+		readAgain()
+		require.Equal(t, "active", c.stored(t, m).Status)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a paid rebill restores access")
+	})
+
 	t.Run("OR-J61-S39/a-live-import-a-read-dates-keeps-open-grace-under-suspend", func(t *testing.T) {
 		// Suspend stops only renewals OpenRails sends; NMI runs this one.
 		c := newClaimWorld(t, suspendHeld)
@@ -348,6 +516,32 @@ func TestBookAccess(t *testing.T) {
 		require.Len(t, currentGrace, 1, "history reaching book.AsOf hands off to open-ended grace")
 		require.Nil(t, currentGrace[0].EndsAt, "provisional grace is open-ended")
 		require.True(t, entitled(t, c.a.alpha, current.customer, "nmi:member"), "current member keeps access while awaiting provider read")
+	})
+
+	t.Run("OR-J61-S57/an-undated-book-does-not-grant-access-before-cutover", func(t *testing.T) {
+		c := newClaimWorld(t)
+		cutover := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		m := c.schedule(t, cutover.Add(-30*claimDay), cutover.Add(5*claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf: cutover, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "undated", nil)},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"undated"}, res.Imported)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		grace := graceGrantsFor(t, c.a.world, m.customer, sub.ID.UUID())
+		require.Len(t, grace, 1)
+		sameInstant(t, cutover, grace[0].StartsAt)
+
+		for _, at := range []time.Time{cutover.Add(-time.Hour), cutover} {
+			check, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+				CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: at,
+			})
+			require.NoError(t, err)
+			require.Equal(t, !at.Before(cutover), check.Entitlements["nmi:member"])
+		}
 	})
 
 	t.Run("OR-J61-S45/a-redeclared-unread-import-keeps-its-open-grace", func(t *testing.T) {

@@ -622,6 +622,9 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 	if document.session != nil && document.session.Status != string(billing.CheckoutSessionOpen) {
 		return InvoiceCharge{}, ErrNotPayable
 	}
+	if document.session != nil && !document.recurring && document.total == 0 {
+		return InvoiceCharge{}, invoices.ErrOptionMissing
+	}
 	// The key already opened a page or wallet on this payable.
 	if _, err := s.deps.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID}); err == nil {
 		return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
@@ -729,11 +732,11 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
-		now := s.now()
-		attempt, err := s.lockPayable(ctx, d, mid.UUID(), document, now)
+		attempt, err := s.lockPayable(ctx, d, mid.UUID(), document, attemptID)
 		if err != nil {
 			return err
 		}
+		now := attempt.Now
 		payload := payments.NMISalePayload{
 			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
 			RequestFingerprint:     fingerprint, Provider: target.Rail, PSP: target.PSP,

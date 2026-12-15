@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -51,15 +53,12 @@ func classifyNMIWriteError(err error, policy nmiWriteError) nmiWriteError {
 	return nmiWriteOther
 }
 
-// nmiDenialMaxAttempts bounds retries of explicit NMI auth refusals before an
-// intent fails terminally instead of retrying unboundedly.
+// nmiDenialMaxAttempts bounds refusals for card removals without a PSP.
 const nmiDenialMaxAttempts = 3
 
-func nmiAuthDenialOutcome(attempts int32, action string, err error) intents.Outcome {
-	if attempts >= nmiDenialMaxAttempts {
-		return intents.Terminal(fmt.Sprintf("%s refused credentials after bounded retries: %v", action, err))
-	}
-	return intents.Retryable(fmt.Sprintf("%s refused credentials: %v", action, err))
+func nmiAuthDenialOutcome(in gen.BillingAction, action string, err error) intents.Outcome {
+	reason := fmt.Sprintf("%s refused credentials: %v", action, err)
+	return intents.BeforeEffect(intents.Blocked(holds.PSPCredentialsRefused(in.MerchantID, *in.PspID, reason)))
 }
 
 func isPermanentNMIV5Refusal(err error) bool {

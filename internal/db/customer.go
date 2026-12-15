@@ -178,25 +178,41 @@ func AdmitCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID
 		case !errors.Is(err, pgx.ErrNoRows) || attempt > 0:
 			return err
 		}
-		var stored *string
-		if want != "" {
-			stored = &want
-		}
 		if err := Atomic(ctx, q, func(q *gen.Queries) error {
-			created, err := q.CreateCustomer(ctx, gen.CreateCustomerParams{ID: id, MerchantID: merchantID, Issuer: stored})
-			if err != nil {
-				return err
-			}
-			if OnCustomerCreated != nil {
-				for _, row := range created {
-					if err := OnCustomerCreated(ctx, q, merchantID, row.ID, row.CreatedAt); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
+			return createCustomer(ctx, q, merchantID, id, want)
 		}); err != nil {
 			return err
 		}
 	}
+}
+
+// AdmitLinkedCustomer records sign-in after a verified network link resolves
+// the merchant's customer ID. The link grants access to that customer and the
+// customer's existing issuer stays pinned.
+func AdmitLinkedCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID, issuer string) error {
+	return Atomic(ctx, q, func(q *gen.Queries) error {
+		if err := createCustomer(ctx, q, merchantID, id, issuer); err != nil {
+			return err
+		}
+		return q.RecordCustomerSignIn(ctx, gen.RecordCustomerSignInParams{MerchantID: merchantID, ID: id})
+	})
+}
+
+func createCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID, issuer string) error {
+	var stored *string
+	if normalized := strings.TrimSpace(issuer); normalized != "" {
+		stored = &normalized
+	}
+	created, err := q.CreateCustomer(ctx, gen.CreateCustomerParams{ID: id, MerchantID: merchantID, Issuer: stored})
+	if err != nil {
+		return err
+	}
+	if OnCustomerCreated != nil {
+		for _, row := range created {
+			if err := OnCustomerCreated(ctx, q, merchantID, row.ID, row.CreatedAt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

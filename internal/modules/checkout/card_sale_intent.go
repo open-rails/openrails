@@ -143,6 +143,9 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 		if p.DirectCard {
 			return h.complete(ctx, in, nil, intents.TerminalWithEvidence("accepted NMI account is not writable; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
 		}
+		if errors.Is(err, rails.ErrCredentialsRejected) && !p.NewCard {
+			return holdNMICollection(ctx, h.database(), in, "NMI sale refused credentials")
+		}
 		if errors.Is(err, rails.ErrProviderReadOnly) {
 			return intents.Parked("nmi client is read-only")
 		}
@@ -251,6 +254,9 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	}
 	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
 	if callErr != nil {
+		if errors.Is(callErr, rails.ErrCredentialsRejected) && !rails.RequiresVerification(callErr) {
+			return h.saleCredentialsRefused(ctx, in, p)
+		}
 		duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
 		if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && rails.RequiresVerification(callErr) {
 			return intents.Ambiguous("sale outcome requires provider verification")
@@ -343,13 +349,24 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	return h.collect(ctx, in, response.TransactionID)
 }
 
+func (h *CardSaleIntentHandler) saleCredentialsRefused(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) intents.Outcome {
+	const reason = "NMI sale refused credentials"
+	if !p.NewCard {
+		return holdNMICollection(ctx, h.database(), in, reason, "sale_submitted", "submitted_at", intents.SubmittedDBAtKey)
+	}
+	if err := intents.NewStore(h.database()).TakeBackProgress(ctx, in, "sale_submitted", "submitted_at", intents.SubmittedDBAtKey); err != nil {
+		return intents.Ambiguous("record NMI credential refusal: " + err.Error())
+	}
+	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason+"; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
+}
+
 // submitSessionProxySale charges an invoice's session-captured custodian card
 // through the custodian's NMI proxy: the customer-present storing charge of the
 // subscription the invoice opens.
 func (h *CardSaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, proxy *proxyChargeBridge, minor moneyutil.Cents) intents.Outcome {
 	result, refusal, err := proxy.ChargeInitialRecurring(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
-	return h.proxyOutcome(ctx, in, result, refusal, err)
+	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
 // submitTokenProxySale charges a collected or saved token-vault card through
@@ -361,12 +378,15 @@ func (h *CardSaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen
 	}
 	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
-	return h.proxyOutcome(ctx, in, result, refusal, err)
+	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
 // proxyOutcome is a custodian proxy's answer to a sale: refused before it
 // reached the gateway, declined there, or charged.
-func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingAction, result charge.Result, refusal *rails.CardRefusal, err error) intents.Outcome {
+func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, result charge.Result, refusal *rails.CardRefusal, err error) intents.Outcome {
+	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+		return h.saleCredentialsRefused(ctx, in, p)
+	}
 	var evidence map[string]any
 	reason := "sale declined"
 	switch {
@@ -682,20 +702,29 @@ func (h *CardSaleIntentHandler) absentSale(ctx context.Context, in gen.BillingAc
 	}
 }
 
-func (h *CardSaleIntentHandler) releaseUnconfirmed(ctx context.Context, in gen.BillingAction, reason string) intents.Outcome {
+func (h *CardSaleIntentHandler) releaseUnconfirmed(ctx context.Context, in gen.BillingAction, reason string) (intents.Outcome, error) {
+	if in.CheckoutSessionID != nil {
+		row, err := h.database().Gen(ctx).GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: in.MerchantID, ID: *in.CheckoutSessionID})
+		if err != nil {
+			return intents.Outcome{}, err
+		}
+		if row.CreditedAmount > 0 {
+			return intents.Outcome{}, intents.RejectResolution("this checkout holds credit; confirm the sale or its refusal before releasing it")
+		}
+	}
 	if _, paid, err := intents.LoadCollectedReceipt(in); err != nil {
-		return intents.Ambiguous(err.Error())
+		return intents.Ambiguous(err.Error()), nil
 	} else if paid {
-		return intents.Ambiguous("paid sale cannot be released")
+		return intents.Ambiguous("paid sale cannot be released"), nil
 	}
 	evidence := map[string]any{"released_unconfirmed": true, "release_reason": reason, "submitted_at": intents.EvidenceString(in, "submitted_at")}
 	if record := intents.OperatorResolutionRecord(ctx); record != nil {
 		evidence["operator_resolution"] = record
 	}
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
-		return intents.Ambiguous("cannot retain unconfirmed sale release: " + err.Error())
+		return intents.Ambiguous("cannot retain unconfirmed sale release: " + err.Error()), nil
 	}
-	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence))
+	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence)), nil
 }
 
 // unresolvedSale keeps the sale unknown as a standing operator finding,
@@ -751,7 +780,7 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 			return intents.Outcome{}, intents.RejectResolution("NMI transaction search is unavailable: %v", err)
 		}
 		if order.Transactions == 0 {
-			return h.releaseUnconfirmed(ctx, in, "operator attested release and NMI's order search shows zero transactions"), nil
+			return h.releaseUnconfirmed(ctx, in, "operator attested release and NMI's order search shows zero transactions")
 		}
 		if !order.Declined {
 			return intents.Outcome{}, intents.RejectResolution("NMI shows %d transaction(s) under the order; resolve with the sale's receipt", order.Transactions)

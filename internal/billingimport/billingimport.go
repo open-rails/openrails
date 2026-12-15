@@ -470,12 +470,12 @@ func (l *landing) writeRecords(ctx context.Context) error {
 			p.PendingEnds = append(p.PendingEnds, o.pendingEnd)
 			var observed string
 			if o.observedAt != nil {
-				observed = o.observedAt.UTC().Format(time.RFC3339Nano)
+				observed = o.observedAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 			}
 			p.ObservedAts = append(p.ObservedAts, observed)
 			var firstActive string
 			if o.firstActiveAsOf != nil {
-				firstActive = o.firstActiveAsOf.UTC().Format(time.RFC3339Nano)
+				firstActive = o.firstActiveAsOf.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 			}
 			p.FirstActiveAsOfs = append(p.FirstActiveAsOfs, firstActive)
 		}

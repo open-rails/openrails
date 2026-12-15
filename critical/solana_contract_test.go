@@ -603,6 +603,86 @@ func TestSolanaContracts(t *testing.T) {
 		require.Equal(t, sig.String(), payment.TransactionID)
 	})
 
+	t.Run("OR-J08-S148/a-replaced-solana-quote-keeps-its-credit-until-the-chain-proves-it-unpaid", func(t *testing.T) {
+		s := newSolanaWorld(t, false)
+		pass, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "pass-s148", DisplayName: "Pass", Entitlements: []string{"pass:s148"},
+		})
+		require.NoError(t, err)
+		product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "chain-s148", DisplayName: "Chain S148", Ownership: catalog.OwnershipConsumable, RequiredEntitlements: []string{"pass:s148"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), SellVia: []catalog.SellVia{catalog.SellViaSolana}},
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(s.alice)
+		grantPass := func(key string) {
+			t.Helper()
+			ends := s.clock.Now().Add(15 * time.Minute)
+			_, err := s.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
+				CustomerID: aliceID, ProductID: pass.ID, Reason: billing.GrantReasonComp, EndsAt: &ends,
+			}}, openrails.WithIdempotencyKey(key))
+			require.NoError(t, err)
+		}
+		grantPass("wallet-pass")
+		_, err = s.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: aliceID, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "s148",
+		}})
+		require.NoError(t, err)
+		balance := func() catalog.Decimal {
+			t.Helper()
+			funds, err := invoke[*billing.CreditBalance](t.Context(), s.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+			require.NoError(t, err)
+			return funds.Balance
+		}
+
+		// Opening the session previews credit without drawing it.
+		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, decUSD(4_000_000), session.CreditedAmount)
+		require.Equal(t, decUSD(6_000_000), session.AmountDue)
+		require.Equal(t, decUSD(4_000_000), balance())
+
+		// Paying opens the Solana quote and draws the credit for that attempt.
+		path := "/v1/me/checkout-sessions/" + session.ID.String()
+		status, raw = s.request(t, http.MethodPost, path+"/pay", s.aliceToken,
+			billing.PayParams{ExpectedTotal: session.AmountDue, Payment: billing.PaymentParams{TokenSymbol: "USDC"}},
+			map[string]string{"Idempotency-Key": "s148-solana"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		session = readCheckout(t, raw)
+		require.NotNil(t, session.Payment.NextAction)
+		require.Equal(t, decUSD(0), balance())
+
+		// Replacing the expired quote keeps the existing allocation.
+		walletPath := "/v1/checkout-sessions/" + session.ID.String() + "/solana-pay"
+		first := s.walletPayable(t, walletPath)
+		s.clock.Advance(16 * time.Minute)
+		s.node.AdvanceBlocks(200)
+		status, raw = s.request(t, http.MethodPost, walletPath, s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"entitlement_required"`)
+		require.Equal(t, decUSD(0), balance())
+
+		grantPass("renewed-wallet-pass")
+		fresh := s.walletPayable(t, walletPath)
+		require.NotEqual(t, solanaMemo(t, first), solanaMemo(t, fresh))
+		require.Equal(t, decUSD(0), balance())
+
+		// Expiry forbids a new payment. The watch still owns the offered transaction.
+		status, raw = s.request(t, http.MethodPost, path+"/expire", s.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, decUSD(0), balance())
+		s.node.AdvanceBlocks(400)
+		s.clock.Advance(8 * 24 * time.Hour)
+		eventually(t, func() bool { return balance() == decUSD(4_000_000) }, 20*time.Second, 50*time.Millisecond)
+	})
+
 	t.Run("OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 		invoice := s.invoice(t, false)

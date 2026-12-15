@@ -348,8 +348,8 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	ordinal := 0
 	previous, err := d.Gen(ctx).GetLatestManualRebillForPeriod(ctx, gen.GetLatestManualRebillForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PeriodStart: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
-		// Operator-discarded scheduled recovery suppresses re-staging for this period.
-		if previous.Status == StatusDiscarded && !customer && Origin(previous.Origin) == OriginSystem {
+		// A discarded retry stays suppressed until a verified outcome schedules work.
+		if previous.Status == StatusDiscarded && !customer && Origin(previous.Origin) == OriginSystem && c.NextAttemptAt == nil {
 			return quote, ErrRebillNotRetryable
 		}
 		prior, err := subscriptions.DecodeManualRebillPayload(previous)

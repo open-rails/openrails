@@ -142,6 +142,9 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		return intents.Parked(err.Error())
 	}
 	if err := checkoutRail.CheckWritable(ctx, target); err != nil {
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return holdNMICollection(ctx, h.database(), in, "NMI enrollment refused credentials")
+		}
 		if errors.Is(err, rails.ErrProviderReadOnly) {
 			return intents.Parked("native enrollment account is read-only")
 		}
@@ -163,6 +166,9 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			return intents.Parked(err.Error())
 		}
 	} else if _, err = checkoutRail.VerifySingleCardVault(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
+		if errors.Is(err, rails.ErrCredentialsRejected) {
+			return holdNMICollection(ctx, h.database(), in, "NMI enrollment refused credentials")
+		}
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
 	} else {
 		// Its vault read precedes the fence: a failure sent nothing.
@@ -171,6 +177,9 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			return intents.Parked("initial native charge adapter unavailable")
 		}
 		if direct, err = engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
+			if errors.Is(err, rails.ErrCredentialsRejected) {
+				return holdNMICollection(ctx, h.database(), in, "NMI enrollment refused credentials")
+			}
 			return intents.Parked("prepare initial native charge: " + err.Error())
 		}
 	}
@@ -193,6 +202,9 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			execute = proxy.ChargeRecurringMIT
 		}
 		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: mode})
+		if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+			return holdNMICollection(ctx, h.database(), in, "NMI enrollment refused credentials", "initial_submitted", "submitted_at", intents.SubmittedDBAtKey)
+		}
 		if errors.Is(err, charge.ErrNotDispatched) {
 			return h.completeInitialNonexecution(ctx, in, proof)
 		}
@@ -219,6 +231,9 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			execute = direct.ChargeRecurringMIT
 		}
 		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: mode})
+		if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+			return holdNMICollection(ctx, h.database(), in, "NMI enrollment refused credentials", "initial_submitted", "submitted_at", intents.SubmittedDBAtKey)
+		}
 		if errors.Is(err, charge.ErrNotDispatched) {
 			return h.completeInitialNonexecution(ctx, in, proof)
 		}

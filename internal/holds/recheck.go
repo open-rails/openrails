@@ -123,7 +123,7 @@ func (t Truth) inForce(ctx context.Context, d *db.DB, f gen.BillingIncident, now
 		}
 		return c.Holds(f.Subject), nil
 	case incidents.HoldPSPCredentials:
-		if t.PSPHeld == nil || f.PspID == nil {
+		if refusedCredentials(f) || t.PSPHeld == nil || f.PspID == nil {
 			return true, nil
 		}
 		return t.PSPHeld(ctx, mid, *f.PspID)

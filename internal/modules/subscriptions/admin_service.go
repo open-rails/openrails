@@ -280,7 +280,7 @@ func (s *AdminSubscriptionService) CheckCancel(ctx context.Context, sub *models.
 // its state, a renewal still in flight, a rail it cannot stop.
 func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *models.Subscription, revokeAccess, stopDunning bool) error {
 	switch {
-	case (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && !revokeAccess:
+	case sub.Status == models.StatusEnded && !revokeAccess:
 		return ErrSubscriptionNotActive
 	case stopDunning && (sub.CancelAtPeriodEnd || sub.Status != models.StatusPastDue):
 		return ErrSubscriptionNotActive
@@ -293,6 +293,15 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 		}
 		if submitted {
 			return ErrRenewalInProgress
+		}
+	}
+	if sub.CancelAtPeriodEnd && !revokeAccess {
+		bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, s.SubscriptionRepo.Database(), sub, s.now())
+		if err != nil {
+			return err
+		}
+		if !bookOnly {
+			return ErrSubscriptionNotActive
 		}
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.Status == models.StatusEnded || (sub.CancelAtPeriodEnd && revokeAccess) {
@@ -401,8 +410,14 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if err != nil {
 				return err
 			}
-			if subscription.Status == models.StatusEnded || (subscription.CancelAtPeriodEnd && !revokeAccess) {
+			if subscription.Status == models.StatusEnded {
 				return nil
+			}
+			if subscription.CancelAtPeriodEnd && !revokeAccess {
+				bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, txdb, subscription, now)
+				if err != nil || !bookOnly {
+					return err
+				}
 			}
 			if subscription.Lifecycle() != observed {
 				return apperr.Conflictf("subscription changed before cancellation; retry")

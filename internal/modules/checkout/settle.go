@@ -51,11 +51,21 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
-	due := sessionAmountDue(row)
-	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || charge.Amount != due || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
+	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
 		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
 	}
 	now := s.now()
+	current := checkoutHasAttempt(row, charge.OperationID)
+	if row.CreditedAmount > 0 && (!current || row.Status == string(billing.CheckoutSessionOpen) &&
+		row.PaymentStatus == string(billing.PaymentIntentRequiresPaymentMethod)) {
+		return s.holdPayment(ctx, d, row, charge, now)
+	}
+	if !current && charge.Amount != sessionAmountDue(row) {
+		return s.holdPayment(ctx, d, row, charge, now)
+	}
+	if charge.Amount != sessionAmountDue(row) {
+		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
+	}
 	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
 		outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
 		if err != nil {
@@ -137,10 +147,19 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
 		return "", err
 	}
-	if _, err := q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
-		MerchantID: row.MerchantID, ID: row.ID, PaymentID: p.ID, Now: now,
-	}); err != nil {
-		return "", err
+	// The first matching cash-only charge can hold an expired checkout.
+	// With credit, only the attempt that owns the draw can hold it.
+	if checkoutHasAttempt(row, charge.OperationID) || row.CreditedAmount == 0 && charge.Amount == sessionAmountDue(row) {
+		if _, err := q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
+			MerchantID: row.MerchantID, ID: row.ID, PaymentID: p.ID, Now: now,
+		}); err != nil {
+			return "", err
+		}
+		if p.Amount == 0 && row.CreditedAmount > 0 {
+			if err := releaseCheckoutCredit(ctx, q, row, charge.OperationID, now); err != nil {
+				return "", err
+			}
+		}
 	}
 	if p.Amount <= 0 {
 		return invoices.OutcomeRefunded, nil
@@ -168,9 +187,9 @@ func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	return err
 }
 
-// complete issues the checkout's invoice and settles it. Money that arrives
-// when the customer owns every line by then is held for refund instead, and
-// the checkout closes expired; owning some lines refunds just theirs.
+// complete issues the checkout's invoice and settles it. When an owned line
+// prevents a credited checkout's fulfillment, both tenders are returned.
+// A cash-only checkout can refund just the owned lines.
 func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
 	if row.CustomerID == nil {
@@ -191,28 +210,11 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		if err != nil {
 			return "", err
 		}
-		if len(lines) > 0 && len(owned) == len(lines) {
-			if row.Status == string(billing.CheckoutSessionOpen) {
-				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
-					return "", err
-				}
-				if row.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, s.deps.clock, custID, models.DerefStr(row.Currency),
-						checkoutCreditDraw(row.ID), row.CreditedAmount, row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
-						return "", err
-					}
-				}
-				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
-					return "", err
-				}
-				var chargePSPID *uuid.UUID
-				if charge.PSPID != uuid.Nil {
-					psp := charge.PSPID
-					chargePSPID = &psp
-				}
-				if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, chargePSPID, now); err != nil {
-					return "", err
-				}
+		if len(owned) > 0 && (len(owned) == len(lines) || row.CreditedAmount > 0 && slices.ContainsFunc(owned, func(i int) bool {
+			return lines[i].Amount > lines[i].DiscountAmount
+		})) {
+			if err := expirePaidCheckout(ctx, q, row, charge.PSPID, now); err != nil {
+				return "", err
 			}
 			return s.holdPayment(ctx, d, row, charge, now)
 		}
@@ -347,6 +349,23 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		return "", fmt.Errorf("checkout %s did not record its completion", row.ID)
 	}
 	return outcome, recordSessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, completedEventBody, now)
+}
+
+func expirePaidCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, psp uuid.UUID, now time.Time) error {
+	if row.Status != string(billing.CheckoutSessionOpen) {
+		return nil
+	}
+	if _, err := q.ExpirePaidCheckoutSession(ctx, gen.ExpirePaidCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
+		return err
+	}
+	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
+		return err
+	}
+	var pspID *uuid.UUID
+	if psp != uuid.Nil {
+		pspID = &psp
+	}
+	return sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, pspID, now)
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, pspID *uuid.UUID, at time.Time) error {

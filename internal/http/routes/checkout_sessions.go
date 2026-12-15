@@ -83,7 +83,7 @@ var checkoutSessionRoutes = []Route{
 	{Method: GET, Path: "/v1/checkout-sessions/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantCheckoutSession, When: FeatureSolana,
 		Responses: []Reply{{200, handlers.SolanaPayGetResponse{}}}, Errors: codes("checkout_session_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetCheckoutSolanaPay)},
 	{Method: POST, Path: "/v1/checkout-sessions/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantCheckoutSession, When: FeatureSolana,
-		Request: handlers.SolanaPayPostRequest{}, Responses: []Reply{{200, handlers.SolanaPayPostResponse{}}}, Errors: codes("invalid_param", "checkout_session_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.PostCheckoutSolanaPay)},
+		Request: handlers.SolanaPayPostRequest{}, Responses: []Reply{{200, handlers.SolanaPayPostResponse{}}}, Errors: codes("already_owned", "entitlement_required", "invalid_param", "checkout_session_not_payable", "line_unavailable", "quantity_not_allowed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.PostCheckoutSolanaPay)},
 	{Method: POST, Path: "/v1/checkout-sessions", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "CreateCheckoutSession", IdempotencyKey: true, Doc: "CreateCheckoutSession prepares a customer's purchase.",
 		Request: billing.CreateCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}, {201, billing.CheckoutSession{}}},

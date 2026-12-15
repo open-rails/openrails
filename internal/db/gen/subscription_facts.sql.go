@@ -404,7 +404,14 @@ SELECT
     next_attempt_at,
     executed_at,
     created_at,
-    updated_at
+    updated_at,
+    canceled_at,
+    COALESCE((CASE WHEN status = 'discarded' AND origin = 'system' THEN
+        CASE intent_type
+            WHEN 'subscription_collection' THEN payload->>'previous_period_end'
+            WHEN 'manual_rebill' THEN payload->'renewal'->>'period_start'
+        END
+    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS discarded_renewal_due_at
 FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = ANY($2::uuid[])
@@ -417,22 +424,24 @@ type ListSubscriptionActionsForDerivationParams struct {
 }
 
 type ListSubscriptionActionsForDerivationRow struct {
-	ID             uuid.UUID
-	SubscriptionID *uuid.UUID
-	InvoiceID      *uuid.UUID
-	PaymentID      *uuid.UUID
-	PspID          *uuid.UUID
-	Rail           string
-	IntentType     string
-	Status         string
-	Origin         string
-	OriginReason   *string
-	Actor          *string
-	IdempotencyKey string
-	NextAttemptAt  time.Time
-	ExecutedAt     *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                    uuid.UUID
+	SubscriptionID        *uuid.UUID
+	InvoiceID             *uuid.UUID
+	PaymentID             *uuid.UUID
+	PspID                 *uuid.UUID
+	Rail                  string
+	IntentType            string
+	Status                string
+	Origin                string
+	OriginReason          *string
+	Actor                 *string
+	IdempotencyKey        string
+	NextAttemptAt         time.Time
+	ExecutedAt            *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	CanceledAt            *time.Time
+	DiscardedRenewalDueAt time.Time
 }
 
 func (q *Queries) ListSubscriptionActionsForDerivation(ctx context.Context, arg ListSubscriptionActionsForDerivationParams) ([]ListSubscriptionActionsForDerivationRow, error) {
@@ -461,6 +470,8 @@ func (q *Queries) ListSubscriptionActionsForDerivation(ctx context.Context, arg 
 			&i.ExecutedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CanceledAt,
+			&i.DiscardedRenewalDueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -600,7 +611,7 @@ func (q *Queries) ListSubscriptionAttemptsForDerivation(ctx context.Context, arg
 }
 
 const listSubscriptionDerivationPage = `-- name: ListSubscriptionDerivationPage :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason, grace_cutoff_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR id > $2::uuid)
@@ -671,6 +682,7 @@ func (q *Queries) ListSubscriptionDerivationPage(ctx context.Context, arg ListSu
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.EndReason,
+			&i.GraceCutoffAt,
 		); err != nil {
 			return nil, err
 		}
@@ -882,24 +894,35 @@ func (q *Queries) ListSubscriptionFactsBySubscriptionIDs(ctx context.Context, ar
 
 const listSubscriptionImportsForDerivation = `-- name: ListSubscriptionImportsForDerivation :many
 SELECT
-    id,
-    import_id,
-    object_id::uuid AS subscription_id,
-    psp_id,
-    provider_ref,
-    state,
-    reason,
-    occurred_at,
-    applied_as_of,
-    first_active_as_of,
-    pending_end,
-    created_at,
-    updated_at
-FROM billing.import_records
-WHERE merchant_id = $1::uuid
-  AND kind = 'subscription'
-  AND object_id = ANY($2::uuid[])
-ORDER BY object_id, created_at, id
+    ir.id,
+    ir.import_id,
+    ir.object_id::uuid AS subscription_id,
+    ir.psp_id,
+    ir.provider_ref,
+    ir.state,
+    ir.reason,
+    ir.occurred_at,
+    ir.applied_as_of,
+    ir.first_active_as_of,
+    ir.pending_end,
+    ir.created_at,
+    ir.updated_at,
+    history.ends_at AS book_access_end
+FROM billing.import_records ir
+LEFT JOIN billing.product_access history ON history.merchant_id = ir.merchant_id AND history.id = (
+    SELECT pa.id
+    FROM billing.product_access pa
+    WHERE pa.merchant_id = ir.merchant_id AND pa.customer_id = ir.customer_id
+      AND pa.source_type = 'book_history' AND pa.source_id = ir.object_id::text
+      AND pa.deleted_at IS NULL AND pa.revoked_at IS NULL
+      AND pa.starts_at <= COALESCE(ir.first_active_as_of, ir.applied_as_of)
+    ORDER BY pa.ends_at DESC NULLS FIRST
+    LIMIT 1
+)
+WHERE ir.merchant_id = $1::uuid
+  AND ir.kind = 'subscription'
+  AND ir.object_id = ANY($2::uuid[])
+ORDER BY ir.object_id, ir.created_at, ir.id
 `
 
 type ListSubscriptionImportsForDerivationParams struct {
@@ -921,6 +944,7 @@ type ListSubscriptionImportsForDerivationRow struct {
 	PendingEnd      []byte
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	BookAccessEnd   *time.Time
 }
 
 func (q *Queries) ListSubscriptionImportsForDerivation(ctx context.Context, arg ListSubscriptionImportsForDerivationParams) ([]ListSubscriptionImportsForDerivationRow, error) {
@@ -946,6 +970,7 @@ func (q *Queries) ListSubscriptionImportsForDerivation(ctx context.Context, arg 
 			&i.PendingEnd,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BookAccessEnd,
 		); err != nil {
 			return nil, err
 		}

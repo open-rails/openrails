@@ -663,23 +663,22 @@ func (q *Queries) ExpireCheckoutSession(ctx context.Context, arg ExpireCheckoutS
 	return result.RowsAffected(), nil
 }
 
-const expireOwnedCheckoutSession = `-- name: ExpireOwnedCheckoutSession :execrows
+const expirePaidCheckoutSession = `-- name: ExpirePaidCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'expired', payment_status = 'requires_payment_method',
     expired_at = $1::timestamptz, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'open'
 `
 
-type ExpireOwnedCheckoutSessionParams struct {
+type ExpirePaidCheckoutSessionParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// A payment settled a checkout whose every line its customer owned by then:
-// it closes expired, as a late payment then holds it.
-func (q *Queries) ExpireOwnedCheckoutSession(ctx context.Context, arg ExpireOwnedCheckoutSessionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, expireOwnedCheckoutSession, arg.Now, arg.MerchantID, arg.ID)
+// A checkout closes when a confirmed payment cannot fulfill it.
+func (q *Queries) ExpirePaidCheckoutSession(ctx context.Context, arg ExpirePaidCheckoutSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, expirePaidCheckoutSession, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

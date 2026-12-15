@@ -75,9 +75,9 @@ type PayNetworkCheckoutParams struct {
 // (including its immutable invoice_id and frozen shipping/address snapshots)
 // alongside the merchant-scoped customer link.
 type PayNetworkCheckoutResponse struct {
-	CheckoutSession billing.CheckoutSession `json:"checkout_session"`
-	Link            NetworkCustomerLink     `json:"link"`
-	PaymentMethodID network.PaymentMethodID `json:"payment_method_id"`
+	CheckoutSession billing.CheckoutSession  `json:"checkout_session"`
+	Link            NetworkCustomerLink      `json:"link"`
+	PaymentMethodID *network.PaymentMethodID `json:"payment_method_id"`
 }
 
 func parseNetworkCheckoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool) {
@@ -447,34 +447,11 @@ func PayNetworkCheckout(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	if netSvc.Vault() == nil {
-		r.APIError(api.Coded(billing.CodeNetworkVaultUnavailable, "network card vault provider is not configured"))
-		return
-	}
 	mid, ok := resolveSharedCheckoutMerchant(r, sessionID)
 	if !ok {
 		return
 	}
 	ctx := r.Request.Context()
-
-	// Resolve selected network payment method.
-	selectedPMID := body.PaymentMethodID
-	if selectedPMID.IsZero() {
-		if profile.DefaultPaymentMethodID == nil || profile.DefaultPaymentMethodID.IsZero() {
-			r.APIError(api.Coded(billing.CodeInvalidParam, "payment_method_id is required when profile has no default payment method").WithParam("payment_method_id"))
-			return
-		}
-		selectedPMID = *profile.DefaultPaymentMethodID
-	}
-	pm, err := netSvc.GetPaymentMethod(ctx, profile.ID, selectedPMID)
-	if err != nil {
-		writeNetworkError(r, err, "load network payment method failed")
-		return
-	}
-	if pm.Status != network.PaymentMethodStatusActive || pm.VaultTokenRef == "" {
-		r.APIError(api.Coded(billing.CodeResourceConflict, "selected network payment method is not active").WithParam("payment_method_id"))
-		return
-	}
 
 	// Resolve selected network shipping address (if any).
 	var shipAddr *billing.ShippingAddress
@@ -564,8 +541,9 @@ func PayNetworkCheckout(r *httprequest.Request) {
 	// freeze selected address/shipping/tax onto billing.checkout_sessions.
 	actor := networkInvoiceActor(r, mid, link.CustomerID, profile)
 	var boundView *billing.CheckoutSession
+	var fromCredit bool
 	err = r.State.DB.RunInMerchantConn(mctx, func(mctx context.Context) error {
-		if err := db.AdmitCustomer(mctx, r.State.DB.Gen(mctx), mid.UUID(), link.CustomerID.UUID(), profile.Issuer, true); err != nil {
+		if err := db.AdmitLinkedCustomer(mctx, r.State.DB.Gen(mctx), mid.UUID(), link.CustomerID.UUID(), profile.Issuer); err != nil {
 			return err
 		}
 		// Only apply default shipping address if session has no shipping address yet or caller supplied one.
@@ -605,18 +583,23 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		if err != nil {
 			return err
 		}
+		curSession, changed, err := r.State.Checkouts.RequoteCredit(mctx, curSession)
+		if err != nil {
+			return err
+		}
 		expectedMinor, perr := moneyutil.ParseWire(curSession.Reg, models.DerefStr(curSession.Currency), body.ExpectedTotal)
 		view, verr := svc.GetCheckoutSession(mctx, actor, sessionID)
 		if verr != nil {
 			return verr
 		}
-		if perr != nil || curSession.Total == nil || curSession.AmountDue() != expectedMinor {
+		if changed || perr != nil || curSession.Total == nil || curSession.AmountDue() != expectedMinor {
 			return &checkout.TotalChangedError{
 				Session: view,
 				Message: "Checkout total changed; review the updated summary before paying.",
 			}
 		}
 		boundView = view
+		fromCredit = !hasRecurring && expectedMinor == 0 && curSession.CreditedAmount > 0
 		return nil
 	})
 	if err != nil {
@@ -624,42 +607,61 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		return
 	}
 
-	// Step 4: Determine target card PSP from OpenRails' native checkout payment options.
-	var targetPSP *billing.PSPID
-	if !body.PSPID.IsZero() {
-		idCopy := body.PSPID
-		targetPSP = &idCopy
-	} else if boundView != nil {
-		for _, opt := range boundView.PaymentOptions {
-			if !opt.PSPID.IsZero() && (opt.Rail == billing.RailNMI || opt.Rail == billing.RailStripe) {
-				idCopy := opt.PSPID
-				targetPSP = &idCopy
-				break
+	// Authorize a card token only when the checkout needs a card.
+	payParams := billing.PayParams{ExpectedTotal: body.ExpectedTotal}
+	reusable := !fromCredit && (body.Reusable || hasRecurring)
+	var paymentMethodID *network.PaymentMethodID
+	if !fromCredit {
+		if netSvc.Vault() == nil {
+			r.APIError(api.Coded(billing.CodeNetworkVaultUnavailable, "network card vault provider is not configured"))
+			return
+		}
+		selectedPMID := body.PaymentMethodID
+		if selectedPMID.IsZero() {
+			if profile.DefaultPaymentMethodID == nil || profile.DefaultPaymentMethodID.IsZero() {
+				r.APIError(api.Coded(billing.CodeInvalidParam, "payment_method_id is required when profile has no default payment method").WithParam("payment_method_id"))
+				return
+			}
+			selectedPMID = *profile.DefaultPaymentMethodID
+		}
+		pm, err := netSvc.GetPaymentMethod(ctx, profile.ID, selectedPMID)
+		if err != nil {
+			writeNetworkError(r, err, "load network payment method failed")
+			return
+		}
+		if pm.Status != network.PaymentMethodStatusActive || pm.VaultTokenRef == "" {
+			r.APIError(api.Coded(billing.CodeResourceConflict, "selected network payment method is not active").WithParam("payment_method_id"))
+			return
+		}
+
+		var targetPSP *billing.PSPID
+		if !body.PSPID.IsZero() {
+			idCopy := body.PSPID
+			targetPSP = &idCopy
+		} else {
+			for _, opt := range boundView.PaymentOptions {
+				if !opt.PSPID.IsZero() && (opt.Rail == billing.RailNMI || opt.Rail == billing.RailStripe) {
+					idCopy := opt.PSPID
+					targetPSP = &idCopy
+					break
+				}
 			}
 		}
-	}
 
-	// Step 5: Authorize merchant-scoped payment token via NetworkDeps.Vault OUTSIDE any Postgres TX.
-	reusable := body.Reusable || hasRecurring
-	_, authRes, err := netSvc.AuthorizeCheckout(ctx, profile.ID, selectedPMID, mid, link.CustomerID, reusable, "network-checkout:"+sessionID.String()+":"+key)
-	if err != nil {
-		writeNetworkError(r, err, "network vault checkout authorization failed")
-		return
-	}
-
-	// Build billing details from saved network payment method or selected billing/shipping address.
-	billDetails := buildNetworkBillingDetails(pm, profile, body.BillingAddress, shipAddr)
-
-	// Step 6: Settle through OpenRails' native checkout payment engine.
-	payParams := billing.PayParams{
-		ExpectedTotal: body.ExpectedTotal,
-		Reusable:      &reusable,
-		Payment: billing.PaymentParams{
+		_, authRes, err := netSvc.AuthorizeCheckout(ctx, profile.ID, selectedPMID, mid, link.CustomerID, reusable, "network-checkout:"+sessionID.String()+":"+key)
+		if err != nil {
+			writeNetworkError(r, err, "network vault checkout authorization failed")
+			return
+		}
+		paymentMethodID = &selectedPMID
+		payParams.Reusable = &reusable
+		payParams.Payment = billing.PaymentParams{
 			PSPID:          targetPSP,
 			Token:          authRes.Token,
-			BillingDetails: billDetails,
-		},
+			BillingDetails: buildNetworkBillingDetails(pm, profile, body.BillingAddress, shipAddr),
+		}
 	}
+	// Settle through OpenRails' native checkout payment engine.
 	settledView, failed, err := svc.PayCheckoutSession(mctx, actor, sessionID, payParams, "network:"+key)
 	if err != nil {
 		writeRefusal(r, err, "network checkout payment failed")
@@ -670,17 +672,16 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		return
 	}
 
-	// Step 7: If a merchant-scoped core payment method was provisioned (for recurring/reusable),
-	// record it in <schema>_network.provisioned_methods so future card deletion / GDPR purge tracks it.
+	// Track provisioned cards so network card deletion can revoke them.
 	if reusable && settledView != nil {
-		recordProvisionedCoreMethod(ctx, r, netSvc, profile.ID, selectedPMID, mid, link.CustomerID)
+		recordProvisionedCoreMethod(ctx, r, netSvc, profile.ID, *paymentMethodID, mid, link.CustomerID)
 	}
 
 	r.SetHeader("Cache-Control", "no-store")
 	r.JSON(http.StatusOK, PayNetworkCheckoutResponse{
 		CheckoutSession: *settledView,
 		Link:            toNetworkLink(link),
-		PaymentMethodID: selectedPMID,
+		PaymentMethodID: paymentMethodID,
 	})
 }
 

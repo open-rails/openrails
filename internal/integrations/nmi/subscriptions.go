@@ -167,6 +167,9 @@ func (c *NMIClient) UpdateSubscriptionPaymentSource(ctx context.Context, subscri
 	}
 	if !isDirectResponseApproved(output) {
 		err := fmt.Errorf("failed to update subscription payment source: %s", responseText(output, response))
+		if directPostCredentialsRejected(output) {
+			return ErrCredentialsRejected
+		}
 		if UncertainResponseCode(parseNMIResponseCode(output)) {
 			return ambiguous(err)
 		}
@@ -181,6 +184,11 @@ func (c *NMIClient) UpdateSubscriptionPaymentSource(ctx context.Context, subscri
 // Auth rejections wrap ErrCredentialsRejected, while processor/transient/
 // unclassified errors remain ambiguous/retryable.
 var ErrDirectPostRefused = errors.New("nmi direct post refused the request")
+
+func directPostCredentialsRejected(output url.Values) bool {
+	return output.Get("response") == "3" && parseNMIResponseCode(output) == 300 &&
+		strings.TrimSpace(output.Get("transactionid")) == "" && isDirectPostAuthRejection(output.Get("responsetext"))
+}
 
 func isDirectPostAuthRejection(text string) bool {
 	lower := strings.ToLower(text)
@@ -235,8 +243,8 @@ func (c *NMIClient) SetRecurringSubscriptionPaused(ctx context.Context, subscrip
 		text := responseText(output, response)
 		err := fmt.Errorf("failed to set subscription paused=%t (code %d): %s", paused, code, text)
 		switch {
-		case isDirectPostAuthRejection(text):
-			return fmt.Errorf("%w: %w", ErrCredentialsRejected, err)
+		case directPostCredentialsRejected(output):
+			return ErrCredentialsRejected
 		case UncertainResponseCode(code) || code == 400 || code == 410 || code == 440:
 			return ambiguous(err)
 		case isDirectPostPermanentRefusal(code, text):
@@ -340,6 +348,9 @@ func (c *NMIClient) AttemptManualRebill(ctx context.Context, params ManualRebill
 		return &ManualRebillResponse{Success: true, TransactionID: transactionID, AVSResponse: strings.TrimSpace(output.Get("avsresponse")), CVVResponse: strings.TrimSpace(output.Get("cvvresponse"))}, nil
 	}
 
+	if directPostCredentialsRejected(output) {
+		return nil, ErrCredentialsRejected
+	}
 	rejection := newSaleError(response, output, false)
 	result := &ManualRebillResponse{
 		Success:       false,

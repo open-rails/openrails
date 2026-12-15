@@ -74,7 +74,7 @@ func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingP
 		if _, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: mid.UUID(), ID: attempt.ID, PaymentID: paymentID, TransactionID: &transaction, Now: now}); err != nil {
 			return err
 		}
-		if err := s.reopenPayable(ctx, d, attempt, pageFailure); err != nil {
+		if err := s.closeMismatchedPayable(ctx, d, attempt, payment); err != nil {
 			return err
 		}
 		return raisePageMismatch(ctx, q, mid.UUID(), attempt, payment, sessionID)
@@ -98,18 +98,43 @@ func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.Bill
 		if attempt.Status != models.OperationRequiresAction {
 			return nil
 		}
-		return s.reopenPayable(ctx, d, attempt, pageFailure)
+		return s.closeMismatchedPayable(ctx, d, attempt, nil)
 	})
 }
 
-// reopenPayable ends a page collection that paid its payable nothing, in d's
-// transaction: the payable takes another payment.
-func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.BillingPaymentCollection, failure *billing.PaymentFailure) error {
+// closeMismatchedPayable ends a page that paid other terms. A checkout with
+// credit closes so its allocation can be returned once its cash is refunded.
+func (s *Collector) closeMismatchedPayable(ctx context.Context, d *db.DB, attempt gen.BillingPaymentCollection, payment *gen.BillingPayment) error {
 	switch {
 	case attempt.CheckoutSessionID != nil && s.sessions != nil:
-		return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attempt.ID, failure)
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: attempt.MerchantID, ID: attempt.CustomerID}); err != nil {
+			return err
+		}
+		row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: attempt.MerchantID, ID: *attempt.CheckoutSessionID})
+		if err != nil {
+			return err
+		}
+		if row.CreditedAmount > 0 && checkoutHasAttempt(row, attempt.ID) && (payment == nil || payment.Amount > 0) {
+			now := s.now()
+			if err := expirePaidCheckout(ctx, q, row, attempt.PspID, now); err != nil {
+				return err
+			}
+			if payment == nil {
+				reason := pageFailure.Message
+				_, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
+					MerchantID: attempt.MerchantID, ID: attempt.ID, Status: models.OperationFailed, Reason: &reason, Now: now,
+				})
+				return err
+			}
+			_, err = q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
+				MerchantID: attempt.MerchantID, ID: row.ID, PaymentID: payment.ID, Now: now,
+			})
+			return err
+		}
+		return s.sessions.Declined(ctx, d, row.ID, attempt.ID, pageFailure)
 	case attempt.InvoiceID != nil && s.deps.invoices != nil:
-		return s.deps.invoices.Declined(ctx, d, *attempt.InvoiceID, attempt.ID, failure)
+		return s.deps.invoices.Declined(ctx, d, *attempt.InvoiceID, attempt.ID, pageFailure)
 	}
 	return errors.New("collection payable is unavailable")
 }
@@ -124,7 +149,7 @@ func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	} else {
 		id = billing.InvoiceID(*attempt.InvoiceID).String()
 	}
-	action := fmt.Sprintf("Stripe Checkout Session %s took %s for %s %s, whose total is %s. Payment %s is recorded and paid nothing; the customer can pay the total again. Refund it (refund_charge), or dismiss it once you have settled it with the customer.",
+	action := fmt.Sprintf("Stripe Checkout Session %s took %s for %s %s, whose total is %s. Payment %s was recorded without fulfillment. Refund it (refund_charge), or dismiss it once you have settled it with the customer.",
 		sessionID, moneyutil.FormatAmount(payment.Amount, payment.Currency), kind, id, moneyutil.FormatAmount(attempt.Amount, attempt.Currency), pay)
 	evidence := map[string]any{
 		"payment_id": pay.String(), key: id, "customer_id": payment.CustomerID.String(),

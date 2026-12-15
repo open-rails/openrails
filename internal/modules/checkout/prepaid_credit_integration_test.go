@@ -404,12 +404,12 @@ func TestPrepaidFiatCreditDrawdownRenewalsCheckoutsUpgradesAndFirewall(t *testin
 		require.Equal(t, int64(50_000_000), readFiatBalance(t, ctx, database, mid, custID, "USD", now), "USD credit must never be touched by EUR renewal")
 	})
 
-	t.Run("checkout_previews_full_inline_nonrecurring_expiry_restore_and_recurring_card_capture", func(t *testing.T) {
+	t.Run("checkout_previews_credit_and_draws_on_payment", func(t *testing.T) {
 		custID := uuid.New()
 		_, err := rawPool.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid, custID)
 		require.NoError(t, err)
 
-		// A. Partial credit ($4) on $10 one-off checkout + expiry rollback.
+		// A. Partial credit ($4) on $10 one-off checkout.
 		grantFiatCredit(t, ctx, database, mid, custID, "USD", 4_000_000, "chk-partial-1", now)
 
 		preview, err := sessSvc.Preview(mctx, custID, []billing.LineParams{{PriceID: billing.PriceID("pack:pack_usd:v1")}}, "", nil, invoices.QuoteShippingOptions{})
@@ -430,15 +430,15 @@ func TestPrepaidFiatCreditDrawdownRenewalsCheckoutsUpgradesAndFirewall(t *testin
 		require.Equal(t, string(billing.CheckoutSessionOpen), sess.Status)
 		require.Equal(t, int64(4_000_000), sess.CreditedAmount)
 		require.Equal(t, int64(6_000_000), sess.AmountDue())
-		require.Equal(t, int64(0), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
+		require.Equal(t, int64(4_000_000), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
 
-		// Expiring unpaid session restores the $4.00 credit.
+		// Expiring the unpaid session leaves the $4.00 balance unchanged.
 		expired, err := sessSvc.Expire(mctx, billing.CheckoutSessionID(sess.ID), custID)
 		require.NoError(t, err)
 		require.Equal(t, string(billing.CheckoutSessionExpired), expired.Status)
 		require.Equal(t, int64(4_000_000), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
 
-		// B. Full credit ($15 total now) on $10 one-off checkout settles inline ($0 due).
+		// B. Full credit ($15 total now) on $10 one-off checkout settles on confirmation.
 		grantFiatCredit(t, ctx, database, mid, custID, "USD", 11_000_000, "chk-full-1", now)
 		wantZero := catalog.Decimal("0.00")
 		settled, _, err := sessSvc.Create(mctx, CreateInput{
@@ -450,9 +450,13 @@ func TestPrepaidFiatCreditDrawdownRenewalsCheckoutsUpgradesAndFirewall(t *testin
 			Digest:        []byte("d-full-1"),
 		})
 		require.NoError(t, err)
-		require.Equal(t, string(billing.CheckoutSessionComplete), settled.Status)
+		require.Equal(t, string(billing.CheckoutSessionOpen), settled.Status)
 		require.Equal(t, int64(10_000_000), settled.CreditedAmount)
 		require.Equal(t, int64(0), settled.AmountDue())
+		require.NoError(t, sessSvc.PayFromCredit(mctx, settled))
+		settled, err = sessSvc.Get(mctx, billing.CheckoutSessionID(settled.ID), custID)
+		require.NoError(t, err)
+		require.Equal(t, string(billing.CheckoutSessionComplete), settled.Status)
 		require.Equal(t, int64(5_000_000), readFiatBalance(t, ctx, database, mid, custID, "USD", now))
 
 		// C. Full credit on initial RECURRING checkout ($10/mo, balance topped up to $15) must stay OPEN so card capture is NOT bypassed.

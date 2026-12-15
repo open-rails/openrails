@@ -375,12 +375,15 @@ WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(id
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
 
--- name: LockConversionRefundCustomers :many
--- Lock both the credit owner and the payment owner before releasing conversion refunds.
+-- name: LockActionCustomers :many
+-- Lock renewal customers and both owners of any conversion refunds in id order.
 SELECT c.id
 FROM billing.customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND c.id IN (
+  AND (c.id IN (
+    SELECT s.customer_id FROM billing.subscriptions s
+    WHERE s.merchant_id = c.merchant_id AND s.id = ANY(sqlc.narg(renewal_ids)::uuid[])
+  ) OR c.id IN (
     SELECT unnest(ARRAY[d.customer_id, r.customer_id])
     FROM billing.actions i
     JOIN billing.payments r ON r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
@@ -389,7 +392,7 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
       AND d.id = (r.metadata->>'duplicate_resolution_id')::uuid
     WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[])
       AND i.intent_type = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
-  )
+  ))
 ORDER BY c.id
 FOR NO KEY UPDATE;
 
@@ -955,9 +958,10 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
 -- send was refused before the wire.
 -- name: TakeBackActionProgress :execrows
 UPDATE billing.actions
-SET result_evidence = result_evidence - sqlc.arg(key)::text, updated_at = now()
+SET result_evidence = result_evidence - sqlc.arg(keys)::text[], updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND status = 'in_flight' AND claim_token = sqlc.arg(claim_token)::int;
+  AND status = 'in_flight' AND claim_token = sqlc.arg(claim_token)::int
+  AND lease_expires_at > now();
 
 -- The CCBill refunds of a subscription, leading zeros ignored
 -- (actions_ccbill_refund_target_idx).
@@ -1173,7 +1177,7 @@ LIMIT 1;
 UPDATE billing.actions
 SET status = 'discarded',
     last_failure_reason = sqlc.arg(reason)::text,
-    canceled_at = now(),
+    canceled_at = sqlc.arg(canceled_at)::timestamptz,
     canceled_by = sqlc.arg(canceled_by)::text,
     cancel_reason = sqlc.arg(cancel_reason)::text,
     blocked_by = NULL,
@@ -1189,6 +1193,41 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
+
+-- name: StallDiscardedRenewals :many
+-- Clears the next retry of each discarded system renewal still due and returns
+-- those subscriptions. The caller holds their locks through incident creation.
+WITH discarded AS (
+    SELECT a.id AS action_id, a.subscription_id,
+           CASE WHEN a.intent_type = 'subscription_collection' THEN (a.payload->>'previous_period_end')::timestamptz
+                ELSE (a.payload->'renewal'->>'period_start')::timestamptz END AS due_at
+      FROM billing.actions a
+     WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.id = ANY(sqlc.arg(ids)::uuid[])
+       AND a.status = 'discarded' AND a.origin = 'system' AND a.subscription_id IS NOT NULL
+       AND a.intent_type IN ('subscription_collection', 'manual_rebill')
+), current_due AS (
+    SELECT s.id, s.status, s.collection_policy, d.due_at, d.action_id
+      FROM discarded d
+      JOIN billing.subscriptions s ON s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = d.subscription_id
+     WHERE s.deleted_at IS NULL AND s.canceled_at IS NULL AND NOT s.cancel_at_period_end
+       AND s.status IN ('active', 'past_due') AND s.current_period_ends_at = d.due_at
+), stalled AS (
+    SELECT DISTINCT ON (id) id, status, collection_policy, due_at, action_id
+      FROM current_due
+     ORDER BY id, action_id
+), cleared AS (
+    UPDATE billing.invoices i
+       SET next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = sqlc.arg(now)::timestamptz
+      FROM stalled st
+     WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.subscription_id = st.id
+       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+       AND i.collection_owner = st.collection_policy AND i.period_starts_at = st.due_at
+       AND i.status = 'open' AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL)
+    RETURNING i.id
+)
+-- A data-modifying WITH runs whether or not the SELECT reads it.
+SELECT st.id AS subscription_id, st.status, st.collection_policy, st.due_at::timestamptz AS due_at, st.action_id
+  FROM stalled st;
 
 -- Latest live or operator-discarded scheduled invoice_collection for an invoice.
 -- name: GetLatestSystemInvoiceCollection :one

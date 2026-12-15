@@ -90,6 +90,7 @@ UPDATE billing.subscriptions SET
     ended_at = sqlc.narg(ended_at),
     current_period_starts_at = sqlc.narg(current_period_starts_at),
     current_period_ends_at = sqlc.narg(current_period_ends_at),
+    grace_cutoff_at = sqlc.narg(grace_cutoff_at)::timestamptz,
     rail = sqlc.arg(rail),
     psp_id = sqlc.arg(psp_id)::uuid,
     -- An image keeps the stored spelling of the same provider id: only a
@@ -602,10 +603,7 @@ FROM (
              SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type IN ('subscription_collection', 'manual_rebill')
-                AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                     OR (p.status = 'discarded' AND p.origin = 'system'
-                         AND ((p.intent_type = 'subscription_collection' AND (p.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at)
-                              OR (p.intent_type = 'manual_rebill' AND (p.payload->'renewal'->>'period_start')::timestamptz = s.current_period_ends_at)))))
+                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
        AND (s.collection_policy = 'engine'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
     UNION ALL
@@ -637,6 +635,8 @@ FROM (
        AND i.period_starts_at = s.current_period_ends_at
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status = 'past_due' AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND (s.collection_policy = 'nmi_schedule' OR (sqlc.arg(include_engine)::boolean AND s.collection_policy = 'engine'))
+       AND (s.collection_policy = 'engine' OR i.dunning_wait <> 'held'
+            OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = s.merchant_id AND m.destructive_armed))
        AND (i.dunning_wait <> 'provider'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
 ) d
@@ -713,10 +713,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
         (c.next_collection_attempt_at IS NOT NULL AND c.payment_status <> 'processing' AND sub.status IN ('active', 'past_due')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type IN ('subscription_collection', 'manual_rebill')
-                           AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                                OR (p.status = 'discarded' AND p.origin = 'system'
-                                    AND ((p.intent_type = 'subscription_collection' AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at)
-                                         OR (p.intent_type = 'manual_rebill' AND (p.payload->'renewal'->>'period_start')::timestamptz = sub.current_period_ends_at)))))
+                           AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
          AND (sub.collection_policy = 'engine'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
         -- An engine renewal due that nothing schedules: no open renewal
@@ -730,6 +727,8 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
                                     AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
      OR (c.dunning_wait IS NOT NULL AND sub.status = 'past_due'
+         AND (sub.collection_policy = 'engine' OR c.dunning_wait <> 'held'
+              OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND m.destructive_armed))
          AND (c.dunning_wait <> 'provider'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
   )

@@ -536,16 +536,11 @@ func (s *Service) commitSessionUpdate(
 			return err
 		}
 
-		var newCredited = row.CreditedAmount
-		if newCredited > newTotal {
-			excess := newCredited - newTotal
-			newCredited = newTotal
-			if row.CustomerID != nil {
-				adjID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("checkout_adjust:%s:%d", row.ID, row.Revision)))
-				if err := restoreFiatCredit(ctx, txDB, s.deps.clock, *row.CustomerID, models.DerefStr(row.Currency),
-					checkoutCreditDraw(row.ID), row.CreditedAmount, excess, "checkout_adjust", "checkout_adjust:"+adjID.String(), nil); err != nil {
-					return err
-				}
+		newCredited := row.CreditedAmount
+		if row.CustomerID != nil {
+			newCredited, err = previewFiatCredit(ctx, q, merchantID, *row.CustomerID, models.DerefStr(row.Currency), checkoutCreditLimit(newTotal, lines), now)
+			if err != nil {
+				return err
 			}
 		}
 

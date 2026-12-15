@@ -32,20 +32,27 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-func (s *Service) chargeFromNow(_ context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
-	return s.recoverRenewal(item.Key, reason, true), nil
+func (s *Service) chargeFromNow(_ context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+	return s.recoverRenewal(item, reason, true, row.Subject == incidents.RenewalDiscarded), nil
 }
 
 func (s *Service) endSubscription(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	if row.Type == incidents.DriftWrongAccount {
 		return s.endWrongAccountSubscription(ctx, row, item, params)
 	}
-	return s.recoverRenewal(item.Key, reason, false), nil
+	return s.recoverRenewal(item, reason, false, row.Subject == incidents.RenewalDiscarded), nil
 }
 
-func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
+func (s *Service) recoverRenewal(item gen.BillingIncidentItem, reason string, reanchor, discarded bool) itemWork {
 	return func(ctx context.Context) (actionDone, error) {
 		stale := actionDone{skipped: "the subscription no longer has an elapsed OpenRails renewal"}
+		if discarded {
+			stale.skipped = "the subscription no longer has this discarded OpenRails renewal"
+		}
+		key := item.Key
+		if discarded {
+			key, _, _ = strings.Cut(key, ":")
+		}
 		id, err := uuid.Parse(key)
 		if err != nil {
 			return stale, nil
@@ -57,18 +64,36 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 		if err != nil {
 			return actionDone{}, err
 		}
+		if discarded && (sub.CurrentPeriodEndsAt == nil || item.Key != incidents.DiscardedRenewalKey(id, *sub.CurrentPeriodEndsAt)) {
+			return stale, nil
+		}
+		if discarded && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			if reanchor {
+				return actionDone{skipped: "NMI bills this schedule independently"}, nil
+			}
+			if sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd || sub.CanceledAt != nil {
+				return stale, nil
+			}
+			err = s.rt.AdminSubscriptionService.CancelSubscription(ctx, sub, reason, true, false)
+			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
+				return stale, nil
+			}
+			return actionDone{}, err
+		}
+		inProgress := actionDone{skipped: "the previous engine renewal is still being collected"}
 		now := s.now()
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || !subscriptions.EngineRenewalDue(sub, now) {
 			return stale, nil
 		}
-		inProgress := actionDone{skipped: "the previous engine renewal is still being collected"}
 		if !reanchor {
-			elapsed, err := subscriptions.EngineRenewalElapsed(ctx, s.rt.DB, sub, now)
-			if err != nil {
-				return actionDone{}, err
-			}
-			if !elapsed {
-				return stale, nil
+			if !discarded {
+				elapsed, err := subscriptions.EngineRenewalElapsed(ctx, s.rt.DB, sub, now)
+				if err != nil {
+					return actionDone{}, err
+				}
+				if !elapsed {
+					return stale, nil
+				}
 			}
 			collecting, err := subscriptions.RenewalCollectionInProgress(ctx, s.rt.DB.Gen(ctx), sub)
 			if err != nil {
@@ -125,7 +150,9 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			}
 			_, err = subscriptions.SelectEngineRenewalPeriod(terms, current.Status, now)
 			if !errors.Is(err, subscriptions.ErrRenewalElapsed) {
-				return err
+				if err != nil || !discarded {
+					return err
+				}
 			}
 			collecting, err = subscriptions.RenewalCollectionInProgress(ctx, q, current)
 			if err != nil || collecting {
@@ -135,7 +162,12 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			if err := incidents.Applied(ctx, q, current.MerchantID); err != nil {
 				return err
 			}
-			if err := s.rt.SubscriptionLifecycleService.ReanchorRenewal(ctx, d, current, now, terms.CalendarAnchor != nil); err != nil {
+			// A same-instant recovery still needs a fresh renewal key.
+			at := now
+			if discarded && at.Equal(*current.CurrentPeriodEndsAt) {
+				at = at.Add(time.Microsecond)
+			}
+			if err := s.rt.SubscriptionLifecycleService.ReanchorRenewal(ctx, d, current, at, terms.CalendarAnchor != nil); err != nil {
 				return err
 			}
 			return controls.QueueDue(ctx, q, current.MerchantID)

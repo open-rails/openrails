@@ -820,6 +820,40 @@ func TestProviderTime(t *testing.T) {
 		require.Empty(t, dataLink.Unexpected())
 	})
 
+	t.Run("OR-J38-S171/an-ended-import-grants-no-access-before-its-book", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		w := newWorld(t, func(w *world) {
+			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
+			w.posture = "full"
+		})
+		armWorldDestructive(t, w, true)
+		now := w.clock.Now().Truncate(time.Second)
+		customer, sub, lapsed := importCCBillMember(t, w, "0223344556600000780", now.Add(-3*24*time.Hour))
+		expires := lapsed.Add(720 * time.Hour)
+		dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: lapsed.Add(-720 * time.Hour), Expiry: &expires})
+
+		psp, merchantPass, _ := liveCCBillRefresh(t, w)
+		require.NoError(t, merchantPass())
+		verifier := worldVerifier(w)
+		verifier.Builder.WireClient = liveDataLink
+		drainReads(t, verifier, w.alpha.MerchantID(), psp)
+
+		after := onlySubscription(t, w.alpha, customer)
+		require.Equal(t, billing.SubscriptionEnded, after.Status)
+		require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "the time CCBill holds paid is kept")
+
+		beforeBook, err := w.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"ccbill:member"}, At: now.Add(-time.Hour)})
+		require.NoError(t, err)
+		require.False(t, beforeBook.Entitlements["ccbill:member"], "the book grants no access before its as-of time")
+
+		beforeSignup, err := w.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"ccbill:member"}, At: lapsed.Add(-60 * 24 * time.Hour)})
+		require.NoError(t, err)
+		require.False(t, beforeSignup.Entitlements["ccbill:member"], "the book grants no access before signup")
+	})
+
 	t.Run("OR-J28-S11/a-ccbill-account-another-merchant-declares-is-refused-before-a-probe", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)

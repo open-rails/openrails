@@ -257,15 +257,19 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
       SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, s.id AS subscription_id,
              s.current_period_ends_at AS renews_at,
              (s.status = 'ended' OR (s.status = 'active' AND s.current_period_ends_at IS NULL AND bk.as_of IS NOT NULL)) AS is_grace,
-             billing.derive_sub_item_window_start(
+             CASE WHEN bk.as_of IS NOT NULL
+                       AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
+                  THEN GREATEST(bk.as_of, s.started_at)
+                  ELSE billing.derive_sub_item_window_start(
                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                s.current_period_starts_at, s.current_period_ends_at,
                s.started_at, s.created_at,
                pr.billing_interval_months, pr.billing_interval_hours,
                bk.as_of, ` + asOf + `::timestamptz
-             ) AS win_start,
-             CASE
+             ) END AS win_start,
+             LEAST(s.grace_cutoff_at, CASE
+               WHEN s.current_period_ends_at IS NULL AND bk.as_of IS NOT NULL AND NOT bk.keeps_book_access THEN bk.as_of
                WHEN s.status = 'active' AND s.current_period_ends_at IS NOT NULL THEN
                  COALESCE(
                    billing.derive_sub_period_end(
@@ -284,7 +288,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                  bk.as_of, bk.keeps_book_access, inf.in_flight, false,
                  ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
                )
-             END AS base_end
+             END) AS base_end
       FROM billing.subscription_items si
       JOIN billing.subscriptions s
         ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL
@@ -305,10 +309,9 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                   OR EXISTS (SELECT 1 FROM billing.product_access bh
                              WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                               AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(
-                                 COALESCE((SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
-                                           WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id), bh.ends_at),
-                                 ` + asOf + `::timestamptz))))
+                               AND (bh.ends_at IS NULL OR bh.ends_at >= COALESCE(
+                                 (SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) FROM billing.import_records ir
+                                  WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id), bh.ends_at))))
                ELSE true END AS keeps_book_access
       ) bk ON s.collection_policy <> 'engine' AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
       LEFT JOIN LATERAL (
@@ -343,7 +346,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                ),
                s.current_period_ends_at
              ) AS grace_start,
-             billing.derive_sub_item_window_end(
+             LEAST(s.grace_cutoff_at, billing.derive_sub_item_window_end(
                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                s.end_reason, s.ended_at, s.provider_read_at,
                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
@@ -352,7 +355,7 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                pr.billing_interval_months, pr.billing_interval_hours,
                NULL::timestamptz, true, inf.in_flight, false,
                ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
-             ) AS grace_end
+             )) AS grace_end
       FROM billing.subscription_items si
       JOIN billing.subscriptions s
         ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL
@@ -380,9 +383,9 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
     UNION ALL
     SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, 'subscription'::text AS source_type,
            s.current_period_starts_at AS starts_at,
-           LEAST(s.ended_at, COALESCE(s.current_period_ends_at, s.ended_at)) AS ends_at,
+           LEAST(s.ended_at, s.current_period_ends_at, s.grace_cutoff_at) AS ends_at,
            s.id AS subscription_id,
-           LEAST(s.ended_at, COALESCE(s.current_period_ends_at, s.ended_at)) AS closes_at
+           LEAST(s.ended_at, s.current_period_ends_at, s.grace_cutoff_at) AS closes_at
     FROM billing.subscription_items si
     JOIN billing.subscriptions s
       ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id AND s.deleted_at IS NULL

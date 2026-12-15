@@ -117,6 +117,9 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 		for _, change := range configure {
 			change(w)
 		}
+		if w.cfg.Network.Enabled && w.deps.Network.Auth == nil {
+			w.deps.Network.Auth = a.auth.Authenticator()
+		}
 	})
 	a.alice, a.bob = authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
 	a.aliceToken = signIn(t, a.auth, a.alice).AccessToken

@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -18,8 +19,10 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/notice"
 )
@@ -157,6 +160,33 @@ func setMerchantControls(t *testing.T, a *authorityWorld, writes *ops.ProviderWr
 	}
 	_, err := a.alpha.Merchant().UpdateControls(t.Context(), p)
 	require.NoError(t, err)
+}
+
+func stageAndDiscardRenewal(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], sub *billing.Subscription, at time.Time) {
+	t.Helper()
+	limited := ops.ProviderWritesLimited
+	setMerchantControls(t, a, &limited, nil, "hold the renewal charge")
+	a.clock.advanceTo(at)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	settleOperations(t, fleet)
+
+	pending := getPendingActionsHTTP(t, a, a.aliceToken)
+	var chargeID string
+	for _, item := range pending.Items {
+		if item.Kind == "subscription_collection" && item.SubscriptionID != nil && *item.SubscriptionID == sub.ID {
+			chargeID = item.ID
+			break
+		}
+	}
+	require.NotEmpty(t, chargeID)
+	result, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
+		Items:  []billing.PendingActionRef{{ID: chargeID, Source: billing.PendingActionSourceAction}},
+		Reason: "operator discarded the renewal charge",
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Discarded, 1)
+	full := ops.ProviderWritesFull
+	setMerchantControls(t, a, &full, nil, "lift the hold")
 }
 
 func TestStagedActions(t *testing.T) {
@@ -516,6 +546,215 @@ func TestStagedActions(t *testing.T) {
 			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 				" WHERE merchant_id = $1 AND collection_bound_at IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')", a.alpha.MerchantID().UUID()).Scan(&boundCount))
 		require.Equal(t, 0, boundCount)
+	})
+
+	t.Run("OR-J16-S223/a-discarded-past-due-retry-stalls-with-access-kept-and-staff-charge-it-from-now", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		p.core.SetDecline("4242", "202")
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		current := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.NotNil(t, current.Dunning.NextRetryAt)
+		p.core.SetDecline("4242", "")
+		fleet := quietFleet(t, a.world)
+		charges := len(p.charges())
+		stageAndDiscardRenewal(t, a, fleet, sub, *current.Dunning.NextRetryAt)
+
+		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
+		require.Len(t, open, 1)
+		itemKey := incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", open[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		require.Equal(t, itemKey, items.Items[0].Key)
+		require.Contains(t, items.Items[0].Actions, string(incidents.ActionChargeFromNow))
+		require.Contains(t, items.Items[0].Actions, string(incidents.ActionEndSubscription))
+		current = subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.Nil(t, current.Dunning.NextRetryAt)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+
+		rt := internalengine.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			_, err := rt.SubscriptionLifecycleService.ReprojectAndSync(ctx, nil, sub.ID.UUID(), a.clock.Now(), subscriptions.ReprojectOptions{})
+			return err
+		}))
+		require.Nil(t, subscriptionState(t, a, sub.ID, "past_due").Dunning.NextRetryAt, "replaying the decline keeps the discarded retry cleared")
+
+		for _, days := range []int{1, 9, 30} {
+			a.clock.Advance(time.Duration(days) * 24 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			settleOperations(t, fleet)
+			runRegistered(t, fleet, "openrails.merchant_health", 1)
+			subscriptionState(t, a, sub.ID, "past_due")
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+		}
+		stillOpen := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
+		require.Len(t, stillOpen, 1)
+		require.Equal(t, open[0].ID, stillOpen[0].ID)
+		require.Equal(t, []string{itemKey}, incidentItems(t, a.alpha, open[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, ""))
+		require.Len(t, p.charges(), charges)
+
+		approved := approvedSales(p, "4242")
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := actOn(t, a, staff, open[0].ID, incidents.ActionChargeFromNow, billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+		subscriptionState(t, a, sub.ID, "active")
+		require.Len(t, p.charges(), charges+1)
+		require.Equal(t, approved+1, approvedSales(p, "4242"))
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+		require.Empty(t, incidentItems(t, a.alpha, open[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, ""))
+	})
+
+	t.Run("OR-J16-S224/a-discarded-past-due-retry-under-suspend-stalls-without-access-and-staff-end-it", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		p.core.SetDecline("4242", "202")
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		current := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.NotNil(t, current.Dunning.NextRetryAt)
+		p.core.SetDecline("4242", "")
+		fleet := quietFleet(t, a.world)
+		charges := len(p.charges())
+		stageAndDiscardRenewal(t, a, fleet, sub, *current.Dunning.NextRetryAt)
+
+		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
+		require.Len(t, open, 1)
+		require.Equal(t, []string{incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
+		current = subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.Nil(t, current.Dunning.NextRetryAt)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := actOn(t, a, staff, open[0].ID, incidents.ActionEndSubscription, billing.IncidentActionParams{Reason: "end the stalled membership", Expect: ptr(1)})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		subscriptionState(t, a, sub.ID, "ended")
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
+		require.Empty(t, incidentItems(t, a.alpha, open[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, ""))
+		require.Len(t, p.charges(), charges)
+	})
+
+	t.Run("OR-J16-S225/a-discarded-first-renewal-raises-one-stalled-item-and-staff-can-restart-billing", func(t *testing.T) {
+		a, _, sub := nmiEngineMembership(t)
+		expiry := sub.CurrentPeriodEndsAt.Add(12 * time.Hour)
+		credits, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: sub.CustomerID, Currency: "USD", Amount: decUSD(4_000_000),
+			Source: "critical", SourceID: "staged-renewal-credit", ExpiresAt: &expiry,
+		}})
+		require.NoError(t, err)
+		require.Len(t, credits, 1)
+		fleet := quietFleet(t, a.world)
+		stageAndDiscardRenewal(t, a, fleet, sub, sub.CurrentPeriodEndsAt.Add(time.Hour))
+		invoice := renewalInvoice(t, a, sub.ID, *sub.CurrentPeriodEndsAt)
+		same(t, decUSD(4_000_000), invoice.CreditedAmount)
+
+		open := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
+		require.Len(t, open, 1)
+		require.Equal(t, []string{incidents.DiscardedRenewalKey(sub.ID.UUID(), *sub.CurrentPeriodEndsAt)}, incidentItems(t, a.alpha, open[0].ID))
+		a.clock.Advance(25 * time.Hour)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, ""))
+		subscriptionState(t, a, sub.ID, "active")
+
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		now := a.clock.Now()
+		status, raw := actOn(t, a, staff, open[0].ID, incidents.ActionChargeFromNow, billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+		current := subscriptionState(t, a, sub.ID, "active")
+		sameInstant(t, now, *current.CurrentPeriodStartsAt)
+		require.Empty(t, incidentItems(t, a.alpha, open[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, ""))
+
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+			CustomerID: sub.CustomerID, Currency: "USD",
+		})
+		require.NoError(t, err)
+		require.Len(t, grants.Items, 2)
+		for _, grant := range grants.Items {
+			same(t, decUSD(0), grant.RemainingAmount)
+			require.NotNil(t, grant.ExpiresAt)
+			sameInstant(t, expiry, *grant.ExpiresAt)
+		}
+	})
+
+	t.Run("OR-J16-S227/a-discarded-nmi-schedule-retry-clears-when-the-provider-bills-the-next-period", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.card("202")
+		n.a.clock.advanceTo(n.due.Add(25 * time.Hour))
+		require.NotEmpty(t, n.p.core.RunDue())
+		require.NoError(t, n.p.persist(t.Context()))
+
+		limited := ops.ProviderWritesLimited
+		setMerchantControls(t, n.a, &limited, nil, "hold the dunning retry")
+		fleet := quietFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		declined := subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.NotNil(t, declined.Dunning)
+		require.NotNil(t, declined.Dunning.NextRetryAt)
+		if declined.Dunning.NextRetryAt.After(n.a.clock.Now()) {
+			n.a.clock.advanceTo(declined.Dunning.NextRetryAt.Add(time.Minute))
+		}
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+
+		charges := len(n.p.charges())
+		sales := len(n.p.core.Sales())
+		pending := getPendingActionsHTTP(t, n.a, n.a.aliceToken)
+		var rebillID string
+		for _, item := range pending.Items {
+			if item.Kind == "manual_rebill" && item.SubscriptionID != nil && *item.SubscriptionID == n.sub.ID {
+				rebillID = item.ID
+				break
+			}
+		}
+		require.NotEmpty(t, rebillID)
+		result, err := n.a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
+			Items:  []billing.PendingActionRef{{ID: rebillID, Source: billing.PendingActionSourceAction}},
+			Reason: "operator discarded the renewal charge",
+		})
+		require.NoError(t, err)
+		require.Len(t, result.Discarded, 1)
+		full := ops.ProviderWritesFull
+		setMerchantControls(t, n.a, &full, nil, "lift the hold")
+
+		open := incidentsOf(t, n.a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, "")
+		require.Len(t, open, 1)
+		require.Equal(t, []string{incidents.DiscardedRenewalKey(n.sub.ID.UUID(), *declined.CurrentPeriodEndsAt)}, incidentItems(t, n.a.alpha, open[0].ID))
+		current := subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.NotNil(t, current.Dunning)
+		require.Nil(t, current.Dunning.NextRetryAt)
+
+		n.a.clock.Advance(3 * 24 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.Len(t, n.p.charges(), charges)
+		require.Len(t, n.p.core.Sales(), sales)
+
+		require.True(t, n.p.core.ScheduleLive(n.schedule))
+		n.card("")
+		n.a.clock.advanceTo(n.p.core.Schedule(n.schedule).NextBilling)
+		require.NotEmpty(t, n.p.core.RunDue())
+		require.NoError(t, n.p.persist(t.Context()))
+		convergeNMISubscription(t, n.a, fleet, n.sub)
+		paid := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.True(t, paid.CurrentPeriodEndsAt.After(*declined.CurrentPeriodEndsAt))
+		require.Empty(t, incidentItems(t, n.a.alpha, open[0].ID))
+		require.Empty(t, incidentsOf(t, n.a.alpha, incidents.RenewalStalled, incidents.RenewalDiscarded, ""))
 	})
 
 	t.Run("CheckRelevance_supersedes_when_live_state_moves_before_firing", func(t *testing.T) {

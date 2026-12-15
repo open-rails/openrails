@@ -98,6 +98,7 @@ type CustomerSubscriptionResponse struct {
 	Price            *models.Price
 	ScheduledPrice   *models.Price
 	ScheduledProduct *models.Product
+	CanCancel        bool
 	Access           *billing.SubscriptionAccess
 	Dunning          *billing.SubscriptionDunning
 }
@@ -188,6 +189,13 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 	ids := make([]uuid.UUID, 0, 2*len(responses))
 	for _, resp := range responses {
 		resp.EvaluatedAt = at
+		if CancelModeFor(resp.Subscription, at) != CancelModeExternalPortal {
+			err := checkCustomerCancel(ctx, s.SubscriptionRepo.Database(), resp.Subscription, at)
+			if err != nil && !errors.Is(err, ErrSubscriptionNotActive) {
+				return err
+			}
+			resp.CanCancel = err == nil
+		}
 		if resp.Subscription.PriceID != uuid.Nil {
 			ids = append(ids, resp.Subscription.PriceID)
 		}
@@ -249,8 +257,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	if customer, _ := billing.ParseCustomerID(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
 		return ErrSubscriptionNotFound
 	}
-	if !providerCancellable(subscription.Status) || subscription.CancelAtPeriodEnd {
-		return ErrSubscriptionNotActive
+	if err := checkCustomerCancel(ctx, s.SubscriptionRepo.Database(), subscription, s.now()); err != nil {
+		return err
 	}
 
 	// OpenRails collects these renewals itself: the local cancel stops them.
@@ -349,8 +357,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err != nil {
 			return fmt.Errorf("lock subscription: %w", err)
 		}
-		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
-			return ErrSubscriptionNotActive
+		if err := checkCustomerCancel(ctx, txdb, locked, now); err != nil {
+			return err
 		}
 		q := txdb.Gen(ctx)
 		by := subscriptionlog.By(ctx, "cancel")
@@ -457,6 +465,22 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	}
 	if held != nil {
 		return held
+	}
+	return nil
+}
+
+func checkCustomerCancel(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
+	if !providerCancellable(sub.Status) {
+		return ErrSubscriptionNotActive
+	}
+	if sub.CancelAtPeriodEnd {
+		bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, d, sub, now)
+		if err != nil {
+			return err
+		}
+		if !bookOnly {
+			return ErrSubscriptionNotActive
+		}
 	}
 	return nil
 }

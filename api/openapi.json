@@ -3167,8 +3167,12 @@
         "x-openrails-auth": "public",
         "x-openrails-mounted-when": "solana",
         "x-openrails-errors": [
+          "already_owned",
           "checkout_session_not_payable",
+          "entitlement_required",
           "invalid_param",
+          "line_unavailable",
+          "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
           "service_unavailable"
@@ -35795,7 +35799,14 @@
             "$ref": "#/components/schemas/NetworkCustomerLink"
           },
           "payment_method_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -41618,6 +41629,9 @@
           },
           "cancel_portal_url": {
             "type": "string"
+          },
+          "can_cancel": {
+            "type": "boolean"
           },
           "access": {
             "$ref": "#/components/schemas/SubscriptionAccess"

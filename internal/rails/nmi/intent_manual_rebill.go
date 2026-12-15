@@ -201,7 +201,11 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingAction)
 		return intents.Parked("validate accepted rebill: " + err.Error())
 	}
 	if err := h.prepareProvider(ctx, in, p, client); err != nil {
-		return intents.Parked("prepare accepted rebill: " + err.Error())
+		reason := "prepare accepted rebill: " + err.Error()
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(in, "prepare accepted rebill", err)
+		}
+		return intents.Parked(reason)
 	}
 	first, err := h.validateAndFence(ctx, in, p, true)
 	if err != nil {
@@ -233,6 +237,12 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingAction)
 	})
 	if hitErr := hitFailpoint(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
+	}
+	if classifyNMIWriteError(err, nmiWriteCredentialsRejected) == nmiWriteCredentialsRejected {
+		if clearErr := intents.NewStore(h.DB).TakeBackProgress(ctx, in, intents.RebillSubmittedAtKey, intents.SubmittedDBAtKey); clearErr != nil {
+			return intents.Ambiguous("record rebill credential refusal: " + clearErr.Error())
+		}
+		return nmiAuthDenialOutcome(in, "NMI rebill", err)
 	}
 	if errors.Is(err, nmiint.ErrDuplicateTransaction) {
 		// The matching recent charge on this card and amount may be NMI's own
@@ -396,7 +406,11 @@ func (h *ManualRebillHandler) readReceipt(ctx context.Context, in gen.BillingAct
 func (h *ManualRebillHandler) obligationPaid(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload) (intents.Outcome, bool) {
 	receipt, found, err := h.readReceipt(ctx, in, p, "")
 	if err != nil {
-		return intents.Ambiguous("the period's order cannot be read before a new attempt: " + err.Error()), true
+		reason := "the period's order cannot be read before a new attempt: " + err.Error()
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(in, "NMI rebill read", err), true
+		}
+		return intents.Ambiguous(reason), true
 	}
 	if !found {
 		return intents.Outcome{}, false
@@ -414,7 +428,11 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 	since := p.Renewal.PeriodStart.UTC().Add(-24 * time.Hour)
 	rawTxns, err := client.ScheduleTransactions(ctx, []string{p.RailSubscriptionID}, since)
 	if err != nil {
-		return intents.Parked("read-before-write provider check failed: " + err.Error()), true
+		reason := "read-before-write provider check failed: " + err.Error()
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(in, "NMI rebill read", err), true
+		}
+		return intents.Parked(reason), true
 	}
 	var sub *models.Subscription
 	if len(rawTxns) > 0 {

@@ -121,6 +121,9 @@ func driftCandidateFromEndedRow(r gen.ListDriftEndedLocalProviderLiveRow) driftS
 	case r.EndedAt != nil:
 		t := r.EndedAt.UTC()
 		ended = &t
+	case r.BookEnd && r.CurrentPeriodEndsAt != nil:
+		t := r.CurrentPeriodEndsAt.UTC()
+		ended = &t
 	case r.CanceledAt != nil:
 		t := r.CanceledAt.UTC()
 		ended = &t
@@ -146,7 +149,7 @@ func driftCandidateFromEndedRow(r gen.ListDriftEndedLocalProviderLiveRow) driftS
 		PspID:                 r.PspID,
 		Rail:                  r.Rail,
 		RailSubscriptionID:    railSubID,
-		Status:                string(models.StatusEnded),
+		Status:                r.Status,
 		EndReason:             models.DerefStr(r.EndReason),
 		IsCanceled:            true,
 		StartedAt:             r.StartedAt.UTC(),
@@ -366,9 +369,21 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 	byCustomer := make(map[uuid.UUID][]driftScheduleCandidate)
 	customerOrder := make([]uuid.UUID, 0)
 	seenCust := make(map[uuid.UUID]bool)
+	readOnly := (controls.View{DB: p.e.DB}).Posture(ctx, mid).ReadOnly()
+	var out []ConvergeFinding
 	for _, r := range endedRows {
 		cand := driftCandidateFromEndedRow(r)
-		if !cand.HasRecentCharge && cand.HasOpenProviderCancel {
+		if r.BookEnd && r.Status != string(models.StatusEnded) {
+			f, err := p.handleSoloStillBillingDrift(ctx, q, scope, cand, now, refundSince, readOnly)
+			if err != nil {
+				return nil, err
+			}
+			if f != nil {
+				out = append(out, *f)
+			}
+			continue
+		}
+		if !r.BookEnd && !cand.HasRecentCharge && cand.HasOpenProviderCancel {
 			continue
 		}
 		if !seenCust[r.CustomerID] {
@@ -378,7 +393,7 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], cand)
 	}
 	if len(customerOrder) == 0 {
-		return nil, nil
+		return out, nil
 	}
 
 	peerRows, err := q.ListDriftPeerLiveSubscriptions(ctx, gen.ListDriftPeerLiveSubscriptionsParams{
@@ -393,9 +408,6 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], driftCandidateFromLiveRow(r))
 	}
 
-	readOnly := (controls.View{DB: p.e.DB}).Posture(ctx, mid).ReadOnly()
-
-	var out []ConvergeFinding
 	for _, custID := range customerOrder {
 		components := driftComponents(byCustomer[custID])
 		for _, comp := range components {
@@ -575,21 +587,24 @@ func (p *conPass) handleSoloStillBillingDrift(
 	}
 
 	ev := map[string]any{
-		"drift_class":          string(reconcile.DriftClassStillBillingCanceledSolo),
-		"customer_id":          solo.CustomerID.String(),
-		"subscription_id":      subID.String(),
-		"product_id":           prodID.String(),
-		"product_key":          solo.ProductKey,
-		"rail":                 solo.Rail,
-		"rail_subscription_id": solo.RailSubscriptionID,
-		"end_reason":           solo.EndReason,
-		"recent_charge_count":  solo.RecentChargeCount,
-		"verification_queued":  verificationQueued,
-		"has_active_access":    solo.HasActiveAccess,
-		"local_subscription":   localSnap.EvidenceMap(),
-		"blast_radius":         blast.EvidenceMap(),
+		"drift_class":             string(reconcile.DriftClassStillBillingCanceledSolo),
+		"customer_id":             solo.CustomerID.String(),
+		"subscription_id":         subID.String(),
+		"product_id":              prodID.String(),
+		"product_key":             solo.ProductKey,
+		"rail":                    solo.Rail,
+		"rail_subscription_id":    solo.RailSubscriptionID,
+		"end_reason":              solo.EndReason,
+		"recent_charge_count":     solo.RecentChargeCount,
+		"verification_queued":     verificationQueued,
+		"has_active_access":       solo.HasActiveAccess,
+		"provider_cancel_pending": solo.HasOpenProviderCancel,
+		"local_subscription":      localSnap.EvidenceMap(),
+		"blast_radius":            blast.EvidenceMap(),
 	}
-	recommend.NewOffers(recommendedAction, offersMap).Apply(ev)
+	if solo.Status == string(models.StatusEnded) {
+		recommend.NewOffers(recommendedAction, offersMap).Apply(ev)
+	}
 	if psEv := solo.Provider.EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}
@@ -604,6 +619,11 @@ func (p *conPass) handleSoloStillBillingDrift(
 	}
 	var action string
 	switch {
+	case solo.Status != string(models.StatusEnded) && solo.HasOpenProviderCancel:
+		action = fmt.Sprintf("NMI schedule %s is still live with a stop queued. Verify the stop before the next rebill.", solo.RailSubscriptionID)
+	case solo.Status != string(models.StatusEnded):
+		action = fmt.Sprintf("The import schedules %s to end on %s while its NMI schedule is live. If the source cancellation is confirmed, cancel the subscription before NMI's next rebill and keep its paid access.",
+			subID, solo.EndedAt.UTC().Format(time.RFC3339))
 	case solo.HasRecentCharge && len(targetedPayments) > 0:
 		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_and_refund to stop the schedule and refund its most recent post-cancel charge within the last month, cancel_provider_schedule to stop without refunding, or dismiss.",
 			nonEmptyOr(solo.EndReason, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,

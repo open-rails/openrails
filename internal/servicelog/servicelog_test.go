@@ -47,6 +47,7 @@ func (r subRow) Scan(dest ...any) error {
 		s.TermsCurrency, s.TermsCadenceHours, s.TermsCadenceMonths, s.TermsAnchorAt, s.TermsDueAt,
 		s.RailState, s.PendingFromPriceID, s.PendingPriceID, s.PendingQuantity, s.PendingEffectiveAt,
 		s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt, s.CancelAtPeriodEnd, s.EndReason,
+		s.GraceCutoffAt,
 	}
 	if len(dest) != len(vals) {
 		return fmt.Errorf("GetSubscriptionByID column count changed: got %d, want %d", len(dest), len(vals))

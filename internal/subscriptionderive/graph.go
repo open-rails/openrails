@@ -342,6 +342,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 			d.nodeCycleLedger,
 			d.nodeCanonical,
 			d.inPolicy,
+			d.inEvidenceFloor,
 			d.inHistoryCursor,
 			d.inNow,
 		},
@@ -362,6 +363,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 			s2 := causalgraph.Read(ctx, d.nodeCycleLedger)
 			can := causalgraph.Read(ctx, d.nodeCanonical)
 			policy := causalgraph.Read(ctx, d.inPolicy)
+			evidenceFloor := causalgraph.Read(ctx, d.inEvidenceFloor)
 			if len(policy.Tiers) == 0 {
 				policy = collection.DefaultPolicy
 			}
@@ -381,6 +383,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 					Now:                now,
 					Policy:             policy,
 					Controls: MerchantControls{
+						EvidenceFloor: evidenceFloor,
 						HistoryCursor: cloneTimePtr(historyCursor),
 					},
 				},
@@ -390,6 +393,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 				observations: can.observations,
 				invoices:     can.invoices,
 				attempts:     can.attempts,
+				actions:      can.actions,
 			}
 			return resolveStage3(ci, st, s2)
 		},
@@ -815,7 +819,9 @@ func stage1Eq(a, b stage1State) bool {
 		equalTimePtr(a.importCancelAt, b.importCancelAt) &&
 		equalTimePtr(a.importEndedAt, b.importEndedAt) &&
 		reflect.DeepEqual(a.importReason, b.importReason) &&
-		a.importCAPE == b.importCAPE
+		a.importCAPE == b.importCAPE &&
+		a.bookCutover.Equal(b.bookCutover) &&
+		equalTimePtr(a.bookAccessEnd, b.bookAccessEnd)
 }
 
 func obsPtrExactEq(a, b *ObservationFact) bool {
@@ -831,8 +837,7 @@ func stage2Eq(a, b stage2Result) bool {
 		equalTimePtr(a.paidThrough, b.paidThrough) &&
 		equalTimePtr(a.unpaidCycleDue, b.unpaidCycleDue) &&
 		a.latestSettledPaymentAt.Equal(b.latestSettledPaymentAt) &&
-		maps.Equal(a.reversedPaymentIDs, b.reversedPaymentIDs) &&
-		equalTimePtr(a.rejectedPassOverNext, b.rejectedPassOverNext)
+		maps.Equal(a.reversedPaymentIDs, b.reversedPaymentIDs)
 }
 
 func paidSpanEq(a, b PaidSpan) bool {
@@ -866,13 +871,15 @@ func dunningCaseEq(a, b *DerivedDunningCase) bool {
 		reflect.DeepEqual(a.State, b.State) &&
 		a.TerminalOutcome == b.TerminalOutcome &&
 		equalTimePtr(a.TerminalAt, b.TerminalAt) &&
+		equalTimePtr(a.ConfirmedFailureAt, b.ConfirmedFailureAt) &&
 		a.TerminalCertainty == b.TerminalCertainty &&
 		a.IssuerDeferred == b.IssuerDeferred &&
 		reflect.DeepEqual(a.TriggerAttemptID, b.TriggerAttemptID) &&
 		attemptPtrEq(a.TriggerAttempt, b.TriggerAttempt) &&
 		a.AdviceReason == b.AdviceReason &&
 		reflect.DeepEqual(a.WakeFactID, b.WakeFactID) &&
-		a.UnknownCycle == b.UnknownCycle
+		a.UnknownCycle == b.UnknownCycle &&
+		a.DiscardedRetryResolved == b.DiscardedRetryResolved
 }
 
 func attemptPtrEq(a, b *AttemptFact) bool {
@@ -928,6 +935,7 @@ func derivedSubEq(a, b DerivedSubscription) bool {
 		equalTimePtr(a.StartedAt, b.StartedAt) &&
 		equalTimePtr(a.CurrentPeriodStartsAt, b.CurrentPeriodStartsAt) &&
 		equalTimePtr(a.CurrentPeriodEndsAt, b.CurrentPeriodEndsAt) &&
+		equalTimePtr(a.GraceCutoffAt, b.GraceCutoffAt) &&
 		equalTimePtr(a.UnpaidCycleDue, b.UnpaidCycleDue) &&
 		equalTimePtr(a.CanceledAt, b.CanceledAt) &&
 		equalTimePtr(a.EndedAt, b.EndedAt) &&
@@ -937,6 +945,7 @@ func derivedSubEq(a, b DerivedSubscription) bool {
 		equalTimePtr(a.ProviderReadAt, b.ProviderReadAt) &&
 		equalTimePtr(a.DeletedAt, b.DeletedAt) &&
 		a.UnverifiedRisk == b.UnverifiedRisk &&
+		a.BookOnlyEnd == b.BookOnlyEnd &&
 		a.EvidenceFloored == b.EvidenceFloored &&
 		reflect.DeepEqual(a.TerminalHold, b.TerminalHold) &&
 		dunningCaseEq(a.Dunning, b.Dunning) &&

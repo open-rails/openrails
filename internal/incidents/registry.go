@@ -13,6 +13,9 @@ package incidents
 
 import (
 	"slices"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -140,11 +143,11 @@ const (
 	// ActionCancelOperation cancels the provider operations the items name
 	// that never reached their provider.
 	ActionCancelOperation Action = "cancel_operation"
-	// ActionChargeFromNow passes over an elapsed engine renewal's periods
+	// ActionChargeFromNow passes over a stalled engine renewal's periods
 	// unbilled and collects the renewal from now through the normal path.
 	ActionChargeFromNow Action = "charge_from_now"
 	// ActionEndSubscription ends a subscription locally: as a merchant cancel
-	// when its engine renewal elapsed (renewal.stalled), or as provider_ended
+	// when its renewal stalled (renewal.stalled), or as provider_ended
 	// when its provider reports it is not on this account (drift.wrong_account).
 	ActionEndSubscription Action = "end_subscription"
 	// ActionSoftDeleteSubscription soft-deletes a zero-payment subscription
@@ -203,8 +206,7 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionReleaseSale:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 }
 
-// IsRenewalRecovery reports whether a decides an elapsed engine renewal:
-// it skips items that no longer are one and may act on every open item.
+// IsRenewalRecovery reports whether a decides a stalled renewal.
 func (a Action) IsRenewalRecovery() bool {
 	return a == ActionChargeFromNow || a == ActionEndSubscription
 }
@@ -324,4 +326,9 @@ func Label(name string) string {
 		return t.Label
 	}
 	return name
+}
+
+// DiscardedRenewalKey identifies the unpaid period within the merchant's incident.
+func DiscardedRenewalKey(subscription uuid.UUID, due time.Time) string {
+	return subscription.String() + ":" + due.UTC().Format(time.RFC3339Nano)
 }

@@ -402,7 +402,7 @@ func (h *CardSaleIntentHandler) resolveStripeSaleNotExecuted(ctx context.Context
 		if found {
 			return intents.Outcome{}, intents.RejectResolution("Stripe holds SetupIntent %s for this checkout; resolve with its receipt or wait for verification", setup.ID)
 		}
-		return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no SetupIntent"), nil
+		return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no SetupIntent")
 	}
 	if intents.EvidenceString(in, stripeSaleIntentKey) != "" {
 		return intents.Outcome{}, intents.RejectResolution("sale already has a Stripe payment; wait for readback or resolve with its receipt")
@@ -427,7 +427,7 @@ func (h *CardSaleIntentHandler) resolveStripeSaleNotExecuted(ctx context.Context
 	if found {
 		return intents.Outcome{}, intents.RejectResolution("Stripe holds PaymentIntent %s for this sale; resolve with its receipt or wait for verification", result.PaymentIntentID)
 	}
-	return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no PaymentIntent"), nil
+	return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no PaymentIntent")
 }
 
 // authenticationAbandoned: a buyer who started an issuer challenge and never

@@ -10,6 +10,7 @@ migration 0006_duplicate_resolutions.up.sql sha256:5128f60e154111d47c5db4a40e87a
 migration 0007_import_first_active_as_of.up.sql sha256:42100033102a86551a2bf232a2749d76d5ac33819cd65aee7c59f9f2f33d8c05
 migration 0008_fix_derived_access_helpers.up.sql sha256:7e3b4dadece790f342083329f7773613e237a428de884c64db9d4bff279f01c3
 migration 0009_subscription_facts.up.sql sha256:820db61fa20e868ed280191a7f450e2c5872fc915efcb43fde7998e56fc6bad5
+migration 0010_subscription_grace_cutoff.up.sql sha256:8bbff16b1c7577f0b1cf6e91ad814d2d49775592f04749de41f5b00cfcf02f12
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3209,6 +3210,7 @@ table billing.subscriptions
   column calendar_anchor_at timestamp with time zone
   column cancel_at_period_end boolean NOT NULL DEFAULT false
   column end_reason text
+  column grace_cutoff_at timestamp with time zone
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_calendar_anchor_check CHECK (((calendar_anchor_at IS NULL) OR (collection_policy = 'engine'::text)))
   constraint subscriptions_cancel_at_period_end_check CHECK (((NOT cancel_at_period_end) OR ((status = 'active'::text) AND (canceled_at IS NOT NULL) AND (end_reason IS NOT NULL) AND (ended_at IS NULL) AND (current_period_ends_at IS NOT NULL))))

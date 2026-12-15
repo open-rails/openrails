@@ -105,6 +105,23 @@ func PSPCredentials(merchant, psp uuid.UUID, reason string) Hold {
 		Evidence: map[string]any{"psp_id": billing.PSPID(psp).String(), "detail": reason}}
 }
 
+const credentialsRefused = "provider_refused"
+
+// PSPCredentialsRefused waits for configuration recovery after a provider
+// refusal. A configured key or successful read does not prove write access.
+func PSPCredentialsRefused(merchant, psp uuid.UUID, reason string) Hold {
+	h := PSPCredentials(merchant, psp, reason)
+	h.Evidence[credentialsRefused] = true
+	return h
+}
+
+func refusedCredentials(f gen.BillingIncident) bool {
+	var refusal struct {
+		Refused bool `json:"provider_refused"`
+	}
+	return json.Unmarshal(f.Evidence, &refusal) == nil && refusal.Refused
+}
+
 // UnavailableAfter is how long a PSP fails to answer before what needs it
 // waits on it instead of retrying.
 const UnavailableAfter = time.Hour
@@ -275,7 +292,9 @@ func Park(ctx context.Context, q *gen.Queries, h Hold) (uuid.UUID, error) {
 		f, err := q.GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{Type: h.Type, Subject: h.Subject, MerchantID: merchant, PspID: h.PSP})
 		switch {
 		case err == nil && f.State == incidents.StateOpen:
-			h.ID = f.ID
+			if h.Evidence[credentialsRefused] != true || refusedCredentials(f) {
+				h.ID = f.ID
+			}
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			return uuid.Nil, err
 		}

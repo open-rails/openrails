@@ -196,7 +196,7 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 		}
 		appliedTerms := terms
 		if fullyCredited && appliedTerms.Amount > 0 {
-			drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
 				Operation: ledger.OpInvoice,
 				Source:    "upgrade_credit",
 				SourceID:  "upgrade:" + key,
@@ -270,7 +270,7 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 		}
 		appliedTerms := terms
 		if fullyCredited && appliedTerms.Amount > 0 {
-			drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+			drawn, derr := drawFiatCredit(ctx, d, s.now(), c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
 				Operation: ledger.OpInvoice,
 				Source:    "upgrade_credit",
 				SourceID:  "seats:" + key,
@@ -389,13 +389,14 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		// upgrades settle inline above).
 		if terms.Amount > 0 && terms.ItemChange == nil {
 			creditNeed := terms.Amount
-			avail, cerr := previewFiatCredit(ctx, d.Gen(ctx), mid.UUID(), terms.CustomerID, terms.Currency, creditNeed, s.now())
+			now := s.now()
+			avail, cerr := previewFiatCredit(ctx, d.Gen(ctx), mid.UUID(), terms.CustomerID, terms.Currency, creditNeed, now)
 			if cerr != nil {
 				return cerr
 			}
 			if avail > 0 && avail < terms.Amount {
 				if _, minErr := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount-avail); minErr == nil {
-					drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, terms.CustomerID, terms.Currency, avail, "upgrade", upgradeCreditDraw(key).Coord, nil)
+					drawn, derr := drawFiatCredit(ctx, d, now, terms.CustomerID, terms.Currency, avail, "upgrade", upgradeCreditDraw(key).Coord, nil)
 					if derr != nil {
 						return derr
 					}

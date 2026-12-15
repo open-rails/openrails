@@ -152,7 +152,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	if err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
 			if intent.PspID != nil && *intent.PspID != uuid.Nil {
-				return intents.BeforeEffect(intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected)))
+				return intents.BeforeEffect(intents.Blocked(holds.PSPCredentialsRefused(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected)))
 			}
 			if intent.Attempts >= nmiDenialMaxAttempts {
 				return intents.Terminal(intents.NMIDeleteCredentialRejected)
@@ -206,7 +206,7 @@ func cardDeleteWriteOutcome(intent gen.BillingAction, err error) intents.Outcome
 		return intents.UnprovenBeforeEffect(intent, "nmi vault delete held by posture gate: "+err.Error())
 	case nmiWriteCredentialsRejected:
 		if intent.PspID != nil && *intent.PspID != uuid.Nil {
-			return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+			return intents.Blocked(holds.PSPCredentialsRefused(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
 		}
 		if intent.Attempts >= nmiDenialMaxAttempts {
 			return intents.Terminal(intents.NMIDeleteCredentialRejected)
@@ -476,7 +476,7 @@ func retiredDeleteWriteOutcome(intent gen.BillingAction, err error) intents.Outc
 		return intents.UnprovenBeforeEffect(intent, "nmi retired credential delete held by posture gate: "+err.Error())
 	case class == nmiWriteCredentialsRejected:
 		if intent.PspID != nil && *intent.PspID != uuid.Nil {
-			return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+			return intents.Blocked(holds.PSPCredentialsRefused(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
 		}
 		return intents.Retryable(intents.NMIDeleteCredentialRejected)
 	case errors.Is(err, payments.ErrPaymentMethodVaultUnqualified):

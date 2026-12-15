@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 const pausedEndedNMICancelBatch = 500
@@ -41,6 +42,9 @@ func StagePausedEndedNMICancel(ctx context.Context, database *db.DB, sub *models
 	err := database.RunInTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
+		if bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, txdb, sub, now); err != nil || bookOnly {
+			return err
+		}
 		key := intents.NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)
 		existing, err := q.GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{
 			MerchantID:     sub.MerchantID,

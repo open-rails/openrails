@@ -16,14 +16,13 @@ import (
 func resolveStage5(ci canonicalInput, st stage1State, s2 stage2Result, out DerivedSubscription) ([]DesiredIntent, []DesiredNotification) {
 	var intents []DesiredIntent
 
-	// 1. provider_cancel: stop the remote schedule when canceled/ended and not
-	// already confirmed gone at the provider. Subscriptions imported already
-	// ended are reconciled via operator drift actions, never auto-canceled.
+	// 1. provider_cancel: stop the remote schedule when canceled/ended.
+	// A book never cancels at a provider. Staff triage book-only ends.
 	if (out.Status == models.StatusEnded || out.CancelAtPeriodEnd) &&
 		out.RailSubscriptionID != "" &&
 		out.CollectionPolicy != models.CollectionPolicyEngine &&
 		!providerAlreadyGone(st) &&
-		!isEndedFromImportOnly(ci, st, out) &&
+		!out.BookOnlyEnd &&
 		!isHistoricalBackfillEnd(ci, st, out) &&
 		!isCanceledFromProviderOnly(ci, st, out) {
 		anchor := cancelAnchorTime(ci, out)
@@ -276,26 +275,6 @@ func providerAlreadyGone(st stage1State) bool {
 	return o.Status == ObsStatusCanceled || o.Status == ObsStatusExpired || (o.Status == ObsStatusAbsent && o.ExhaustiveRoster)
 }
 
-func isEndedFromImportOnly(ci canonicalInput, st stage1State, out DerivedSubscription) bool {
-	if out.Status != models.StatusEnded || out.CancelAtPeriodEnd || !st.hasImport || st.importStatus != models.StatusEnded {
-		return false
-	}
-	if out.Dunning != nil && out.Dunning.TerminalOutcome != 0 {
-		return false
-	}
-	for _, f := range ci.facts {
-		switch f.Type {
-		case FactCancelRequested, FactReinstateRequested, FactResumeRequested:
-			return false
-		}
-	}
-	return true
-}
-
-// isHistoricalBackfillEnd reports whether a pre-0009 ended subscription has no
-// live provider schedule observation, no post-migration lifecycle facts, and no
-// existing provider_cancel action — so reprojection must not fabricate a new
-// remote cancel or deletion schedule for historical already-ended rows.
 func isHistoricalBackfillEnd(ci canonicalInput, st stage1State, out DerivedSubscription) bool {
 	if out.Status != models.StatusEnded || out.CancelAtPeriodEnd {
 		return false

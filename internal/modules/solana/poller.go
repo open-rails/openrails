@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	chainrpc "github.com/gagliardetto/solana-go/rpc"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
@@ -58,6 +59,8 @@ type InvoiceSettler interface {
 	// SettleSolanaTransfer settles one transfer on a purchase's reference
 	// exactly once, crediting the purchase when the transfer pays it.
 	SettleSolanaTransfer(ctx context.Context, collectionID uuid.UUID, t ObservedTransfer) (*Receipt, error)
+	// ExpireSolanaCheckout returns checkout credit after a clean, unpaid watch.
+	ExpireSolanaCheckout(ctx context.Context, d *db.DB, collection gen.BillingPaymentCollection) error
 	// ConfirmSolanaSubscribeSession enrolls a recurring subscribe once the
 	// signature is verified as its first payment, returning
 	// ErrSolanaSubscribePending while the transaction is not yet readable.
@@ -299,7 +302,7 @@ func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPa
 		id := r.MerchantID.String() + "/" + r.ID.String()
 		if err != nil {
 			failed.Add(id, fmt.Errorf("check: %w", err))
-			next = errorRecheck
+			next = max(next, errorRecheck)
 		} else if ended {
 			continue
 		}
@@ -337,6 +340,14 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	// A read proves the history only up to when it began: one begun before
 	// the watch's end neither ends it nor gives it up.
 	began := p.clock.Now()
+	holdsCredit := false
+	if row.CheckoutSessionID != nil && !w.Paid() {
+		checkout, err := p.db.Gen(ctx).GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: *row.CheckoutSessionID})
+		if err != nil {
+			return 0, false, err
+		}
+		holdsCredit = checkout.CreditedAmount > 0 && checkout.CollectionID != nil && *checkout.CollectionID == row.ID
+	}
 	readErr := func() error {
 		rpc, err := p.rpcBuilder.Resolve(ctx, mid)
 		if err != nil {
@@ -346,7 +357,16 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 			return errRPCNotArmed
 		}
 		if w.Kind == ReferencePurchase {
-			return p.settlePurchase(ctx, rpc, w, row, railState, lease)
+			if holdsCredit && w.BuiltValidHeight != nil && !began.Before(w.EndsAt) {
+				height, err := rpc.GetBlockHeight(ctx, chainrpc.CommitmentFinalized)
+				if err != nil {
+					return err
+				}
+				if height <= uint64(max(*w.BuiltValidHeight, 0)) {
+					return errAwaitingFinality
+				}
+			}
+			return p.settlePurchase(ctx, rpc, w, row, railState, lease, holdsCredit)
 		}
 		if w.Paid() {
 			return nil
@@ -376,12 +396,15 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	now := p.clock.Now()
 	next, end := watchStep(w, began, readErr)
 	if end {
-		if err := p.finishWatch(ctx, mid, w, lease, now); err != nil {
+		if err := p.finishWatch(ctx, mid, w, current, lease, now); err != nil {
 			return 0, false, err
 		}
 		return 0, true, nil
 	}
 	if why := unreadable(w, began, readErr); why != "" {
+		if holdsCredit {
+			return time.Hour, false, readErr
+		}
 		if err := p.abandon(ctx, mid, w, row.PspID, lease, why, now); err != nil {
 			return 0, false, errors.Join(readErr, err)
 		}
@@ -393,9 +416,15 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 // finishWatch ends a watch whose chain history was cleanly read past its end
 // (or a subscribe once paid). An unpaid collection still waiting on its
 // customer closes expired on that chain evidence so retention can prune it.
-func (p *SolanaPayPoller) finishWatch(ctx context.Context, mid billing.MerchantID, w Watch, lease, now time.Time) error {
+func (p *SolanaPayPoller) finishWatch(ctx context.Context, mid billing.MerchantID, w Watch, collection gen.BillingPaymentCollection, lease, now time.Time) error {
 	return p.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
+		d := p.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		if collection.CheckoutSessionID != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: collection.CustomerID}); err != nil {
+				return err
+			}
+		}
 		ended, err := EndWatch(ctx, q, mid.UUID(), w.ID, lease, now)
 		if err != nil || !ended || w.Paid() {
 			return err
@@ -408,7 +437,10 @@ func (p *SolanaPayPoller) finishWatch(ctx context.Context, mid billing.MerchantI
 			Reason:     &reason,
 			Now:        now,
 		})
-		return err
+		if err != nil || collection.CheckoutSessionID == nil {
+			return err
+		}
+		return p.settler.ExpireSolanaCheckout(ctx, d, collection)
 	})
 }
 
@@ -504,7 +536,7 @@ var errHistoryGap = errors.New("solana: node does not hold the reference's histo
 // otherwise newer signatures arrived and the walk goes down again. A short
 // answer is trusted only from a node that holds both its cursor and the
 // newest signature already processed.
-func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, lease time.Time) error {
+func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, lease time.Time, holdsCredit bool) error {
 	seen, below, stack := w.SeenUntil, w.ScanBelow, append([]string{}, w.ScanStack...)
 	if len(stack) == 0 {
 		stack, below = []string{""}, ""
@@ -542,7 +574,7 @@ func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPC
 			if page[i].HasError {
 				continue
 			}
-			if err := p.settleSignature(ctx, rpc, w, session, railState, page[i].Signature); err != nil {
+			if err := p.settleSignature(ctx, rpc, w, session, railState, page[i].Signature, holdsCredit); err != nil {
 				return errors.Join(err, save())
 			}
 		}
@@ -584,7 +616,7 @@ func nonEmptyAll(values ...string) []string {
 // settleSignature reads one transaction and records it through the purchase.
 // Only an error worth retrying is returned: a transaction that is foreign,
 // failed or unreadable is recorded as such.
-func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, signature string) error {
+func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, signature string, holdsCredit bool) error {
 	// OpenRails built the transaction and stamped its memo.
 	policy := solanarpc.MemoRequired
 	octx, cancel := context.WithTimeout(ctx, observeTimeout)
@@ -610,6 +642,9 @@ func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RP
 	}
 	if receipt.ReviewReason != "" {
 		p.Log.WarnContext(ctx, "Solana transfer recorded for review", "reference", w.Reference, "signature", signature, "disposition", receipt.Disposition, "reason", receipt.ReviewReason)
+		if holdsCredit && receipt.Disposition == Review {
+			return fmt.Errorf("requiring review: %s", receipt.ReviewReason)
+		}
 	}
 	return nil
 }

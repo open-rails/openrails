@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // NMICancelAdapter implements verify-then-execute deletion of an NMI
@@ -80,6 +81,15 @@ func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.Billin
 		return intents.Relevance{}, err
 	}
 	target, _ := intents.AcceptedNMIDeleteTarget(intent)
+	if intent.Origin == string(intents.OriginSystem) && intent.DestructiveActionID == nil && target.DisputeID == "" && target.Chargeback == "" {
+		bookOnly, err := subscriptionlog.BookOnlyNMIEnd(ctx, h.DB, sub, h.now())
+		if err != nil {
+			return intents.Relevance{}, err
+		}
+		if bookOnly {
+			return intents.SupersededBy("the imported end does not authorize a provider stop"), nil
+		}
+	}
 	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
 		active, reason, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, target.DisputeID)
 		if derr != nil {
@@ -138,7 +148,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 	present, err := h.subscriptionPresent(ctx, client, psid)
 	if err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent.Attempts, "provider read before delete", err)
+			return nmiAuthDenialOutcome(intent, "provider read before delete", err)
 		}
 		if isPermanentNMIV5Refusal(err) {
 			return intents.Terminal("provider read before delete refused permanently: " + err.Error())
@@ -203,7 +213,7 @@ func (h *NMICancelAdapter) deleteWriteOutcome(ctx context.Context, client *nmiin
 	case nmiWriteDisarmed:
 		return intents.UnprovenBeforeEffect(intent, "nmi delete held by posture gate: "+err.Error())
 	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent.Attempts, "delete_subscription", err)
+		return nmiAuthDenialOutcome(intent, "delete_subscription", err)
 	case nmiWriteNotDispatched:
 		return intents.Retryable("delete_subscription not dispatched: " + err.Error())
 	case nmiWriteRefused:

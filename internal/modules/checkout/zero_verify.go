@@ -152,6 +152,9 @@ func (h *CardSaleIntentHandler) handleNMIZeroVerifyError(
 	createdVaultID string,
 	callErr error,
 ) intents.Outcome {
+	if !p.NewCard && errors.Is(callErr, rails.ErrCredentialsRejected) && !rails.RequiresVerification(callErr) {
+		return h.saleCredentialsRefused(ctx, in, p)
+	}
 	duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
 	if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && !errors.Is(callErr, charge.ErrNotDispatched) && rails.RequiresVerification(callErr) {
 		return intents.Ambiguous("zero-amount verification outcome requires provider verification")

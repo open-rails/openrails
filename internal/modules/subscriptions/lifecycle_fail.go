@@ -240,12 +240,9 @@ func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, 
 // PassOverNMIDunningNearNextBill gives up on collecting the current missed
 // renewal period of an nmi_schedule subscription when NMI's next scheduled
 // rebill is within collection.NMIDunningCutoffBeforeNextBill (72 hours).
-// It supersedes any unsubmitted system manual_rebill for the missed period,
-// voids its open renewal invoice, and returns the subscription to active
-// (dunning_state = NULL, current_period_ends_at = nextBillingAt) without ending
-// the subscription, revoking access, or queuing a provider cancel, so NMI's
-// scheduled rebill runs fresh on the next period. Reports whether the
-// subscription transitioned.
+// It supersedes any unsubmitted system manual_rebill. The subscription stays
+// past_due waiting for NMI, with access governed by the dunning policy.
+// Reports whether it recorded the pass-over and reprojected the subscription.
 func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx context.Context, dbb *db.DB, sub *models.Subscription) (bool, error) {
 	belief := sub.CurrentPeriodEndsAt
 	if belief == nil {
@@ -310,7 +307,7 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 		if out.After != nil {
 			*sub = *out.After
 		}
-		passedOver = out.After != nil && out.After.Status == models.StatusActive
+		passedOver = true
 		return nil
 	})
 	return passedOver, err
@@ -655,6 +652,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			s.Log.ErrorContext(ctx, "Failed to reproject subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
+		}
+		if h := derived.TerminalHold; h != nil && h.Control == incidents.ControlDisarmed {
+			held = TerminalHold{Reason: h.Reason, Control: h.Control, Remedy: SwitchRemedy}
 		}
 
 		if subscription.Status == models.StatusPastDue {

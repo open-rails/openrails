@@ -652,6 +652,21 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 			}
 		}
 	}
+	refreshed, changed, err := s.rt.Checkouts.RequoteCredit(ctx, session)
+	if err != nil {
+		return nil, false, err
+	}
+	session = refreshed
+	if changed {
+		view, err := s.checkoutView(ctx, refreshed, &actor)
+		if err != nil {
+			return nil, false, invoices.ErrTotalChanged
+		}
+		return nil, false, &checkout.TotalChangedError{
+			Session: view,
+			Message: "Your credit balance changed since this checkout was opened. Review the amount due before paying.",
+		}
+	}
 	expectedTotal, err := moneyutil.ParseWire(session.Reg, models.DerefStr(session.Currency), p.ExpectedTotal)
 	if err != nil || session.AmountDue() != expectedTotal {
 		currentView, verr := s.checkoutView(ctx, session, &actor)
@@ -660,7 +675,11 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		}
 		return nil, false, invoices.ErrTotalChanged
 	}
-	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
+	payment := &p.Payment
+	if p.Payment == (billing.PaymentParams{}) && expectedTotal == 0 {
+		payment = nil
+	}
+	pay, err := readInvoicePayment(payment, p.Reusable, p.KeepDefault)
 	if err != nil {
 		return nil, false, err
 	}
@@ -679,10 +698,26 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	}
 	user := &checkout.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
 	identify := func(ctx context.Context, user *checkout.CustomerIdentity) error { return s.identify(ctx, actor, user) }
-	outcome, err := s.rt.Collector.PayCheckout(ctx, session, checkout.InvoicePayInput{
-		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
-		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
-	})
+	var outcome checkout.InvoiceCharge
+	if payment == nil {
+		err = s.rt.Checkouts.PayFromCredit(ctx, session)
+	} else {
+		outcome, err = s.rt.Collector.PayCheckout(ctx, session, checkout.InvoicePayInput{
+			PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
+			User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
+		})
+	}
+	if errors.Is(err, invoices.ErrTotalChanged) {
+		current, _, rerr := s.rt.Checkouts.RequoteCredit(ctx, session)
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		view, rerr := s.checkoutView(ctx, current, &actor)
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		return nil, false, &checkout.TotalChangedError{Session: view}
+	}
 	if err != nil {
 		return nil, false, err
 	}

@@ -131,6 +131,7 @@ type PaymentParams struct {
 // customer's choice to keep a new card. The card paid with becomes the
 // customer's default card unless KeepDefault keeps the one they have; the
 // subscriptions it pays then keep it as their own card.
+// An open one-off checkout fully funded by credit uses an empty Payment.
 type PayParams struct {
 	Payment       PaymentParams   `json:"payment"`
 	ExpectedTotal catalog.Decimal `json:"expected_total"`

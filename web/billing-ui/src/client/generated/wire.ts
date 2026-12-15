@@ -2675,7 +2675,7 @@ export type PayNetworkCheckoutParams = {
 export type PayNetworkCheckoutResponse = {
   checkout_session: CheckoutSession
   link: NetworkCustomerLink
-  payment_method_id: string
+  payment_method_id: string | null
 }
 
 export type PayParams = {
@@ -3852,6 +3852,7 @@ export type Subscription = {
   product?: ProductSummary
   card?: CardDetails
   cancel_portal_url?: string
+  can_cancel?: boolean
   access?: SubscriptionAccess
   next_action: NextAction | null
   created_at: string

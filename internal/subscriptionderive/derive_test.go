@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/causalgraph"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
@@ -328,7 +329,7 @@ func TestNMI6MonthResumeCutoffAnd72hCutoff(t *testing.T) {
 		require.False(t, hasIntentKind(got.DesiredIntents, IntentManualRebill))
 	})
 
-	t.Run("verified_pass_over_returns_active_while_unverified_waits_provider", func(t *testing.T) {
+	t.Run("a_pass_over_waits_for_nmi_without_a_paid_period", func(t *testing.T) {
 		nov13 := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 		dec13 := nov13.Add(30 * 24 * time.Hour)
 		jan12 := dec13.Add(30 * 24 * time.Hour)
@@ -347,8 +348,14 @@ func TestNMI6MonthResumeCutoffAnd72hCutoff(t *testing.T) {
 		}
 		gotOK := Derive(inOK)
 		require.NoError(t, ValidateDerivedInvariants(gotOK))
-		require.Equal(t, models.StatusActive, gotOK.Status)
-		require.True(t, gotOK.CurrentPeriodEndsAt.Equal(jan12))
+		require.Equal(t, models.StatusPastDue, gotOK.Status)
+		require.NotNil(t, gotOK.Dunning)
+		require.Equal(t, collection.WaitProvider, gotOK.Dunning.Wait)
+		require.Nil(t, gotOK.Dunning.NextAttemptAt)
+		require.NotNil(t, gotOK.CurrentPeriodEndsAt)
+		require.False(t, gotOK.CurrentPeriodEndsAt.After(dec13))
+		require.False(t, hasIntentKind(gotOK.DesiredIntents, IntentManualRebill))
+		require.False(t, hasIntentKind(gotOK.DesiredIntents, IntentProviderCancel))
 
 		// Unverified: never paid prior cycle -> must stay past_due WaitProvider!
 		inBad := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, nearNext)
@@ -363,6 +370,59 @@ func TestNMI6MonthResumeCutoffAnd72hCutoff(t *testing.T) {
 		require.Equal(t, models.StatusPastDue, gotBad.Status)
 		require.Equal(t, collection.WaitProvider, gotBad.Dunning.Wait)
 	})
+}
+
+func TestLapsedImportNeedsPaidCoverage(t *testing.T) {
+	start := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	week := 7 * 24 * time.Hour
+	lapse := start.Add(week)
+	cutover := lapse.Add(week)
+	now := cutover.Add(time.Hour)
+	in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, now)
+	in.PriceCadence.CycleHours = 168
+	in.ImportBooks = []ImportBookFact{{
+		DeclaredAt: cutover, FirstActiveAsOf: &cutover, BookAccessEnd: &lapse,
+	}}
+	in.Payments = []PaymentFact{{
+		ID: fixedUUID(56), TransactionID: "initial", OccurredAt: start,
+		AmountCents: 1000, Succeeded: true,
+	}}
+	in.Observations = []ObservationFact{{
+		ID: fixedUUID(57), ObservedAt: now, Status: ObsStatusActive, Source: "probe",
+		NextBillingAt: tPtr(cutover.Add(week)), StartedAt: &start, IntervalDays: 7,
+	}}
+
+	rolled := Derive(in)
+	require.NotNil(t, rolled.GraceCutoffAt)
+	require.True(t, rolled.GraceCutoffAt.Equal(lapse))
+	require.NotNil(t, rolled.CurrentPeriodEndsAt)
+	require.True(t, rolled.CurrentPeriodEndsAt.Equal(lapse), "the rolled date does not extend the old payment")
+
+	in.Attempts = []AttemptFact{{
+		ID: fixedUUID(58), AttemptedAt: cutover, Kind: "rebill", Outcome: "declined",
+		Rail: string(models.RailNMI), FailureCode: "202", ProviderSchedule: true,
+	}}
+	declined := Derive(in)
+	require.NotNil(t, declined.GraceCutoffAt)
+	require.True(t, declined.GraceCutoffAt.Equal(lapse))
+
+	in.Facts = []Fact{{
+		ID: fixedUUID(60), Type: FactCancelRequested, EffectiveAt: now, Source: "customer",
+		Cancel: &CancelRequestPayload{Reason: models.EndReasonUser, Immediate: true},
+	}}
+	canceled := Derive(in)
+	require.Equal(t, models.StatusEnded, canceled.Status)
+	require.NotNil(t, canceled.GraceCutoffAt)
+	require.True(t, canceled.GraceCutoffAt.Equal(lapse))
+	in.Facts = nil
+
+	in.Payments = append(in.Payments, PaymentFact{
+		ID: fixedUUID(59), TransactionID: "renewal", OccurredAt: cutover.Add(time.Minute),
+		AmountCents: 1000, Succeeded: true,
+	})
+	renewed := Derive(in)
+	require.Equal(t, models.StatusActive, renewed.Status)
+	require.Nil(t, renewed.GraceCutoffAt)
 }
 
 func TestNMIExternalPauseVsAwaitingMethodAndTakeover(t *testing.T) {
@@ -473,6 +533,40 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 	jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("discard suppresses the old retry until a verified outcome for the same period", func(t *testing.T) {
+		declinedAt := feb1.Add(time.Hour)
+		discardedAt := feb1.Add(24 * time.Hour)
+		in := baseInput(models.CollectionPolicyEngine, models.RailNMI, discardedAt.Add(time.Hour))
+		in.Facts = []Fact{{
+			ID: fixedUUID(80), Type: FactOpeningAgreement, EffectiveAt: jan1,
+			Opening: &OpeningAgreementPayload{
+				CollectionPolicy: models.CollectionPolicyEngine, Rail: models.RailNMI,
+				PriceID: fixedUUID(10), ProductID: fixedUUID(11), PeriodStart: &jan1, PeriodEnd: &feb1,
+			},
+		}}
+		in.Attempts = []AttemptFact{{
+			ID: fixedUUID(81), AttemptedAt: declinedAt, Kind: "charge",
+			Outcome: "declined", FailureCode: "202", PeriodStartsAt: &feb1,
+		}}
+		in.Actions = []ActionFact{{CanceledAt: &discardedAt, DiscardedRenewalDueAt: feb1}}
+
+		stalled := Derive(in)
+		require.Equal(t, models.StatusPastDue, stalled.Status)
+		require.NotNil(t, stalled.Dunning)
+		require.Nil(t, stalled.Dunning.NextAttemptAt)
+		require.Equal(t, 1, stalled.Dunning.Declines)
+		require.False(t, hasIntentKind(stalled.DesiredIntents, IntentSubscriptionCollection))
+
+		in.Attempts = append(in.Attempts, AttemptFact{
+			ID: fixedUUID(82), AttemptedAt: in.Now, Kind: "customer_retry",
+			Outcome: "declined", FailureCode: "202", CustomerAttempt: true, PeriodStartsAt: &feb1,
+		})
+		verified := Derive(in)
+		require.Equal(t, models.StatusPastDue, verified.Status)
+		require.NotNil(t, verified.Dunning)
+		require.True(t, verified.Dunning.DiscardedRetryResolved)
+	})
 
 	t.Run("checkout_zero_dollar_credit_renewal_upgrade_and_scheduled_change", func(t *testing.T) {
 		p1, prod1 := fixedUUID(10), fixedUUID(11)
@@ -2203,6 +2297,7 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.Equal(t, models.StatusPastDue, gotDay3.Status)
 		require.NotNil(t, gotDay3.Dunning)
 		require.Equal(t, 1, gotDay3.Dunning.Declines)
+		require.Nil(t, gotDay3.GraceCutoffAt)
 		require.NotNil(t, gotDay3.Dunning.ResumedAt)
 		require.True(t, gotDay3.Dunning.ResumedAt.Equal(day3))
 		require.NotNil(t, gotDay3.Dunning.NextAttemptAt)
@@ -2219,9 +2314,19 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.Equal(t, models.StatusEnded, gotDay5.Status)
 		require.NotNil(t, gotDay5.EndedAt)
 		require.False(t, gotDay5.EndedAt.Before(day5))
+
+		in.Controls.TerminalCancelsArmed = false
+		in.Controls.TerminalHoldControl = incidents.ControlDisarmed
+		held := Derive(in)
+		require.Equal(t, models.StatusPastDue, held.Status)
+		require.NotNil(t, held.GraceCutoffAt)
+		require.True(t, held.GraceCutoffAt.Equal(day5))
+		require.Equal(t, collection.WaitHeld, held.Dunning.Wait)
+		require.Nil(t, held.Dunning.NextAttemptAt)
+		require.False(t, hasIntentKind(held.DesiredIntents, IntentProviderCancel))
 	})
 
-	t.Run("resumed_pass_over_within_72h_returns_active_despite_pause_declines", func(t *testing.T) {
+	t.Run("resumed_pass_over_within_72h_waits_for_nmi_without_a_paid_period", func(t *testing.T) {
 		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 		paid := start.Add(7 * 24 * time.Hour)
 		current := paid.Add(28 * 24 * time.Hour)
@@ -2257,9 +2362,12 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 
 		got := Derive(in)
 		require.NoError(t, ValidateDerivedInvariants(got))
-		require.Equal(t, models.StatusActive, got.Status)
+		require.Equal(t, models.StatusPastDue, got.Status)
+		require.NotNil(t, got.Dunning)
+		require.Equal(t, collection.WaitProvider, got.Dunning.Wait)
+		require.Nil(t, got.Dunning.NextAttemptAt)
 		require.NotNil(t, got.CurrentPeriodEndsAt)
-		require.True(t, got.CurrentPeriodEndsAt.Equal(nextBill))
+		require.True(t, got.CurrentPeriodEndsAt.Equal(current))
 		require.False(t, hasIntentKind(got.DesiredIntents, IntentManualRebill))
 		require.False(t, hasIntentKind(got.DesiredIntents, IntentProviderCancel))
 	})

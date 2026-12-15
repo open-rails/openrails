@@ -166,9 +166,8 @@ SET status = 'expired', payment_status = 'requires_payment_method',
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'open' AND payment_status <> 'processing';
 
--- name: ExpireOwnedCheckoutSession :execrows
--- A payment settled a checkout whose every line its customer owned by then:
--- it closes expired, as a late payment then holds it.
+-- name: ExpirePaidCheckoutSession :execrows
+-- A checkout closes when a confirmed payment cannot fulfill it.
 UPDATE billing.checkout_sessions
 SET status = 'expired', payment_status = 'requires_payment_method',
     expired_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz

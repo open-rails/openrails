@@ -31,6 +31,9 @@ func ParseSaleResponse(raw string, amount moneyutil.Cents, currency string) (*Sa
 		return nil, err
 	}
 	if !isDirectResponseApproved(output) {
+		if directPostCredentialsRejected(output) {
+			return nil, errors.Join(ErrCredentialsRejected, ErrNotDispatched)
+		}
 		return nil, newSaleError(raw, output, amount > 0)
 	}
 	if err := fullApproval(output, amount, currency); err != nil {

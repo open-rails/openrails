@@ -5162,6 +5162,7 @@ pkg openrails/billing, type StripePSP struct, WebhookSigningSecret string `psp:"
 pkg openrails/billing, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 pkg openrails/billing, type Subscription struct
 pkg openrails/billing, type Subscription struct, Access *SubscriptionAccess `json:"access,omitempty"`
+pkg openrails/billing, type Subscription struct, CanCancel *bool `json:"can_cancel,omitempty"`
 pkg openrails/billing, type Subscription struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 pkg openrails/billing, type Subscription struct, CancelMode CancelMode `json:"cancel_mode"`
 pkg openrails/billing, type Subscription struct, CancelPortalURL *string `json:"cancel_portal_url,omitempty"`

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -315,11 +316,11 @@ func shadowLoadMerchantControls(ctx context.Context, q *gen.Queries, merchantID 
 	if err != nil {
 		return MerchantControls{}, fmt.Errorf("subscription parity: load merchant controls: %w", err)
 	}
-	// Local subscription endings execute regardless of writes=readonly or
-	// destructive_armed=false; external provider stops are gated in
-	// billing.actions at execution time.
 	mc := MerchantControls{
-		TerminalCancelsArmed: true,
+		TerminalCancelsArmed: ctrl.DestructiveArmed,
+	}
+	if !ctrl.DestructiveArmed {
+		mc.TerminalHoldControl = incidents.ControlDisarmed
 	}
 	if ctrl.FirstPullCompletedAt != nil && !ctrl.FirstPullCompletedAt.IsZero() {
 		mc.EvidenceFloor = ctrl.FirstPullCompletedAt.UTC()
@@ -667,6 +668,10 @@ func shadowBuildInput(
 	}
 
 	ctrl := baseControls
+	// Only NMI dunning has a schedule stop tied to its terminal decline.
+	if models.CollectionPolicy(sub.CollectionPolicy) != models.CollectionPolicyNMISchedule {
+		ctrl.TerminalCancelsArmed = true
+	}
 	ctrl.PSPStale = fresh.stale
 	ctrl.HistoryCursor = fresh.historyCursor
 	if models.Rail(sub.Rail) == models.RailNMI {
@@ -1292,9 +1297,7 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	// First pass: detect refunded/chargebacked original charges that have no
-	// winning dispute_reversal undoing a chargeback.
-	refunded := make(map[uuid.UUID]bool)
+	// Only chargebacks without a won dispute reverse the original charge.
 	chargebacked := make(map[uuid.UUID]bool)
 	disputeWon := make(map[uuid.UUID]bool)
 	for i := range rows {
@@ -1303,8 +1306,6 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 			continue
 		}
 		switch *r.ReversalKind {
-		case "refund":
-			refunded[*r.RefundedPaymentID] = true
 		case "chargeback":
 			chargebacked[*r.RefundedPaymentID] = true
 		case "dispute_reversal":
@@ -1319,7 +1320,7 @@ func shadowDecodePayments(rows []gen.ListSubscriptionPaymentsForDerivationRow) (
 		if r.ReversalKind != nil {
 			continue
 		}
-		isReversed := refunded[r.ID] || (chargebacked[r.ID] && !disputeWon[r.ID])
+		isReversed := chargebacked[r.ID] && !disputeWon[r.ID]
 		if isReversed && r.InvoiceID != nil {
 			reversedInvoices[*r.InvoiceID] = true
 		}
@@ -1496,6 +1497,9 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			CreatedAt:      r.CreatedAt.UTC(),
 			NextAttemptAt:  nextAt,
 			CompletedAt:    cloneTimePtr(r.ExecutedAt),
+
+			CanceledAt:            cloneTimePtr(r.CanceledAt),
+			DiscardedRenewalDueAt: r.DiscardedRenewalDueAt,
 		})
 	}
 	return out
@@ -1517,8 +1521,10 @@ func shadowDecodeImports(rows []gen.ListSubscriptionImportsForDerivationRow) []I
 			declaredAt = r.OccurredAt.UTC()
 		}
 		ib := ImportBookFact{
-			ID:         r.ID,
-			DeclaredAt: declaredAt,
+			ID:              r.ID,
+			DeclaredAt:      declaredAt,
+			FirstActiveAsOf: r.FirstActiveAsOf,
+			BookAccessEnd:   r.BookAccessEnd,
 		}
 		switch r.State {
 		case "ended", "canceled":

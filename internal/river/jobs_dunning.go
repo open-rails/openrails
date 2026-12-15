@@ -478,8 +478,8 @@ const (
 	// DueManualRebill queues an NMI schedule's recovery charge.
 	DueManualRebill DueKind = "manual_rebill"
 	// DuePassOverNearNextBill gives up on collecting a missed NMI renewal
-	// period when NMI's next scheduled rebill is within 72 hours, returning
-	// the subscription to active without ending it or revoking access.
+	// period when NMI's next scheduled rebill is within 72 hours. The
+	// subscription waits past due under its existing access policy.
 	DuePassOverNearNextBill DueKind = "pass_over_near_next_bill"
 	// DueStale skips a charge older than the dunning window: the row moves
 	// to unverified for a provider read, access kept.
@@ -522,10 +522,8 @@ type DueStep struct {
 }
 
 // PlanDue decides the pass's step for one due subscription at now, reading
-// through d and writing nothing. DueEnd executes directly in an atomic
-// Postgres transaction (without waiting on writes=readonly or
-// destructive_armed=false), while any follow-up external provider_cancel is
-// enqueued and gated in billing.actions.
+// through d and writing nothing. DueEnd applies the local transition in a
+// transaction. Any following provider_cancel goes through billing.actions.
 func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subscription, limited bool, now time.Time) (DueStep, error) {
 	end := func(e subscriptions.DueEnd, dueAt *time.Time) DueStep {
 		step := DueStep{Kind: DueEnd, End: e}
@@ -677,7 +675,7 @@ func (w *DunningWorker) processSubscription(
 			return dunningOutcomeFailed, err
 		}
 		if passedOver {
-			logEntry.InfoContext(ctx, "Dunning: NMI next scheduled rebill is within 72h; gave up on missed period without ending subscription or revoking access", "next_billing_at", step.NextBillingAt)
+			logEntry.InfoContext(ctx, "Dunning: waiting for NMI's scheduled rebill within 72h", "next_billing_at", step.NextBillingAt)
 		}
 		return dunningOutcomeSettled, nil
 	case DueAwaitCard:

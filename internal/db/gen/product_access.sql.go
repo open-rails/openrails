@@ -91,12 +91,15 @@ SELECT candidate.product_id::uuid AS product_id, (
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT
-                billing.derive_sub_item_window_start(
+                CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
+                     THEN GREATEST(book.as_of, s.started_at)
+                     ELSE billing.derive_sub_item_window_start(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                     s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                     pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
-                ) AS w_start,
+                     ) END AS w_start,
                 billing.derive_sub_item_window_end(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     s.end_reason, s.ended_at, s.provider_read_at,
@@ -111,7 +114,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                          OR EXISTS (SELECT 1 FROM billing.product_access bh
                                     WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                       AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                      AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
+                                      AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                     ELSE true END,
                     (s.collection_policy = 'engine' AND s.status = 'active' AND $3::boolean AND EXISTS (
                         SELECT 1 FROM billing.actions a
@@ -140,6 +143,10 @@ SELECT candidate.product_id::uuid AS product_id, (
                     $2::timestamptz
                 ) AS w_end
             OFFSET 0
+        ) raw
+        CROSS JOIN LATERAL (
+            SELECT raw.w_start,
+                   CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
         ) d
         WHERE si.merchant_id = $1::uuid AND si.product_id = candidate.product_id
           AND si.removed_at IS NULL
@@ -670,12 +677,15 @@ SELECT (
         ) book ON true
         CROSS JOIN LATERAL (
             SELECT
-                billing.derive_sub_item_window_start(
+                CASE WHEN book.as_of IS NOT NULL
+                              AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
+                     THEN GREATEST(book.as_of, s.started_at)
+                     ELSE billing.derive_sub_item_window_start(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                     s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                     pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $4::timestamptz
-                ) AS w_start,
+                     ) END AS w_start,
                 billing.derive_sub_item_window_end(
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     s.end_reason, s.ended_at, s.provider_read_at,
@@ -690,7 +700,7 @@ SELECT (
                          OR EXISTS (SELECT 1 FROM billing.product_access bh
                                     WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                       AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                      AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $4::timestamptz))))
+                                      AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                     ELSE true END,
                     (s.collection_policy = 'engine' AND s.status = 'active' AND $5::boolean AND EXISTS (
                         SELECT 1 FROM billing.actions a
@@ -718,6 +728,10 @@ SELECT (
                     $5::boolean,
                     $4::timestamptz
                 ) AS w_end
+        ) raw
+        CROSS JOIN LATERAL (
+            SELECT raw.w_start,
+                   CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
         ) d
         WHERE si.merchant_id = $1::uuid AND si.customer_id = $2::uuid
           AND si.product_id = $3::uuid AND si.removed_at IS NULL
@@ -946,7 +960,7 @@ SELECT si.subscription_id, si.customer_id, si.product_id, p.key AS product_key, 
        s.provider_read_at, s.started_at, s.current_period_starts_at, s.current_period_ends_at,
        s.calendar_anchor_at, s.created_at, s.updated_at,
        pr.billing_interval_months, pr.billing_interval_hours,
-       book.as_of AS book_as_of,
+       book.as_of AS book_as_of, s.grace_cutoff_at,
        CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL AND book.as_of IS NOT NULL THEN
            (NOT EXISTS (SELECT 1 FROM billing.product_access bh
                         WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
@@ -954,7 +968,7 @@ SELECT si.subscription_id, si.customer_id, si.product_id, p.key AS product_key, 
             OR EXISTS (SELECT 1 FROM billing.product_access bh
                        WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                          AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                         AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $1::timestamptz))))
+                         AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
        ELSE true END::boolean AS keeps_book_access,
        (s.collection_policy = 'engine' AND s.status = 'active' AND EXISTS (
            SELECT 1 FROM billing.actions a
@@ -1007,21 +1021,21 @@ LEFT JOIN LATERAL (
     ORDER BY sc.occurred_at DESC
     LIMIT 1
 ) upg ON true
-WHERE si.merchant_id = $2::uuid
+WHERE si.merchant_id = $1::uuid
   AND si.removed_at IS NULL
-  AND ($3::uuid[] IS NULL OR si.customer_id = ANY ($3::uuid[]))
-  AND ($4::uuid[] IS NULL OR si.product_id = ANY ($4::uuid[]))
-  AND ($5::uuid[] IS NULL OR si.subscription_id = ANY ($5::uuid[]))
-  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND book.as_of IS NOT NULL AND (s.ended_at > $1::timestamptz OR s.provider_read_at IS NULL)))
+  AND ($2::uuid[] IS NULL OR si.customer_id = ANY ($2::uuid[]))
+  AND ($3::uuid[] IS NULL OR si.product_id = ANY ($3::uuid[]))
+  AND ($4::uuid[] IS NULL OR si.subscription_id = ANY ($4::uuid[]))
+  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND book.as_of IS NOT NULL AND (s.ended_at > $5::timestamptz OR s.provider_read_at IS NULL)))
 ORDER BY s.id, si."position", si.id
 `
 
 type ListDerivedSubscriptionAccessSourcesParams struct {
-	AtTime          time.Time
 	MerchantID      uuid.UUID
 	CustomerIds     []uuid.UUID
 	ProductIds      []uuid.UUID
 	SubscriptionIds []uuid.UUID
+	AtTime          time.Time
 }
 
 type ListDerivedSubscriptionAccessSourcesRow struct {
@@ -1050,6 +1064,7 @@ type ListDerivedSubscriptionAccessSourcesRow struct {
 	BillingIntervalMonths         *int32
 	BillingIntervalHours          *int32
 	BookAsOf                      *time.Time
+	GraceCutoffAt                 *time.Time
 	KeepsBookAccess               bool
 	HasInFlightCollection         bool
 	PeriodRefundRevoked           bool
@@ -1060,11 +1075,11 @@ type ListDerivedSubscriptionAccessSourcesRow struct {
 // metadata for synthesizing derived subscription & grace entitlement grants.
 func (q *Queries) ListDerivedSubscriptionAccessSources(ctx context.Context, arg ListDerivedSubscriptionAccessSourcesParams) ([]ListDerivedSubscriptionAccessSourcesRow, error) {
 	rows, err := q.db.Query(ctx, listDerivedSubscriptionAccessSources,
-		arg.AtTime,
 		arg.MerchantID,
 		arg.CustomerIds,
 		arg.ProductIds,
 		arg.SubscriptionIds,
+		arg.AtTime,
 	)
 	if err != nil {
 		return nil, err
@@ -1099,6 +1114,7 @@ func (q *Queries) ListDerivedSubscriptionAccessSources(ctx context.Context, arg 
 			&i.BillingIntervalMonths,
 			&i.BillingIntervalHours,
 			&i.BookAsOf,
+			&i.GraceCutoffAt,
 			&i.KeepsBookAccess,
 			&i.HasInFlightCollection,
 			&i.PeriodRefundRevoked,

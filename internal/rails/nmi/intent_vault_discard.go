@@ -53,7 +53,7 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	present, err := vaultDiscardPresent(ctx, client, p)
 	if err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent.Attempts, "read the vault before discarding it", err)
+			return nmiAuthDenialOutcome(intent, "read the vault before discarding it", err)
 		}
 		if isPermanentNMIV5Refusal(err) {
 			return intents.Terminal("read the vault before discarding it refused permanently: " + err.Error())
@@ -77,7 +77,7 @@ func vaultDiscardWriteOutcome(ctx context.Context, client *nmiint.NMIClient, int
 	case nmiWriteDisarmed:
 		return intents.UnprovenBeforeEffect(intent, "nmi vault discard held by posture gate: "+err.Error())
 	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent.Attempts, "discard the vault", err)
+		return nmiAuthDenialOutcome(intent, "discard the vault", err)
 	case nmiWriteNotDispatched:
 		return intents.Retryable("discard the vault not dispatched: " + err.Error())
 	case nmiWriteRefused:

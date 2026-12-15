@@ -692,12 +692,14 @@ WHERE NOT EXISTS (
       ) book ON true
       CROSS JOIN LATERAL (
           SELECT
-              billing.derive_sub_item_window_start(
+              CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
+                   THEN GREATEST(book.as_of, s.started_at)
+                   ELSE billing.derive_sub_item_window_start(
                   s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                   si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                   s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
                   pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
-              ) AS w_start,
+                   ) END AS w_start,
               billing.derive_sub_item_window_end(
                   s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                   s.end_reason, s.ended_at, s.provider_read_at,
@@ -740,6 +742,10 @@ WHERE NOT EXISTS (
                   $3::boolean,
                   $2::timestamptz
               ) AS w_end
+      ) raw
+      CROSS JOIN LATERAL (
+          SELECT raw.w_start,
+                 CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
       ) d
       WHERE si.merchant_id = $1::uuid
         AND si.customer_id = e.customer_id
@@ -1823,7 +1829,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
         AND s.psp_id = $9::uuid
   )
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason, grace_cutoff_at
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -1921,6 +1927,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.EndReason,
+			&i.GraceCutoffAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2092,6 +2099,12 @@ FROM (
       AND s.current_period_ends_at > s.current_period_starts_at
       AND s.current_period_ends_at + LEAST(interval '24 hours', GREATEST(interval '2 hours',
           (s.current_period_ends_at - s.current_period_starts_at) / 10)) <= $1::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.actions a
+          WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+            AND a.intent_type = 'subscription_collection' AND a.status = 'discarded' AND a.origin = 'system'
+            AND (a.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at
+      )
     UNION ALL
     SELECT s.current_period_ends_at AS paid_through
     FROM billing.invoices i

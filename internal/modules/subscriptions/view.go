@@ -29,6 +29,7 @@ func (r *CustomerSubscriptionResponse) View() (billing.Subscription, error) {
 		out.ScheduledChange.Product = r.ScheduledProduct.Summary()
 	}
 	out.Access = r.Access
+	out.CanCancel = &r.CanCancel
 	return out, nil
 }
 

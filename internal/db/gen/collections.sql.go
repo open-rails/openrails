@@ -481,7 +481,7 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 const listLapsedStripePages = `-- name: ListLapsedStripePages :many
 SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND status = 'requires_action' AND collection_type = 'stripe_checkout'
-  AND expires_at < $2::timestamptz AND checkout_session_id IS NULL
+  AND expires_at < $2::timestamptz
 ORDER BY expires_at, id
 LIMIT $3::int
 `
@@ -492,7 +492,7 @@ type ListLapsedStripePagesParams struct {
 	RowLimit   int32
 }
 
-// Invoice collections on a Stripe Checkout page past their deadline, a
+// Collections on a Stripe Checkout page past their deadline, a
 // bounded batch, oldest first: each is asked of Stripe before it closes.
 func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStripePagesParams) ([]BillingPaymentCollection, error) {
 	rows, err := q.db.Query(ctx, listLapsedStripePages, arg.MerchantID, arg.Now, arg.RowLimit)
@@ -536,6 +536,48 @@ func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStrip
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockCheckoutCollection = `-- name: LockCheckoutCollection :one
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR UPDATE
+`
+
+type LockCheckoutCollectionParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) LockCheckoutCollection(ctx context.Context, arg LockCheckoutCollectionParams) (BillingPaymentCollection, error) {
+	row := q.db.QueryRow(ctx, lockCheckoutCollection, arg.MerchantID, arg.ID)
+	var i BillingPaymentCollection
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.CollectionType,
+		&i.PspID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.PaymentID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.Status,
+		&i.RailState,
+		&i.LastFailureReason,
+		&i.NextAttemptAt,
+		&i.ExpiresAt,
+		&i.BoundAt,
+		&i.ExecutedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LeaseExpiresAt,
+	)
+	return i, err
 }
 
 const mergeCollectionRailState = `-- name: MergeCollectionRailState :execrows

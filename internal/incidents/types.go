@@ -344,6 +344,8 @@ const (
 	RenewalEndingsHeld = "endings_held"
 	RenewalRefused     = "refused"
 	RenewalMissed      = "missed"
+	// RenewalDiscarded names a renewal charge or retry discarded by an operator.
+	RenewalDiscarded = "discarded"
 
 	OperationStuck               = "stuck"
 	OperationAbandoned           = "abandoned"

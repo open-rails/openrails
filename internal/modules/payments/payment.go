@@ -127,7 +127,7 @@ func (s *PaymentService) Create(ctx context.Context, payment *gen.BillingPayment
 			if err := scoped.insert(ctx, payment); err != nil {
 				return err
 			}
-			return scoped.syncReversals(ctx, *payment.RefundedPaymentID, payment.ID)
+			return scoped.syncReversals(ctx, *payment.RefundedPaymentID, payment)
 		})
 	}
 	return s.insert(ctx, payment)
@@ -252,7 +252,7 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 				return err
 			}
 		}
-		if err := scoped.syncReversals(ctx, originalPaymentID, refund.ID); err != nil {
+		if err := scoped.syncReversals(ctx, originalPaymentID, refund); err != nil {
 			return err
 		}
 		if reversalKind == ReversalRefund && MetadataOf(refund)["admin_refund_idempotency_key"] == nil {
@@ -468,13 +468,13 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 		if err := scoped.completeRefundReservation(ctx, reservationID, strings.TrimSpace(refundTransactionID), metadata); err != nil {
 			return err
 		}
-		if reservation.RefundedPaymentID != nil {
-			if err := scoped.syncReversals(ctx, *reservation.RefundedPaymentID, reservationID); err != nil {
-				return err
-			}
-		}
 		if result, err = scoped.GetByID(ctx, reservationID); err != nil {
 			return err
+		}
+		if reservation.RefundedPaymentID != nil {
+			if err := scoped.syncReversals(ctx, *reservation.RefundedPaymentID, result); err != nil {
+				return err
+			}
 		}
 		return scoped.queueRefundReceipt(ctx, result, false)
 	})
@@ -485,15 +485,57 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 // the transaction that settled or linked it, once: to the credit balance it
 // bought, and to the owed a usage invoice's payment paid
 // (ledger.SyncUsageReversals). Revenue reads the reversal itself.
-func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
+func (s *PaymentService) syncReversals(ctx context.Context, paymentID uuid.UUID, current *gen.BillingPayment) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
+	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current.ID); err != nil {
 		return err
 	}
+	if current.InvoiceID == nil && current.CheckoutSessionID != nil &&
+		models.DerefStr(current.ReversalKind) == ReversalRefund && PaymentStatusSucceeded(StatusOf(current)) {
+		if err := s.returnLateCheckoutCredit(ctx, mid.UUID(), paymentID, *current.CheckoutSessionID); err != nil {
+			return err
+		}
+	}
 	return ledger.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.clock)
+}
+
+// returnLateCheckoutCredit gives back the wallet share once the card share of
+// a checkout that fulfilled nothing has been refunded in full.
+func (s *PaymentService) returnLateCheckoutCredit(ctx context.Context, merchantID, paymentID, checkoutID uuid.UUID) error {
+	q := s.db.Gen(ctx)
+	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: checkoutID})
+	if err != nil {
+		return err
+	}
+	if row.Status != string(billing.CheckoutSessionExpired) || row.CreditedAmount == 0 || row.PaymentID == nil || *row.PaymentID != paymentID {
+		return nil
+	}
+	original, err := s.GetByID(ctx, paymentID)
+	if err != nil {
+		return err
+	}
+	refunds, err := s.ListRefunds(ctx, paymentID)
+	if err != nil {
+		return err
+	}
+	var settled int64
+	for i := range refunds {
+		refund := &refunds[i]
+		if models.DerefStr(refund.ReversalKind) == ReversalRefund && PaymentStatusSucceeded(StatusOf(refund)) {
+			settled -= refund.Amount
+		}
+	}
+	if settled < original.Amount {
+		return nil
+	}
+	attempt := models.DerefUUID(row.CollectionActionID)
+	if row.CollectionID != nil {
+		attempt = *row.CollectionID
+	}
+	return ledger.NewBook(q, merchantID, s.now).ReturnCheckoutCredit(ctx, row, attempt)
 }
 
 func (s *PaymentService) ValidateRefund(ctx context.Context, orig *gen.BillingPayment, amount int64) error {
@@ -559,7 +601,11 @@ func (s *PaymentService) LinkRefundedPayment(ctx context.Context, paymentID, ori
 		if err := scoped.linkRefundedPayment(ctx, paymentID, originalPaymentID); err != nil {
 			return err
 		}
-		return scoped.syncReversals(ctx, originalPaymentID, paymentID)
+		refund, err := scoped.GetByID(ctx, paymentID)
+		if err != nil {
+			return err
+		}
+		return scoped.syncReversals(ctx, originalPaymentID, refund)
 	})
 }
 
