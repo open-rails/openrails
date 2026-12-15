@@ -50,7 +50,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	clock := timeutil.FirstClock(r.Clock)
 	// One registry feeds every worker that runs intents; IntentRunner builds
 	// the same set, so per-type semantics never diverge.
-	if err := addWorker(workers, &riverjobs.IncidentNoticeWorker{DB: r.DB, Channels: r.NoticeChannels, ConsoleURL: r.ConsoleURL}); err != nil {
+	if err := addWorker(workers, &riverjobs.IncidentNoticeWorker{
+		DB: r.DB, Channels: r.NoticeChannels, ConsoleURL: r.ConsoleURL, Log: r.Log, DeliveryFailures: r.incidentDeliveryFailures,
+	}); err != nil {
 		return fmt.Errorf("add incident notice worker: %w", err)
 	}
 	intentRegistry := r.buildIntentRegistry(clock)

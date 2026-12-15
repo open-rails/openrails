@@ -190,6 +190,8 @@ type Runtime struct {
 	// Signals sums this process's counted signals and adds them every few
 	// seconds.
 	Signals *signals.Counter
+	// incidentDeliveryFailures counts critical delivery outcomes on Deps.Meter.
+	incidentDeliveryFailures metric.Int64Counter
 	// meterRegistration is the open-incidents callback on Deps.Meter,
 	// unregistered at Close.
 	meterRegistration metric.Registration
