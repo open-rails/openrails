@@ -14,6 +14,7 @@ sql:
       - "internal/migrate/postgres/0009_bitemporal_pricing_and_overrides.up.sql"
       - "internal/migrate/postgres/0010_commits.up.sql"
       - "internal/migrate/postgres/0011_backfill_diffs_and_hybrid_invoices.up.sql"
+      - "internal/migrate/postgres/0012_drop_global_invoice_cycle_uniqueness.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

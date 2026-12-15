@@ -54,6 +54,8 @@ func providerRenewals(t *testing.T) (*claimWorld, billing.Subscription, time.Tim
 	readNMI(t, c)
 	member := onlySubscription(t, c.a.alpha, customer)
 	require.Equal(t, billing.SubscriptionActive, member.Status, "%v", statusHistory(t, c.a.world, member.ID))
+	require.Len(t, listIDs(t, c.a, c.a.alphaKey.Secret, "/v1/payments?subscription_id="+member.ID.String()), 2,
+		"both NMI receipts for the initial service period are recorded")
 	return c, member, c.now
 }
 
