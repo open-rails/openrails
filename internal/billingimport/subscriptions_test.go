@@ -34,6 +34,23 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 		require.Contains(t, invalidStartedAt(&mid, &billing.DeclaredEnd{At: before}, asOf, now), "after end.at")
 	})
 
+	t.Run("declared end dates use the same precision as stored dates", func(t *testing.T) {
+		for _, tc := range []struct {
+			fraction time.Duration
+			stored   time.Duration
+		}{
+			{500 * time.Nanosecond, 0},
+			{750 * time.Nanosecond, time.Microsecond},
+			{1500 * time.Nanosecond, 2 * time.Microsecond},
+			{time.Second - 250*time.Nanosecond, time.Second},
+		} {
+			canceledAt := before.Add(tc.fraction)
+			row := newEndRow(uuid.New(), &billing.DeclaredEnd{At: mid.Add(tc.fraction), CanceledAt: &canceledAt})
+			require.True(t, row.EndedAt.Equal(mid.Add(tc.stored)), "end at %v rounded to %s", tc.fraction, row.EndedAt)
+			require.True(t, row.CanceledAt.Equal(before.Add(tc.stored)), "cancel at %v rounded to %s", tc.fraction, row.CanceledAt)
+		}
+	})
+
 	t.Run("history validation rejects past as_of and future now", func(t *testing.T) {
 		require.Empty(t, invalidHistory(nil, asOf, now))
 		require.Empty(t, invalidHistory([]billing.DeclaredAccessWindow{
