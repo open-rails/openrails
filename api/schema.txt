@@ -3,6 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:4ee8a74f6471d4f900bcc965eabc51478389f74b5e43833095e691437f58a574
 migration 0002_payment_access_revoked_at.up.sql sha256:26f1b38a3f8b01d519f66a6f65c49ba26621e0833cbe05de3bcd064d580b51b9
+migration 0003_usage_price_reactivations.up.sql sha256:f3227cdd403d12b8699d10d21059bbaeef34949ecab8d58845934c0a565e8398
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3382,6 +3383,19 @@ table billing.usage_line_postings
   index CREATE UNIQUE INDEX usage_line_postings_pkey ON billing.usage_line_postings USING btree (merchant_id, id)
   index CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings USING btree (merchant_id, posted_at)
 
+table billing.usage_price_reactivations
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column price_id uuid NOT NULL
+  column after_revision bigint NOT NULL
+  column key_edits bigint NOT NULL
+  constraint usage_price_reactivations_after_revision_check CHECK ((after_revision >= 0))
+  constraint usage_price_reactivations_key_edits_check CHECK ((key_edits > 0))
+  constraint usage_price_reactivations_merchant_id_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices(merchant_id, id)
+  constraint usage_price_reactivations_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE INDEX usage_price_reactivations_latest_idx ON billing.usage_price_reactivations USING btree (merchant_id, price_id, after_revision DESC, key_edits DESC)
+  index CREATE UNIQUE INDEX usage_price_reactivations_pkey ON billing.usage_price_reactivations USING btree (merchant_id, id)
+
 table billing.usage_rating_failures
   column merchant_id uuid NOT NULL
   column event_id uuid NOT NULL
@@ -3481,16 +3495,17 @@ table billing.usage_totals
   column quantity bigint NOT NULL
   column stated bigint NOT NULL
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column activation_id uuid NOT NULL
   constraint usage_totals_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
   constraint usage_totals_meter_key_check CHECK ((btrim(meter_key) <> ''::text))
   constraint usage_totals_period_check CHECK ((period_ends_at > period_starts_at))
-  constraint usage_totals_pkey PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id)
+  constraint usage_totals_pkey PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id)
   constraint usage_totals_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices(merchant_id, id)
   constraint usage_totals_quantity_check CHECK ((quantity >= 0))
   constraint usage_totals_stated_check CHECK ((stated >= 0))
   index CREATE INDEX usage_totals_closed_idx ON billing.usage_totals USING btree (merchant_id, period_starts_at)
-  index CREATE UNIQUE INDEX usage_totals_pkey ON billing.usage_totals USING btree (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id)
+  index CREATE UNIQUE INDEX usage_totals_pkey ON billing.usage_totals USING btree (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id)
 
 table billing.webhook_events
   column merchant_id uuid NOT NULL

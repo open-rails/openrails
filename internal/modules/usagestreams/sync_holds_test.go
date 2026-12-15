@@ -1,14 +1,39 @@
 package usagestreams
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 )
+
+func TestIntakeTxErrorPreservesRetryAfterTransactionTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	dropped := errors.New("connection closed")
+	requireTimeout := func(got error) {
+		t.Helper()
+		if got != errIntakeTimeout {
+			t.Fatalf("error = %v, want intake timeout", got)
+		}
+	}
+	requireTimeout(intakeTxError(ctx, fmt.Errorf("read elapsed time: %w", &pgconn.PgError{Code: "25P04"})))
+	if got := intakeTxError(ctx, dropped); got != dropped {
+		t.Fatalf("error = %v, want original connection failure", got)
+	}
+	if got := intakeTxError(ctx, &pgconn.PgError{Code: "55P03"}); got != errLockBudget {
+		t.Fatalf("error = %v, want lock budget", got)
+	}
+	cancel(errIntakeTimeout)
+	requireTimeout(intakeTxError(ctx, dropped))
+}
 
 func TestValidateAndParseHoldsAcceptsMerchantLimitKeys(t *testing.T) {
 	reg, err := currency.NewRegistry(nil)

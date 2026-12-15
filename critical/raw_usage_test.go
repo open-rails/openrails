@@ -35,6 +35,38 @@ func runUsageRating(t *testing.T, fleet *river.Client[pgx.Tx], args riverjobs.Us
 }
 
 func TestRawUsageIngestion(t *testing.T) {
+	t.Run("OR-J24-S253/fresh-raw-usage-rates-after-an-early-invoice-in-the-same-period", func(t *testing.T) {
+		a, customer := scheduledDollarUsage(t, "1")
+		oneUsage(t, a.alpha, usageInput(customer, "first-statement", 1))
+		a.clock.Advance(time.Minute)
+		fleet := quietFleet(t, a.world)
+		runUsageDue(t, fleet)
+		first := oneUsageInvoice(t, a, customer)
+		require.EqualValues(t, 1_000_000, parseUSD(t, first.Total))
+
+		a.clock.Advance(time.Minute)
+		event := billing.RawUsageEvent{ID: "next-statement", Source: "critical", CustomerID: customer,
+			EventType: "compute", Currency: "USD", Timestamp: a.clock.Now(), Properties: billing.UsageProperties{"units": 1}}
+		require.True(t, event.Timestamp.After(first.Usage.PeriodEndsAt))
+		res, err := a.alpha.Usage().IngestRaw(t.Context(), billing.IngestRawUsageParams{Events: []billing.RawUsageEvent{event}})
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Accepted)
+		runUsageRating(t, fleet, riverjobs.UsageRatingArgs{MerchantID: a.alpha.MerchantID().UUID()})
+		for failure, err := range a.alpha.Usage().ListRatingFailures(t.Context(), billing.UsageRatingFailureListParams{}) {
+			require.NoError(t, err)
+			t.Fatalf("fresh usage was refused: %+v", failure)
+		}
+		a.clock.Advance(time.Minute)
+		runUsageDue(t, fleet)
+		invoices := periodUsageInvoices(t, a.alpha, customer)
+		require.Len(t, invoices, 2)
+		require.Equal(t, first.ID, invoices[0].ID)
+		for _, invoice := range invoices {
+			require.EqualValues(t, 1_000_000, parseUSD(t, invoice.Total))
+		}
+		sameInstant(t, invoices[0].Lines[0].Usage.PeriodStartsAt, invoices[1].Lines[0].Usage.PeriodStartsAt, "tiers still use the same pricing period")
+	})
+
 	t.Run("zero-pg-tx-intake-unpriced-meter-queryable-immediately", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())

@@ -2340,6 +2340,15 @@ type BillingUsageLinePosting struct {
 	CreatedAt time.Time
 }
 
+// Additional rating intervals of immutable metered terms. The first interval is the price row itself. Retention: permanent, never pruned.
+type BillingUsagePriceReactivation struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	PriceID       uuid.UUID
+	AfterRevision int64
+	KeyEdits      int64
+}
+
 // Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: resolved or expired failures are deleted 90 days after resolved_at.
 type BillingUsageRatingFailure struct {
 	MerchantID uuid.UUID
@@ -2422,6 +2431,8 @@ type BillingUsageTotal struct {
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time
+	// The additional rating interval of price_id, or the zero UUID for the first interval.
+	ActivationID uuid.UUID
 }
 
 // Webhooks applied from PSPs and card vaults, one row per event, so a redelivered event is recognised and not applied twice. Retention: completed events are deleted 90 days after completed_at.

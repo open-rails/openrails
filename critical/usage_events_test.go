@@ -76,6 +76,32 @@ func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers,
 }
 
 func TestUsageEvents(t *testing.T) {
+	t.Run("OR-J24-S249/a-stored-event-with-a-slow-acknowledgment-returns-a-typed-retry", func(t *testing.T) {
+		var conn *refusingInserts
+		w := newWorld(t, calendarMonthsAtMonthEnd, refusable(&conn))
+		usageMeter(t, w.alpha, 1_000_000)
+		customer := billing.CustomerID(uuid.New())
+		event := usageInput(customer, "slow-ack", 1)
+		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "warm", 1)).Refused)
+		req := billing.CreateUsageEventsParams{Events: []billing.UsageEvent{event}}
+
+		conn.delayAck.Store(int64(6 * time.Second))
+		var result billing.CreateUsageEventsResult
+		err := internalengine.Send(t.Context(), w.alpha, "POST /v1/usage/events", nil, "", req, &result)
+		requireUnavailable(t, err)
+		require.EqualValues(t, 1, storedCopies(t, w, event.ID), "ClickHouse took the event before delaying its acknowledgment")
+
+		storeAnswers(t, w)
+		require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		require.EqualValues(t, 1, storedCopies(t, w, event.ID))
+		fleet := quietFleet(t, w)
+		nextDay(w)
+		postDays(t, fleet)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 1)
+		require.EqualValues(t, 2_000_000, parseUSD(t, invoices[0].Total), "one dollar for each event, including the warm-up")
+	})
+
 	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-bills-and-takes-once", func(t *testing.T) {
 		w, _ := exactlyOnceWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
@@ -105,8 +131,7 @@ func TestUsageEvents(t *testing.T) {
 		event := walletInput(customer, "batch-row-1", 3)
 		event.Timestamp = w.clock.Now()
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		// Its copy was taken 36 hours ago and its window rolled up since: a
-		// new store's first rollup reaches back no further than LedgerKept.
+		// Its copy was taken 36 hours ago and its window has since rolled up.
 		ageUsage(t, w, "id = 'batch-row-1'", 36*time.Hour)
 		rollUp(t, w)
 		w.clock.Advance(36 * time.Hour)

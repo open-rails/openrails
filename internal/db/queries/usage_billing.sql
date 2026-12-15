@@ -96,7 +96,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 -- A check done: the account is next due at its bill date, null with nothing
 -- pending; a scheduled bill that ran starts the next period.
 UPDATE billing.receivables SET
-    usage_next_bill_at = sqlc.narg(next_bill_at)::timestamptz, usage_due_at = sqlc.narg(next_bill_at)::timestamptz,
+    usage_next_bill_at = sqlc.narg(next_bill_at)::timestamptz, usage_due_at = sqlc.narg(due_at)::timestamptz,
     usage_period_starts_at = COALESCE(sqlc.narg(period_starts_at)::timestamptz, usage_period_starts_at),
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;

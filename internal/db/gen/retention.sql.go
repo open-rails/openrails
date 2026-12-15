@@ -76,8 +76,8 @@ func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowa
 
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.activation_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.activation_id
     FROM billing.usage_totals e
     WHERE e.merchant_id = $1::uuid AND e.period_starts_at < $2::timestamptz
     ORDER BY e.period_starts_at

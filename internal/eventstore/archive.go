@@ -87,7 +87,7 @@ var archivedRollups = []archivedRollup{
 	{ArchivePeriods, []string{"customer_id", "currency", "period_starts_at", "meter", "cell", "price_id", "quantity", "stated", "requests"},
 		[]kind{kindUUID, kindText, kindTime, kindText, kindText, kindUUID, kindInt128, kindInt128, kindInt},
 		`SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), sum(requests),
-       max(rolled_through)
+       ` + rollupReadMarks + `
 FROM (%[1]s)
 GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id
 ORDER BY customer_id, currency, period_starts_at, meter, cell, price_id`},
@@ -95,13 +95,13 @@ ORDER BY customer_id, currency, period_starts_at, meter, cell, price_id`},
 		"requests", "quantity", "stated"},
 		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindUUID, kindTime, kindInt, kindInt128, kindInt128},
 		`SELECT merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at, sum(requests), sum(quantity), sum(stated),
-       max(rolled_through)
+       ` + rollupReadMarks + `
 FROM (%[1]s)
 GROUP BY merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at
 ORDER BY customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at`},
 	{ArchiveLimits, []string{"customer_id", "limit_key", "window_starts_at", "window_ends_at", "units"},
 		[]kind{kindUUID, kindText, kindTime, kindNullTime, kindInt128},
-		`SELECT merchant_id, customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units), max(rolled_through)
+		`SELECT merchant_id, customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units), ` + rollupReadMarks + `
 FROM (%[1]s)
 GROUP BY merchant_id, customer_id, limit_key, window_starts_at
 ORDER BY customer_id, limit_key, window_starts_at`},
@@ -252,7 +252,7 @@ func (s *Store) exportRollup(ctx context.Context, mid string, r archivedRollup, 
 	if marked {
 		from = mark.end()
 	}
-	tail := "SELECT *, toUInt32(0) AS rolled_through FROM (" + rollupOf(r.table).rows(dedupedEvents("merchant_id = "+mid, from, time.Time{})) + ")"
+	tail := "SELECT *, toUInt32(0) AS rolled_through, toUInt32(0) AS checked_through FROM (" + rollupOf(r.table).rows(dedupedEvents("merchant_id = "+mid, from, time.Time{})) + ")"
 	_, _, err = s.exportRows(ctx, r, fmt.Sprintf(r.query, tail), emit)
 	return err
 }
@@ -268,7 +268,8 @@ func (s *Store) exportRows(ctx context.Context, r archivedRollup, query string, 
 	defer rows.Close()
 	for rows.Next() {
 		var merchant uuid.UUID
-		var through uint32
+		var through, checked uint32
+		var now time.Time
 		dest := make([]any, len(r.kinds))
 		for i, k := range r.kinds {
 			switch k {
@@ -286,11 +287,14 @@ func (s *Store) exportRows(ctx context.Context, r archivedRollup, query string, 
 				dest[i] = new(big.Int)
 			}
 		}
-		if err := rows.Scan(append(append([]any{&merchant}, dest...), &through)...); err != nil {
+		if err := rows.Scan(append(append([]any{&merchant}, dest...), &through, &checked, &now)...); err != nil {
 			return 0, false, fail("export "+r.table, err)
 		}
 		if merchant == uuid.Nil {
 			mark, marked = window(through), true
+			if err := s.rollupReadGap(rollupOf(r.table), mark, window(checked), now); err != nil {
+				return 0, false, err
+			}
 			continue
 		}
 		values := make([]*string, len(dest))

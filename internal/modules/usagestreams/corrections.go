@@ -792,7 +792,7 @@ func checkAlreadyPosted(
 			period:  r.PeriodStartsAt.UTC(),
 			meter:   r.MeterKey,
 			cell:    r.Cell,
-			priceID: r.PriceID,
+			priceID: r.VersionID,
 		}
 		posted[k] = usagePositionVal{quantity: r.Quantity, stated: r.Stated}
 	}

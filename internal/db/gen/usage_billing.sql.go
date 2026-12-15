@@ -14,14 +14,15 @@ import (
 
 const completeUsageBillingCheck = `-- name: CompleteUsageBillingCheck :exec
 UPDATE billing.receivables SET
-    usage_next_bill_at = $1::timestamptz, usage_due_at = $1::timestamptz,
-    usage_period_starts_at = COALESCE($2::timestamptz, usage_period_starts_at),
-    updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND customer_id = $5::uuid AND currency = $6::text
+    usage_next_bill_at = $1::timestamptz, usage_due_at = $2::timestamptz,
+    usage_period_starts_at = COALESCE($3::timestamptz, usage_period_starts_at),
+    updated_at = $4::timestamptz
+WHERE merchant_id = $5::uuid AND customer_id = $6::uuid AND currency = $7::text
 `
 
 type CompleteUsageBillingCheckParams struct {
 	NextBillAt     *time.Time
+	DueAt          *time.Time
 	PeriodStartsAt *time.Time
 	Now            time.Time
 	MerchantID     uuid.UUID
@@ -34,6 +35,7 @@ type CompleteUsageBillingCheckParams struct {
 func (q *Queries) CompleteUsageBillingCheck(ctx context.Context, arg CompleteUsageBillingCheckParams) error {
 	_, err := q.db.Exec(ctx, completeUsageBillingCheck,
 		arg.NextBillAt,
+		arg.DueAt,
 		arg.PeriodStartsAt,
 		arg.Now,
 		arg.MerchantID,

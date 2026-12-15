@@ -396,9 +396,8 @@ func chargebackInvoice(t *testing.T, a *authorityWorld, customer billing.Custome
 	return out
 }
 
-// toBillDate moves the clock just past the bill date, the 25th, when the
-// period's invoice is issued.
-func toBillDate(w *world) { w.clock.advanceTo(billDate(w.clock.Now()).Add(10 * time.Second)) }
+// toBillDate moves the clock past the grace hour of the scheduled bill.
+func toBillDate(w *world) { w.clock.advanceTo(billDate(w.clock.Now()).Add(time.Hour + 10*time.Second)) }
 
 // usageInvoiceTotalling is the customer's usage invoice of total, with its lines.
 func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.CustomerID, total int64) *billing.Invoice {

@@ -451,8 +451,7 @@ type ExtendUsageDraftParams struct {
 	ID           uuid.UUID
 }
 
-// A draft whose due is below the minimum invoice carries into the next
-// period.
+// Move the draft's end on an anchor change or when it carries forward.
 func (q *Queries) ExtendUsageDraft(ctx context.Context, arg ExtendUsageDraftParams) error {
 	_, err := q.db.Exec(ctx, extendUsageDraft,
 		arg.PeriodEndsAt,
@@ -2216,6 +2215,42 @@ func (q *Queries) MarkUsageInvoiceUncollectible(ctx context.Context, arg MarkUsa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const moveUsageDraftServiceEnd = `-- name: MoveUsageDraftServiceEnd :exec
+WITH lines AS (
+    UPDATE billing.invoice_lines
+    SET period_ends_at = $1::timestamptz
+    WHERE merchant_id = $2::uuid AND invoice_id = $6::uuid
+      AND metered_quantity IS NOT NULL AND period_ends_at = $5::timestamptz
+)
+UPDATE billing.usage_totals
+SET period_ends_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND customer_id = $3::uuid
+  AND currency = $4::text AND period_ends_at = $5::timestamptz
+`
+
+type MoveUsageDraftServiceEndParams struct {
+	NewEnd     time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	OldEnd     time.Time
+	InvoiceID  uuid.UUID
+}
+
+// Move metered lines of the rescheduled period. Running charges keep their
+// own service dates and late usage keeps its original period.
+func (q *Queries) MoveUsageDraftServiceEnd(ctx context.Context, arg MoveUsageDraftServiceEndParams) error {
+	_, err := q.db.Exec(ctx, moveUsageDraftServiceEnd,
+		arg.NewEnd,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.OldEnd,
+		arg.InvoiceID,
+	)
+	return err
 }
 
 const parkUsageCollection = `-- name: ParkUsageCollection :execrows
