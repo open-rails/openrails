@@ -1984,7 +1984,7 @@
           "admin"
         ],
         "operationId": "ConvertDuplicateResolutionToRefund",
-        "description": "ConvertDuplicateResolutionToRefund atomically debits remaining unspent credit from the resolution's credit grant and queues cash refunds newest-first for eligible duplicate charges within 180 days.",
+        "description": "ConvertDuplicateResolutionToRefund reserves remaining credit for cash refunds of eligible duplicate charges within 180 days. Requires an Idempotency-Key for each confirmation. Replay it to read the original refunds’ current outcomes.",
         "parameters": [
           {
             "name": "id",
@@ -2001,6 +2001,13 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2039,6 +2046,8 @@
           "root": "root:customer:manage"
         },
         "x-openrails-errors": [
+          "idempotency_key_required",
+          "idempotency_key_reused",
           "invalid_param",
           "payment_not_refundable",
           "refund_failed",
@@ -29929,6 +29938,10 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "pending_refund_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "refundable_180d_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -29975,6 +29988,7 @@
           "credit_amount",
           "remaining_credit",
           "refunded_amount",
+          "pending_refund_amount",
           "refundable_180d_amount",
           "refundable_180d_count",
           "status",

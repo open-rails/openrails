@@ -26,6 +26,7 @@ import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import {
   formatDate,
   formatMoneyCode,
+  formatNativeAmount,
   isPositiveDecimal,
   shortId,
 } from "#orba/lib/format"
@@ -42,13 +43,6 @@ const STATUS_TONE: Record<DuplicateResolution["status"], string> = {
   credited: "bg-held-surface text-held",
   partially_refunded: "bg-secondary text-secondary-foreground",
   refunded: "bg-active-surface text-active",
-}
-
-function minDecimal(a: string, b: string): string {
-  const numA = Number(a)
-  const numB = Number(b)
-  if (!Number.isFinite(numA) || !Number.isFinite(numB)) return a
-  return numA <= numB ? a : b
 }
 
 export function DuplicateResolutionsCard({
@@ -100,10 +94,6 @@ export function DuplicateResolutionsCard({
               const hasRemaining = isPositiveDecimal(res.remaining_credit)
               const hasEligible = isPositiveDecimal(res.refundable_180d_amount)
               const canConvert = canUpdate && hasRemaining && hasEligible
-              const capAmount = minDecimal(
-                res.remaining_credit,
-                res.refundable_180d_amount
-              )
               return (
                 <div
                   key={res.id}
@@ -139,19 +129,19 @@ export function DuplicateResolutionsCard({
                     )}
                   </div>
 
-                  <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                  <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5">
                     <div>
                       <dt className="text-muted-foreground">Credit issued</dt>
                       <dd className="font-medium tabular-nums">
-                        {formatMoneyCode(res.credit_amount, res.currency)}
+                        {formatNativeAmount(res.credit_amount, res.currency)}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-muted-foreground">
-                        Remaining credit
+                        Spendable credit
                       </dt>
                       <dd className="font-medium tabular-nums">
-                        {formatMoneyCode(res.remaining_credit, res.currency)}
+                        {formatNativeAmount(res.remaining_credit, res.currency)}
                       </dd>
                     </div>
                     <div>
@@ -170,10 +160,16 @@ export function DuplicateResolutionsCard({
                     </div>
                     <div>
                       <dt className="text-muted-foreground">
-                        Already refunded
+                        Cash paid out
                       </dt>
                       <dd className="font-medium tabular-nums">
                         {formatMoneyCode(res.refunded_amount, res.currency)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">Refunds pending</dt>
+                      <dd className="font-medium tabular-nums">
+                        {formatMoneyCode(res.pending_refund_amount, res.currency)}
                       </dd>
                     </div>
                   </dl>
@@ -223,9 +219,7 @@ export function DuplicateResolutionsCard({
 
                   {!hasRemaining ? (
                     <p className="text-xs text-muted-foreground">
-                      {res.status === "refunded"
-                        ? "Credit has been converted to refunds."
-                        : "Remaining credit balance is $0 — credit has already been spent or refunded."}
+                      No credit is currently available to convert.
                     </p>
                   ) : !hasEligible ? (
                     <p className="text-xs text-muted-foreground">
@@ -237,7 +231,7 @@ export function DuplicateResolutionsCard({
                     <p className="text-xs text-muted-foreground">
                       Up to{" "}
                       <strong className="text-foreground">
-                        {formatMoneyCode(capAmount, res.currency)}
+                        {formatMoneyCode(res.refundable_180d_amount, res.currency)}
                       </strong>{" "}
                       can be converted from remaining credit to card refunds
                       (newest charges first).
@@ -274,32 +268,30 @@ function ConvertCreditToRefundDialog({
   )
   const [reason, setReason] = React.useState("")
 
-  const capAmount = minDecimal(
-    resolution.remaining_credit,
-    resolution.refundable_180d_amount
-  )
+  const [confirmation, setConfirmation] = React.useState<
+    { idempotencyKey: string; reason: string } | undefined
+  >()
 
   const submit = async () => {
+    const request = confirmation ?? { idempotencyKey: crypto.randomUUID(), reason: reason.trim() }
+    setConfirmation(request)
     try {
       const result = await convert.mutateAsync({
         id: resolution.id,
-        ...(reason.trim() ? { reason: reason.trim() } : {}),
+        ...request,
       })
-      if (result.already_spent) {
-        toast.info("Credit was already spent; no card refunds were issued.")
-      } else {
-        const amounts = [
-          [result.settled.amount, "refunded"],
-          [result.pending.amount, "pending refund"],
-          [result.returned.amount, "returned to credit"],
-        ] as const
-        const message = amounts
-          .filter(([amount]) => Number(amount) > 0)
-          .map(([amount, status]) => `${formatMoneyCode(amount, resolution.currency)} ${status}`)
-          .join(", ")
-        if (Number(result.settled.amount) > 0) toast.success(message)
-        else toast.info(message || "No card refunds were issued.")
-      }
+      const { currency, refunded_amount, pending_refund_amount, remaining_credit } = result.resolution
+      const returned = isPositiveDecimal(result.returned.amount)
+        ? `${formatMoneyCode(result.returned.amount, currency)} returned to credit. `
+        : ""
+      const amounts = [
+        `${formatMoneyCode(refunded_amount, currency)} paid out`,
+        `${formatMoneyCode(pending_refund_amount, currency)} pending`,
+        `${formatNativeAmount(remaining_credit, currency)} spendable credit`,
+      ]
+      const message = returned + amounts.join(", ")
+      if (isPositiveDecimal(result.settled.amount)) toast.success(message)
+      else toast.info(message)
       onClose()
     } catch (err) {
       toastApiError(err, "Convert credit to refund")
@@ -325,9 +317,9 @@ function ConvertCreditToRefundDialog({
         <div className="grid gap-4 text-sm">
           <dl className="grid grid-cols-2 gap-3 rounded-md border bg-muted/40 p-3 text-xs">
             <div>
-              <dt className="text-muted-foreground">Remaining credit</dt>
+              <dt className="text-muted-foreground">Spendable credit</dt>
               <dd className="font-medium tabular-nums">
-                {formatMoneyCode(
+                {formatNativeAmount(
                   resolution.remaining_credit,
                   resolution.currency
                 )}
@@ -350,7 +342,7 @@ function ConvertCreditToRefundDialog({
                 Maximum refund to issue
               </dt>
               <dd className="text-sm font-semibold tabular-nums">
-                {formatMoneyCode(capAmount, resolution.currency)}
+                {formatMoneyCode(resolution.refundable_180d_amount, resolution.currency)}
               </dd>
             </div>
           </dl>
@@ -361,7 +353,8 @@ function ConvertCreditToRefundDialog({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Customer requested refund to original card"
-              disabled={convert.isPending}
+              disabled={confirmation !== undefined}
+              maxLength={1024}
             />
           </FormField>
         </div>
@@ -380,7 +373,7 @@ function ConvertCreditToRefundDialog({
             disabled={convert.isPending}
             data-testid="confirm-convert-credit-to-refund"
           >
-            {convert.isPending ? "Converting…" : "Convert credit to refund"}
+            {convert.isPending ? "Converting…" : confirmation ? "Retry confirmation" : "Convert credit to refund"}
           </Button>
         </DialogFooter>
       </DialogContent>

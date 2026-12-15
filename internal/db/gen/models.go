@@ -446,6 +446,8 @@ type BillingCreditGrant struct {
 	// When remaining reached zero; NULL while any is left.
 	EmptiedAt *time.Time
 	CreatedAt time.Time
+	// The original grant that funded returned credit, across any number of returns.
+	OriginGrantID *uuid.UUID
 }
 
 // Immutable GAAP / EU-VAT credit notes adjusting finalized invoices with gapless per-merchant CN-000001 numbering and cash refund, wallet credit balance, open-invoice reduction, or out-of-band allocations. Retention: permanent, never pruned.
@@ -782,6 +784,17 @@ type BillingDispute struct {
 	SyncStatus string
 }
 
+// Confirmed requests to convert duplicate credit to cash, with their original refund reservations. Retention: permanent, never pruned.
+type BillingDuplicateRefundRequest struct {
+	MerchantID     uuid.UUID
+	ResolutionID   uuid.UUID
+	IdempotencyKey string
+	Reason         string
+	ReservationIds []uuid.UUID
+	AlreadySpent   bool
+	CreatedAt      time.Time
+}
+
 // Duplicate-billing credit resolutions linking a stopped duplicate subscription, the kept subscription, and the prepaid fiat credit grant issued to the customer, tracking cash refund conversions. Retention: permanent, never pruned.
 type BillingDuplicateResolution struct {
 	MerchantID uuid.UUID
@@ -796,13 +809,7 @@ type BillingDuplicateResolution struct {
 	Currency                string
 	// Total overlap overpayment credit issued in native units of currency.
 	CreditAmount int64
-	// Cumulative native-unit amount debited from credit_grant_id and converted into cash refunds.
-	RefundedAmount int64
-	// Resolution state: credited, partially_refunded, or refunded.
-	Status     string
-	CreatedAt  time.Time
-	RefundedAt *time.Time
-	UpdatedAt  time.Time
+	CreatedAt    time.Time
 }
 
 // Each merchant's event log: the facts hosts and readers consume (host facts, customer notifications), in order. Retention: events expire after the configured event retention, independently of reader progress.

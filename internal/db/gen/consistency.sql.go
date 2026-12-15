@@ -569,7 +569,7 @@ func (q *Queries) ConOverlappingHistoryCharges(ctx context.Context, arg ConOverl
 }
 
 const duplicateSubscriptionCharges = `-- name: DuplicateSubscriptionCharges :many
-SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id,
+SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id, pay.invoice_id,
        COALESCE((SELECT -sum(r.amount) FROM billing.payments r
                  WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
                    AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0)::bigint AS returned
@@ -593,6 +593,7 @@ type DuplicateSubscriptionChargesRow struct {
 	OccurredAt    time.Time
 	Rail          *string
 	TransactionID string
+	InvoiceID     *uuid.UUID
 	Returned      int64
 }
 
@@ -615,6 +616,7 @@ func (q *Queries) DuplicateSubscriptionCharges(ctx context.Context, arg Duplicat
 			&i.OccurredAt,
 			&i.Rail,
 			&i.TransactionID,
+			&i.InvoiceID,
 			&i.Returned,
 		); err != nil {
 			return nil, err

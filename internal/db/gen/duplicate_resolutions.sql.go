@@ -12,20 +12,59 @@ import (
 	"github.com/google/uuid"
 )
 
+const createDuplicateRefundRequest = `-- name: CreateDuplicateRefundRequest :one
+INSERT INTO billing.duplicate_refund_requests (
+    merchant_id, resolution_id, idempotency_key, reason, reservation_ids, already_spent
+) VALUES (
+    $1::uuid, $2::uuid, $3::text, $4::text,
+    $5::uuid[], $6::boolean
+)
+RETURNING merchant_id, resolution_id, idempotency_key, reason, reservation_ids, already_spent, created_at
+`
+
+type CreateDuplicateRefundRequestParams struct {
+	MerchantID     uuid.UUID
+	ResolutionID   uuid.UUID
+	IdempotencyKey string
+	Reason         string
+	ReservationIds []uuid.UUID
+	AlreadySpent   bool
+}
+
+func (q *Queries) CreateDuplicateRefundRequest(ctx context.Context, arg CreateDuplicateRefundRequestParams) (BillingDuplicateRefundRequest, error) {
+	row := q.db.QueryRow(ctx, createDuplicateRefundRequest,
+		arg.MerchantID,
+		arg.ResolutionID,
+		arg.IdempotencyKey,
+		arg.Reason,
+		arg.ReservationIds,
+		arg.AlreadySpent,
+	)
+	var i BillingDuplicateRefundRequest
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ResolutionID,
+		&i.IdempotencyKey,
+		&i.Reason,
+		&i.ReservationIds,
+		&i.AlreadySpent,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createDuplicateResolution = `-- name: CreateDuplicateResolution :one
 INSERT INTO billing.duplicate_resolutions (
     merchant_id, id, incident_id, customer_id,
     kept_subscription_id, duplicate_subscription_id, credit_grant_id,
-    currency, credit_amount, refunded_amount, status,
-    created_at, updated_at
+    currency, credit_amount, created_at
 )
 VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::uuid, $6::uuid, $7::uuid,
-    $8::text, $9::bigint, 0, 'credited',
-    $10::timestamptz, $10::timestamptz
+    $8::text, $9::bigint, $10::timestamptz
 )
-RETURNING merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at
+RETURNING merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, created_at
 `
 
 type CreateDuplicateResolutionParams struct {
@@ -65,17 +104,86 @@ func (q *Queries) CreateDuplicateResolution(ctx context.Context, arg CreateDupli
 		&i.CreditGrantID,
 		&i.Currency,
 		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const duplicateResolutionRefundTotals = `-- name: DuplicateResolutionRefundTotals :one
+SELECT COALESCE(-sum(amount) FILTER (WHERE status = 'succeeded'), 0)::bigint AS settled,
+       COALESCE(-sum(amount) FILTER (WHERE status = 'pending'), 0)::bigint AS pending,
+       COALESCE(max(occurred_at) FILTER (WHERE status = 'succeeded'), $1::timestamptz)::timestamptz AS refunded_at,
+       GREATEST(max(r.occurred_at), $1::timestamptz,
+           max((SELECT g.effective_at FROM billing.credit_grants g
+                WHERE g.merchant_id = r.merchant_id AND g.customer_id = $2::uuid
+                  AND g.source = 'duplicate_refund_return'
+                  AND g.source_id = 'dupr-return:' || $3::uuid::text || ':' || r.id::text))
+           FILTER (WHERE r.status = 'failed'))::timestamptz AS updated_at
+FROM billing.payments r
+WHERE r.merchant_id = $4::uuid AND r.metadata->>'duplicate_resolution_id' = $3::uuid::text
+  AND r.reversal_kind = 'refund' AND r.deleted_at IS NULL AND r.metadata ? 'duplicate_resolution_id'
+`
+
+type DuplicateResolutionRefundTotalsParams struct {
+	CreatedAt    time.Time
+	CustomerID   uuid.UUID
+	ResolutionID uuid.UUID
+	MerchantID   uuid.UUID
+}
+
+type DuplicateResolutionRefundTotalsRow struct {
+	Settled    int64
+	Pending    int64
+	RefundedAt time.Time
+	UpdatedAt  time.Time
+}
+
+func (q *Queries) DuplicateResolutionRefundTotals(ctx context.Context, arg DuplicateResolutionRefundTotalsParams) (DuplicateResolutionRefundTotalsRow, error) {
+	row := q.db.QueryRow(ctx, duplicateResolutionRefundTotals,
+		arg.CreatedAt,
+		arg.CustomerID,
+		arg.ResolutionID,
+		arg.MerchantID,
+	)
+	var i DuplicateResolutionRefundTotalsRow
+	err := row.Scan(
+		&i.Settled,
+		&i.Pending,
 		&i.RefundedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
+const getDuplicateRefundRequest = `-- name: GetDuplicateRefundRequest :one
+SELECT merchant_id, resolution_id, idempotency_key, reason, reservation_ids, already_spent, created_at FROM billing.duplicate_refund_requests
+WHERE merchant_id = $1::uuid AND resolution_id = $2::uuid
+  AND idempotency_key = $3::text
+`
+
+type GetDuplicateRefundRequestParams struct {
+	MerchantID     uuid.UUID
+	ResolutionID   uuid.UUID
+	IdempotencyKey string
+}
+
+func (q *Queries) GetDuplicateRefundRequest(ctx context.Context, arg GetDuplicateRefundRequestParams) (BillingDuplicateRefundRequest, error) {
+	row := q.db.QueryRow(ctx, getDuplicateRefundRequest, arg.MerchantID, arg.ResolutionID, arg.IdempotencyKey)
+	var i BillingDuplicateRefundRequest
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ResolutionID,
+		&i.IdempotencyKey,
+		&i.Reason,
+		&i.ReservationIds,
+		&i.AlreadySpent,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getDuplicateResolution = `-- name: GetDuplicateResolution :one
-SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at FROM billing.duplicate_resolutions
+SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, created_at FROM billing.duplicate_resolutions
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 `
@@ -98,17 +206,13 @@ func (q *Queries) GetDuplicateResolution(ctx context.Context, arg GetDuplicateRe
 		&i.CreditGrantID,
 		&i.Currency,
 		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
 		&i.CreatedAt,
-		&i.RefundedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getDuplicateResolutionByDuplicateSub = `-- name: GetDuplicateResolutionByDuplicateSub :one
-SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at FROM billing.duplicate_resolutions
+SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, created_at FROM billing.duplicate_resolutions
 WHERE merchant_id = $1::uuid
   AND duplicate_subscription_id = $2::uuid
 `
@@ -131,42 +235,16 @@ func (q *Queries) GetDuplicateResolutionByDuplicateSub(ctx context.Context, arg 
 		&i.CreditGrantID,
 		&i.Currency,
 		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
 		&i.CreatedAt,
-		&i.RefundedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const getLastDuplicateConversionRefund = `-- name: GetLastDuplicateConversionRefund :one
-SELECT id FROM billing.payments
-WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
-  AND metadata->>'duplicate_resolution_id' = $3::uuid::text
-  AND deleted_at IS NULL
-ORDER BY created_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLastDuplicateConversionRefundParams struct {
-	MerchantID   uuid.UUID
-	PaymentID    uuid.UUID
-	ResolutionID uuid.UUID
-}
-
-func (q *Queries) GetLastDuplicateConversionRefund(ctx context.Context, arg GetLastDuplicateConversionRefundParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getLastDuplicateConversionRefund, arg.MerchantID, arg.PaymentID, arg.ResolutionID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const listDuplicateResolutionGrants = `-- name: ListDuplicateResolutionGrants :many
-SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at FROM billing.credit_grants g
+SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at, g.origin_grant_id FROM billing.credit_grants g
 WHERE g.merchant_id = $1::uuid AND g.customer_id = $2::uuid
   AND g.currency = $3::text
-  AND g.remaining > 0 AND g.effective_at <= $4::timestamptz
+  AND g.remaining > 0 AND g.voided_at IS NULL AND g.effective_at <= $4::timestamptz
   AND (g.expires_at IS NULL OR g.expires_at > $4::timestamptz)
   AND (g.id = $5::uuid
        OR g.source = 'duplicate_refund_return' AND EXISTS (
@@ -233,6 +311,7 @@ func (q *Queries) ListDuplicateResolutionGrants(ctx context.Context, arg ListDup
 			&i.VoidedAt,
 			&i.EmptiedAt,
 			&i.CreatedAt,
+			&i.OriginGrantID,
 		); err != nil {
 			return nil, err
 		}
@@ -245,14 +324,21 @@ func (q *Queries) ListDuplicateResolutionGrants(ctx context.Context, arg ListDup
 }
 
 const listDuplicateResolutions = `-- name: ListDuplicateResolutions :many
-SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at FROM billing.duplicate_resolutions
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND ($3::uuid IS NULL OR incident_id = $3::uuid)
-  AND ($4::text IS NULL OR status = $4::text)
+SELECT d.merchant_id, d.id, d.incident_id, d.customer_id, d.kept_subscription_id, d.duplicate_subscription_id, d.credit_grant_id, d.currency, d.credit_amount, d.created_at FROM billing.duplicate_resolutions d
+WHERE d.merchant_id = $1::uuid
+  AND ($2::uuid IS NULL OR d.customer_id = $2::uuid)
+  AND ($3::uuid IS NULL OR d.incident_id = $3::uuid)
+  AND ($4::text IS NULL OR $4::text = (
+      SELECT CASE WHEN COALESCE(sum(-r.amount), 0) >= d.credit_amount THEN 'refunded'
+                  WHEN COALESCE(sum(-r.amount), 0) > 0 THEN 'partially_refunded'
+                  ELSE 'credited' END
+      FROM billing.payments r
+      WHERE r.merchant_id = d.merchant_id AND r.metadata->>'duplicate_resolution_id' = d.id::text
+        AND r.reversal_kind = 'refund' AND r.deleted_at IS NULL AND r.metadata ? 'duplicate_resolution_id'
+        AND r.status = 'succeeded'))
   AND ($5::timestamptz IS NULL
-       OR (created_at, id) < ($5::timestamptz, $6::uuid))
-ORDER BY created_at DESC, id DESC
+       OR (d.created_at, d.id) < ($5::timestamptz, $6::uuid))
+ORDER BY d.created_at DESC, d.id DESC
 LIMIT $7::int
 `
 
@@ -293,11 +379,7 @@ func (q *Queries) ListDuplicateResolutions(ctx context.Context, arg ListDuplicat
 			&i.CreditGrantID,
 			&i.Currency,
 			&i.CreditAmount,
-			&i.RefundedAmount,
-			&i.Status,
 			&i.CreatedAt,
-			&i.RefundedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -307,137 +389,4 @@ func (q *Queries) ListDuplicateResolutions(ctx context.Context, arg ListDuplicat
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockDuplicateResolution = `-- name: LockDuplicateResolution :one
-SELECT merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at FROM billing.duplicate_resolutions
-WHERE merchant_id = $1::uuid
-  AND id = $2::uuid
-FOR UPDATE
-`
-
-type LockDuplicateResolutionParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) LockDuplicateResolution(ctx context.Context, arg LockDuplicateResolutionParams) (BillingDuplicateResolution, error) {
-	row := q.db.QueryRow(ctx, lockDuplicateResolution, arg.MerchantID, arg.ID)
-	var i BillingDuplicateResolution
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.IncidentID,
-		&i.CustomerID,
-		&i.KeptSubscriptionID,
-		&i.DuplicateSubscriptionID,
-		&i.CreditGrantID,
-		&i.Currency,
-		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
-		&i.CreatedAt,
-		&i.RefundedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const recordDuplicateResolutionRefund = `-- name: RecordDuplicateResolutionRefund :one
-UPDATE billing.duplicate_resolutions
-SET refunded_amount = refunded_amount + $1::bigint,
-    status = $2::text,
-    refunded_at = COALESCE(refunded_at, $3::timestamptz),
-    updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid
-  AND id = $5::uuid
-  AND refunded_amount + $1::bigint <= credit_amount
-RETURNING merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at
-`
-
-type RecordDuplicateResolutionRefundParams struct {
-	Delta      int64
-	Status     string
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) RecordDuplicateResolutionRefund(ctx context.Context, arg RecordDuplicateResolutionRefundParams) (BillingDuplicateResolution, error) {
-	row := q.db.QueryRow(ctx, recordDuplicateResolutionRefund,
-		arg.Delta,
-		arg.Status,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingDuplicateResolution
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.IncidentID,
-		&i.CustomerID,
-		&i.KeptSubscriptionID,
-		&i.DuplicateSubscriptionID,
-		&i.CreditGrantID,
-		&i.Currency,
-		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
-		&i.CreatedAt,
-		&i.RefundedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const returnDuplicateResolutionRefund = `-- name: ReturnDuplicateResolutionRefund :one
-UPDATE billing.duplicate_resolutions
-SET refunded_amount = refunded_amount - $1::bigint,
-    status = $2::text,
-    refunded_at = $3::timestamptz,
-    updated_at = $4::timestamptz
-WHERE merchant_id = $5::uuid
-  AND id = $6::uuid
-  AND refunded_amount >= $1::bigint
-RETURNING merchant_id, id, incident_id, customer_id, kept_subscription_id, duplicate_subscription_id, credit_grant_id, currency, credit_amount, refunded_amount, status, created_at, refunded_at, updated_at
-`
-
-type ReturnDuplicateResolutionRefundParams struct {
-	Delta      int64
-	Status     string
-	RefundedAt *time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A conversion refund the customer never got gave its credit back.
-func (q *Queries) ReturnDuplicateResolutionRefund(ctx context.Context, arg ReturnDuplicateResolutionRefundParams) (BillingDuplicateResolution, error) {
-	row := q.db.QueryRow(ctx, returnDuplicateResolutionRefund,
-		arg.Delta,
-		arg.Status,
-		arg.RefundedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingDuplicateResolution
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.IncidentID,
-		&i.CustomerID,
-		&i.KeptSubscriptionID,
-		&i.DuplicateSubscriptionID,
-		&i.CreditGrantID,
-		&i.Currency,
-		&i.CreditAmount,
-		&i.RefundedAmount,
-		&i.Status,
-		&i.CreatedAt,
-		&i.RefundedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
