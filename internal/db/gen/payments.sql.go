@@ -1350,6 +1350,11 @@ type ReleaseUnsentRefundReservationsParams struct {
 	ChargebackTransactionID string
 }
 
+// A chargeback decides its charge: OpenRails' refunds of it that never left
+// for their provider (no refund_sent_at fence) are released, newest first, as
+// far as the chargeback needs room beside its other reversals; the rest are
+// still sent. A booked chargeback's replay releases nothing more. Call under
+// LockPaymentForRefund.
 func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]BillingPayment, error) {
 	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations,
 		arg.MerchantID,

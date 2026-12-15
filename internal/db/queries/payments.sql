@@ -209,13 +209,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND reversal_kind = 'refund' AND status = 'pending'
   AND deleted_at IS NULL;
 
--- A chargeback decides its charge: OpenRails' refunds of it that never left
--- for their provider (no refund_sent_at fence) are released, newest first, as
--- far as the chargeback needs room beside its other reversals; the rest are
--- still sent. A booked chargeback's replay releases nothing more. Call under
--- LockPaymentForRefund.
--- name: LockChargebackCustomers :many
 -- A chargeback can release conversion credit owned by another customer.
+-- name: LockChargebackCustomers :many
 SELECT c.id FROM billing.customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.arg(customer_id)::uuid OR c.id IN (
@@ -228,6 +223,11 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY c.id
 FOR NO KEY UPDATE;
 
+-- A chargeback decides its charge: OpenRails' refunds of it that never left
+-- for their provider (no refund_sent_at fence) are released, newest first, as
+-- far as the chargeback needs room beside its other reversals; the rest are
+-- still sent. A booked chargeback's replay releases nothing more. Call under
+-- LockPaymentForRefund.
 -- name: ReleaseUnsentRefundReservations :many
 WITH unsent AS (
   SELECT r.id,
