@@ -64,7 +64,8 @@ func (s *creditShop) chargeback(t *testing.T, payment billing.PaymentID, id stri
 	t.Helper()
 	m := &mixedSale{a: s.a, p: s.p}
 	charge, intent := m.charge(t, payment)
-	dispute := stripemock.Object{"id": id, "object": "dispute", "amount": cents, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": id, "object": "dispute", "amount": cents, "currency": "usd", "charge": charge, "payment_intent": intent,
+		"status": "needs_response", "reason": "fraudulent", "created": s.a.clock.Now().Unix()}
 	m.notice(t, "evt_"+id, "charge.dispute.created", dispute)
 	read, err := s.a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)

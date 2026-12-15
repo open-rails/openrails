@@ -954,12 +954,9 @@ func (s *StripeWebhookService) disputes() *disputes.Service {
 }
 
 // handleDispute records the case each dispute event reports, then acts on the
-// kind it reports: a chargeback reverses its charge and ends what it paid
-// for; an inquiry, an unknown status or a CE 3.0 block moves no money; an RDR
-// resolution is a refund. A won dispute returns the money, and stays won
-// against any later notice. A dispute on a charge OpenRails has no record of
-// is recorded and its event kept until the charge is (keepEvent): then it
-// applies as it would have.
+// kind it reports. Chargebacks protect access and book confirmed withdrawals
+// and issuer credits. RDR resolutions record a refund. A dispute whose charge
+// is missing is kept for replay when the charge arrives.
 func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType string, obj json.RawMessage) error {
 	var dispute disputes.StripeDispute
 	if err := json.Unmarshal(obj, &dispute); err != nil {

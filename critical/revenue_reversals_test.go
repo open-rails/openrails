@@ -245,7 +245,7 @@ func TestRevenueReversals(t *testing.T) {
 		// The other 60.00 is charged back and won: neither the grant nor the
 		// toolkit gives or gets back more than it took.
 		charge, intent := m.charge(t, payment)
-		dispute := stripemock.Object{"id": "dp_mixed_books", "object": "dispute", "amount": 6_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+		dispute := stripemock.Object{"id": "dp_mixed_books", "object": "dispute", "amount": 6_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 		m.notice(t, "evt_mixed_books_dispute", "charge.dispute.created", dispute)
 		dispute["status"] = "won"
 		m.notice(t, "evt_mixed_books_won", "charge.dispute.closed", dispute)
@@ -365,7 +365,7 @@ func TestRevenueReversals(t *testing.T) {
 			a := m.a
 			payment := m.buy(t, "decided-share")
 			charge, intent := m.charge(t, payment)
-			dispute := stripemock.Object{"id": "dp_decided_share", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+			dispute := stripemock.Object{"id": "dp_decided_share", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 			m.notice(t, "evt_decided_share_dispute", "charge.dispute.created", dispute)
 			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(90_000_000), Reason: "Return the toolkit"}, openrails.WithIdempotencyKey("decided-share-refund"))
 			require.NoError(t, err)
@@ -410,7 +410,7 @@ func TestRevenueReversals(t *testing.T) {
 
 			// R1, a $20 chargeback, takes the pack's line: 400 GOLD, $20.
 			charge, intent := m.charge(t, payment)
-			dispute := stripemock.Object{"id": "dp_gold_share", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+			dispute := stripemock.Object{"id": "dp_gold_share", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 			m.notice(t, "evt_gold_share_dispute", "charge.dispute.created", dispute)
 			unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 			read, err := a.alpha.Payments().Get(t.Context(), payment)

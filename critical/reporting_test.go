@@ -263,7 +263,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
 	charge, intent := m.charge(t, disputed)
-	dispute := stripemock.Object{"id": "dp_j53", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_j53", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_j53_dispute", "charge.dispute.created", dispute)
 	dispute["status"] = "won"
 	m.notice(t, "evt_j53_dispute_won", "charge.dispute.closed", dispute)

@@ -1687,7 +1687,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Contains(t, *unbooked.Action, "openrails disputes attach")
 	require.Contains(t, *unbooked.Action, dispute.ID.String())
 	require.Contains(t, *unbooked.Action, "ambiguous")
-	require.Contains(t, *unbooked.Action, "Nothing was revoked or canceled")
+	require.Contains(t, *unbooked.Action, "No payment or subscription was identified.")
 	entry["event_id"] = "ambiguous-redelivered"
 	status, body = nmiSignedDelivery(t, a, entry, "ambiguous-redelivered")
 	require.Equal(t, http.StatusOK, status, body)
@@ -1822,9 +1822,8 @@ func disputeNMIAttach(t *testing.T) {
 	require.Empty(t, findings.Items)
 }
 
-// A chargeback of what a partial refund left of a charge matches it and books
-// that amount, ending access and blocking the card; attaching a chargeback of
-// more than is left is refused.
+// A settled remainder identifies the charge. An operator can identify a
+// larger debit up to the original amount. Both end access and block the card.
 func disputeNMIRemainder(t *testing.T) {
 	for _, tc := range []struct {
 		amount       string
@@ -1837,7 +1836,7 @@ func disputeNMIRemainder(t *testing.T) {
 		{"10.01", 0, false, false},
 	} {
 		t.Run(tc.amount, func(t *testing.T) {
-			a, _, sub := nmiEngineMembership(t)
+			a, _, sub := nmiEngineMembership(t, behindWall(time.Second, "the host CLI stamps the attach's revocation with its own wall clock"))
 			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 			require.NoError(t, err)
 			require.Len(t, paid.Items, 1)
@@ -1870,6 +1869,8 @@ func disputeNMIRemainder(t *testing.T) {
 				}
 				require.NoError(t, err, output)
 				require.Contains(t, output, `"payment": "`+payment.ID.String()+`"`)
+				a.clock.Advance(time.Since(a.clock.Now()))
+				waitDisputeJobs(t, a)
 			}
 			attached, err := invoke[*billing.Dispute](t.Context(), a.alpha, "GetDispute", d.ID)
 			require.NoError(t, err)
@@ -1879,6 +1880,10 @@ func disputeNMIRemainder(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, decUSD(3_000_000+tc.debit), read.AmountRefunded)
 			require.Len(t, read.Refunds, 2)
+			debit, err := a.alpha.Payments().Get(t.Context(), *attached.ReversalPaymentID)
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentChargeback, debit.Kind)
+			require.Equal(t, decUSD(-tc.debit), debit.Amount)
 			canceled := subscriptionState(t, a, sub.ID, "ended")
 			require.Equal(t, billing.EndReasonChargeback, *canceled.EndReason)
 			require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
@@ -2151,8 +2156,8 @@ func disputeNMINotByNearness(t *testing.T) {
 		charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
 		require.NoError(t, err)
 		require.Len(t, charges.Items, 2)
-		// Between the two weekly charges, inside neither's day: both are the
-		// membership's, so its chargeback ends it whichever it reverses.
+		// Both candidates identify the membership to end. Neither identifies
+		// which weekly charge the issuer debited.
 		first := charges.Items[1]
 		day := first.CreatedAt.UTC().AddDate(0, 0, 3).Format(time.DateOnly)
 		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "membership-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
@@ -2163,9 +2168,16 @@ func disputeNMINotByNearness(t *testing.T) {
 		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
 		require.NoError(t, err)
 		require.Len(t, cases.Items, 1)
-		require.NotNil(t, cases.Items[0].PaymentID)
-		require.Contains(t, []billing.PaymentID{charges.Items[0].ID, charges.Items[1].ID}, *cases.Items[0].PaymentID)
-		require.NotNil(t, cases.Items[0].ReversalPaymentID)
+		require.Nil(t, cases.Items[0].PaymentID)
+		require.Nil(t, cases.Items[0].ReversalPaymentID)
+		for _, charge := range charges.Items {
+			read, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+			require.NoError(t, err)
+			require.Empty(t, read.Refunds, "neither renewal was identified for booking")
+		}
+		findings := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+		require.Len(t, findings, 1)
+		require.Contains(t, *findings[0].Action, "openrails disputes attach")
 		canceled := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.EndReasonChargeback, *canceled.EndReason)
 	})

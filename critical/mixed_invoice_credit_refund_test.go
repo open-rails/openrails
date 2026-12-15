@@ -534,7 +534,7 @@ func mixedReversals(t *testing.T) {
 		payment := m.buy(t, "mixed-chargeback")
 		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		charge, intent := m.charge(t, payment)
-		dispute := stripemock.Object{"id": "dp_mixed", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+		dispute := stripemock.Object{"id": "dp_mixed", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 		m.notice(t, "evt_mixed_dispute", "charge.dispute.created", dispute)
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
@@ -566,7 +566,7 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	payment := m.buy(t, "mixed-dispute-around-refund")
 	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	charge, intent := m.charge(t, payment)
-	dispute := stripemock.Object{"id": "dp_credit_line", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_credit_line", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_credit_line_dispute", "charge.dispute.created", dispute)
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 

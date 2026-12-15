@@ -25,7 +25,7 @@ import (
 )
 
 // AttachChargeback books the chargeback's amount against the identified charge,
-// up to what the charge has left after its refunds, and ends what it bought.
+// up to the original charge amount, and ends what it bought.
 func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID uuid.UUID, paymentID uuid.UUID, actor, reason string) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {

@@ -379,7 +379,7 @@ func recurringLotChargeback(t *testing.T) {
 
 	m := &mixedSale{a: a, p: p}
 	charge, intent := m.charge(t, renewal)
-	dispute := stripemock.Object{"id": "dp_recurring_lot", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_recurring_lot", "object": "dispute", "amount": 2000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_recurring_lot_dispute", "charge.dispute.created", dispute)
 	read, err := a.alpha.Payments().Get(t.Context(), renewal)
 	require.NoError(t, err)
