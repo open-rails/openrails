@@ -602,6 +602,13 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			return err
 		}
 		if current.PriceID == uuid.Nil {
+			hydrated, herr := adoptObservedNMIPrice(ctx, d, repo, merchantID, psp, current, now)
+			if herr != nil {
+				return fmt.Errorf("adopt observed price for %s: %w", billing.SubscriptionID(sub), herr)
+			}
+			current = hydrated
+		}
+		if current.PriceID == uuid.Nil {
 			if err := parkUnpricedSubscriptionCharges(ctx, d, merchantID, psp, current, txns, entry.moneyRaw); err != nil {
 				return fmt.Errorf("park unpriced subscription %s charges: %w", billing.SubscriptionID(sub), err)
 			}
@@ -1078,6 +1085,63 @@ func summarizeNMICharges(txns []reconcile.RemoteTransaction) (count int, totalNa
 		}
 	}
 	return count, totalNative, currency
+}
+
+// adoptObservedNMIPrice hydrates PriceID on an imported unpriced subscription
+// from its already-observed provider schedule when its remote plan is mapped,
+// so history backfill records its payments immediately instead of parking them
+// in history_price_unknown while ended psp_reads are still draining.
+func adoptObservedNMIPrice(ctx context.Context, d *db.DB, repo *subscriptions.SubscriptionRepo, merchantID, psp uuid.UUID, current *models.Subscription, now time.Time) (*models.Subscription, error) {
+	if current == nil || current.PriceID != uuid.Nil || current.RailSubscriptionID == "" {
+		return current, nil
+	}
+	ps, err := d.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+		MerchantID:         merchantID,
+		PspID:              psp,
+		Rail:               string(current.Rail),
+		RailSubscriptionID: current.RailSubscriptionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return current, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	plan := strings.TrimSpace(models.DerefStr(ps.RemotePlanID))
+	if plan == "" {
+		return current, nil
+	}
+	remote := &reconcile.RemoteSubscription{
+		PlanID:   plan,
+		Amount:   strings.TrimSpace(models.DerefStr(ps.RawAmount)),
+		Currency: strings.TrimSpace(models.DerefStr(ps.Currency)),
+	}
+	if ps.Amount != nil && *ps.Amount > 0 && remote.Currency != "" {
+		if minor, merr := moneyutil.NativeToRailMinor(remote.Currency, *ps.Amount); merr == nil {
+			remote.AmountCents = int64(minor)
+		}
+	}
+	price, _, err := reconcile.ProviderPrice(ctx, d.Gen(ctx), current, remote)
+	if err != nil || price == nil {
+		return current, err
+	}
+	var start *time.Time
+	if ps.StartedAt != nil && !ps.StartedAt.IsZero() {
+		t := ps.StartedAt.UTC()
+		start = &t
+	}
+	var refused string
+	if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var ferr error
+		refused, ferr = reconcile.FillSubscriptionUnknowns(ctx, d.NewWithPgxTx(tx), current.ID, price, start, now, nil)
+		return ferr
+	}); err != nil {
+		return nil, err
+	}
+	if refused != "" {
+		return current, nil
+	}
+	return repo.GetByID(ctx, current.ID)
 }
 
 // parkUnpricedSubscriptionCharges preserves money-moving charges belonging to a
