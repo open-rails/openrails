@@ -193,6 +193,9 @@ const (
 	// Refund withdraws from a grant when a refund or chargeback of the
 	// purchase that bought it settles.
 	CreditTransactionRefund CreditTransactionType = "refund"
+	// Rollover moves unused prepaid commit balance into a successor rollover
+	// grant at tranche expiry without recognizing breakage revenue.
+	CreditTransactionRollover CreditTransactionType = "rollover"
 )
 
 // CreditTransaction is one change to a customer's credit balance. Amount is the

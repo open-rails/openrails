@@ -175,11 +175,12 @@ ORDER BY a.entitlement COLLATE "C", a.key, b.key
 LIMIT 1000;
 
 -- name: ListMeteredPriceOverlaps :many
--- Two live metered prices on one meter a customer could hold at once: two
--- outside any tier group (a meter has one default), in different tier groups,
--- or at one rank of a group, where holding both would not say which applies.
+-- Two live metered prices on one meter with overlapping effective windows a
+-- customer could hold at once: two outside any tier group (a meter has one
+-- default at any instant), in different tier groups, or at one rank of a
+-- group, where holding both would not say which applies.
 WITH metered AS MATERIALIZED (
-    SELECT p.id, p.key, p.tier_group, p.tier_rank, x.meter_key
+    SELECT p.id, p.key, p.tier_group, p.tier_rank, x.meter_key, x.effective_from, x.effective_until
     FROM billing.prices x
     JOIN billing.products p ON p.merchant_id = x.merchant_id AND p.id = x.product_id
     WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.kind = 'metered' AND NOT x.archived
@@ -187,8 +188,11 @@ WITH metered AS MATERIALIZED (
 SELECT a.meter_key::text AS meter_key, a.key AS first_product, b.key AS second_product
 FROM metered a
 JOIN metered b ON b.meter_key = a.meter_key AND b.id > a.id
-WHERE (a.tier_group IS NULL AND b.tier_group IS NULL)
-   OR a.tier_group <> b.tier_group
-   OR (a.tier_group = b.tier_group AND a.tier_rank = b.tier_rank)
+WHERE pg_catalog.tstzrange(COALESCE(a.effective_from, '-infinity'::timestamptz), COALESCE(a.effective_until, 'infinity'::timestamptz), '[)')
+   && pg_catalog.tstzrange(COALESCE(b.effective_from, '-infinity'::timestamptz), COALESCE(b.effective_until, 'infinity'::timestamptz), '[)')
+  AND ((a.tier_group IS NULL AND b.tier_group IS NULL)
+       OR a.tier_group <> b.tier_group
+       OR (a.tier_group = b.tier_group AND a.tier_rank = b.tier_rank))
+GROUP BY a.meter_key, a.key, b.key
 ORDER BY a.meter_key COLLATE "C", a.key, b.key
 LIMIT 1000;

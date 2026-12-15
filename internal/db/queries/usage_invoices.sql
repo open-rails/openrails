@@ -47,18 +47,18 @@ INSERT INTO billing.invoices (
 );
 
 -- name: AddUsageMeteredLine :exec
--- What a posting took of one meter cell under one price version in a pricing
--- period, and what credit paid of it (gave back of a fall), added to the
--- draft's line for it.
+-- What a posting took of one meter cell under one price version or customer
+-- price override in a pricing period, and what credit paid of it (gave back of
+-- a fall), added to the draft's line for it.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
+      price_id, customer_price_override_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
       sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text,
-      sqlc.arg(price_id)::uuid, sqlc.narg(cell)::text, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
+      sqlc.narg(price_id)::uuid, sqlc.narg(customer_price_override_id)::uuid, sqlc.narg(cell)::text, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
       sqlc.arg(quantity)::bigint, sqlc.arg(credit)::bigint, sqlc.arg(now)::timestamptz)
-  ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
+  ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, customer_price_override_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
       metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, credit = l.credit + EXCLUDED.credit
   RETURNING l.id

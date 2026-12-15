@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -117,6 +118,8 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 			Kind:                 string(price.Kind()),
 			MeterKey:             meterKey,
 			MeteredTerms:         meteredTerms,
+			EffectiveFrom:        price.EffectiveFrom,
+			EffectiveUntil:       price.EffectiveUntil,
 			CustomerAmount:       customAmount,
 			AccessDurationHours:  models.IntPtrTo32(price.AccessDurationHours),
 			BillingIntervalHours: models.IntPtrTo32(price.BillingIntervalHours),
@@ -254,14 +257,15 @@ func (s *PriceService) priceWithProduct(ctx context.Context, p gen.BillingPrice,
 // PriceFilter contains optional filters for listing prices
 // IDs, when not nil, reads those prices instead, in one page.
 type PriceFilter struct {
-	IDs        []string
-	Kind       catalog.PriceKind
-	Archived   *bool
-	Currency   string
-	ProductID  *uuid.UUID
-	ProductKey string
-	Key        string
-	Recurring  *bool
+	IDs         []string
+	Kind        catalog.PriceKind
+	Archived    *bool
+	Currency    string
+	ProductID   *uuid.UUID
+	ProductKey  string
+	Key         string
+	Recurring   *bool
+	EffectiveAt *time.Time
 }
 
 // List returns one keyset page of prices, newest first.
@@ -312,7 +316,7 @@ func (s *PriceService) List(ctx context.Context, filter PriceFilter, page billin
 		key = &filter.Key
 	}
 	rows, err := s.db.Gen(ctx).ListPricesFiltered(ctx, gen.ListPricesFilteredParams{MerchantID: queryMerchant.UUID(),
-		Archived: filter.Archived, Currency: currency, ProductID: filter.ProductID, ProductKey: productKey, Key: key, Kind: kind, Recurring: filter.Recurring,
+		Archived: filter.Archived, Currency: currency, ProductID: filter.ProductID, ProductKey: productKey, Key: key, Kind: kind, Recurring: filter.Recurring, EffectiveAt: filter.EffectiveAt,
 		AfterAt: afterAt, AfterID: afterID, FetchLimit: pagination.Fetch(limit)})
 	if err != nil {
 		return billing.ListPage[*models.Price]{}, err
@@ -450,6 +454,43 @@ func (s *PriceService) SetSellVia(ctx context.Context, id uuid.UUID, methods []c
 		}
 		return Authored(ctx, q, mid.UUID())
 	})
+}
+
+// SetEffectiveUntil sets or clears the exclusive end of a metered price's
+// effective window.
+func (s *PriceService) SetEffectiveUntil(ctx context.Context, id uuid.UUID, effectiveUntil *time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		n, err := q.SetPriceEffectiveUntil(ctx, gen.SetPriceEffectiveUntilParams{
+			MerchantID:     mid.UUID(),
+			ID:             id,
+			EffectiveUntil: effectiveUntil,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return pgx.ErrNoRows
+		}
+		return Authored(ctx, q, mid.UUID())
+	})
+}
+
+// ListActiveByKey returns every non-archived price version under a key, ordered
+// by effective_from ascending (NULLS FIRST).
+func (s *PriceService) ListActiveByKey(ctx context.Context, merchantID, productID uuid.UUID, key string) ([]*models.Price, error) {
+	rows, err := s.db.Gen(ctx).ListActivePricesByKey(ctx, gen.ListActivePricesByKeyParams{
+		MerchantID: merchantID,
+		ProductID:  productID,
+		Key:        key,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.pricesFromGen(ctx, rows)
 }
 
 func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived bool) error {
@@ -628,7 +669,7 @@ func (s *PriceService) FindByTerms(ctx context.Context, p *models.Price) (*model
 		}
 		row, err := s.db.Gen(ctx).GetMeteredPriceByTerms(ctx, gen.GetMeteredPriceByTermsParams{
 			MerchantID: mid.UUID(), ProductID: p.ProductID, Key: p.Key,
-			MeterKey: p.Metered.Meter, Currency: currency, MeteredTerms: terms,
+			MeterKey: p.Metered.Meter, Currency: currency, MeteredTerms: terms, EffectiveFrom: p.EffectiveFrom,
 		})
 		if err != nil {
 			return nil, err

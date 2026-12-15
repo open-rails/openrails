@@ -266,6 +266,10 @@ export type CCBillSubaccountParams = {
   clear_salt?: boolean
 }
 
+export type CancelCommitParams = {
+  reason?: string
+}
+
 export type CancelProviderOperationsParams = {
   ids?: string[]
   type?: string
@@ -512,6 +516,57 @@ export type ClaimDiscountParams = {
   code?: string
 }
 
+export type Commit = {
+  id: string
+  customer_id: string
+  kind: "postpaid" | "prepaid"
+  status: "active" | "canceled" | "completed" | "scheduled"
+  currency: string
+  credit_currency: string | null
+  total_amount: string
+  credit_amount: string | null
+  grant_on: "invoiced" | "paid" | null
+  grant_priority: number | null
+  rollover_cap: string | null
+  rollover_duration_days: number | null
+  applicable_product_ids: string[]
+  applicable_meter_keys: string[]
+  applicable_origins: ("checkout" | "merchant" | "subscription" | "usage")[]
+  collection_method: "charge_automatically" | "send_invoice"
+  net_terms_days: number
+  starts_at: string
+  ends_at: string
+  canceled_at: string | null
+  cancel_reason: string | null
+  memo: string | null
+  installments: CommitInstallment[]
+  created_at: string
+  updated_at: string
+}
+
+export type CommitInstallment = {
+  id: string
+  commit_id: string
+  sequence: number
+  period_starts_at: string
+  period_ends_at: string
+  due_at: string
+  invoice_amount: string
+  credit_amount: string | null
+  grant_expires_at: string | null
+  rollover_cap: string | null
+  rollover_duration_days: number | null
+  status: "canceled" | "completed" | "granted" | "invoiced" | "scheduled"
+  invoice_id: string | null
+  credit_grant_id: string | null
+  rollover_grant_id: string | null
+  qualified_spend: string | null
+  shortfall_amount: string | null
+  processed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type ConfirmParams = {
   signature?: string
 }
@@ -555,6 +610,40 @@ export type CreateCheckoutSessionParams = {
   expected_total?: string
   pay_url?: CheckoutPayURLParams
   attribution?: Attribution
+}
+
+export type CreateCommitInstallmentParams = {
+  period_starts_at?: string
+  period_ends_at?: string
+  due_at?: string
+  invoice_amount?: string
+  credit_amount?: string
+  grant_expires_at?: string
+  rollover_cap?: string
+  rollover_duration_days?: number
+}
+
+export type CreateCommitParams = {
+  customer_id?: string
+  kind?: "postpaid" | "prepaid"
+  currency?: string
+  credit_currency?: string
+  total_amount?: string
+  credit_amount?: string
+  grant_on?: "invoiced" | "paid"
+  grant_priority?: number
+  rollover_cap?: string
+  rollover_duration_days?: number
+  applicable_product_ids?: string[]
+  applicable_meter_keys?: string[]
+  applicable_origins?: ("checkout" | "merchant" | "subscription" | "usage")[]
+  collection_method?: "charge_automatically" | "send_invoice"
+  net_terms_days?: number
+  starts_at?: string
+  ends_at?: string
+  installment_count?: number
+  installments?: CreateCommitInstallmentParams[]
+  memo?: string
 }
 
 export type CreateCreditGrantBatchParams = {
@@ -610,6 +699,16 @@ export type CreateCustomerDiscountParams = {
 
 export type CreateCustomerParams = {
   customer_id?: string
+}
+
+export type CreateCustomerPriceOverrideParams = {
+  meter_key?: string
+  currency?: string
+  dimension_filter?: Record<string, string[]>
+  pricing?: RatePrice
+  effective_from?: string
+  effective_until?: string
+  reason?: string
 }
 
 export type CreateCustomerSessionParams = {
@@ -749,6 +848,8 @@ export type CreatePriceParams = {
   currency?: string
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
+  effective_from?: string
+  effective_until?: string
   archived?: boolean
   expected_revision?: number
 }
@@ -968,7 +1069,7 @@ export type CreditTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "refund" | "spend"
+  type: "deposit" | "expire" | "refund" | "rollover" | "spend"
   amount: string
   ending_balance: string
   credit_grant_id: string
@@ -1114,6 +1215,22 @@ export type CustomerPaymentSummary = {
   currency: string
   net_paid_amount: string
   first_paid_at: string | null
+}
+
+export type CustomerPriceOverride = {
+  id: string
+  customer_id: string
+  meter_key: string
+  currency?: string
+  dimension_filter: Record<string, string[]> | null
+  pricing: RatePrice
+  effective_from: string
+  effective_until: string | null
+  superseded_at: string | null
+  superseded_by: string | null
+  reason: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type CustomerSession = {
@@ -1966,6 +2083,7 @@ export type InvoiceContact = {
 export type InvoiceLine = {
   id: string
   price_id: string | null
+  customer_price_override_id?: string
   product_id: string | null
   source: string | null
   description: string
@@ -3071,6 +3189,8 @@ export type Price = {
   currency?: string
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
+  effective_from?: string
+  effective_until?: string
   provider: PriceProvider | null
   subscribers?: PriceSubscribers
   created_at: string
@@ -4110,6 +4230,11 @@ export type SubscriptionTerms = {
   source: "price" | "provider"
 }
 
+export type SupersedeCustomerPriceOverrideParams = {
+  replacement?: CreateCustomerPriceOverrideParams
+  reason?: string
+}
+
 export type SyncUsageParams = {
   session_id?: string
   events?: UsageEvent[]
@@ -4355,6 +4480,7 @@ export type UpdatePaymentMethodParams = {
 export type UpdatePriceParams = {
   archived?: boolean | null
   sell_via?: ("card" | "solana")[] | null
+  effective_until?: string | null
   expected_revision?: number
 }
 
@@ -4613,6 +4739,7 @@ export type ViewCount = {
 export type ViewMeteredPrice = {
   currency?: string
   price_id?: string
+  customer_price_override_id?: string
   meter: string
   event_type: string
   value_property: string

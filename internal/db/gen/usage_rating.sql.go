@@ -134,6 +134,11 @@ WHERE cm.merchant_id = $1::uuid
         AND p.kind = 'metered' AND NOT p.archived
     )
     OR EXISTS (
+      SELECT 1 FROM billing.customer_price_overrides o
+      WHERE o.merchant_id = cm.merchant_id AND o.meter_key = cm.key
+        AND o.superseded_at IS NULL
+    )
+    OR EXISTS (
       SELECT 1 FROM billing.catalog_allowances a
       WHERE a.merchant_id = cm.merchant_id AND a.meter_key = cm.key
     )
@@ -173,6 +178,10 @@ WHERE m.deleted_at IS NULL
     EXISTS (
       SELECT 1 FROM billing.prices p
       WHERE p.merchant_id = m.id AND p.kind = 'metered' AND NOT p.archived
+    )
+    OR EXISTS (
+      SELECT 1 FROM billing.customer_price_overrides o
+      WHERE o.merchant_id = m.id AND o.superseded_at IS NULL
     )
     OR EXISTS (
       SELECT 1 FROM billing.catalog_allowances a

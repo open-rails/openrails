@@ -24,6 +24,13 @@ RETURNING *;
 SELECT * FROM billing.credit_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
+-- name: VoidWalletGrant :execrows
+UPDATE billing.credit_grants
+SET voided_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND voided_at IS NULL;
+
 -- name: GetWalletGrantBySourceID :one
 -- A funding's once-only key: the grant already funded at it.
 SELECT * FROM billing.credit_grants

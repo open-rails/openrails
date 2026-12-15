@@ -27,10 +27,10 @@ var ErrWalletGrantNotFound = errors.New("wallet grant not found")
 func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now time.Time) (billing.CreditGrant, error) {
 	state := billing.CreditGrantActive
 	switch {
-	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
-		state = billing.CreditGrantRefunded
 	case row.VoidedAt != nil && !row.VoidedAt.After(now):
 		state = billing.CreditGrantVoided
+	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
+		state = billing.CreditGrantRefunded
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
 		state = billing.CreditGrantExpired
 	case row.Remaining <= 0:

@@ -334,3 +334,45 @@ func TestUsageExposureUsesSettledPrincipal(t *testing.T) {
 	change, _ = exposure.Apply(ReversalChargeback, -20, false)
 	require.Equal(t, int64(10), change)
 }
+
+func TestRolloverEmitsZeroBreakageAndConservesPaidBasis(t *testing.T) {
+	// A prepaid commit grant of 55 credits bought for $50 has 20 remaining at
+	// expiry with a rollover cap of 12: 12 rolls into a successor grant (0
+	// breakage) and 8 expires as breakage. When the 12 rolled credits are
+	// later spent, total recognized revenue equals Worth(50, 55, 20) exactly.
+	const paid, amount, remaining, cap = 50_000_000, 55_000_000, 20_000_000, 12_000_000
+	roll, broken, rollPaid, brokenWorth := RolloverSplit(paid, amount, remaining, cap)
+	require.Equal(t, int64(12_000_000), roll)
+	require.Equal(t, int64(8_000_000), broken)
+
+	// Simulate the ledger movement sequence on the expiring grant:
+	// 1) Rollover (-roll) emits zero breakage revenue (deferred basis moves to successor grant).
+	// 2) Expire (-broken) recognizes brokenWorth as BreakageRevenue.
+	type move struct {
+		typ    Type
+		amount int64
+	}
+	moves := []move{
+		{typ: Rollover, amount: -roll},
+		{typ: Expire, amount: -broken},
+	}
+	bal := int64(remaining)
+	var breakageRecognized int64
+	for _, m := range moves {
+		before := bal
+		bal += m.amount
+		if m.typ == Expire {
+			breakageRecognized += Worth(paid, amount, before) - Worth(paid, amount, bal)
+		}
+	}
+	require.Zero(t, bal)
+	require.Equal(t, brokenWorth, breakageRecognized)
+	require.Equal(t, Worth(paid, amount, remaining), breakageRecognized+rollPaid)
+
+	// Full rollover (remaining <= cap) emits zero breakage.
+	rollFull, brokenFull, rollPaidFull, brokenWorthFull := RolloverSplit(paid, amount, 10_000_000, 12_000_000)
+	require.Equal(t, int64(10_000_000), rollFull)
+	require.Zero(t, brokenFull)
+	require.Zero(t, brokenWorthFull)
+	require.Equal(t, Worth(paid, amount, 10_000_000), rollPaidFull)
+}

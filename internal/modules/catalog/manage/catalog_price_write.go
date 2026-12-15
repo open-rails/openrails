@@ -74,19 +74,53 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			}
 		}
 		if !req.Archived {
-			displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), product.ID, key)
-			if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {
-				return fmt.Errorf("resolve current holder of price key %q: %w", key, dErr)
-			}
-			if displaced != nil && displaced.ProductID != product.ID {
-				return priceConflict(nil, product.Key, key, w)
-			}
-			if err := defaultKeyCadenceConflict(defaulted, displaced, req, key); err != nil {
-				return err
-			}
-			if displaced != nil && displaced.ID != priceID {
-				if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
-					return fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, key, err)
+			if w.terms.metered != nil {
+				active, aErr := prices.ListActiveByKey(ctx, tid.UUID(), product.ID, key)
+				if aErr != nil {
+					return fmt.Errorf("resolve active holders of metered price key %q: %w", key, aErr)
+				}
+				if req.EffectiveFrom != nil {
+					// Scheduling a new effective-dated metered version closes any
+					// earlier open-ended version at T while keeping it non-archived
+					// so usage occurring before T still rates at the prior version.
+					for _, displaced := range active {
+						if displaced.ID == priceID {
+							continue
+						}
+						if displaced.EffectiveUntil == nil && (displaced.EffectiveFrom == nil || displaced.EffectiveFrom.Before(*req.EffectiveFrom)) {
+							if err := prices.SetEffectiveUntil(ctx, displaced.ID, req.EffectiveFrom); err != nil {
+								if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
+									return priceConflict(err, product.Key, key, w)
+								}
+								return fmt.Errorf("close displaced metered price %s for key %q: %w", displaced.ID, key, err)
+							}
+						}
+					}
+				} else {
+					for _, displaced := range active {
+						if displaced.ID == priceID {
+							continue
+						}
+						if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
+							return fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, key, err)
+						}
+					}
+				}
+			} else {
+				displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), product.ID, key)
+				if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {
+					return fmt.Errorf("resolve current holder of price key %q: %w", key, dErr)
+				}
+				if displaced != nil && displaced.ProductID != product.ID {
+					return priceConflict(nil, product.Key, key, w)
+				}
+				if err := defaultKeyCadenceConflict(defaulted, displaced, req, key); err != nil {
+					return err
+				}
+				if displaced != nil && displaced.ID != priceID {
+					if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
+						return fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, key, err)
+					}
 				}
 			}
 		}
@@ -113,11 +147,20 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			}
 			if existing.Archived != req.Archived {
 				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
-					if db.IsUniqueViolation(err) {
+					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
 						return priceConflict(err, product.Key, key, w)
 					}
 					return fmt.Errorf("reactivate price %s: %w", priceID, err)
 				}
+			}
+			if w.terms.metered != nil && !sameTimePtr(existing.EffectiveUntil, req.EffectiveUntil) {
+				if err := prices.SetEffectiveUntil(ctx, priceID, req.EffectiveUntil); err != nil {
+					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
+						return priceConflict(err, product.Key, key, w)
+					}
+					return err
+				}
+				existing.EffectiveUntil = req.EffectiveUntil
 			}
 			if req.FixedPriceTerms != nil && !w.providerOwned && !slices.Equal(existing.SellVia, req.SellVia) {
 				if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
@@ -134,7 +177,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			price.ProviderOwned, price.ProviderPSPID, price.ProviderSnapshot = w.providerOwned, w.providerPSPID, w.providerSnapshot
 			price.BillingIntervalMonths, price.ProviderAccessDefault = w.providerMonths, w.providerAccessDefault
 			if err := prices.Create(ctx, price); err != nil {
-				if db.IsUniqueViolation(err) {
+				if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
 					return priceConflict(err, product.Key, key, w)
 				}
 				return err

@@ -146,3 +146,20 @@ type CreditNote struct {
 	Reason                 billing.CreditNoteReason     `json:"reason"`
 	IssuedAt               time.Time                    `json:"issued_at"`
 }
+
+// Commit is billing.CommitHostEvent as stored.
+type Commit struct {
+	CommitID        billing.CommitID             `json:"commit_id"`
+	CustomerID      billing.CustomerID           `json:"customer_id"`
+	Kind            billing.CommitKind           `json:"kind"`
+	Status          billing.CommitStatus         `json:"status"`
+	Currency        catalog.Currency             `json:"currency"`
+	TotalAmount     int64                        `json:"total_amount,string"`
+	InstallmentID   *billing.CommitInstallmentID `json:"installment_id,omitempty"`
+	InvoiceID       *billing.InvoiceID           `json:"invoice_id,omitempty"`
+	CreditGrantID   *billing.CreditGrantID       `json:"credit_grant_id,omitempty"`
+	InvoiceAmount   *int64                       `json:"invoice_amount,string,omitempty"`
+	QualifiedSpend  *int64                       `json:"qualified_spend,string,omitempty"`
+	ShortfallAmount *int64                       `json:"shortfall_amount,string,omitempty"`
+	CancelReason    *string                      `json:"cancel_reason,omitempty"`
+}

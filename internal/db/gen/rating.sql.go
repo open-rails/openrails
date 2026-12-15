@@ -88,6 +88,14 @@ JOIN billing.prices price
  AND price.kind = 'metered' AND NOT price.archived
 WHERE cm.merchant_id = $1::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
+UNION
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency
+FROM billing.catalog_meters cm
+JOIN billing.customer_price_overrides ov
+  ON ov.merchant_id = cm.merchant_id AND ov.meter_key = cm.key
+ AND ov.superseded_at IS NULL
+WHERE cm.merchant_id = $1::uuid
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
 `
 
 type ListEventTypeCurrenciesParams struct {
@@ -100,9 +108,10 @@ type ListEventTypeCurrenciesRow struct {
 	Currency  *string
 }
 
-// The currencies the merchant's metered prices price each event type in, in
-// one read: a usage event naming no currency takes the one its type is
-// priced in. A null currency is a price in any money currency.
+// The currencies the merchant's metered prices and customer price overrides
+// price each event type in, in one read: a usage event naming no currency
+// takes the one its type is priced in. A null currency is a price in any money
+// currency.
 func (q *Queries) ListEventTypeCurrencies(ctx context.Context, arg ListEventTypeCurrenciesParams) ([]ListEventTypeCurrenciesRow, error) {
 	rows, err := q.db.Query(ctx, listEventTypeCurrencies, arg.MerchantID, arg.EventTypes)
 	if err != nil {
@@ -357,6 +366,9 @@ SELECT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type,
        COALESCE(activation.id, price.id)::uuid AS price_version,
        price.currency,
        price.metered_terms,
+       price.effective_from,
+       price.effective_until,
+       price.created_at,
        product.id AS product_id,
        product.tier_group,
        product.tier_rank
@@ -364,6 +376,9 @@ FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND (price.effective_from IS NULL OR price.effective_from <= $1::timestamptz)
+ AND (price.effective_until IS NULL OR price.effective_until > $2::timestamptz)
+ AND ($3::timestamptz IS NULL OR price.created_at <= $3::timestamptz)
 JOIN billing.products product ON product.merchant_id = price.merchant_id AND product.id = price.product_id
 LEFT JOIN LATERAL (
     SELECT a.id FROM billing.usage_price_reactivations a
@@ -371,29 +386,35 @@ LEFT JOIN LATERAL (
     ORDER BY a.after_revision DESC, a.key_edits DESC
     LIMIT 1
 ) activation ON true
-WHERE cm.merchant_id = $1::uuid
-  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
-ORDER BY cm.key, product.id
+WHERE cm.merchant_id = $4::uuid
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($5::text[])
+ORDER BY cm.key, product.id, price.effective_from ASC NULLS FIRST, price.created_at ASC, price.id ASC
 `
 
 type ListUsageRatingCardsParams struct {
+	Until      time.Time
+	Since      time.Time
+	AsOf       *time.Time
 	MerchantID uuid.UUID
 	EventTypes []string
 }
 
 type ListUsageRatingCardsRow struct {
-	EventType     string
-	MeterKey      string
-	ValueProperty string
-	Aggregation   string
-	Dimensions    []byte
-	PriceID       string
-	PriceVersion  uuid.UUID
-	Currency      *string
-	MeteredTerms  []byte
-	ProductID     uuid.UUID
-	TierGroup     *string
-	TierRank      int32
+	EventType      string
+	MeterKey       string
+	ValueProperty  string
+	Aggregation    string
+	Dimensions     []byte
+	PriceID        string
+	PriceVersion   uuid.UUID
+	Currency       *string
+	MeteredTerms   []byte
+	EffectiveFrom  *time.Time
+	EffectiveUntil *time.Time
+	CreatedAt      time.Time
+	ProductID      uuid.UUID
+	TierGroup      *string
+	TierRank       int32
 }
 
 // Rating at intake: the metered prices an event type uses, and the
@@ -402,7 +423,13 @@ type ListUsageRatingCardsRow struct {
 // its product's tier group and rank: a price on a product in a tier group
 // rates its holders' usage, the one on a product outside any the rest.
 func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingCardsParams) ([]ListUsageRatingCardsRow, error) {
-	rows, err := q.db.Query(ctx, listUsageRatingCards, arg.MerchantID, arg.EventTypes)
+	rows, err := q.db.Query(ctx, listUsageRatingCards,
+		arg.Until,
+		arg.Since,
+		arg.AsOf,
+		arg.MerchantID,
+		arg.EventTypes,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +447,9 @@ func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingC
 			&i.PriceVersion,
 			&i.Currency,
 			&i.MeteredTerms,
+			&i.EffectiveFrom,
+			&i.EffectiveUntil,
+			&i.CreatedAt,
 			&i.ProductID,
 			&i.TierGroup,
 			&i.TierRank,

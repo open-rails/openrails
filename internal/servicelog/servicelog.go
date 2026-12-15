@@ -149,7 +149,11 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 		}
 		svc, ended, access = ledger.ServicePeriod{Starts: window.StartsAt, Ends: *window.EndsAt}, window.RevokedAt, &window.ID
 	default:
-		svc = ledger.ServicePeriod{Starts: at, Ends: at}
+		if known, ok := services[line.ID]; ok {
+			svc = known
+		} else {
+			svc = ledger.ServicePeriod{Starts: at, Ends: at}
+		}
 	}
 	if svc.Ends.Before(svc.Starts) || svc.Ends.Equal(svc.Starts) && (line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil || line.AccessDurationHours != nil) {
 		return svc, nil, nil, false, fmt.Errorf("no service period to recognise over")
