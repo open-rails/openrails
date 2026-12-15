@@ -415,6 +415,7 @@ func TestDefaultCard(t *testing.T) {
 		require.Nil(t, j.core.Vault(oldVault))
 		require.Equal(t, newVault, j.core.Schedule(schedule).Vault)
 
+		a.clock.Advance(time.Minute)
 		third := saveStoredCard(t, a, a.aliceToken, sub.PSPID, j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "3773", Exp: "1235"}))
 		thirdVault := vaultHolding(t, j, "3773")
 		updatesBefore := len(j.core.ScheduleUpdates(schedule))
@@ -440,7 +441,7 @@ func TestDefaultCard(t *testing.T) {
 		// observation still names the previous default.
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "provider_schedules")+
 			" SET remote_customer_ref = $3, observed_at = $4 WHERE merchant_id = $1 AND rail_subscription_id = $2",
-			mid.UUID(), schedule, newVault, observedAt.Add(-time.Minute))
+			mid.UUID(), schedule, newVault, observedAt)
 		require.NoError(t, err)
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 			q := rt.DB.Gen(ctx)
@@ -456,8 +457,8 @@ func TestDefaultCard(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				require.Positive(t, n)
-				require.True(t, card.HasUnlinkedNmiSchedule)
+				require.EqualValues(t, 1, n, "card %s", card.ID)
+				require.True(t, card.HasUnlinkedNmiSchedule, "card %s", card.ID)
 			}
 			return nil
 		}))

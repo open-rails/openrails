@@ -860,17 +860,24 @@ func TestDuplicateCreditRefunds(t *testing.T) {
 		require.Equal(t, decUSD(0), conv.RemainingCredit)
 		require.Len(t, conv.Pending.RefundIDs, 2)
 
-		page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: w.dupSub})
+		txn := w.secondSales[0].TransactionID
+		page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: w.dupSub, TransactionID: txn})
 		require.NoError(t, err)
-		var charge billing.Payment
-		for _, p := range page.Items {
-			if p.TransactionID == w.secondSales[0].TransactionID {
-				charge = p
-			}
-		}
-		require.False(t, charge.ID.IsZero())
+		require.Len(t, page.Items, 1)
+		charge := page.Items[0]
 		require.NotEqual(t, charge.CustomerID, res.CustomerID)
-		dispute := receiveNMIChargebackForCard(t, w.a, charge, "conversion-chargeback", "1881")
+		const ref = "conversion-chargeback"
+		status, body := nmiSignedDelivery(t, w.a, map[string]any{
+			"event_id": ref, "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+				"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+				"chargebacks": []map[string]string{{
+					"id": ref, "transaction_id": txn, "date": w.a.clock.Now().UTC().Format(time.DateOnly),
+					"cc_number": "************1881", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud",
+				}},
+			},
+		}, ref)
+		require.Equal(t, http.StatusOK, status, body)
+		dispute := disputeOf(t, w.a, charge.ID)
 		require.NotNil(t, dispute.ReversalPaymentID)
 
 		got, err := w.a.alpha.DuplicateResolutions().Get(t.Context(), res.ID)

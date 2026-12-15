@@ -65,6 +65,11 @@ func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
+// Card retention and deletion use the confirmed vault when the mirror is older.
+func (*NMIPaymentSourceUpdateHandler) PrunePolicy() (keepPayload, keepEvidence bool) {
+	return false, true
+}
+
 func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingAction) (intents.NMIPaymentSourceUpdatePayload, error) {
