@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -1240,8 +1241,14 @@ func recordCCBillHistoryReversalStatus(ctx context.Context, database *db.DB, sub
 }
 
 func applyCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time, stashMissing bool) (bool, bool, error) {
+	if account := sub.CCBillSubacc(); row.TransactionType == ccbillint.DataLinkTxnChargeback && account != "" && strings.TrimSpace(row.Subaccount()) != account {
+		return false, false, fmt.Errorf("%w: CCBill DataLink chargeback belongs to another subaccount", payments.ErrMovementMismatch)
+	}
 	amount, minor, ok := parseDataLinkUSDAmount(row.Amount())
 	if !ok {
+		if row.TransactionType == ccbillint.DataLinkTxnChargeback {
+			return false, false, fmt.Errorf("%w: invalid DataLink chargeback amount %q", payments.ErrMovementMismatch, row.Amount())
+		}
 		return false, true, nil
 	}
 	subKey := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
@@ -1268,56 +1275,71 @@ func applyCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *model
 	if reversal, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
 		MerchantID: sub.MerchantID, PspID: &sub.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: reversalID,
 	}); err == nil {
-		if provenOriginal != nil && reversal.RefundedPaymentID != nil && *reversal.RefundedPaymentID == provenOriginal.ID {
+		if provenOriginal != nil {
+			if models.DerefUUID(reversal.RefundedPaymentID) != provenOriginal.ID || reversal.Amount != -amount ||
+				models.DerefStr(reversal.ReversalKind) != reversalKind || reversal.Currency != ccbillint.DataLinkAccountingCurrency {
+				return false, false, fmt.Errorf("%w: CCBill export %s disagrees with its identified charge", payments.ErrMovementMismatch, reversalID)
+			}
 			return false, true, disputes.New(database, clockwork.NewFakeClockAt(now)).Link(ctx, database, chargeback, &reversal.ID, nil)
 		}
 		return false, true, nil
 	} else if !db.IsNotFound(err) {
 		return false, false, err
 	}
-	existing, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: &sub.ID,
-		RowLimit:       100,
-	})
-	if err != nil {
-		return false, false, err
-	}
-	reversedByOrig := map[uuid.UUID]int64{}
-	for i := range existing {
-		p := &existing[i]
-		if provenOriginal == nil && p.ReversalKind != nil && *p.ReversalKind == reversalKind && -p.Amount == amount && p.OccurredAt.UTC().Sub(at).Abs() <= 48*time.Hour {
-			// Already recorded by a webhook or prior read.
-			return false, true, nil
+	original := provenOriginal
+	if original == nil && reversalKind == payments.ReversalChargeback {
+		candidates, err := q.ListCCBillChargebackCandidates(ctx, gen.ListCCBillChargebackCandidatesParams{
+			MerchantID: sub.MerchantID, PspID: sub.PspID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID,
+			Currency: ccbillint.DataLinkAccountingCurrency, DebitAmount: amount, ObservedAt: at,
+		})
+		if err != nil {
+			return false, false, err
 		}
-		if p.RefundedPaymentID != nil && p.Amount < 0 && !strings.EqualFold(models.DerefStr(p.Status), payments.PaymentStatusFailedValue) {
-			reversedByOrig[*p.RefundedPaymentID] += -p.Amount
-		}
-	}
-	var exactMatch, fallbackMatch *gen.BillingPayment
-	for i := range existing {
-		p := &existing[i]
-		if p.ReversalKind != nil || p.Amount <= 0 || p.PspID == nil || *p.PspID != sub.PspID || !strings.EqualFold(p.Currency, ccbillint.DataLinkAccountingCurrency) {
-			continue
-		}
-		if p.OccurredAt.UTC().After(at.Add(24 * time.Hour)) {
-			continue
-		}
-		remaining := p.Amount - reversedByOrig[p.ID]
-		if remaining < amount {
-			continue
-		}
-		if p.Amount == amount {
-			if exactMatch == nil || p.OccurredAt.After(exactMatch.OccurredAt) {
-				exactMatch = p
+		if len(candidates) == 1 {
+			candidate := &candidates[0]
+			reversals, err := q.ListReversalsForPayment(ctx, gen.ListReversalsForPaymentParams{MerchantID: sub.MerchantID, RefundedPaymentID: &candidate.ID})
+			if err != nil {
+				return false, false, err
+			}
+			if !slices.ContainsFunc(reversals, func(r gen.BillingPayment) bool {
+				return models.DerefStr(r.ReversalKind) == payments.ReversalChargeback && payments.StatusOf(&r) == payments.PaymentStatusSucceededValue
+			}) {
+				original = candidate
 			}
 		}
-		if fallbackMatch == nil || p.OccurredAt.After(fallbackMatch.OccurredAt) {
-			fallbackMatch = p
-		}
 	}
-	original := provenOriginal
-	if original == nil {
+	if original == nil && reversalKind == payments.ReversalRefund {
+		existing, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: &sub.ID,
+			RowLimit:       100,
+		})
+		if err != nil {
+			return false, false, err
+		}
+		for i := range existing {
+			p := &existing[i]
+			if models.DerefStr(p.ReversalKind) == reversalKind && -p.Amount == amount && p.OccurredAt.UTC().Sub(at).Abs() <= 48*time.Hour {
+				return false, true, nil
+			}
+		}
+		var exactMatch, fallbackMatch *gen.BillingPayment
+		for i := range existing {
+			p := &existing[i]
+			if !payments.IsCharge(p) || p.Amount <= 0 || models.DerefUUID(p.PspID) != sub.PspID ||
+				p.Currency != ccbillint.DataLinkAccountingCurrency || p.OccurredAt.UTC().After(at.Add(24*time.Hour)) {
+				continue
+			}
+			if p.Amount < amount {
+				continue
+			}
+			if p.Amount == amount && (exactMatch == nil || p.OccurredAt.After(exactMatch.OccurredAt)) {
+				exactMatch = p
+			}
+			if fallbackMatch == nil || p.OccurredAt.After(fallbackMatch.OccurredAt) {
+				fallbackMatch = p
+			}
+		}
 		original = exactMatch
 		if original == nil {
 			original = fallbackMatch
@@ -1344,9 +1366,25 @@ func applyCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *model
 		reversalID = "chargeback:" + ccbillint.TransactionID(chargeback.ProviderRef)
 	}
 	svc := payments.NewPaymentService(database, clockwork.NewFakeClockAt(now))
-	reversal, err := svc.RecordObservedRefund(db.WithPSPID(ctx, sub.PspID), original.ID, reversalID, amount, reversalKind, at, metaMap)
+	ctx = db.WithPSPID(ctx, sub.PspID)
+	var reversal *gen.BillingPayment
+	if reversalKind == payments.ReversalChargeback {
+		reversal, err = svc.RecordChargeback(ctx, original.ID, reversalID, amount, ccbillint.DataLinkAccountingCurrency, at, metaMap)
+	} else {
+		reversal, err = svc.RecordObservedRefund(ctx, original.ID, reversalID, amount, reversalKind, at, metaMap)
+	}
 	if errors.Is(err, payments.ErrRefundExceedsPayment) {
 		return false, true, nil
+	}
+	if reversalKind == payments.ReversalChargeback && errors.Is(err, payments.ErrMovementMismatch) {
+		metaMap["amount"] = amount
+		metaMap["occurred_at"] = at.UTC()
+		return false, false, incidents.RecordLedgerRepair(ctx, database, now, incidents.LedgerRepair{
+			Provider: "ccbill", Operation: "chargeback_reversal", TransactionID: reversalID,
+			IdempotencyKey: "ccbill:" + ccbillHistoryReversalID(reversalKind, subKey, at, minor),
+			CustomerID:     billing.CustomerID(sub.CustomerID).String(), OriginalPaymentID: &original.ID, SubscriptionID: &sub.ID,
+			Err: err, Metadata: metaMap,
+		})
 	}
 	if err != nil {
 		return false, false, err

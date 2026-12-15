@@ -266,7 +266,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 
 	// A $25 chargeback finds only consumed credit.
 	charge, intent := (&mixedSale{a: a, p: s.p}).charge(t, payment)
-	dispute := stripemock.Object{"id": "dp_credit_books", "object": "dispute", "amount": 2500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_credit_books", "object": "dispute", "amount": 2500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m := &mixedSale{a: a, p: s.p}
 	m.notice(t, "evt_credit_books_dispute", "charge.dispute.created", dispute)
 	require.Equal(t, []int64{-27_500_000}, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")

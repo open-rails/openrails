@@ -263,7 +263,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
 	charge, intent := m.charge(t, disputed)
-	dispute := stripemock.Object{"id": "dp_j53", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_j53", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_j53_dispute", "charge.dispute.created", dispute)
 	dispute["status"] = "won"
 	m.notice(t, "evt_j53_dispute_won", "charge.dispute.closed", dispute)
@@ -290,10 +290,10 @@ func consolidatedMeasures(t *testing.T) {
 	// cash is net_revenue in total, and by kind gross_revenue, refunds and
 	// chargebacks (net of the won dispute), signed.
 	require.Equal(t, int64(280_000_000), whole(t, only(t, query([]string{"cash"}, closed))["cash"]))
-	require.Equal(t, map[string]int64{"payment": 310_000_000, "refund": -30_000_000, "chargeback": -100_000_000, "dispute_won": 100_000_000},
+	require.Equal(t, map[string]int64{"payment": 310_000_000, "refund": -30_000_000, "chargeback": -100_000_000, "dispute_reversal": 100_000_000},
 		split(t, query([]string{"cash"}, closed, "cash_kind"), "cash_kind", "cash"))
 	// payments by kind are payment_count, refund_count and chargeback_count.
-	require.Equal(t, map[string]int64{"sale": 4, "refund": 1, "chargeback": 1, "dispute_won": 1},
+	require.Equal(t, map[string]int64{"sale": 4, "refund": 1, "chargeback": 1, "dispute_reversal": 1},
 		split(t, query([]string{"payments"}, closed, "payment_kind"), "payment_kind", "payments"))
 	rates := only(t, query([]string{"refund_rate", "chargeback_rate"}, closed))
 	require.InDelta(t, 0.25, fraction(t, rates["refund_rate"]), 1e-12)

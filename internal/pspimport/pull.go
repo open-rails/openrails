@@ -198,7 +198,7 @@ func (im *Importer) recordDisputes(ctx context.Context, src rails.ImportSource, 
 	}
 	cases, err := read.Disputes(ctx, since, until)
 	if err == nil && len(cases) > 0 {
-		err = im.Disputes.RecordPulledDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), cases)
+		err = im.Disputes.RecordPulledDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), cases, reconcile.DisputePullPolicy{BookMovements: true, RestoreAccess: true})
 	}
 	if err != nil {
 		im.Log.WarnContext(ctx, "psp import: recording pulled disputes failed; the next pull records them", logx.Err(err), "psp_id", scope.ID)
@@ -215,7 +215,7 @@ func (im *Importer) verifyDisputes(ctx context.Context, src rails.ImportSource, 
 	if !ok {
 		return
 	}
-	if err := im.Disputes.VerifyUnverifiedDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), reader, nil); err != nil {
+	if err := im.Disputes.VerifyUnverifiedDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), reader, nil, reconcile.DisputePullPolicy{BookMovements: true, RestoreAccess: true}); err != nil {
 		im.Log.WarnContext(ctx, "psp import: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "psp_id", scope.ID)
 	}
 }

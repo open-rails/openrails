@@ -264,7 +264,7 @@ export const es: BillingUiMessageBundle = {
     status: "Estado",
     amount: "Importe",
     refund: "Reembolso",
-    refundedAmount: "{amount} reembolsado",
+    netReversedAmount: "{amount} revertido neto",
     page: "Página {page}",
     rail: {
       card: "Tarjeta",

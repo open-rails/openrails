@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/booktag"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 
 	"github.com/open-rails/openrails/internal/incidents"
@@ -32,14 +32,12 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 type StripeWebhookService struct {
@@ -287,6 +285,7 @@ var HandledStripeEventTypes = []string{
 	"charge.dispute.created",
 	"charge.dispute.updated",
 	"charge.dispute.funds_withdrawn",
+	"charge.dispute.funds_reinstated",
 	"charge.dispute.closed",
 	"radar.early_fraud_warning.created",
 	"radar.early_fraud_warning.updated",
@@ -338,7 +337,7 @@ func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string
 		return s.handleCustomerUpdated(ctx, obj)
 	case "charge.refunded":
 		return s.handleChargeRefunded(ctx, obj)
-	case "charge.dispute.created", "charge.dispute.updated", "charge.dispute.funds_withdrawn", "charge.dispute.closed":
+	case "charge.dispute.created", "charge.dispute.updated", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated", "charge.dispute.closed":
 		return s.handleDispute(ctx, eventType, obj)
 	case "radar.early_fraud_warning.created", "radar.early_fraud_warning.updated":
 		return s.handleEarlyFraudWarning(ctx, obj)
@@ -895,6 +894,9 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 	// refund, unless OpenRails asked for it: the case takes it once. The
 	// case's notice decides under the same locks.
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if currency != original.Currency {
+			return fmt.Errorf("%w: Stripe refund %s is %s against a %s charge", payments.ErrMovementMismatch, refundID, currency, original.Currency)
+		}
 		d := s.DB.NewWithPgxTx(tx)
 		if err := lockChargeReversals(ctx, d, original); err != nil {
 			return err
@@ -911,9 +913,12 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 		}
 		return nil
 	}); err != nil {
-		if errors.Is(err, payments.ErrRefundExceedsPayment) {
+		if errors.Is(err, payments.ErrRefundExceedsPayment) || errors.Is(err, payments.ErrMovementMismatch) {
 			originalID := original.ID
-			action := fmt.Sprintf("Stripe refund %s is on charge %s (transaction %s), whose reversals leave less than the charged amount to reverse, so OpenRails books no second reversal. Confirm the dispute or refund on the charge in Stripe; no second reversal is booked.", refundID, billing.PaymentID(original.ID).String(), original.TransactionID)
+			action := "Verify the refund amount, currency and charge in Stripe."
+			if errors.Is(err, payments.ErrRefundExceedsPayment) {
+				action = "The reported refund exceeds the charge's remaining room for refunds. Verify the refund and previous refunds in Stripe."
+			}
 			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Action:            action,
 				Provider:          "stripe",
@@ -943,16 +948,15 @@ func (s *StripeWebhookService) disputes() *disputes.Service {
 	if s.Disputes != nil {
 		return s.Disputes
 	}
-	return disputes.New(s.DB, s.Clock)
+	service := disputes.New(s.DB, s.Clock)
+	service.Lifecycle, service.Log = s.SubscriptionLifecycleService, s.Log
+	return service
 }
 
 // handleDispute records the case each dispute event reports, then acts on the
-// kind it reports: a chargeback reverses its charge and ends what it paid
-// for; an inquiry, an unknown status or a CE 3.0 block moves no money; an RDR
-// resolution is a refund. A won dispute returns the money, and stays won
-// against any later notice. A dispute on a charge OpenRails has no record of
-// is recorded and its event kept until the charge is (keepEvent): then it
-// applies as it would have.
+// kind it reports. Chargebacks protect access and book confirmed withdrawals
+// and issuer credits. RDR resolutions record a refund. A dispute whose charge
+// is missing is kept for replay when the charge arrives.
 func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType string, obj json.RawMessage) error {
 	var dispute disputes.StripeDispute
 	if err := json.Unmarshal(obj, &dispute); err != nil {
@@ -983,9 +987,6 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 		// customer's name, email, address and network address).
 		return s.keepForCharge(ctx, psp, dispute.Charge, dispute.PaymentIntent, eventType, disputeID, dispute)
 	}
-	if rec.Status == string(billing.DisputeWon) {
-		return s.handleStripeDisputeWon(ctx, dispute, rec)
-	}
 	switch report.Kind {
 	case billing.DisputeChargeback:
 	case billing.DisputePrevented:
@@ -1000,38 +1001,54 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 		s.Log.InfoContext(ctx, "Stripe dispute recorded; nothing reversed or ended", "dispute_id", disputeID, "event_type", eventType, "status", dispute.Status, "kind", report.Kind)
 		return nil
 	}
-	var ledgerErr error
-	reversal, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, disputeID)
-	if err != nil && !db.IsNotFound(err) {
-		return fmt.Errorf("lookup stripe dispute payment: %w", err)
+	lateWin := report.Status == billing.DisputeWon && rec.Status == string(billing.DisputeLost)
+	fundsNotice := eventType == "charge.dispute.funds_withdrawn" || eventType == "charge.dispute.funds_reinstated"
+	needsRead := len(dispute.BalanceTransactions) == 0 && (fundsNotice || report.Status == billing.DisputeWon)
+	if rec.ReversalPaymentID == nil && len(dispute.BalanceTransactions) > 0 {
+		needsRead = true
+		for _, m := range dispute.BalanceTransactions {
+			if m.Amount < 0 {
+				needsRead = false
+				break
+			}
+		}
 	}
-	if reversal == nil || rec.ReversalPaymentID == nil {
-		var bookErr error
-		err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			d := s.DB.NewWithPgxTx(tx)
-			if reversal == nil {
-				reversal, bookErr = payments.NewPaymentService(d, s.PaymentService.Clock()).Refund(ctx, original.ID, disputeID, report.Amount, payments.ReversalChargeback)
-				if bookErr != nil {
-					return bookErr
-				}
-			}
-			if rec.ReversalPaymentID == nil {
-				return s.disputes().Link(ctx, d, rec, &reversal.ID, nil)
-			}
-			return nil
-		})
-		if bookErr != nil {
-			reversal, ledgerErr = nil, fmt.Errorf("record stripe dispute reversal: %w", bookErr)
-			s.Log.ErrorContext(ctx, "Failed to record Stripe dispute reversal; continuing entitlement revocation", logx.Err(ledgerErr), "dispute_id", disputeID, "original_payment_id", original.ID)
-		} else if err != nil {
+	if needsRead || lateWin {
+		if s.StripePaymentState == nil {
+			return errors.New("Stripe dispute money requires a provider read")
+		}
+		raw, err := s.StripePaymentState.get(ctx, "/v1/disputes/"+url.PathEscape(disputeID))
+		if err != nil {
+			return fmt.Errorf("read Stripe dispute funds: %w", err)
+		}
+		var verified disputes.StripeDispute
+		if err := json.Unmarshal(raw, &verified); err != nil {
 			return err
 		}
-	}
-	if reversal != nil {
-		// A later notice booked what an earlier one could not.
-		if err := incidents.ClearOn(ctx, s.DB, incidents.LedgerUnbooked, "", stripeDisputeRepairKey(disputeID)); err != nil {
-			return fmt.Errorf("resolve stripe dispute ledger repair: %w", err)
+		if verified.ID != disputeID || verified.Charge != dispute.Charge || verified.Kind() != billing.DisputeChargeback {
+			return errors.New("Stripe dispute read disagrees with the notice")
 		}
+		if len(verified.BalanceTransactions) == 0 && fundsNotice {
+			return errors.New("Stripe has yet to confirm the dispute movement")
+		}
+		verifiedReport, err := verified.Report(psp, original, s.now())
+		if err != nil {
+			return err
+		}
+		verifiedReport.Pulled = true
+		rec, err = s.disputes().Record(ctx, s.DB, verifiedReport)
+		if err != nil {
+			return err
+		}
+		// A fresher read supplies missing evidence. The authenticated notice
+		// still carries facts the read might not have made visible yet.
+		dispute.BalanceTransactions = append(dispute.BalanceTransactions, verified.BalanceTransactions...)
+	}
+	if err := s.disputes().BookStripeMovements(ctx, rec, original, dispute); err != nil {
+		return err
+	}
+	if rec.Status == string(billing.DisputeWon) {
+		return s.disputes().RestoreStripeAccess(ctx, original, rec)
 	}
 	cause := fmt.Sprintf("STRIPE DISPUTE %s: %s status=%s", disputeID, strings.TrimSpace(dispute.Reason), strings.TrimSpace(dispute.Status))
 	if err := s.endDisputedCharge(ctx, original, func(sub *models.Subscription) string {
@@ -1043,41 +1060,7 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 	}); err != nil {
 		return err
 	}
-	if ledgerErr != nil {
-		originalID := original.ID
-		action := ""
-		if errors.Is(ledgerErr, payments.ErrRefundExceedsPayment) && strings.TrimSpace(dispute.Status) == "lost" {
-			action = fmt.Sprintf("Stripe dispute %s on charge %s (transaction %s) was lost, and its refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. The loss is outside OpenRails' books; book nothing for it.", disputeID, billing.PaymentID(original.ID).String(), original.TransactionID)
-		} else if errors.Is(ledgerErr, payments.ErrRefundExceedsPayment) {
-			action = fmt.Sprintf("Stripe dispute %s is on charge %s (transaction %s), whose refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. Contest the dispute in Stripe and cite the refund; if a refund of it is still unresolved, resolve that first. If you lose the dispute, the loss is outside OpenRails' books.", disputeID, billing.PaymentID(original.ID).String(), original.TransactionID)
-		}
-		// Every notice of one dispute is the same loss: one finding, refreshed.
-		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
-			Action:            action,
-			Provider:          "stripe",
-			Operation:         "dispute_reversal",
-			IdempotencyKey:    stripeDisputeRepairKey(disputeID),
-			TransactionID:     disputeID,
-			CustomerID:        original.CustomerID.String(),
-			OriginalPaymentID: &originalID,
-			SubscriptionID:    original.SubscriptionID,
-			Err:               ledgerErr,
-			Metadata: map[string]any{
-				"event_type": eventType,
-				"status":     strings.TrimSpace(dispute.Status),
-				"reason":     strings.TrimSpace(dispute.Reason),
-			},
-		}); err != nil {
-			return fmt.Errorf("record stripe dispute ledger repair alert: %w", err)
-		}
-	}
 	return nil
-}
-
-// stripeDisputeRepairKey names the one ledger repair finding of a dispute,
-// whichever of its notices raised it.
-func stripeDisputeRepairKey(disputeID string) string {
-	return "stripe:dispute_reversal:" + disputeID
 }
 
 const rdrRefundLead = disputerules.RDRRefundLead
@@ -1222,7 +1205,7 @@ func (s *StripeWebhookService) keepForCharge(ctx context.Context, psp uuid.UUID,
 // blocked by the chargeback's response, under its gates.
 func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *gen.BillingPayment, why func(*models.Subscription) string) error {
 	if s.SubscriptionLifecycleService != nil && s.DB != nil {
-		subscriptionIDs, err := webhooks.PaymentSubscriptionIDs(ctx, s.DB, original.ID)
+		subscriptionIDs, err := payments.PaymentSubscriptionIDs(ctx, s.DB, original.ID)
 		if err != nil {
 			return err
 		}
@@ -1237,157 +1220,6 @@ func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *
 		if err := entSvc.EndActiveByPayment(ctx, original.ID, models.AccessRevokeChargeback); err != nil {
 			return fmt.Errorf("revoke product access after stripe dispute: %w", err)
 		}
-	}
-	return nil
-}
-
-func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispute disputes.StripeDispute, rec disputes.Case) error {
-	if s.PaymentService == nil {
-		return nil
-	}
-	disputeID := strings.TrimSpace(dispute.ID)
-	if disputeID == "" {
-		return nil
-	}
-	disputeReversal, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, disputeID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("lookup stripe dispute reversal for won dispute: %w", err)
-	}
-	if disputeReversal == nil || disputeReversal.RefundedPaymentID == nil || disputeReversal.Amount >= 0 {
-		return nil
-	}
-
-	recoveryID := "dispute_won:" + disputeID
-	var existingRecovery *gen.BillingPayment
-	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, recoveryID); err == nil && existing != nil {
-		existingRecovery = existing
-	} else if err != nil && !db.IsNotFound(err) {
-		return fmt.Errorf("lookup stripe won dispute recovery payment: %w", err)
-	}
-
-	original, err := s.PaymentService.GetByID(ctx, *disputeReversal.RefundedPaymentID)
-	if err != nil {
-		return fmt.Errorf("lookup original stripe payment for won dispute: %w", err)
-	}
-	var recoveryPaymentID uuid.UUID
-	if existingRecovery != nil {
-		recoveryPaymentID = existingRecovery.ID
-		if existingRecovery.RefundedPaymentID == nil {
-			if err := s.PaymentService.LinkRefundedPayment(ctx, existingRecovery.ID, original.ID); err != nil {
-				return fmt.Errorf("link existing stripe won dispute recovery payment: %w", err)
-			}
-		} else if *existingRecovery.RefundedPaymentID != original.ID {
-			return fmt.Errorf("stripe won dispute recovery payment is linked to a different original payment")
-		}
-	} else {
-		meta, err := models.ToJSONB(map[string]any{"reverses_payment_id": disputeReversal.ID.String()})
-		if err != nil {
-			return err
-		}
-		recovery := &gen.BillingPayment{
-			ID:                uuidutil.NewV7(),
-			CustomerID:        original.CustomerID,
-			SubscriptionID:    original.SubscriptionID,
-			InvoiceID:         original.InvoiceID,
-			RefundedPaymentID: &original.ID,
-			Rail:              original.Rail,
-			TransactionID:     recoveryID,
-			Metadata:          meta,
-			Amount:            -disputeReversal.Amount,
-			Currency:          original.Currency,
-			ReversalKind:      func() *string { k := payments.ReversalDisputeReversal; return &k }(),
-			Status:            new(payments.PaymentStatusSucceededValue),
-			OccurredAt:        s.now(),
-			CreatedAt:         s.now(),
-		}
-		if err := s.PaymentService.Create(ctx, recovery); err != nil {
-			return fmt.Errorf("record stripe won dispute recovery payment: %w", err)
-		}
-		recoveryPaymentID = recovery.ID
-	}
-	if err := s.disputes().Link(ctx, s.DB, rec, nil, &recoveryPaymentID); err != nil {
-		return err
-	}
-
-	subscriptionIDs, err := webhooks.PaymentSubscriptionIDs(ctx, s.DB, original.ID)
-	if err != nil {
-		return err
-	}
-	for _, subscriptionID := range subscriptionIDs {
-		if err := s.reactivateStripeSubscriptionAfterWonDispute(ctx, subscriptionID, original, disputeID); err != nil {
-			return err
-		}
-	}
-	if original.SubscriptionID == nil && s.DB != nil {
-		s.Log.WarnContext(ctx, "Stripe dispute was won; nonrecurring access restoration requires manual review", "dispute_id", disputeID, "original_payment_id", original.ID)
-	}
-	return nil
-}
-
-func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *gen.BillingPayment, disputeID string) error {
-	if s.SubscriptionRepo == nil || s.SubscriptionLifecycleService == nil || original == nil {
-		return nil
-	}
-	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
-	if err != nil {
-		return fmt.Errorf("load stripe subscription for won dispute recovery: %w", err)
-	}
-	// Returning disputed funds restores accounting, not permission to restart an
-	// engine-owned agreement. It has no native Stripe schedule to reactivate and
-	// terminal customer/merchant/chargeback decisions must remain preserved.
-	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		return nil
-	}
-	if sub.Status != models.StatusEnded {
-		return nil
-	}
-	// Only the cancellation this dispute caused is undone; a user, merchant or
-	// other chargeback cancellation stays terminal.
-	var reason *string
-	if s.DB != nil && sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback {
-		if reason, err = mrrhistory.CancelReason(ctx, s.DB.Gen(ctx), sub.MerchantID, sub.ID); err != nil {
-			return fmt.Errorf("read the cancel decision of %s: %w", sub.ID, err)
-		}
-	}
-	if reason == nil || !strings.HasPrefix(*reason, "STRIPE DISPUTE "+disputeID+":") {
-		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
-		return nil
-	}
-	now := s.now()
-	var paidThrough time.Time
-	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
-		paidThrough = sub.CurrentPeriodEndsAt.UTC()
-	} else if s.DB != nil && original.InvoiceID != nil {
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		invoice, err := s.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: *original.InvoiceID})
-		if err != nil {
-			return fmt.Errorf("load won-dispute billing obligation: %w", err)
-		}
-		if invoice.CustomerID != original.CustomerID || invoice.SubscriptionID == nil || *invoice.SubscriptionID != sub.ID {
-			return errors.New("won-dispute payment invoice belongs to another subscription")
-		}
-		if invoice.PeriodEndsAt != nil {
-			paidThrough = invoice.PeriodEndsAt.UTC()
-		}
-	}
-	if !paidThrough.After(now) {
-		s.Log.WarnContext(ctx, "Stripe dispute was won but no future paid-through date exists; subscription restoration requires manual review", "subscription_id", sub.ID, "payment_id", original.ID)
-		return nil
-	}
-	_, err = s.SubscriptionLifecycleService.ReactivateMembership(ctx, &subscriptions.ReactivateMembershipParams{
-		Rail:                      models.RailStripe,
-		RailSubscriptionID:        sub.RailSubscriptionID,
-		CurrentPeriodEndsAt:       &paidThrough,
-		AllowTerminalReactivation: true,
-	})
-	if err != nil {
-		return fmt.Errorf("reactivate stripe subscription after won dispute: %w", err)
 	}
 	return nil
 }

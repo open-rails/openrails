@@ -65,7 +65,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- its net and the caller names only those past the total. Charges oldest
 -- first.
 WITH reversals AS (
-    SELECT r.refunded_payment_id AS payment_id, SUM(r.amount)::bigint AS reversed_amount
+    SELECT r.refunded_payment_id AS payment_id, SUM(r.amount) AS reversed_amount
     FROM billing.payments r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
       AND r.refunded_payment_id IS NOT NULL
@@ -83,11 +83,11 @@ WITH reversals AS (
       AND p.channel = 'rail' AND p.amount > 0 AND p.refunded_payment_id IS NULL
       AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id = sqlc.narg(customer_id)::uuid)
     GROUP BY p.subscription_id, p.invoice_id
-    HAVING SUM(p.amount + COALESCE(r.reversed_amount, 0)) > MAX(o.total)
+    HAVING SUM(LEAST(p.amount, GREATEST(p.amount + COALESCE(r.reversed_amount, 0), 0))) > MAX(o.total)
 ), excess AS (
     SELECT e.subscription_id, e.invoice_id, MIN(p.customer_id::text)::text AS user_id, e.total,
            MIN(p.currency)::text AS currency,
-           jsonb_agg(jsonb_build_object('id', p.id, 'amount', p.amount, 'net', p.amount + COALESCE(r.reversed_amount, 0), 'purchased_at', p.occurred_at,
+           jsonb_agg(jsonb_build_object('id', p.id, 'amount', p.amount, 'net', LEAST(p.amount, GREATEST(p.amount + COALESCE(r.reversed_amount, 0), 0)), 'purchased_at', p.occurred_at,
                'transaction_id', p.transaction_id, 'rail', p.rail) ORDER BY p.occurred_at, p.id) AS charges
     FROM excess_ids e
     JOIN billing.payments p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = e.invoice_id
@@ -137,7 +137,7 @@ WITH charges AS (
     FROM charges c
     JOIN overlapping ov ON ov.subscription_id = c.subscription_id
 ), reversals AS (
-    SELECT r.refunded_payment_id AS payment_id, SUM(r.amount)::bigint AS reversed_amount
+    SELECT r.refunded_payment_id AS payment_id, SUM(r.amount) AS reversed_amount
     FROM billing.payments r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
       AND r.refunded_payment_id IN (SELECT id FROM matched)
@@ -146,7 +146,7 @@ WITH charges AS (
     GROUP BY r.refunded_payment_id
 )
 SELECT c.subscription_id, MIN(c.customer_id::text)::text AS user_id, s.psp_id, s.product_id, prod.key::text AS product_key,
-       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', c.amount + COALESCE(r.reversed_amount, 0), 'purchased_at', c.occurred_at,
+       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', LEAST(c.amount, GREATEST(c.amount + COALESCE(r.reversed_amount, 0), 0)), 'purchased_at', c.occurred_at,
            'transaction_id', c.transaction_id, 'rail', c.rail, 'invoice_id', c.invoice_id, 'total', c.total, 'currency', c.currency,
            'period_ends_at', c.period_ends_at) ORDER BY c.occurred_at, c.id) AS charges
 FROM matched c
@@ -289,9 +289,10 @@ ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.started_at, m.id;
 -- duplicates had begun: what its customer paid twice, newest first. Returned
 -- is what its refunds and chargebacks already gave back, settled or pending.
 SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id, pay.invoice_id,
-       COALESCE((SELECT -sum(r.amount) FROM billing.payments r
+       LEAST(pay.amount, GREATEST(COALESCE((SELECT -sum(r.amount) FROM billing.payments r
                  WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
-                   AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0)::bigint AS returned
+                   AND (r.status = 'succeeded' OR (r.status = 'pending' AND r.reversal_kind = 'refund'))
+                   AND r.deleted_at IS NULL), 0), 0))::bigint AS returned
 FROM billing.payments pay
 WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = sqlc.arg(subscription_id)::uuid
   AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL

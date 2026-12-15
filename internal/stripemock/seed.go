@@ -545,6 +545,10 @@ func (m *Mock) Dispute(id, sub, status, caseType, reason string) Object {
 			"balance_transactions": []Object{m.disputeBalanceLocked(id, ch)}}
 		m.disputes[id] = d
 	}
+	if status == "won" && d["status"] != "won" {
+		d["balance_transactions"] = append(d["balance_transactions"].([]Object),
+			m.balanceLocked("adjustment", "dispute_reversal", id, d["amount"].(int64), fmt.Sprint(d["currency"]), func(int64) int64 { return -DisputeFee }))
+	}
 	d["status"], d["reason"] = status, reason
 	d["payment_method_details"] = Object{"type": "card", "card": Object{"brand": "visa", "case_type": caseType, "network_reason_code": "10.4"}}
 	out := Object{}

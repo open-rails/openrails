@@ -213,6 +213,12 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		if err != nil {
 			return fmt.Errorf("lock order: %w", err)
 		}
+		if row.ReopensPaymentID != nil {
+			pending, err := q.ReopenedDebtPendingRefund(ctx, gen.ReopenedDebtPendingRefundParams{MerchantID: intent.MerchantID, ChargebackID: *row.ReopensPaymentID})
+			if err != nil || pending {
+				return err
+			}
+		}
 		if !collectionLive(row, intent.ID) {
 			due := collectible(row)
 			if due <= 0 || due != p.Amount || (row.Status != string(billing.InvoiceOpen) && row.Status != string(billing.InvoiceUncollectible)) {

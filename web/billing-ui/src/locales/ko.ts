@@ -256,7 +256,7 @@ export const ko: BillingUiMessageBundle = {
     status: "상태",
     amount: "금액",
     refund: "환불",
-    refundedAmount: "{amount} 환불됨",
+    netReversedAmount: "순취소액 {amount}",
     page: "{page}페이지",
     rail: {
       card: "카드",

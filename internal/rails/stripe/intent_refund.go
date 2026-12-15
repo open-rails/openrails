@@ -77,7 +77,7 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingActio
 func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, fence intents.SendFence, _ any) intents.Outcome {
 	// Another claim's fence: its key is sent again only while Stripe holds it,
 	// so the two are one refund; past that it is read back.
-	if !fence.First && !(intents.SubmissionHistory{First: fence.At}).StripeReplaySafe(a.Clock.Now()) {
+	if fence.VerifyOnly || !fence.First && !(intents.SubmissionHistory{First: fence.At}).StripeReplaySafe(a.Clock.Now()) {
 		return a.Verify(ctx, intent, p)
 	}
 	result, err := a.Stripe.CreateRefund(ctx, RefundParams{

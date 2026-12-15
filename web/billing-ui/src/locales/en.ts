@@ -379,7 +379,7 @@ export const en = {
     status: "Status",
     amount: "Amount",
     refund: "Refund",
-    refundedAmount: "{amount} refunded",
+    netReversedAmount: "{amount} net reversed",
     page: "Page {page}",
     rail: {
       card: "Card",

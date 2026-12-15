@@ -241,6 +241,7 @@ SELECT
     status,
     reversal_kind,
     refunded_payment_id,
+    chargeback_payment_id,
     refund_reason,
     occurred_at,
     created_at

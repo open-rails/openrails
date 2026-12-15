@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -55,8 +56,7 @@ type Reversal struct {
 	// recoveries against the chargebacks they restore.
 	At, Recorded time.Time
 	Amount       int64
-	// Reverses is the chargeback a recovery names; empty restores the
-	// oldest first.
+	// Reverses names the debit repaid by a credit.
 	Reverses string
 	// Released is the money of the credit units its adjustment withdrew from
 	// the payment's own grant: its cash returns that first, out of deferral.
@@ -173,6 +173,7 @@ func allocate(amounts []int64, done []bool, receipts []int64, nonCash int64) all
 // payState is one payment's money as its bill and reversals moved it.
 type payState struct {
 	credit, unapplied int64
+	excessLoss        big.Int
 	held              []int64
 	// legs is what each reversal took (a recovery: brought back);
 	// brought what recoveries brought back of each chargeback.
@@ -181,13 +182,24 @@ type payState struct {
 	chargebacks []Reversal
 }
 
-// recover is what a recovery brings back, one part per chargeback: naming
-// a chargeback, its amount of what earlier recoveries left of it; naming
-// none, its amount of what the chargebacks stored before it have left, oldest
-// first, each in its own proportions.
+// recover restores bounded funding after the payment's excess loss is covered.
+// The credit names its debit; when losses overlap, the remaining funding can
+// sit on another debit's legs.
 func (s *payState) recover(r Reversal, n int) []*taken {
+	if s.legs[r.Reverses] == nil {
+		return nil
+	}
+	amount := r.Amount
+	var remaining big.Int
+	remaining.SetInt64(amount)
+	if s.excessLoss.Cmp(&remaining) >= 0 {
+		s.excessLoss.Sub(&s.excessLoss, &remaining)
+		return nil
+	}
+	amount -= s.excessLoss.Int64()
+	s.excessLoss.SetInt64(0)
 	var out []*taken
-	take := func(id string, amount int64) int64 {
+	take := func(id string) {
 		b := s.brought[id]
 		if b == nil {
 			b = newTaken(n)
@@ -195,27 +207,20 @@ func (s *payState) recover(r Reversal, n int) []*taken {
 		}
 		l := s.legs[id].less(b)
 		portion := min(amount, l.total())
-		if portion <= 0 {
-			return 0
+		if portion > 0 {
+			part := l.share(portion)
+			b.add(part)
+			out = append(out, part)
+			amount -= portion
 		}
-		part := l.share(portion)
-		b.add(part)
-		out = append(out, part)
-		return portion
 	}
-	if r.Reverses != "" {
-		if s.legs[r.Reverses] != nil {
-			take(r.Reverses, r.Amount)
-		}
-		return out
-	}
-	amount := r.Amount
+	take(r.Reverses)
 	for _, c := range s.chargebacks {
-		if amount <= 0 {
+		if amount == 0 {
 			break
 		}
-		if !c.Recorded.After(r.Recorded) {
-			amount -= take(c.ID, amount)
+		if c.ID != r.Reverses {
+			take(c.ID)
 		}
 	}
 	return out
@@ -356,8 +361,9 @@ func (b Bill) Apply() Applied {
 			}
 			fromUnapplied := min(x, max(s.unapplied, 0))
 			parts := Spread(min(x-fromUnapplied, sum(s.held)), s.held)
-			t.returned = x - sum(parts)
-			s.unapplied -= t.returned
+			t.returned = fromUnapplied
+			s.unapplied -= fromUnapplied
+			s.excessLoss.Add(&s.excessLoss, big.NewInt(x-fromUnapplied-sum(parts)))
 			for i, v := range parts {
 				if v > 0 {
 					s.held[i] -= v
@@ -371,9 +377,8 @@ func (b Bill) Apply() Applied {
 				s.chargebacks = append(s.chargebacks, e.r)
 			}
 		case ReversalDisputeWon:
-			var restored int64
 			for _, part := range s.recover(e.r, n) {
-				restored += part.creditContra + sum(part.lines)
+				s.unapplied += part.returned + part.creditDeferred
 				s.credit += part.creditContra
 				out.Postings = appendPosting(out.Postings, at, Chargebacks, part.creditContra)
 				for i, v := range part.lines {
@@ -383,7 +388,6 @@ func (b Bill) Apply() Applied {
 					}
 				}
 			}
-			s.unapplied += e.r.Amount - restored
 		}
 	}
 	if !applied {

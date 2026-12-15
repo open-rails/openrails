@@ -642,13 +642,10 @@ func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries
 		}
 		prepaidCreditReturned = len(returns) > 0
 		if params.RefundAmount != nil && inv.PaymentID != nil {
-			refunds, err := q.ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: merchantID, RefundedPaymentID: inv.PaymentID})
+			prepaidCashRefundPending, err = q.HasPendingRefundForPayment(ctx, gen.HasPendingRefundForPaymentParams{MerchantID: merchantID, PaymentID: *inv.PaymentID})
 			if err != nil {
 				return creditnotes.InvoiceState{}, err
 			}
-			prepaidCashRefundPending = slices.ContainsFunc(refunds, func(refund gen.ListRefundRowsForTotalRow) bool {
-				return refund.Status != nil && *refund.Status == string(billing.PaymentPending)
-			})
 		}
 	}
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})

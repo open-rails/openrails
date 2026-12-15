@@ -700,17 +700,17 @@ func (s *Service) selectSoloRefunds(ctx context.Context, mid billing.MerchantID,
 			if pay.OccurredAt.Before(cutoff) {
 				continue
 			}
-			returned, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, pay.ID)
+			room, err := s.rt.PaymentService.RefundRoom(ctx, pay)
 			if err != nil {
 				return fmt.Errorf("read refund total for %s: %w", payID, err)
 			}
-			if pay.Amount <= returned {
+			if room == 0 {
 				continue
 			}
 			if best == nil || pay.OccurredAt.After(best.OccurredAt) ||
 				(pay.OccurredAt.Equal(best.OccurredAt) && pay.ID.String() > best.ID.String()) {
 				best = pay
-				bestReturned = returned
+				bestReturned = pay.Amount - room
 			}
 		}
 		if best == nil {

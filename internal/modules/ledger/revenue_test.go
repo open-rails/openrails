@@ -139,7 +139,7 @@ func TestReversalsReduceThePrice(t *testing.T) {
 		{ID: "p", At: start, Amount: 100_000_000, Credit: 10_000_000, Reversals: []Reversal{
 			{ID: "refund", Kind: ReversalRefund, At: first, Recorded: first, Amount: 40_000_000, Released: 10_000_000},
 			{ID: "chargeback", Kind: ReversalChargeback, At: second, Recorded: second, Amount: 60_000_000},
-			{ID: "won", Kind: ReversalDisputeWon, At: second.Add(time.Hour), Recorded: second.Add(time.Hour), Amount: 60_000_000},
+			{ID: "won", Kind: ReversalDisputeWon, Reverses: "chargeback", At: second.Add(time.Hour), Recorded: second.Add(time.Hour), Amount: 60_000_000},
 		}},
 	}}
 	a = mixed.Apply()
@@ -156,7 +156,7 @@ func TestAWonDisputeRestoresWhatItsChargebackTook(t *testing.T) {
 	start := at(t, "2026-06-15T10:00:00Z")
 	bill := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}}, Payments: []Payment{{ID: "p", At: start, Amount: 10_000_000, Reversals: []Reversal{
 		{ID: "cb", Kind: ReversalChargeback, At: start.Add(6 * time.Hour), Recorded: start.Add(6 * time.Hour), Amount: 10_000_000},
-		{ID: "won", Kind: ReversalDisputeWon, At: start.Add(78 * time.Hour), Recorded: start.Add(78 * time.Hour), Amount: 10_000_000},
+		{ID: "won", Kind: ReversalDisputeWon, Reverses: "cb", At: start.Add(78 * time.Hour), Recorded: start.Add(78 * time.Hour), Amount: 10_000_000},
 	}}}}
 	a := bill.Apply()
 	day := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: start, Ends: start.Add(24 * time.Hour)}, Paid: a.Paid, Moves: a.Lines[0]}
@@ -171,7 +171,7 @@ func TestAWonDisputeRestoresWhatItsChargebackTook(t *testing.T) {
 	// Won while it still serves: the price is restored with catch-up.
 	serving := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000}}, Payments: []Payment{{ID: "p", At: start, Amount: 10_000_000, Reversals: []Reversal{
 		{ID: "cb", Kind: ReversalChargeback, At: start.Add(6 * time.Hour), Recorded: start.Add(6 * time.Hour), Amount: 10_000_000},
-		{ID: "won", Kind: ReversalDisputeWon, At: start.Add(12 * time.Hour), Recorded: start.Add(12 * time.Hour), Amount: 10_000_000},
+		{ID: "won", Kind: ReversalDisputeWon, Reverses: "cb", At: start.Add(12 * time.Hour), Recorded: start.Add(12 * time.Hour), Amount: 10_000_000},
 	}}}}
 	a = serving.Apply()
 	day.Moves = a.Lines[0]
@@ -293,4 +293,44 @@ func TestHistoricalPulledInvoiceRefundsPostContraRevenue(t *testing.T) {
 	require.WithinDuration(t, jun5, a.Paid, 0)
 	require.Equal(t, []Move{{At: jun5, Amount: 10_000_000}}, a.Lines[0]) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 	require.Empty(t, a.Postings)
+}
+
+func TestIssuerCreditFillsExcessLossBeforeRestoringFunding(t *testing.T) {
+	start := at(t, "2026-06-15T10:00:00Z")
+	bill := Bill{Completed: start, Lines: []BillLine{{Amount: 100}}, Payments: []Payment{{ID: "sale", At: start, Amount: 100, Reversals: []Reversal{
+		{ID: "refund", Kind: ReversalRefund, Amount: 30, At: start.Add(time.Hour)},
+		{ID: "debit", Kind: ReversalChargeback, Amount: 100, At: start.Add(2 * time.Hour)},
+		{ID: "partial", Kind: ReversalDisputeWon, Reverses: "debit", Amount: 30, At: start.Add(3 * time.Hour)},
+		{ID: "rest", Kind: ReversalDisputeWon, Reverses: "debit", Amount: 70, At: start.Add(4 * time.Hour)},
+	}}}}
+	moves := bill.Apply().Lines[0]
+	require.Len(t, moves, 4)
+	require.Equal(t, int64(100), moves[0].Amount)
+	require.Equal(t, int64(-30), moves[1].Amount)
+	require.Equal(t, int64(-70), moves[2].Amount)
+	require.Equal(t, int64(70), moves[3].Amount)
+	require.True(t, moves[3].At.Equal(start.Add(4*time.Hour)))
+}
+
+func TestUsageExposureUsesSettledPrincipal(t *testing.T) {
+	exposure := UsageReversalExposure{Principal: 100}
+	change, refund := exposure.Apply(ReversalRefund, -30, false)
+	require.Zero(t, change)
+	require.Equal(t, int64(30), refund)
+	change, _ = exposure.Apply(ReversalChargeback, -100, false)
+	require.Equal(t, int64(70), change)
+	change, _ = exposure.Apply(ReversalDisputeWon, 30, false)
+	require.Zero(t, change)
+	change, _ = exposure.Apply(ReversalDisputeWon, 70, false)
+	require.Equal(t, int64(-70), change)
+
+	exposure = UsageReversalExposure{Principal: 100}
+	change, _ = exposure.Apply(ReversalChargeback, -100, false)
+	require.Equal(t, int64(100), change)
+	change, _ = exposure.Apply(ReversalRefund, -30, false)
+	require.Equal(t, int64(-30), change)
+
+	exposure = UsageReversalExposure{Principal: 90, Excess: 10}
+	change, _ = exposure.Apply(ReversalChargeback, -20, false)
+	require.Equal(t, int64(10), change)
 }

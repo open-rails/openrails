@@ -94,7 +94,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	cash := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time", "cash_kind"}, Grain: "month", Range: window}),
 		"cash", "time", "cash_kind")
 	require.Equal(t, cashOf(t, w, york, from, to), cash, "cash is the payments")
-	require.Equal(t, map[string]int64{june + "|payment": 25_000_000, june + "|chargeback": -10_000_000, june + "|dispute_won": 10_000_000,
+	require.Equal(t, map[string]int64{june + "|payment": 25_000_000, june + "|chargeback": -10_000_000, june + "|dispute_reversal": 10_000_000,
 		june + "|refund": -2_000_000}, cash, "gross of Stripe's fees")
 	require.Equal(t, map[string]int64{"subscription_revenue": 20_000_000, "one_time_revenue": 3_000_000},
 		keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"}, Range: window}), "cash", "account"),
@@ -275,7 +275,7 @@ func keyed(t *testing.T, rows []map[string]any, measure string, cols ...string) 
 func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map[string]int64 {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT date_trunc('month', p.occurred_at, $2), CASE WHEN p.refunded_payment_id IS NULL THEN 'payment'"+
-		" WHEN p.reversal_kind = 'refund' THEN 'refund' WHEN p.reversal_kind = 'chargeback' THEN 'chargeback' ELSE 'dispute_won' END, sum(p.amount)::bigint"+
+		" WHEN p.reversal_kind = 'refund' THEN 'refund' WHEN p.reversal_kind = 'chargeback' THEN 'chargeback' ELSE 'dispute_reversal' END, sum(p.amount)::bigint"+
 		" FROM "+booksTable(w, "payments")+" p WHERE p.merchant_id = $1 AND (p.reversal_kind IS NULL OR p.status = 'succeeded') AND p.occurred_at >= $3 AND p.occurred_at < $4 GROUP BY 1, 2",
 		w.alpha.MerchantID().UUID(), zone.String(), from, to)
 	require.NoError(t, err)

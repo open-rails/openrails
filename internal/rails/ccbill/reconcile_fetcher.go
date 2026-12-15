@@ -209,6 +209,9 @@ func persistSnapshotSubaccounts(ctx context.Context, database *db.DB, merchantID
 		}
 	}
 	for _, row := range rows {
+		if row.TransactionType == ccbillint.DataLinkTxnChargeback {
+			continue
+		}
 		ref := strings.TrimSpace(row.SubscriptionID())
 		subacc := strings.TrimSpace(row.Subaccount())
 		if ref != "" && subacc != "" && strings.Trim(subacc, "0123456789") == "" {

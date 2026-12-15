@@ -1,4 +1,4 @@
-package webhooks
+package payments
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// PaymentSubscriptionIDs includes both legacy direct references and subscriptions
+// PaymentSubscriptionIDs includes both direct references and subscriptions
 // produced by invoice lines. A single subscription invoice has both references.
 func PaymentSubscriptionIDs(ctx context.Context, d *db.DB, paymentID uuid.UUID) ([]uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
