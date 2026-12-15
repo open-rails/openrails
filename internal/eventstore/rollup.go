@@ -331,7 +331,6 @@ func (s *Store) RollUp(ctx context.Context) error {
 			if err := s.passOver(ctx, r, w, w, checked, false); err != nil {
 				return err
 			}
-			rolled = w
 		}
 		// Reclaim only verified windows, in day-sized batches. Keep recent
 		// contributions available to Rebuild.
