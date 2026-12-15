@@ -5,6 +5,7 @@ package critical_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,32 @@ func TestLedgerMaintenance(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("OR-J22-S311/balance-audit-stdout-is-one-json-document", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		customer := billing.CustomerID(uuid.New())
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: customer, Currency: "USD", Amount: decUSD(10_000_000), Source: "critical", SourceID: "audit-output",
+		}})
+		require.NoError(t, err)
+		selector := "id:" + w.alpha.MerchantID().String()
+		healthy, err := hostCLICommand(t, w, nil, "balance-audit", "--merchant", selector, "--format", "json").Output()
+		require.NoError(t, err)
+		var result struct {
+			Unhealthy int `json:"unhealthy"`
+		}
+		require.NoError(t, json.Unmarshal(healthy, &result), string(healthy))
+		require.Zero(t, result.Unhealthy)
+		require.Contains(t, hostCLI(t, w, "balance-audit", "--merchant", selector), "Balance integrity OK")
+
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "credit_balances")+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		drifted, err := hostCLICommand(t, w, nil, "balance-audit", "--merchant", selector, "--format", "json").Output()
+		require.Error(t, err)
+		require.NoError(t, json.Unmarshal(drifted, &result), string(drifted))
+		require.Equal(t, 1, result.Unhealthy)
 	})
 
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {

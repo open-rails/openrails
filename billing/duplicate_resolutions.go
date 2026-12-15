@@ -53,6 +53,7 @@ type DuplicateResolution struct {
 	CreditAmount            catalog.Decimal           `json:"credit_amount"`
 	RemainingCredit         catalog.Decimal           `json:"remaining_credit"`
 	RefundedAmount          catalog.Decimal           `json:"refunded_amount"`
+	PendingRefundAmount     catalog.Decimal           `json:"pending_refund_amount"`
 	Refundable180dAmount    catalog.Decimal           `json:"refundable_180d_amount"`
 	Refundable180dCount     int                       `json:"refundable_180d_count"`
 	Status                  DuplicateResolutionStatus `json:"status"`
@@ -91,5 +92,6 @@ type DuplicateResolutionRefundResult struct {
 	Pending         DuplicateResolutionRefundOutcome `json:"pending"`
 	Returned        DuplicateResolutionRefundOutcome `json:"returned"`
 	RemainingCredit catalog.Decimal                  `json:"remaining_credit"`
-	AlreadySpent    bool                             `json:"already_spent"`
+	// AlreadySpent reports that no resolution credit was spendable at confirmation.
+	AlreadySpent bool `json:"already_spent"`
 }

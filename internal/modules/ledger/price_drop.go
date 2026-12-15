@@ -6,7 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -161,7 +160,8 @@ func (s *Service) giveCredit(ctx context.Context, q *gen.Queries, a *usageAccoun
 			break
 		}
 		give -= take
-		if _, err := book.GiveBack(ctx, a.customer, a.currency, take, coord, fallKey(coord, t.grant), t.grant.ExpiresAt, &invoice); err != nil {
+		origin := creditOrigin(t.grant.ID, t.grant.OriginGrantID)
+		if _, err := book.giveBack(ctx, a.customer, a.currency, take, coord, fallKey(coord, t.grant.ID, origin), a.now, t.grant.ExpiresAt, false, &invoice, nil, origin); err != nil {
 			return err
 		}
 		moved = true
@@ -173,7 +173,8 @@ func (s *Service) giveCredit(ctx context.Context, q *gen.Queries, a *usageAccoun
 		moved = true
 	}
 	for _, t := range plan.lapsed {
-		if _, err := book.GiveBackLapsed(ctx, a.customer, a.currency, t.amount, coord, fallKey(coord, t.grant), t.grant.EffectiveAt, *t.grant.ExpiresAt, &invoice); err != nil {
+		origin := creditOrigin(t.grant.ID, t.grant.OriginGrantID)
+		if _, err := book.giveBack(ctx, a.customer, a.currency, t.amount, coord, fallKey(coord, t.grant.ID, origin), t.grant.EffectiveAt, t.grant.ExpiresAt, true, &invoice, nil, origin); err != nil {
 			return err
 		}
 	}
@@ -185,22 +186,9 @@ func (s *Service) giveCredit(ctx context.Context, q *gen.Queries, a *usageAccoun
 
 // fallKey is the once-only key of what a fall gives back of a grant usage
 // drew: the posting, the grant, and the grant its credit first came from
-// (itself unless it is usage given back) when known.
-func fallKey(coord Coord, g gen.ListUsageFallGrantsRow) string {
-	key := coord.SourceID + ":" + g.ID.String()
-	origin := g.ID.String()
-	if g.Source == UsageReversal {
-		origin = ""
-		if g.SourceID != nil {
-			if parts := strings.Split(*g.SourceID, ":"); len(parts) >= 2 {
-				origin = parts[len(parts)-1]
-			}
-		}
-	}
-	if origin == "" {
-		return key
-	}
-	return key + ":" + origin
+// (itself unless it is usage given back).
+func fallKey(coord Coord, id uuid.UUID, origin *uuid.UUID) string {
+	return coord.SourceID + ":" + id.String() + ":" + origin.String()
 }
 
 // returnCash returns, in a real currency, the cash share of a fall that the
@@ -235,7 +223,7 @@ func (s *Service) returnCash(ctx context.Context, q *gen.Queries, a *usageAccoun
 		if err != nil {
 			return err
 		}
-		paid, err := q.ListCustomerCashSettlements(ctx, gen.ListCustomerCashSettlementsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+		paid, err := q.ListUsageCashSettlements(ctx, gen.ListUsageCashSettlementsParams{MerchantID: a.merchant, CustomerID: &a.customer, Currency: &a.currency})
 		if err != nil {
 			return err
 		}
@@ -243,7 +231,7 @@ func (s *Service) returnCash(ctx context.Context, q *gen.Queries, a *usageAccoun
 			if left == 0 {
 				break
 			}
-			refund := min(max(p.Settled-p.Returned-p.Reversed, 0), left)
+			refund := min(p.Room, left)
 			if refund <= 0 {
 				continue
 			}

@@ -1,12 +1,12 @@
 # Refunds and disputes
 
-This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws what is left of that purchase's grant, up to its share. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
+This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and an issuer credit against a chargeback. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws what is left of that purchase's grant, up to its share. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
 
 ## Concepts
 
 - **Charge**: a positive `payments` row with `reversal_kind` NULL. A **reversal**
   has `refunded_payment_id` and a `reversal_kind`: `refund` or `chargeback`
-  (negative), `dispute_reversal` (a won dispute, positive), held by
+  (negative), `dispute_reversal` (issuer credit, positive), held by
   `payments_reversal_check` and `payments_sign_check`. The refunded-payment
   foreign key includes customer and currency.
 - **Reservation**: a pending negative refund row (`PaymentService.ReserveRefund`)
@@ -91,7 +91,7 @@ when the refund completes) and an invoice paid after it closed
 ### Dispute cases and payment protection
 
 1. **The processor owns each case.** The processor handles evidence, case decisions and dispute correspondence. OpenRails records incoming cases and their status from Stripe's `charge.dispute.*` webhooks and `/v1/disputes` reconciliation reads, from NMI chargeback batches and from CCBill `Chargeback` notices. A won, lost or closed case keeps its outcome when an older notice arrives. A chargeback or prevented case likewise keeps its kind.
-2. **OpenRails records confirmed money movement.** The first notice confirming a chargeback debit books a `chargeback`. A won Stripe dispute books a positive `dispute_reversal` linked to the chargeback by `metadata.reverses_payment_id`. Recording cases also feeds [dispute monitoring](#dispute-monitoring). An inquiry, an unknown case kind and a CE 3.0 block book nothing. Unmatched or unbookable cases stay visible for review.
+2. **OpenRails records confirmed money movement.** The first notice confirming a chargeback debit books a `chargeback`. Stripe balance transactions prove the principal withdrawn or reinstated. Each issuer credit books a positive `dispute_reversal` linked by `chargeback_payment_id`. The credits of one chargeback can return up to its principal. Recording cases also feeds [dispute monitoring](#dispute-monitoring). An inquiry, an unknown case kind and a CE 3.0 block book nothing. Unmatched or unbookable cases stay visible for review.
 3. **A chargeback triggers a fixed protection policy.** OpenRails ends the access the reversed payment funded and marks its known saved card and mandates `disputed`. With the card block, it ends the NMI schedule the payment paid for, if the notice's own cancel has not, and queues its NMI `provider_cancel`; Stripe's and CCBill's notices queue their own stops. At renewal, other engine-collected subscriptions on that card wait for a replacement. Other subscriptions on the card that a provider bills stop renewing: under the destructive-action safeguards each gets a final `merchant` cancellation whose reason names the case, and its provider stop. Their own payments were not reversed, so they keep access to the end of their paid period. A charge whose saved card cannot be identified blocks no card. A case first seen as already won skips the card block.
 4. **Stripe early fraud warnings follow a separate merchant setting.** OpenRails records each warning once, a `fraud_warning` case, from the events that report it and keeps it actionable only while every event says so. `fraud_warning_refund: refund` is the default. An actionable warning under that setting can queue a full Stripe refund before a chargeback, end the access its charge funded and block the card. OpenRails checks under the report lock whether an open dispute or an unbooked chargeback already decides the charge. `record` keeps the warning for monitoring, and a warning recorded under that setting stays recorded when the setting changes. The case's `response` records the decision (`pending`, `recorded`, `refunded` with the refund as its `reversal_payment_id`, `nothing_to_refund` or `disputed`). If the refund cannot be made, the response is `nothing_to_refund` and protection still runs. Stripe receives the reason `fraudulent` on a refund OpenRails queues for a warning. A credit purchase remains refundable after its credit was spent.
 
@@ -99,9 +99,9 @@ The payment protection job is `openrails.dispute_response` (`disputes.Service.Ap
 
 #### Case details
 
-- **Stripe.** An RDR resolution books one `dispute_prevention` refund. The case absorbs a full Stripe refund OpenRails did not request if it was made no earlier than five minutes before the case. Each refund can be absorbed once, and the case records its reference in `absorbed_refund_ref`. Stripe's event order is unconfirmed. A chargeback on a fully refunded charge skips a second reversal and raises an incident advising staff to contest it with the processor using the refund. If the case is already lost, the incident advises booking nothing because the chargeback is outside OpenRails' books. The customer review likewise names an existing refund or tells staff that suspending the customer belongs to their application. A won chargeback can reactivate a provider-managed subscription canceled by that case. Engine-collected subscriptions stay canceled, and one-off access stays revoked for review.
-- **NMI.** The batch matches the amount and card last four digits within ±7 days: the amount is the charge's, or what its refunds and reversals left of it. A sole candidate is booked. Among one customer's several, it books an unreversed charge only when it is the one candidate inside the chargeback's UTC calendar day, or when every candidate is one subscription's charge; nearness alone books nothing. An entry uses NMI's chargeback ID or, where absent, its own date, amount, card, name and reason. Replaying a batch books nothing twice. A matching error makes the batch retryable. A matched entry books the chargeback's own amount. An unmatched entry waits for `openrails disputes attach` to identify the original sale, book the chargeback's amount as the reversal and apply protection; attach refuses a chargeback larger than what the sale's refunds left. A charge whose succeeded refunds already cover the chargeback amount is linked without a new reversal or unbooked incident. The customer review names the refund. A partial or pending refund still raises the incident.
-- **CCBill.** A chargeback without an exact charge can book against the named subscription's newest charge when the currency matches and the amount fits. Otherwise it books nothing and raises an unmatched-chargeback incident. The case retains the subscription's customer and ends its access in either case.
+- **Stripe.** An RDR resolution books one `dispute_prevention` refund. The case absorbs a full Stripe refund OpenRails did not request if it was made no earlier than five minutes before the case. Each refund can be absorbed once, and the case records its reference in `absorbed_refund_ref`. OpenRails books withdrawals and issuer credits from Stripe balance transactions in any notice or provider read. An earlier refund can make the charge's signed net cash negative. A case can stay lost while its issuer returns part of the debit. The customer review likewise names an existing refund or tells staff that suspending the customer belongs to their application. A won chargeback can reactivate a provider-managed subscription canceled by that case. Engine-collected subscriptions stay canceled, and one-off access stays revoked for review.
+- **NMI.** The batch matches the amount and card last four digits within ±7 days: the amount is the charge's, or what its refunds and reversals left of it. A sole candidate is booked. Among one customer's several, it books an unreversed charge only when it is the one candidate inside the chargeback's UTC calendar day; nearness alone books nothing. An entry uses NMI's chargeback ID or, where absent, its own date, amount, card, name and reason. Replaying a batch books nothing twice. A matching error makes the batch retryable. A matched entry books the chargeback's own amount. An unmatched entry waits for `openrails disputes attach` to identify the original sale, book the chargeback's amount as the reversal and apply protection; attach refuses a debit larger than the original charge. The customer review names any confirmed refund available as contest evidence.
+- **CCBill.** A chargeback notice names the charge. An anonymous DataLink row can be booked when exactly one charge on the subscription fits its amount, date and currency. An ambiguous export stays pending for matching. A later notice links a booked export when it proves the same charge and movement.
 - **Unbooked cases.** OpenRails records a reversal it cannot book in `ledger.unbooked`, once per Stripe dispute or NMI chargeback. It clears that record when a Stripe notice books the reversal or the operator attaches the case. The incident resolves when its last item clears. A matched charge still loses access, while an unmatched NMI entry waits for attachment. A dispute or fraud warning on an unknown charge is recorded and kept as an item of its cause's `orphan.unplaced` incident until the charge is recorded; then it applies as it would have, the case attached to its charge.
 
 ### Revenue
@@ -221,8 +221,8 @@ Checks:
 
 Checks:
 - `internal/retention/tables.go`: `payments` `Permanent`, `provider_intents` `Rows` but kept when it moved or refused money.
-- Reads filter `deleted_at IS NULL` (`ListRefundsForPayment`,
-  `ListRefundRowsForTotal`).
+- Reads filter `deleted_at IS NULL` (`ListReversalsForPayment`,
+  `ChargeReversalTotals`).
 
 ### 7. Work scales with activity
 Staff refunds run inline; an unfinished intent has its own
@@ -231,7 +231,7 @@ finds it. Provider facts arrive by webhook or watermarked refresh.
 
 Checks:
 - Refund paths read reversals by `refunded_payment_id` or a provider transaction
-  id (`ListRefundsForPayment`, `ListRefundRowsForTotal`, `GetByPSPTransactionID`).
+  id (`ListReversalsForPayment`, `ChargeReversalTotals`, `GetByPSPTransactionID`).
 - The payment reads earlier applied credit adjustments by the original payment ID to cap partial reversals.
 - The dispute monitor runs per chargeback or fraud warning, or per sale while its incident is open (`PSPHasOpenThresholdIncident`), and reads at most 62 days of records (`disputerules.Span`) through `payments_occurred_at_merchant_idx`, `disputes_chargeback_at_idx` and `disputes_disputed_at_id_idx`.
 

@@ -174,6 +174,7 @@ WHERE merchant_id = $1::uuid
   AND deleted_at IS NULL
   AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR $3::boolean)
+  AND reversal_kind IS DISTINCT FROM 'dispute_reversal'
   AND cardinality($4::text[]) > 0
   AND NOT EXISTS (SELECT 1 FROM unnest($4::text[]) AS t(tx) WHERE t.tx = billing.payments.transaction_id)
   AND created_at < $5::timestamptz
@@ -362,6 +363,10 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid AND r.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.chargeback_payment_id = $2::uuid)
+  OR EXISTS(SELECT 1 FROM billing.disputes d WHERE d.merchant_id = $1::uuid
+      AND $2::uuid IN (d.reversal_payment_id, d.recovery_payment_id))
+  OR EXISTS(SELECT 1 FROM billing.invoices i WHERE i.merchant_id = $1::uuid AND i.reopens_payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.actions pi WHERE pi.merchant_id = $1::uuid AND pi.payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payment_collections pc WHERE pc.merchant_id = $1::uuid AND pc.payment_id = $2::uuid)
   AS protected

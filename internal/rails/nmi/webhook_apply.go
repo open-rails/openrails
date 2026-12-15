@@ -635,13 +635,15 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 	// A sole candidate matches. Among one customer's several identical
 	// charges, nearness is no evidence of which one the cardholder disputed:
 	// the unreversed charge matches only when it is the one candidate inside
-	// the chargeback's own day, or when every candidate is one subscription's
-	// charge, whose chargeback ends that subscription whichever it is.
+	// the chargeback's own day.
 	matched := r.Candidates == 1 ||
-		(r.CustomerCandidates == r.Candidates && r.Unreversed && (r.OneSubscription || (r.SameDay == 1 && r.DayDistance == 0)))
+		(r.CustomerCandidates == r.Candidates && r.Unreversed && (r.SameDay == 1 && r.DayDistance == 0))
 	if !matched {
 		meta["reconciliation_status"] = "ambiguous"
 		meta["candidate_count"] = r.Candidates
+		if r.OneSubscription && r.SubscriptionID != nil {
+			meta["protected_subscription_id"] = *r.SubscriptionID
+		}
 		return nil, meta, nil
 	}
 	match := &nmiChargebackMatch{
@@ -761,7 +763,23 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			if err != nil {
 				return fmt.Errorf("load attached NMI chargeback payment: %w", err)
 			}
-			match, err = s.nmiChargebackMatchFromPayment(ctx, payment, *recorded.Amount)
+			if named := cb.TransactionID.Trimmed(); named != "" && named != payment.TransactionID {
+				if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+					Provider: rail, Operation: "chargeback_reversal", TransactionID: "chargeback:" + cb.ID.Trimmed(),
+					IdempotencyKey:    "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + models.DerefUUID(payment.PspID).String(),
+					OriginalPaymentID: &payment.ID, SubscriptionID: payment.SubscriptionID,
+					Err:      fmt.Errorf("%w: NMI entry %s now names a different charge", payments.ErrMovementMismatch, cb.ID.Trimmed()),
+					Metadata: map[string]any{"original_transaction_id": named, "amount": cb.Amount},
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+			amount, ok := nmiChargebackAmount(cb.Amount, payment.Currency)
+			if !ok {
+				return fmt.Errorf("chargeback %s has an invalid amount in %s", cb.ID.Trimmed(), payment.Currency)
+			}
+			match, err = s.nmiChargebackMatchFromPayment(ctx, payment, amount)
 			if err != nil {
 				return err
 			}
@@ -800,12 +818,17 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 				disputeID = billing.DisputeID(recorded.BillingDispute.ID).String()
 			}
 			cbMetadata["psp_id"] = billing.PSPID(psp).String()
+			protection := "No payment or subscription was identified."
+			if id, ok := cbMetadata["protected_subscription_id"].(uuid.UUID); ok {
+				s.protectNMIChargebackSubscriptions(ctx, rail, cb, []uuid.UUID{id}, cbMetadata, processedSubs, &effects)
+				protection = "The candidates identify one subscription for chargeback protection."
+			}
 			// An unmatched chargeback is durable operator work, never a log line.
 			if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider:       rail,
 				Operation:      "chargeback_unmatched",
 				IdempotencyKey: unmatchedChargebackKey(cb.ID.Trimmed(), psp),
-				Action:         fmt.Sprintf("NMI chargeback %s (%s, card ending %s, dated %s) matched no single charge (%v). Nothing was revoked or canceled. Find the charge at NMI, then run `openrails disputes attach --dispute %s --payment <pay_...> --actor NAME --reason TEXT` to book it against that charge.", cb.ID.Trimmed(), cb.Amount, normalizeNMIChargebackLast4(cb.CCNumber), cb.Date, cbMetadata["reconciliation_status"], disputeID),
+				Action:         fmt.Sprintf("NMI chargeback %s (%s, card ending %s, dated %s) matched no single charge (%v). %s Find the charge at NMI, then run `openrails disputes attach --dispute %s --payment <pay_...> --actor NAME --reason TEXT` to book it against that charge.", cb.ID.Trimmed(), cb.Amount, normalizeNMIChargebackLast4(cb.CCNumber), cb.Date, cbMetadata["reconciliation_status"], protection, disputeID),
 				TransactionID:  "chargeback:" + cb.ID.Trimmed(),
 				Err:            fmt.Errorf("NMI chargeback %s matched no single charge (%v)", cb.ID.Trimmed(), cbMetadata["reconciliation_status"]),
 				Metadata:       cbMetadata,
@@ -880,7 +903,6 @@ type nmiChargebackEffects struct {
 
 func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string, cb NMIChargebackEntry, match *nmiChargebackMatch, recorded *disputes.Case, cbMetadata map[string]any, processedSubs map[uuid.UUID]struct{}, effects *nmiChargebackEffects) error {
 	batchID := s.Data.EventID
-	reasonCode, reasonText := splitNMIChargebackReason(cb.Reason, cb.ReasonCode)
 	var entryLedgerErr error
 	chargebackTransactionID := "chargeback:" + cb.ID.Trimmed()
 	rememberTerminationError := func(err error) {
@@ -899,72 +921,34 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
 		}
 	} else {
-		if existing, lookupErr := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(rail), chargebackTransactionID); lookupErr == nil && existing != nil {
-			if recorded != nil && recorded.ReversalPaymentID == nil {
-				if err := s.disputes().Link(ctx, s.DB, *recorded, &existing.ID, nil); err != nil {
-					return fmt.Errorf("link NMI chargeback reversal: %w", err)
-				}
+		var movementErr error
+		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			reversal, err := payments.NewPaymentService(d, s.PaymentService.Clock()).RecordChargeback(
+				ctx, match.PaymentID, chargebackTransactionID, match.Chargeback, match.Currency, time.Time{}, nil,
+			)
+			if err != nil {
+				movementErr = err
+				return err
 			}
-			cbMetadata["chargeback_payment_status"] = "already_recorded"
-		} else if lookupErr != nil && !db.IsNotFound(lookupErr) {
+			if recorded != nil {
+				return s.disputes().Link(ctx, d, *recorded, &reversal.ID, nil)
+			}
+			return nil
+		})
+		if errors.Is(movementErr, payments.ErrMovementMismatch) {
 			effects.reconcileErrors++
 			cbMetadata["chargeback_payment_status"] = "failed"
-			cbMetadata["chargeback_payment_error"] = lookupErr.Error()
-			entryLedgerErr = fmt.Errorf("lookup NMI chargeback reversal: %w", lookupErr)
+			cbMetadata["chargeback_payment_error"] = movementErr.Error()
+			entryLedgerErr = movementErr
 			if effects.ledgerErr == nil {
-				effects.ledgerErr = entryLedgerErr
-				s.Log.ErrorContext(ctx, "Failed to lookup NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+				effects.ledgerErr = movementErr
 			}
+		} else if err != nil {
+			return fmt.Errorf("book and link NMI chargeback: %w", err)
 		} else {
-			// Book the chargeback's own amount. Refund refuses more than the charge has left.
-			var refundErr error
-			err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				d := s.DB.NewWithPgxTx(tx)
-				reversal, err := payments.NewPaymentService(d, s.PaymentService.Clock()).Refund(ctx, match.PaymentID, chargebackTransactionID, match.Chargeback, payments.ReversalChargeback)
-				if err != nil {
-					refundErr = err
-					return err
-				}
-				if recorded != nil {
-					return s.disputes().Link(ctx, d, *recorded, &reversal.ID, nil)
-				}
-				return nil
-			})
-			if refundErr != nil {
-				var refunded int64
-				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
-					mid, err := merchant.Require(ctx)
-					if err != nil {
-						return err
-					}
-					rows, err := s.DB.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &match.PaymentID})
-					if err != nil {
-						return fmt.Errorf("read refunds of NMI charged-back payment: %w", err)
-					}
-					for _, row := range rows {
-						if row.Status != nil && *row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
-							refunded -= row.Amount
-						}
-					}
-				}
-				if refunded >= match.Amount {
-					cbMetadata["chargeback_payment_status"] = "already_refunded"
-				} else {
-					effects.reconcileErrors++
-					cbMetadata["chargeback_payment_status"] = "failed"
-					cbMetadata["chargeback_payment_error"] = refundErr.Error()
-					entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
-					if effects.ledgerErr == nil {
-						effects.ledgerErr = entryLedgerErr
-						s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
-					}
-				}
-			} else if err != nil {
-				return fmt.Errorf("link NMI chargeback reversal: %w", err)
-			} else {
-				cbMetadata["chargeback_payment_status"] = "recorded"
-				cbMetadata["chargeback_payment_transaction_id"] = chargebackTransactionID
-			}
+			cbMetadata["chargeback_payment_status"] = "recorded"
+			cbMetadata["chargeback_payment_transaction_id"] = chargebackTransactionID
 		}
 	}
 
@@ -980,12 +964,63 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			cbMetadata["termination_status"] = "access_revoked"
 		}
 	}
-	subscriptionIDs, err := webhooks.PaymentSubscriptionIDs(ctx, s.DB, match.PaymentID)
+	subscriptionIDs, err := payments.PaymentSubscriptionIDs(ctx, s.DB, match.PaymentID)
 	if err != nil {
 		effects.reconcileErrors++
 		cbMetadata["termination_status"] = "failed"
 		cbMetadata["termination_error"] = err.Error()
 		rememberTerminationError(err)
+	}
+	s.protectNMIChargebackSubscriptions(ctx, rail, cb, subscriptionIDs, cbMetadata, processedSubs, effects)
+
+	if entryLedgerErr != nil {
+		paymentID := match.PaymentID
+		var subID *uuid.UUID
+		if match.SubscriptionID != uuid.Nil {
+			id := match.SubscriptionID
+			subID = &id
+		}
+		key := ""
+		if psp, err := db.RequirePSPID(ctx); err == nil {
+			// A batch and an operator's attach of one chargeback are one loss.
+			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
+		}
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+			Provider:          rail,
+			Operation:         "chargeback_reversal",
+			IdempotencyKey:    key,
+			TransactionID:     chargebackTransactionID,
+			CustomerID:        match.UserID,
+			OriginalPaymentID: &paymentID,
+			SubscriptionID:    subID,
+			Err:               entryLedgerErr,
+			Metadata: map[string]any{
+				"batch_id":                        batchID,
+				"chargeback_id":                   cb.ID.Trimmed(),
+				"rail_subscription_id":            match.RailSubscriptionID,
+				"original_payment_transaction_id": match.PaymentTransactionID,
+			},
+		}); err != nil {
+			effects.reconcileErrors++
+			cbMetadata["ledger_repair_alert_status"] = "failed"
+			cbMetadata["ledger_repair_alert_error"] = err.Error()
+			if effects.ledgerAlertErr == nil {
+				effects.ledgerAlertErr = err
+			}
+			s.Log.ErrorContext(ctx, "Failed to persist NMI chargeback ledger repair alert", logx.Err(err))
+		} else {
+			cbMetadata["ledger_repair_alert_status"] = "recorded"
+		}
+	}
+	return nil
+}
+
+func (s *NMIWebhookService) protectNMIChargebackSubscriptions(ctx context.Context, rail string, cb NMIChargebackEntry, subscriptionIDs []uuid.UUID, cbMetadata map[string]any, processedSubs map[uuid.UUID]struct{}, effects *nmiChargebackEffects) {
+	reasonCode, reasonText := splitNMIChargebackReason(cb.Reason, cb.ReasonCode)
+	rememberTerminationError := func(err error) {
+		if effects.terminationErr == nil {
+			effects.terminationErr = err
+		}
 	}
 	for _, subscriptionID := range subscriptionIDs {
 		if _, seen := processedSubs[subscriptionID]; seen {
@@ -1055,52 +1090,6 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			}
 		}
 	}
-
-	if entryLedgerErr != nil {
-		paymentID := match.PaymentID
-		var subID *uuid.UUID
-		if match.SubscriptionID != uuid.Nil {
-			id := match.SubscriptionID
-			subID = &id
-		}
-		action := ""
-		if errors.Is(entryLedgerErr, payments.ErrRefundExceedsPayment) {
-			action = fmt.Sprintf("NMI chargeback %s is on charge %s (transaction %s), whose refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. Contest the chargeback with your processor and cite the refund; if a refund of it is still unresolved, resolve that first. If you lose the chargeback, the loss is outside OpenRails' books.", cb.ID.Trimmed(), billing.PaymentID(match.PaymentID).String(), match.PaymentTransactionID)
-		}
-		key := ""
-		if psp, err := db.RequirePSPID(ctx); err == nil {
-			// A batch and an operator's attach of one chargeback are one loss.
-			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
-		}
-		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
-			Action:            action,
-			Provider:          rail,
-			Operation:         "chargeback_reversal",
-			IdempotencyKey:    key,
-			TransactionID:     chargebackTransactionID,
-			CustomerID:        match.UserID,
-			OriginalPaymentID: &paymentID,
-			SubscriptionID:    subID,
-			Err:               entryLedgerErr,
-			Metadata: map[string]any{
-				"batch_id":                        batchID,
-				"chargeback_id":                   cb.ID.Trimmed(),
-				"rail_subscription_id":            match.RailSubscriptionID,
-				"original_payment_transaction_id": match.PaymentTransactionID,
-			},
-		}); err != nil {
-			effects.reconcileErrors++
-			cbMetadata["ledger_repair_alert_status"] = "failed"
-			cbMetadata["ledger_repair_alert_error"] = err.Error()
-			if effects.ledgerAlertErr == nil {
-				effects.ledgerAlertErr = err
-			}
-			s.Log.ErrorContext(ctx, "Failed to persist NMI chargeback ledger repair alert", logx.Err(err))
-		} else {
-			cbMetadata["ledger_repair_alert_status"] = "recorded"
-		}
-	}
-	return nil
 }
 
 // revokeNMIChargedBackPurchase ends the product access a charged-back

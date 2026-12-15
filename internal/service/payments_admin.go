@@ -69,7 +69,7 @@ func (s *Service) ListPayments(ctx context.Context, params billing.PaymentListPa
 			charges = append(charges, p.ID)
 		}
 	}
-	refunded, err := s.rt.PaymentService.RefundTotals(ctx, charges)
+	refunded, err := s.rt.PaymentService.NetReversedTotals(ctx, charges)
 	if err != nil {
 		return empty, err
 	}
@@ -129,7 +129,7 @@ func (s *Service) RecordExternalPaymentView(ctx context.Context, params billing.
 	if refunds == nil {
 		refunds = []gen.BillingPayment{}
 	}
-	out, err := PaymentView(full, refunds)
+	out, err := s.paymentView(ctx, full, refunds)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (s *Service) GetPayment(ctx context.Context, id billing.PaymentID) (*billin
 	if refunds == nil {
 		refunds = []gen.BillingPayment{}
 	}
-	out, err := PaymentView(payment, refunds)
+	out, err := s.paymentView(ctx, payment, refunds)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +184,7 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 		s.Log.WarnContext(ctx, "admin refund request failed", logx.Err(err), "payment_id", id.UUID())
 		return nil, false, err
 	}
-	out, err := PaymentView(refund, nil)
+	out, err := PaymentRefunded(refund, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -408,15 +408,18 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	} else if !db.IsNotFound(err) {
 		return nil, fmt.Errorf("load existing refund request: %w", err)
 	}
-	refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+	if !payments.IsCharge(payment) || payment.Amount <= 0 {
+		return nil, api.Coded(billing.CodePaymentNotRefundable, "only a positive charge can be refunded")
+	}
+	maxRefundable, err := paymentService.RefundRoom(ctx, payment)
 	if err != nil {
-		return nil, fmt.Errorf("load refunded total: %w", err)
+		return nil, fmt.Errorf("load refundable amount: %w", err)
 	}
 	invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, txDB.Gen(ctx), mid.UUID(), paymentID, payment.InvoiceID)
 	if err != nil {
 		return nil, fmt.Errorf("load invoice credit note ceiling: %w", err)
 	}
-	maxRefundable := max(payment.Amount-refunded, 0)
+	refunded := payment.Amount - maxRefundable
 	if hasInvCeiling && invCeiling < maxRefundable {
 		maxRefundable = invCeiling
 	}
@@ -528,11 +531,11 @@ func (s *Service) CCBillRefundable(ctx context.Context, paymentID uuid.UUID) err
 	if err != nil {
 		return api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
-	refunded, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+	room, err := s.rt.PaymentService.RefundRoom(ctx, payment)
 	if err != nil {
 		return err
 	}
-	if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, payment.Amount-refunded, refunded); err != nil {
+	if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, room, payment.Amount-room); err != nil {
 		return ccbillRefundRefusal(err)
 	}
 	return s.ccbillRefundsReady(ctx, payment)
@@ -761,12 +764,15 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 			return destructive.Command{}, err
 		}
 		var amount int64
+		if !payments.IsCharge(payment) || payment.Amount <= 0 {
+			return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, "only a positive charge can be refunded")
+		}
 		if req.Full {
-			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
+			room, err := svc.RefundRoom(ctx, payment)
 			if err != nil {
 				return destructive.Command{}, err
 			}
-			amount = max(payment.Amount-refunded, 0)
+			amount = room
 			if hasInvCeiling && invCeiling < amount {
 				amount = invCeiling
 			}
@@ -791,11 +797,11 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 			return destructive.Command{}, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP")
 		}
 		if payments.RailOf(payment) == models.RailCCBill {
-			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
+			room, err := svc.RefundRoom(ctx, payment)
 			if err != nil {
 				return destructive.Command{}, err
 			}
-			if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, amount, refunded); err != nil {
+			if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, amount, payment.Amount-room); err != nil {
 				return destructive.Command{}, ccbillRefundRefusal(err)
 			}
 			if err := s.ccbillRefundsReady(ctx, payment); err != nil {
@@ -837,28 +843,52 @@ func (s *Service) preparedRefundReplay(ctx context.Context, paymentID uuid.UUID,
 	return &adminRefundPrepared{reservationID: reservation.ID, intentID: operation.ID}, true, nil
 }
 
-// PaymentView is a payment on the wire; refunds, when not nil, are the
-// reversals of a charge and set its refunded amount: their net, so a won
-// dispute gives back what its chargeback took.
-func PaymentView(p *gen.BillingPayment, refunds []gen.BillingPayment) (billing.Payment, error) {
-	var amountRefunded int64
-	out := make([]billing.Payment, 0, len(refunds))
-	for i := range refunds {
-		r := &refunds[i]
-		if payments.StatusOf(r) == payments.PaymentStatusSucceededValue {
-			amountRefunded -= r.Amount
-		}
-		refund, err := PaymentRefunded(r, 0)
+// paymentView adds signed linked rows and the charge's current refund ceiling.
+func (s *Service) paymentView(ctx context.Context, p *gen.BillingPayment, reversals []gen.BillingPayment) (billing.Payment, error) {
+	var netReversed, room int64
+	if payments.IsCharge(p) && p.Amount > 0 {
+		totals, err := s.rt.PaymentService.ChargeReversals(ctx, p.ID)
 		if err != nil {
 			return billing.Payment{}, err
 		}
-		out = append(out, refund)
+		netReversed = totals.NetReversed
+		if p.PspID != nil {
+			room, err = s.rt.PaymentService.RefundRoom(ctx, p)
+			if err != nil {
+				return billing.Payment{}, err
+			}
+			ceiling, capped, err := invoiceCreditNoteRefundCeiling(ctx, s.rt.DB.Gen(ctx), p.MerchantID, p.ID, p.InvoiceID)
+			if err != nil {
+				return billing.Payment{}, err
+			}
+			if capped {
+				room = min(room, ceiling)
+			}
+			if payments.RailOf(p) == models.RailCCBill && room != p.Amount {
+				room = 0
+			}
+		}
 	}
-	payment, err := PaymentRefunded(p, max(amountRefunded, 0))
-	if refunds != nil {
-		payment.Refunds = out
+	view, err := PaymentRefunded(p, netReversed)
+	if err != nil {
+		return billing.Payment{}, err
 	}
-	return payment, err
+	if payments.IsCharge(p) {
+		money := moneyutil.Wire{}
+		view.RefundableAmount = new(money.Amount(room, p.Currency))
+		if money.Err != nil {
+			return billing.Payment{}, money.Err
+		}
+	}
+	view.Refunds = make([]billing.Payment, 0, len(reversals))
+	for i := range reversals {
+		reversal, err := PaymentRefunded(&reversals[i], 0)
+		if err != nil {
+			return billing.Payment{}, err
+		}
+		view.Refunds = append(view.Refunds, reversal)
+	}
+	return view, nil
 }
 
 // PaymentRefunded is a payment on the wire, given the completed refunds against
@@ -919,6 +949,9 @@ func PaymentRefunded(p *gen.BillingPayment, amountRefunded int64) (billing.Payme
 		out.TaxReversedAmount = &amt
 	}
 	meta := payments.MetadataOf(p)
+	if p.ChargebackPaymentID != nil {
+		out.ChargebackPaymentID = new(billing.PaymentID(*p.ChargebackPaymentID))
+	}
 	if p.RefundedPaymentID != nil {
 		original := billing.PaymentID(*p.RefundedPaymentID)
 		out.RefundedPaymentID = &original

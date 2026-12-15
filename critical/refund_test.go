@@ -404,12 +404,28 @@ func TestRefunds(t *testing.T) {
 				require.Equal(t, filter == status, listed, "?status=%s", filter)
 			}
 		}
-		dispute := stripemock.Object{"id": "dp_won", "object": "dispute", "amount": 3000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+		openedAt := a.clock.Now().Unix()
+		debit := stripemock.Object{"id": "txn_dp_won_debit", "amount": -3000, "currency": "usd", "created": openedAt, "reporting_category": "dispute"}
+		dispute := stripemock.Object{"id": "dp_won", "object": "dispute", "amount": 3000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": openedAt,
+			"balance_transactions": []stripemock.Object{debit}}
 		notice("evt_dispute_opened", "charge.dispute.created", dispute)
 		reads(billing.PaymentRefunded, 30_000_000)
+		disputeCase := disputeOf(t, a, paymentID)
+		require.NotNil(t, disputeCase.ReversalPaymentID)
+		a.clock.Advance(time.Second)
 		dispute["status"] = "won"
+		dispute["balance_transactions"] = []stripemock.Object{debit,
+			{"id": "txn_dp_won_credit", "amount": 3000, "currency": "usd", "created": a.clock.Now().Unix(), "reporting_category": "dispute_reversal"}}
 		notice("evt_dispute_won", "charge.dispute.closed", dispute)
 		reads(billing.PaymentSucceeded, 0)
+		won := disputeOf(t, a, paymentID)
+		require.Equal(t, billing.DisputeWon, won.Status)
+		require.NotNil(t, won.RecoveryPaymentID)
+		credit, err := a.alpha.Payments().Get(t.Context(), *won.RecoveryPaymentID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentDisputeReversal, credit.Kind)
+		require.Equal(t, decUSD(30_000_000), credit.Amount)
+		require.Equal(t, disputeCase.ReversalPaymentID, credit.ChargebackPaymentID)
 		// A later partial refund is all that is refunded.
 		_, err = a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial refund after the dispute"}, openrails.WithIdempotencyKey("after-won-dispute"))
 		require.NoError(t, err)

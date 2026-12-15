@@ -345,7 +345,7 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 }
 
 const listCCBillRefundOriginals = `-- name: ListCCBillRefundOriginals :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at FROM billing.payments p
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments p
 WHERE p.merchant_id = $1::uuid
   AND p.psp_id = $2::uuid
   AND p.subscription_id = $3::uuid
@@ -417,6 +417,7 @@ func (q *Queries) ListCCBillRefundOriginals(ctx context.Context, arg ListCCBillR
 			&i.TaxReversedAmount,
 			&i.ExternalTaxReversalID,
 			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
 		); err != nil {
 			return nil, err
 		}
@@ -429,7 +430,7 @@ func (q *Queries) ListCCBillRefundOriginals(ctx context.Context, arg ListCCBillR
 }
 
 const listCCBillReversalReceipts = `-- name: ListCCBillReversalReceipts :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at FROM billing.payments p
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments p
 WHERE p.merchant_id = $1::uuid
   AND p.psp_id = $2::uuid
   AND p.subscription_id = $3::uuid
@@ -505,6 +506,7 @@ func (q *Queries) ListCCBillReversalReceipts(ctx context.Context, arg ListCCBill
 			&i.TaxReversedAmount,
 			&i.ExternalTaxReversalID,
 			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
 		); err != nil {
 			return nil, err
 		}

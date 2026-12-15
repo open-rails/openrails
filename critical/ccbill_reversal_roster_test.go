@@ -108,6 +108,16 @@ func TestCCBillHistoryReversalIdentity(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got.Refunds, 2)
 		require.Equal(t, decUSD(8_000_000), got.AmountRefunded)
+
+		third := now.Add(-10 * time.Minute)
+		applyCCBillReversalRows(t, a, *charge.PSPID, ccbill.DataLinkTxnRefund, ref, third)
+		got, err = a.alpha.Payments().Get(t.Context(), charge.ID)
+		require.NoError(t, err)
+		require.Len(t, got.Refunds, 2)
+		require.Equal(t, decUSD(8_000_000), got.AmountRefunded)
+		unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+		require.Len(t, unbooked, 1)
+		require.Contains(t, unbooked[0].Evidence["error"], "remains after provider refunds")
 	})
 	t.Run("OR-J56-S18/a-nearby-equal-refund-is-a-second-receipt", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)

@@ -744,7 +744,7 @@ func recordHistoryPayments(ctx context.Context, database *db.DB, lc *subscriptio
 		}
 	}
 	for _, item := range reversals {
-		created, err := recordCCBillHistoryReversal(ctx, database, sub, item.row, item.at, now)
+		created, err := recordCCBillHistoryReversal(ctx, database, sub, item.row, now)
 		if err != nil {
 			return changed, latestPaidAt, err
 		}
@@ -1188,7 +1188,7 @@ func advanceCCBillPaidPeriod(ctx context.Context, database *db.DB, lc *subscript
 	return out.Changed, nil
 }
 
-func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time) (created bool, err error) {
+func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, now time.Time) (created bool, err error) {
 	o, ok := dataLinkReversal(row)
 	if !ok {
 		return false, nil
@@ -1214,7 +1214,7 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 				return o.keep(ctx, d, locked.PspID, locked, now, errors.New("DataLink chargeback does not identify its original charge"))
 			}
 			if err := applyCCBillChargeback(ctx, d, clock, locked, c, original, o); err != nil {
-				if errors.Is(err, payments.ErrRefundExceedsPayment) || errors.Is(err, errCCBillReversalConflict) {
+				if errors.Is(err, payments.ErrMovementMismatch) {
 					return o.keep(ctx, d, locked.PspID, locked, now, err)
 				}
 				return err
@@ -1234,7 +1234,7 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 		}
 		originals, err := d.Gen(ctx).ListCCBillRefundOriginals(ctx, gen.ListCCBillRefundOriginalsParams{
 			MerchantID: locked.MerchantID, PspID: locked.PspID, SubscriptionID: locked.ID,
-			Currency: o.currency, Amount: o.amount, OccurredAt: at, Subaccount: o.subaccount,
+			Currency: o.currency, Amount: o.amount, OccurredAt: o.at, Subaccount: o.subaccount,
 		})
 		if err != nil {
 			return err
@@ -1251,8 +1251,8 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 		}
 		meta := map[string]any{"accounting_currency": o.currency, "source": "ccbill_datalink_history",
 			"datalink_type": string(row.TransactionType), ccbillint.SaleSubaccountKey: o.subaccount}
-		_, err = payments.NewPaymentService(d, clock).RecordObservedRefund(ctx, originals[0].ID, o.receiptID(), o.amount, o.kind, at, meta)
-		if errors.Is(err, payments.ErrRefundExceedsPayment) {
+		_, err = payments.NewPaymentService(d, clock).RecordObservedRefund(ctx, originals[0].ID, o.receiptID(), o.amount, payments.ReversalRefund, o.at, meta)
+		if errors.Is(err, payments.ErrRefundExceedsPayment) || errors.Is(err, payments.ErrMovementMismatch) {
 			return o.keep(ctx, d, locked.PspID, locked, now, err)
 		}
 		if err != nil {

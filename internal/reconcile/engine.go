@@ -371,11 +371,17 @@ type DisputeByIDReader interface {
 	ReadDisputeByID(ctx context.Context, kind billing.DisputeKind, providerRef string) (raw json.RawMessage, found bool, err error)
 }
 
+// DisputePullPolicy distinguishes case observations from permitted local effects.
+type DisputePullPolicy struct {
+	BookMovements bool
+	RestoreAccess bool
+}
+
 // DisputeRecorder records the dispute cases a pull read on psp and verifies
 // dirty (unverified) disputes against the PSP.
 type DisputeRecorder interface {
-	RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provider Provider, cases []json.RawMessage) error
-	VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, provider Provider, reader DisputeByIDReader, snap *RemoteSnapshot) error
+	RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provider Provider, cases []json.RawMessage, policy DisputePullPolicy) error
+	VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, provider Provider, reader DisputeByIDReader, snap *RemoteSnapshot, policy DisputePullPolicy) error
 }
 
 // runProvider fetches, diffs, persists, applies (enforce), and auto-resolves
@@ -424,19 +430,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	snap.PspID = binding.ID.String()
 	if params.Reversals {
 		narrowToReversals(snap)
-	}
-	if e.Disputes != nil && len(snap.Disputes) > 0 {
-		if err := e.Disputes.RecordPulledDisputes(ctx, binding.ID, provider, snap.Disputes); err != nil {
-			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", provider)
-			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("record pulled disputes: %v", err))
-		}
-	}
-	if e.Disputes != nil && params.Mode != ModeAdvisory {
-		reader, _ := UnwrapFetcher(fetcher).(DisputeByIDReader)
-		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, binding.ID, provider, reader, snap); err != nil {
-			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", provider)
-			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("verify unverified disputes: %v", err))
-		}
 	}
 	// Strip the absence proof when the pass did not read every active PSP on
 	// the rail, or a merchant with two NMI PSPs would have the unread one's
@@ -709,6 +702,23 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			if ferr := e.Runs.Finish(ctx, destRunID, status, runAffected); ferr != nil {
 				e.Log.ErrorContext(ctx, "reconcile: could not close the destructive run", logx.Err(ferr), "destructive_run_id", destRunID)
 			}
+		}
+	}
+
+	// Confirm dispute movements after placing this window's sales and only
+	// on a pass authorized to insert processor facts.
+	disputePolicy := DisputePullPolicy{BookMovements: write, RestoreAccess: write && (params.Mutations == nil || params.Mutations.Overwrite)}
+	if e.Disputes != nil && len(snap.Disputes) > 0 {
+		if err := e.Disputes.RecordPulledDisputes(ctx, binding.ID, provider, snap.Disputes, disputePolicy); err != nil {
+			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", provider)
+			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("record pulled disputes: %v", err))
+		}
+	}
+	if e.Disputes != nil && params.Mode != ModeAdvisory {
+		reader, _ := UnwrapFetcher(fetcher).(DisputeByIDReader)
+		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, binding.ID, provider, reader, snap, disputePolicy); err != nil {
+			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", provider)
+			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("verify unverified disputes: %v", err))
 		}
 	}
 

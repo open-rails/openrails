@@ -363,7 +363,7 @@ func WriteDownIssued(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 // still has due, as its won dispute recovered it: its chargeback line, total
 // and due fall together, and it completes when nothing is left due. All it
 // has due, with nothing paid, voids it.
-func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount int64, now time.Time) (gen.BillingInvoice, error) {
+func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount, principal int64, source uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	due := Due(invoice)
 	if invoice.ReopensPaymentID == nil || amount <= 0 || amount > due {
 		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
@@ -377,7 +377,7 @@ func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if err != nil {
 		return invoice, err
 	}
-	n, err := q.WriteDownChargebackLine(ctx, gen.WriteDownChargebackLineParams{MerchantID: invoice.MerchantID, Amount: amount, Now: now, InvoiceID: invoice.ID})
+	n, err := q.WriteDownChargebackLine(ctx, gen.WriteDownChargebackLineParams{MerchantID: invoice.MerchantID, Amount: amount, Now: now, InvoiceID: invoice.ID, AdjustmentPaymentID: source, AdjustmentPrincipal: principal})
 	if err != nil || n != 1 {
 		return after, errors.Join(err, fmt.Errorf("usage invoice %s: its chargeback line did not take the write-down", invoice.ID))
 	}

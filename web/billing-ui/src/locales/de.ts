@@ -266,7 +266,7 @@ export const de: BillingUiMessageBundle = {
     status: "Status",
     amount: "Betrag",
     refund: "Erstattung",
-    refundedAmount: "{amount} erstattet",
+    netReversedAmount: "{amount} netto rückgebucht",
     page: "Seite {page}",
     rail: {
       card: "Karte",

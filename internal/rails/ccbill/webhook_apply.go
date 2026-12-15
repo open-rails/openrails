@@ -1432,9 +1432,7 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			metadata["ccbill_datalink_receipt"] = o.receiptID()
 		}
 		_, err = svc.RecordObservedRefund(ctx, original.ID, reversalID, amount, payments.ReversalRefund, o.at, metadata)
-		if errors.Is(err, payments.ErrRefundExceedsPayment) {
-			// More refunded than the named charge took: booking it would
-			// overstate the refund, so a person places it.
+		if errors.Is(err, payments.ErrRefundExceedsPayment) || errors.Is(err, payments.ErrMovementMismatch) {
 			return unbooked(&original.ID, err)
 		}
 		if err != nil {
@@ -1704,7 +1702,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				return serviceErr
 			case originalPayment != nil:
 				ledgerErr = applyCCBillChargeback(ctx, txdb, s.Clock, sub, c, originalPayment, o)
-				if ledgerErr != nil && !errors.Is(ledgerErr, payments.ErrRefundExceedsPayment) && !errors.Is(ledgerErr, errCCBillReversalConflict) {
+				if ledgerErr != nil && !errors.Is(ledgerErr, payments.ErrMovementMismatch) {
 					return ledgerErr
 				}
 				if _, err := incidents.Clear(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.PullChargeAfterCancel, "payment:"+originalPayment.ID.String()); err != nil {

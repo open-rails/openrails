@@ -117,7 +117,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	// Refund: a chargeback of the invoice withdraws the pack, which reads
 	// refunded while the unrelated gift stays spendable.
 	charge, intent := m.charge(t, payment)
-	dispute := stripemock.Object{"id": "dp_grant_counters", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": "dp_grant_counters", "object": "dispute", "amount": 10_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_grant_counters_dispute", "charge.dispute.created", dispute)
 	grant = grantMatchesTransactions(t, w, pack.ID)
 	require.Equal(t, decCredits(25_000_000), grant.RefundedAmount)

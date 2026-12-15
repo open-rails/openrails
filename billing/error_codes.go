@@ -476,7 +476,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeScheduledChangeExists, 409, invalid, "The subscription already has a scheduled change."},
 	{CodePriceMigrationInProgress, 409, invalid, "A live price migration already moves these prices' subscribers; cancel it first."},
 	{CodePriceChangeCurrencyMismatch, 422, invalid, "The target price must be in the subscription's currency."},
-	{CodePriceChangeTargetArchived, 422, invalid, "The target price is archived."},
+	{CodePriceChangeTargetArchived, 422, invalid, "The target price or product is archived."},
 	{CodeSubscriptionMultiItemUnsupportedOnRail, 409, invalid, "This subscription's rail or collection policy does not support multi-item mutations."},
 	{CodeSubscriptionItemCadenceMismatch, 409, invalid, "The item's billing cadence must match the subscription's primary item."},
 	{CodeSubscriptionItemCannotRemovePrimary, 409, invalid, "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead."},

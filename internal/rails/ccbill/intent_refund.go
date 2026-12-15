@@ -406,13 +406,13 @@ func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, orig
 	if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
 		return false, err
 	}
-	refunds, err := payments.NewPaymentService(d, clock).ListRefunds(ctx, original.ID)
+	reversals, err := payments.NewPaymentService(d, clock).ListReversals(ctx, original.ID)
 	if err != nil {
 		return false, err
 	}
-	for i := range refunds {
-		r := &refunds[i]
-		if payments.StatusOf(r) != payments.PaymentStatusPendingValue || r.Amount != -amount {
+	for i := range reversals {
+		r := &reversals[i]
+		if models.DerefStr(r.ReversalKind) != payments.ReversalRefund || payments.StatusOf(r) != payments.PaymentStatusPendingValue || r.Amount != -amount {
 			continue
 		}
 		intent, err := d.Gen(ctx).GetRefundIntentByReservation(ctx, gen.GetRefundIntentByReservationParams{MerchantID: mid.UUID(), PaymentID: original.ID,

@@ -63,10 +63,15 @@ func ccbillWebhookWorld(t *testing.T, configure ...func(*world)) *authorityWorld
 // ccbillMemberPrice is a 10.00 USD 30-day CCBill price granting ccbill:member.
 func ccbillMemberPrice(t *testing.T, client *openrails.Client) billing.PriceID {
 	t.Helper()
+	return ccbillMemberPriceAt(t, client, 10_000_000)
+}
+
+func ccbillMemberPriceAt(t *testing.T, client *openrails.Client, amount int64) billing.PriceID {
+	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
-		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(amount)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	return price.ID
 }

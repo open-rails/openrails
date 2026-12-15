@@ -328,7 +328,7 @@ func Label(name string) string {
 	return name
 }
 
-// DiscardedRenewalKey identifies the unpaid period within the merchant's incident.
-func DiscardedRenewalKey(subscription uuid.UUID, due time.Time) string {
+// RenewalPeriodKey identifies the unpaid period within the merchant's incident.
+func RenewalPeriodKey(subscription uuid.UUID, due time.Time) string {
 	return subscription.String() + ":" + due.UTC().Format(time.RFC3339Nano)
 }

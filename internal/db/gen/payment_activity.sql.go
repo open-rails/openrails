@@ -12,7 +12,7 @@ import (
 )
 
 const getPaymentForChange = `-- name: GetPaymentForChange :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -57,13 +57,14 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 		&i.TaxReversedAmount,
 		&i.ExternalTaxReversalID,
 		&i.AccessRevokedAt,
+		&i.ChargebackPaymentID,
 	)
 	return i, err
 }
 
 const getPaymentsAnyState = `-- name: GetPaymentsAnyState :many
 
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
@@ -114,6 +115,7 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 			&i.TaxReversedAmount,
 			&i.ExternalTaxReversalID,
 			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
 		); err != nil {
 			return nil, err
 		}

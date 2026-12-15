@@ -2,7 +2,6 @@ package ccbill
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-var errCCBillReversalConflict = errors.New("CCBill reversal disagrees with the original charge or recorded receipt")
+var errCCBillReversalConflict = fmt.Errorf("%w: CCBill reversal disagrees with the original charge or recorded receipt", payments.ErrMovementMismatch)
 
 // The export has no reversal or sale ID. Its scope and exact money and time
 // identify the observation, which may still lack an original charge.
@@ -95,7 +94,7 @@ func (o ccbillReversalObservation) receipts(ctx context.Context, d *db.DB, sub *
 // The caller holds the customer and subscription locks.
 func applyCCBillChargeback(ctx context.Context, d *db.DB, clock clockwork.Clock, sub *models.Subscription, c disputes.Case, original *gen.BillingPayment, o ccbillReversalObservation) error {
 	if c.PaymentID == nil || *c.PaymentID != original.ID || !o.matchesCharge(sub, original) ||
-		c.ProviderRef != ccbillint.TransactionID(original.TransactionID) || o.amount > original.Amount ||
+		c.ProviderRef != ccbillint.TransactionID(original.TransactionID) ||
 		c.Amount == nil || *c.Amount != o.amount || models.DerefStr(c.Currency) != o.currency {
 		return errCCBillReversalConflict
 	}
@@ -133,7 +132,7 @@ func applyCCBillChargeback(ctx context.Context, d *db.DB, clock clockwork.Clock,
 			if at.IsZero() {
 				at = c.DisputedAt
 			}
-			reversal, err = svc.RecordObservedRefund(ctx, original.ID, reversalID, o.amount, payments.ReversalChargeback, at, nil)
+			reversal, err = svc.RecordChargeback(ctx, original.ID, reversalID, o.amount, o.currency, at, nil)
 			if err != nil {
 				return err
 			}

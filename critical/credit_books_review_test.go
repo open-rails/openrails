@@ -64,7 +64,8 @@ func (s *creditShop) chargeback(t *testing.T, payment billing.PaymentID, id stri
 	t.Helper()
 	m := &mixedSale{a: s.a, p: s.p}
 	charge, intent := m.charge(t, payment)
-	dispute := stripemock.Object{"id": id, "object": "dispute", "amount": cents, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
+	dispute := stripemock.Object{"id": id, "object": "dispute", "amount": cents, "currency": "usd", "charge": charge, "payment_intent": intent,
+		"status": "needs_response", "reason": "fraudulent", "created": s.a.clock.Now().Unix()}
 	m.notice(t, "evt_"+id, "charge.dispute.created", dispute)
 	read, err := s.a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)
@@ -95,11 +96,9 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 	id[0], id[1] = 0, 0
 	require.Less(t, id.String(), chargeback.String())
 	kind := payments.ReversalDisputeReversal
-	meta, err := models.ToJSONB(map[string]any{"reverses_payment_id": chargeback.String()})
-	require.NoError(t, err)
 	require.NoError(t, service.Create(ctx, &gen.BillingPayment{
 		ID: id, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Channel: original.Channel, Rail: original.Rail,
-		PspID: original.PspID, TransactionID: key, Metadata: meta, Amount: amount,
+		PspID: original.PspID, TransactionID: key, ChargebackPaymentID: &chargeback, Amount: amount,
 		Currency: original.Currency, ReversalKind: &kind, Status: new(payments.PaymentStatusSucceededValue),
 		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))

@@ -53,14 +53,14 @@ func ConvertDuplicateResolutionToRefund(r *httprequest.Request) {
 		return
 	}
 	var body billing.ConvertDuplicateResolutionToRefundParams
-	if r.Request.ContentLength > 0 && !r.BindJSON(&body) {
+	if r.Request.ContentLength != 0 && !r.BindJSON(&body) {
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.ConvertDuplicateResolutionToRefund(r.Request.Context(), id, body)
+	out, err := svc.ConvertDuplicateResolutionToRefund(r.Request.Context(), r.Header("Idempotency-Key"), id, body)
 	if err != nil {
 		writeRefusal(r, err, "duplicate resolution refund conversion failed")
 		return

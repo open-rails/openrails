@@ -85,7 +85,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"subscription_changes_renewal_missed_due_idx",
 		"payments_psp_occurred_at_idx",
 		"payments_overpayment_of_idx",
-		"payments_reverses_payment_id_idx",
+		"payments_chargeback_payment_id_idx",
 		"payments_dispute_reversal_receivable_change_at_idx",
 		"invoices_usage_voided_at_idx",
 		"invoices_id_idx",
@@ -249,17 +249,22 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	samplePays, err := pgx.CollectRows(payRows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)
 	require.Len(t, samplePays, 2)
-	basePay, unrecoveredPay := samplePays[0], samplePays[1]
+	basePay := samplePays[0]
 
-	// Seed 10 dispute_reversal rows with distinct reverses_payment_id values (1 matching basePay,
-	// 1 matching unrecoveredPay with NULL receivable_change for MarkChargebackRecoveries, and 8 distinct others).
-	must(`INSERT INTO billing.payments (id, merchant_id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, status, reversal_kind, refunded_payment_id, receivable_change, receivable_change_at, metadata, occurred_at, created_at)
-		SELECT uuidv7(), $1, $2, $3, $4, 'rail', 'stripe', 'dr_' || g, 1000, 'USD', 'succeeded', 'dispute_reversal', $5,
-			CASE WHEN g = 2 THEN NULL ELSE -1000 END,
-			CASE WHEN g = 2 THEN NULL ELSE $7::timestamptz - (g * interval '1 day') END,
-			jsonb_build_object('reverses_payment_id', CASE WHEN g = 1 THEN $5::uuid::text WHEN g = 2 THEN $6::uuid::text ELSE uuidv7()::text END),
-			$7::timestamptz - interval '100 days', $7::timestamptz - interval '100 days'
-		FROM generate_series(1, 10) g`, m1, sampleCust, psp1, sampleInv, basePay, unrecoveredPay, now)
+	// Seed debits and typed issuer credits against the sample charge.
+	must(`WITH debits AS (
+		INSERT INTO billing.payments (id, merchant_id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency,
+			status, reversal_kind, refunded_payment_id, occurred_at, created_at)
+		SELECT uuidv7(), $1, $2, $3, $4, 'rail', 'stripe', 'cb_' || g, -1000, 'USD', 'succeeded', 'chargeback', $5, $6, $6
+		FROM generate_series(1, 10) g RETURNING id, transaction_id
+	)
+	INSERT INTO billing.payments (id, merchant_id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency,
+		status, reversal_kind, refunded_payment_id, receivable_change, receivable_change_at, chargeback_payment_id, occurred_at, created_at)
+	SELECT uuidv7(), $1, $2, $3, $4, 'rail', 'stripe', 'dr_' || transaction_id, 1000, 'USD', 'succeeded', 'dispute_reversal', $5,
+		-1000, $6::timestamptz - interval '1 day', id, $6::timestamptz - interval '100 days', $6::timestamptz - interval '100 days'
+	FROM debits`, m1, sampleCust, psp1, sampleInv, basePay, now)
+	var sampleDebit uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM "+upgraded+".payments WHERE merchant_id = $1 AND transaction_id = 'cb_2'", m1).Scan(&sampleDebit))
 	must(`INSERT INTO billing.payments (id, merchant_id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, status, reversal_kind, refunded_payment_id, refund_reason, metadata, occurred_at, created_at)
 		SELECT uuidv7(), $1, $2, $3, $4, 'rail', 'stripe', 'ov_' || g, -50, 'USD', 'succeeded', 'refund', $5, 'overpayment',
 			jsonb_build_object('overpayment_of', CASE WHEN g = 1 THEN $5::uuid::text ELSE uuidv7()::text END, 'overpayment_excess', 50),
@@ -389,10 +394,10 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			args:        []any{m1, basePay.String()},
 		},
 		{
-			name:        "payments MarkChargebackRecoveries reverses_payment_id",
-			wantIndexes: []string{"payments_reverses_payment_id_idx"},
-			sql:         `SELECT id FROM billing.payments WHERE merchant_id = $1 AND reversal_kind = 'dispute_reversal' AND receivable_change IS NULL AND metadata ->> 'reverses_payment_id' = $2`,
-			args:        []any{m1, unrecoveredPay.String()},
+			name:        "payments issuer credits by chargeback payment",
+			wantIndexes: []string{"payments_chargeback_payment_id_idx"},
+			sql:         `SELECT id FROM billing.payments WHERE merchant_id = $1 AND reversal_kind = 'dispute_reversal' AND status = 'succeeded' AND chargeback_payment_id = $2`,
+			args:        []any{m1, sampleDebit},
 		},
 		{
 			name:        "payments dispute_reversal receivable_change_at",

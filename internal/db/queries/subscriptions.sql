@@ -503,69 +503,6 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = ANY(sqlc.arg(paym
   AND sub.deleted_at IS NULL
   AND COALESCE(sub.payment_method_id, cu.default_payment_method_id) = pm.id;
 
--- name: CountUnlinkedNMISchedulesBillingPaymentMethod :one
--- Live, unlinked NMI schedules that may bill this card. An exact absence
--- probe is current for 24 hours unless newer credential or failure evidence
--- supersedes it. A previously observed billed vault still holds its own card.
--- A decision read can stamp provider_read_at even when it observes absence.
-SELECT count(*) FROM billing.payment_methods pm
-CROSS JOIN LATERAL (
-    SELECT sub.id FROM billing.subscriptions sub
-    LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
-      AND ps.rail_subscription_key = sub.rail_subscription_key
-    WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-      AND sub.deleted_at IS NULL AND ps.remote_customer_ref IS NULL
-      AND (sub.provider_read_at IS NULL OR (ps.status = 'absent' AND ps.observed_at >= sub.provider_read_at))
-      AND (
-          ps.status = 'absent' AND ps.observation_source = 'probe'
-          AND ps.observed_at >= GREATEST(sub.created_at, sqlc.arg(now)::timestamptz - INTERVAL '24 hours')
-          AND ps.observed_at <= sqlc.arg(now)::timestamptz
-          AND NOT EXISTS (
-              SELECT 1 FROM billing.psps p
-              WHERE p.merchant_id = ps.merchant_id AND p.id = ps.psp_id
-                AND p.credentials_validated_at > ps.observed_at
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM billing.psp_reads r
-              WHERE r.merchant_id = sub.merchant_id AND r.subscription_id = sub.id
-                AND (r.blocked_by IS NOT NULL OR (r.last_error IS NOT NULL AND r.last_read_at >= ps.observed_at))
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM billing.incidents i
-              JOIN billing.incident_items item ON item.incident_id = i.id
-              WHERE i.merchant_id = sub.merchant_id AND i.psp_id = sub.psp_id
-                AND i.type = 'provider.unapplied' AND i.subject = 'psp_read_unreadable'
-                AND item.key = 'subscription:' || sub.id::text AND item.last_seen_at >= ps.updated_at
-          )
-      ) IS NOT TRUE
-    UNION
-    SELECT sub.id FROM billing.provider_schedules ps
-    JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
-      AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
-    WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
-    UNION
-    SELECT sub.id FROM billing.subscriptions sub
-    JOIN LATERAL (
-        SELECT a.executed_at, a.result_evidence->>'new_vault_id' AS vault
-        FROM billing.actions a
-        WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id AND a.psp_id = sub.psp_id
-          AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
-        ORDER BY a.executed_at DESC, a.id DESC LIMIT 1
-    ) swap ON swap.vault = pm.rail_customer_ref
-    LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
-      AND ps.rail_subscription_key = sub.rail_subscription_key
-    WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-      AND sub.deleted_at IS NULL AND (ps.observed_at IS NULL OR ps.observed_at < swap.executed_at)
-) candidate
-JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
-WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
-  AND pm.custodian = 'nmi'
-  AND sub.collection_policy = 'nmi_schedule'
-  AND sub.payment_method_id IS NULL
-  AND sub.status IN ('active', 'past_due')
-  AND NOT sub.cancel_at_period_end
-  AND sub.deleted_at IS NULL;
-
 -- name: ResolveSubscriptionPaymentMethodID :one
 -- The card a subscription with these facts charges: its own, else the default
 -- a priced card subscription follows.
@@ -647,7 +584,8 @@ FROM (
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type = 'subscription_collection'
                 AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                     OR (p.status = 'discarded' AND p.origin = 'system'
+                     OR (p.origin = 'system' AND (p.status = 'discarded'
+                         OR (p.status = 'failed_terminal' AND p.result_evidence->>'not_executed_code' = 'renewal_elapsed'))
                          AND (p.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at)))
     UNION ALL
     SELECT i.merchant_id
@@ -746,7 +684,8 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection'
                            AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                                OR (p.status = 'discarded' AND p.origin = 'system'
+                                OR (p.origin = 'system' AND (p.status = 'discarded'
+                                    OR (p.status = 'failed_terminal' AND p.result_evidence->>'not_executed_code' = 'renewal_elapsed'))
                                     AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
      OR (c.dunning_wait IS NOT NULL AND sub.status = 'past_due'

@@ -154,8 +154,10 @@ func TestOrphans(t *testing.T) {
 		// The dispute arrives before OpenRails records the charge, its
 		// evidence naming the cardholder.
 		dispute := "dp_before_charge"
+		withdrawnAt := tw.clock.Now().Unix()
 		tw.send(t, "charge.dispute.created", stripemock.Object{"id": dispute, "object": "dispute", "amount": int64(1500), "currency": "usd", "charge": charge,
-			"status": "needs_response", "reason": "fraudulent", "created": tw.clock.Now().Unix(),
+			"status": "needs_response", "reason": "fraudulent", "created": withdrawnAt,
+			"balance_transactions": []stripemock.Object{{"id": "txn_before_charge", "amount": -1500, "currency": "usd", "created": withdrawnAt, "reporting_category": "dispute"}},
 			"evidence": map[string]any{"customer_email_address": "kept-cardholder@example.com", "customer_name": "Kept Cardholder",
 				"billing_address": "1 Kept Street", "customer_purchase_ip": "203.0.113.9"},
 			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}})

@@ -526,7 +526,7 @@ func (q *Queries) InsertFraudWarning(ctx context.Context, arg InsertFraudWarning
 const linkDisputePayments = `-- name: LinkDisputePayments :exec
 UPDATE billing.disputes SET
     reversal_payment_id = COALESCE($1::uuid, reversal_payment_id),
-    recovery_payment_id = COALESCE($2::uuid, recovery_payment_id),
+    recovery_payment_id = COALESCE(recovery_payment_id, $2::uuid),
     updated_at = now()
 WHERE merchant_id = $3::uuid AND id = $4::uuid
 `
@@ -1242,7 +1242,7 @@ func (q *Queries) PaymentDisputeDecides(ctx context.Context, arg PaymentDisputeD
 }
 
 const paymentUnbookedDisputeAmount = `-- name: PaymentUnbookedDisputeAmount :one
-SELECT COALESCE(SUM(COALESCE(amount, $1::bigint)), 0)::bigint
+SELECT LEAST($1::bigint, COALESCE(SUM(COALESCE(amount, $1::bigint)), 0))::bigint
 FROM billing.disputes
 WHERE merchant_id = $2::uuid AND payment_id = $3::uuid
   AND kind <> 'fraud_warning' AND status IN ('open', 'lost', 'unreported') AND reversal_payment_id IS NULL

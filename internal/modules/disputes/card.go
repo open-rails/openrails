@@ -231,7 +231,7 @@ func raiseCustomerReview(ctx context.Context, d *db.DB, dispute gen.BillingDispu
 			return fmt.Errorf("read disputed charge: %w", err)
 		}
 		chargeAmount, currency = charge.Amount, charge.Currency
-		rows, err := d.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: dispute.MerchantID, RefundedPaymentID: dispute.PaymentID})
+		rows, err := d.Gen(ctx).ListReversalsForPayment(ctx, gen.ListReversalsForPaymentParams{MerchantID: dispute.MerchantID, RefundedPaymentID: dispute.PaymentID})
 		if err != nil {
 			return fmt.Errorf("read disputed charge refunds: %w", err)
 		}

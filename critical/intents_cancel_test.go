@@ -232,8 +232,9 @@ func TestIntentsCancel(t *testing.T) {
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "j43-s19-weekly", Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(15_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
-		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
+		recordMigrationNotices(t, a.world, migration.ID)
 		push := subscriptionOperation(t, a.world, intents.TypePriceMigrationPush, sub.ID)
 
 		// NMI takes the new amount and its answer is lost.

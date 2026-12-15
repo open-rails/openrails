@@ -242,7 +242,7 @@ export const zh: BillingUiMessageBundle = {
     status: "状态",
     amount: "金额",
     refund: "退款",
-    refundedAmount: "已退款 {amount}",
+    netReversedAmount: "净冲销 {amount}",
     page: "第 {page} 页",
     rail: {
       card: "银行卡",

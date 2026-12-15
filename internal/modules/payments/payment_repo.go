@@ -95,29 +95,30 @@ func paymentInsertParams(p *gen.BillingPayment, now time.Time) (gen.CreatePaymen
 		createdAt = now
 	}
 	return gen.CreatePaymentParams{
-		ID:                p.ID,
-		Channel:           string(channel),
-		Rail:              rail,
-		TransactionID:     p.TransactionID,
-		Amount:            p.Amount,
-		Currency:          currency,
-		Status:            status,
-		PspID:             p.PspID,
-		SubscriptionID:    p.SubscriptionID,
-		RefundedPaymentID: p.RefundedPaymentID,
-		Metadata:          meta,
-		OccurredAt:        occurredAt,
-		CreatedAt:         createdAt,
-		CardBrand:         p.CardBrand,
-		CardLast4:         p.CardLast4,
-		CustomerID:        p.CustomerID,
-		ReversalKind:      p.ReversalKind,
-		RefundReason:      refundReason(p),
-		TaxReversedAmount: p.TaxReversedAmount,
-		PaymentMethodID:   p.PaymentMethodID,
-		TokenType:         p.TokenType,
-		InvoiceID:         p.InvoiceID,
-		CheckoutSessionID: p.CheckoutSessionID,
+		ID:                  p.ID,
+		Channel:             string(channel),
+		Rail:                rail,
+		TransactionID:       p.TransactionID,
+		Amount:              p.Amount,
+		Currency:            currency,
+		Status:              status,
+		PspID:               p.PspID,
+		SubscriptionID:      p.SubscriptionID,
+		RefundedPaymentID:   p.RefundedPaymentID,
+		ChargebackPaymentID: p.ChargebackPaymentID,
+		Metadata:            meta,
+		OccurredAt:          occurredAt,
+		CreatedAt:           createdAt,
+		CardBrand:           p.CardBrand,
+		CardLast4:           p.CardLast4,
+		CustomerID:          p.CustomerID,
+		ReversalKind:        p.ReversalKind,
+		RefundReason:        refundReason(p),
+		TaxReversedAmount:   p.TaxReversedAmount,
+		PaymentMethodID:     p.PaymentMethodID,
+		TokenType:           p.TokenType,
+		InvoiceID:           p.InvoiceID,
+		CheckoutSessionID:   p.CheckoutSessionID,
 	}, nil
 }
 
@@ -238,7 +239,7 @@ func (s *PaymentService) GetByIDWithDetails(ctx context.Context, id uuid.UUID) (
 	if err != nil {
 		return nil, nil, err
 	}
-	refunds, err := q.ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &id})
+	refunds, err := q.ListReversalsForPayment(ctx, gen.ListReversalsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &id})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,56 +274,48 @@ func (s *PaymentService) getByTransactionID(ctx context.Context, channel models.
 	return &row, nil
 }
 
-// ListRefunds returns every reversal row linked to paymentID, pending ones included.
-func (s *PaymentService) ListRefunds(ctx context.Context, paymentID uuid.UUID) ([]gen.BillingPayment, error) {
+// ListReversals returns every reversal row linked to paymentID, pending ones included.
+func (s *PaymentService) ListReversals(ctx context.Context, paymentID uuid.UUID) ([]gen.BillingPayment, error) {
 	queryMerchant, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.db.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
+	return s.db.Gen(ctx).ListReversalsForPayment(ctx, gen.ListReversalsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
 }
 
-func (s *PaymentService) GetRefundTotalByPaymentID(ctx context.Context, paymentID uuid.UUID) (int64, error) {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return 0, queryScopeErr
-	}
-
-	rows, err := s.db.Gen(ctx).ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
+func (s *PaymentService) ChargeReversals(ctx context.Context, paymentID uuid.UUID) (gen.ChargeReversalTotalsRow, error) {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return 0, err
+		return gen.ChargeReversalTotalsRow{}, err
 	}
-	refunds := make([]refundTotalRow, 0, len(rows))
-	for _, row := range rows {
-		refunds = append(refunds, refundTotalRow{Amount: row.Amount, Status: models.DerefStr(row.Status)})
-	}
-	return effectiveRefundTotalFromLinkedRows(refunds), nil
-}
-
-// GetSettledRefundTotalByPaymentID returns the net amount of settled
-// (succeeded) reversals linked to paymentID, excluding pending reservations
-// and failed reversals.
-func (s *PaymentService) GetSettledRefundTotalByPaymentID(ctx context.Context, paymentID uuid.UUID) (int64, error) {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return 0, queryScopeErr
-	}
-
-	rows, err := s.db.Gen(ctx).ListRefundRowsForTotal(ctx, gen.ListRefundRowsForTotalParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
+	rows, err := s.db.Gen(ctx).ChargeReversalTotals(ctx, gen.ChargeReversalTotalsParams{MerchantID: mid.UUID(), PaymentIds: []uuid.UUID{paymentID}})
 	if err != nil {
-		return 0, err
+		return gen.ChargeReversalTotalsRow{}, err
 	}
-	refunds := make([]refundTotalRow, 0, len(rows))
-	for _, row := range rows {
-		refunds = append(refunds, refundTotalRow{Amount: row.Amount, Status: models.DerefStr(row.Status)})
+	if len(rows) == 0 {
+		return gen.ChargeReversalTotalsRow{}, pgx.ErrNoRows
 	}
-	return settledRefundTotalFromLinkedRows(refunds), nil
+	return rows[0], nil
 }
 
-// RefundTotals reports the completed reversals against each listed charge,
-// net of won disputes, including those outside the page the charges came
-// from. Reservation totals have a different contract.
-func (s *PaymentService) RefundTotals(ctx context.Context, paymentIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
+func (s *PaymentService) RefundRoom(ctx context.Context, charge *gen.BillingPayment) (int64, error) {
+	totals, err := s.ChargeReversals(ctx, charge.ID)
+	if err != nil || totals.RefundRoom == 0 {
+		return totals.RefundRoom, err
+	}
+	claimed, err := s.db.Gen(ctx).PaymentUnbookedDisputeAmount(ctx, gen.PaymentUnbookedDisputeAmountParams{
+		MerchantID: charge.MerchantID, PaymentID: charge.ID, ChargeAmount: charge.Amount,
+	})
+	return max(totals.RefundRoom-claimed, 0), err
+}
+
+func (s *PaymentService) SettledNetReversed(ctx context.Context, paymentID uuid.UUID) (int64, error) {
+	totals, err := s.ChargeReversals(ctx, paymentID)
+	return totals.NetReversed, err
+}
+
+// NetReversedTotals reports the net settled reversal magnitude for each charge.
+func (s *PaymentService) NetReversedTotals(ctx context.Context, paymentIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -331,12 +324,12 @@ func (s *PaymentService) RefundTotals(ctx context.Context, paymentIDs []uuid.UUI
 	if len(paymentIDs) == 0 {
 		return totals, nil
 	}
-	rows, err := s.db.Gen(ctx).GetPaymentRefundTotals(ctx, gen.GetPaymentRefundTotalsParams{MerchantID: mid.UUID(), PaymentIds: paymentIDs})
+	rows, err := s.db.Gen(ctx).ChargeReversalTotals(ctx, gen.ChargeReversalTotalsParams{MerchantID: mid.UUID(), PaymentIds: paymentIDs})
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		totals[row.PaymentID] = row.AmountRefunded
+		totals[row.PaymentID] = row.NetReversed
 	}
 	return totals, nil
 }
@@ -358,48 +351,6 @@ func (s *PaymentService) linkRefundedPayment(ctx context.Context, paymentID, ori
 		return errors.New("no rows affected")
 	}
 	return nil
-}
-
-type refundTotalRow struct {
-	Amount int64
-	Status string
-}
-
-func effectiveRefundTotalFromLinkedRows(refunds []refundTotalRow) int64 {
-	var total int64
-	for _, refund := range refunds {
-		if !RefundStatusCountsTowardTotal(refund.Status) {
-			continue
-		}
-		total -= refund.Amount
-	}
-	if total < 0 {
-		return 0
-	}
-	return total
-}
-
-func settledRefundTotalFromLinkedRows(refunds []refundTotalRow) int64 {
-	var total int64
-	for _, refund := range refunds {
-		if !strings.EqualFold(strings.TrimSpace(refund.Status), PaymentStatusSucceededValue) {
-			continue
-		}
-		total -= refund.Amount
-	}
-	if total < 0 {
-		return 0
-	}
-	return total
-}
-
-func RefundStatusCountsTowardTotal(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed":
-		return false
-	default:
-		return true
-	}
 }
 
 func (s *PaymentService) GetRefundByAdminIdempotencyKey(ctx context.Context, originalPaymentID uuid.UUID, key string) (*gen.BillingPayment, error) {

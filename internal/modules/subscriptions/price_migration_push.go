@@ -27,7 +27,7 @@ const pushPage = 100
 
 // ScanPushes queues the pushes due for every live migration: the
 // provider-run subscribers in their last period before their move. The
-// billing pass runs it; a migration's creation runs PushDue at once.
+// billing pass runs it; recording a notice also checks for a due push.
 func (s *PriceMigrationService) ScanPushes(ctx context.Context) error {
 	var afterAt *time.Time
 	var afterMerchant, afterID *uuid.UUID
@@ -38,7 +38,7 @@ func (s *PriceMigrationService) ScanPushes(ctx context.Context) error {
 			return errors.Join(append(failed, err)...)
 		}
 		for _, row := range rows {
-			if err := s.PushDue(merchant.WithID(ctx, billing.MerchantID(row.MerchantID)), billing.PriceMigrationID(row.ID)); err != nil {
+			if err := s.pushDue(merchant.WithID(ctx, billing.MerchantID(row.MerchantID)), billing.PriceMigrationID(row.ID), nil); err != nil {
 				failed = append(failed, fmt.Errorf("price migration %s: %w", row.ID, err))
 			}
 		}
@@ -50,10 +50,9 @@ func (s *PriceMigrationService) ScanPushes(ctx context.Context) error {
 	}
 }
 
-// PushDue queues the migration's pushes due now, a page per transaction:
-// each provider-run subscriber whose period ends at or after its move, with
-// no change of its own pending and no push yet.
-func (s *PriceMigrationService) PushDue(ctx context.Context, id billing.PriceMigrationID) error {
+// pushDue queues due provider moves after their notices are recorded. A due
+// subscriber missed by the initial notice scan gets an individual notice job.
+func (s *PriceMigrationService) pushDue(ctx context.Context, id billing.PriceMigrationID, subscriptionID *uuid.UUID) error {
 	if s.pushes == nil {
 		return errors.New("price migration: provider pushes are not wired")
 	}
@@ -61,25 +60,26 @@ func (s *PriceMigrationService) PushDue(ctx context.Context, id billing.PriceMig
 	if err != nil {
 		return err
 	}
-	row, err := s.db.Gen(ctx).GetPriceMigration(ctx, gen.GetPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID()})
-	if err != nil {
-		return err
-	}
-	m := row.BillingPriceMigration
 	after := uuid.Nil
 	for {
-		page, err := s.db.Gen(ctx).ListMigrationPushesDue(ctx, gen.ListMigrationPushesDueParams{MerchantID: mid.UUID(), ID: m.ID, AfterID: after, RowLimit: pushPage})
+		page, err := s.db.Gen(ctx).ListMigrationPushesDue(ctx, gen.ListMigrationPushesDueParams{MerchantID: mid.UUID(), ID: id.UUID(), AfterID: after, SubscriptionID: subscriptionID, RowLimit: pushPage})
 		if err != nil || len(page) == 0 {
 			return err
 		}
 		err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.db.NewWithPgxTx(tx)
 			for _, row := range page {
-				sub, err := models.SubscriptionFromGen(row)
+				if !row.Notified {
+					if err := queueMigrationNotice(ctx, d.Gen(ctx), id.UUID(), mid.UUID(), row.BillingSubscription.ID); err != nil {
+						return err
+					}
+					continue
+				}
+				sub, err := models.SubscriptionFromGen(row.BillingSubscription)
 				if err != nil {
 					return err
 				}
-				if err := s.pushes.QueuePush(ctx, d, m.ID, sub, m.ToPriceID, s.now()); err != nil {
+				if err := s.pushes.QueuePush(ctx, d, id.UUID(), sub, row.ToPriceID, s.now()); err != nil {
 					return err
 				}
 			}
@@ -91,12 +91,14 @@ func (s *PriceMigrationService) PushDue(ctx context.Context, id billing.PriceMig
 		if len(page) < pushPage {
 			return nil
 		}
-		after = page[len(page)-1].ID
+		after = page[len(page)-1].BillingSubscription.ID
 	}
 }
 
 // MovePush is what one push of a migration's move came to.
 type MovePush struct {
+	// AwaitingNotice means no provider call was made.
+	AwaitingNotice bool
 	// Until is set when the move is not due yet: push again then.
 	Until time.Time
 	// Blocked is why the provider cannot take the move; the move is blocked.
@@ -192,7 +194,12 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	case sub.Pending != nil:
 		// Its own change comes first: look again once its renewal is past.
 		return MovePush{Until: *sub.CurrentPeriodEndsAt}, nil
-	case sub.CurrentPeriodEndsAt.Before(move.EffectiveAt):
+	case move.NoticeRecordedAt == nil:
+		err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return queueMigrationNotice(ctx, s.db.NewWithPgxTx(tx).Gen(ctx), m.ID, m.MerchantID, sub.ID)
+		})
+		return MovePush{AwaitingNotice: true}, err
+	case !move.readyAt(*sub.CurrentPeriodEndsAt):
 		return MovePush{Until: *sub.CurrentPeriodEndsAt}, nil
 	}
 	source, err := s.prices.GetByID(ctx, sub.PriceID)

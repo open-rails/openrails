@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -599,6 +600,7 @@ func TestCCBillRecovery(t *testing.T) {
 }
 
 func TestCCBillHistoryChargebackCase(t *testing.T) {
+	t.Run("OR-J56-S14/ccbill-books-a-full-debit-beside-a-partial-refund-once", ccbillOverlappingChargeback)
 	t.Run("OR-J56-S12/a-ccbill-notice-links-the-exact-datalink-reversal-once", func(t *testing.T) {
 		ccbillHistoryChargebackCase(t, false)
 	})
@@ -693,4 +695,72 @@ func ccbillHistoryChargebackCase(t *testing.T, known bool) {
 	require.Len(t, disputes, 1)
 	require.Equal(t, &charge.ID, disputes[0].PaymentID)
 	require.Equal(t, &receipt.ID, disputes[0].ReversalPaymentID)
+}
+
+func ccbillOverlappingChargeback(t *testing.T) {
+	for _, noticeFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "datalink-first", true: "webhook-first"}[noticeFirst], func(t *testing.T) {
+			a := ccbillWebhookWorld(t)
+			price := ccbillMemberPriceAt(t, a.alpha, 100_000_000)
+			customer := customerOf(a.alice)
+			accnum, subacc := ccbillAccount(t, a.alpha)
+			const subscription, transaction = "0334455667788990011", "0812233445566778803"
+			now := a.clock.Now().UTC().Truncate(time.Second)
+			at := now.Add(-time.Hour)
+			importLegacyCCBillVia(t, a, now, func(event string, fields map[string]any) (int, string) {
+				fields["billedAmount"] = "100.00"
+				return ccbillNoticeTo(t, a, accnum, subacc, event, fields)
+			})(legacyCCBillMember(customer, price, subscription, transaction, now.Add(5*ccbillDay)))
+			page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			sale := page.Items[0]
+			status, raw := ccbillNoticeTo(t, a, accnum, subacc, "Refund", map[string]any{
+				"subscriptionId": subscription, "transactionId": transaction, "timestamp": at.Add(-time.Hour).Format(time.DateTime),
+				"amount": "30.00", "currencyCode": "840",
+			})
+			require.Equal(t, http.StatusOK, status, raw)
+			notice := func() {
+				t.Helper()
+				status, body := ccbillNoticeTo(t, a, accnum, subacc, "Chargeback", map[string]any{
+					"subscriptionId": subscription, "transactionId": transaction, "timestamp": at.Format(time.DateTime),
+					"amount": "100.00", "currencyCode": "840", "reason": "Fraudulent transaction", "cardType": "VISA",
+				})
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			mid := a.alpha.MerchantID()
+			ctx := merchant.WithID(t.Context(), mid)
+			d := internalengine.Graph(a.engine).Runtime.DB
+			read := func() {
+				t.Helper()
+				require.NoError(t, d.RunInMerchantConn(ctx, func(ctx context.Context) error {
+					return ccbillrail.ApplyHistory(ctx, d, mid.UUID(), sale.PSPID.UUID(), []ccbill.DataLinkExportRow{
+						{TransactionType: ccbill.DataLinkTxnChargeback, Fields: []string{"CHARGEBACK", accnum, subacc, subscription, at.Format(time.DateTime), "100.00"}},
+					}, now)
+				}))
+			}
+			if noticeFirst {
+				notice()
+				read()
+			} else {
+				read()
+				payment, err := a.alpha.Payments().Get(t.Context(), sale.ID)
+				require.NoError(t, err)
+				require.Len(t, payment.Refunds, 1)
+				require.Equal(t, billing.PaymentRefund, payment.Refunds[0].Kind)
+				unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+				require.Len(t, unbooked, 1)
+				require.EqualValues(t, 1, unbooked[0].OpenItems)
+				notice()
+			}
+			read()
+			notice()
+			caseRecord := disputeOf(t, a, sale.ID)
+			require.Equal(t, billing.DisputeUnreported, caseRecord.Status)
+			require.NotNil(t, caseRecord.ReversalPaymentID)
+			require.Nil(t, caseRecord.RecoveryPaymentID)
+			assertOverlappingDebit(t, a, sale.ID, *caseRecord.ReversalPaymentID)
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen))
+		})
+	}
 }

@@ -254,11 +254,7 @@ func (w *CardRetentionWorker) processMerchantCards(ctx context.Context, mid uuid
 		return err
 	}
 	q := w.DB.Gen(ctx)
-	facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
-		MerchantID: mid,
-		Ids:        ids,
-		Now:        now,
-	})
+	facts, err := payments.LoadCardRetentionFacts(ctx, q, mid, ids, now)
 	if err != nil {
 		return fmt.Errorf("load retention facts: %w", err)
 	}

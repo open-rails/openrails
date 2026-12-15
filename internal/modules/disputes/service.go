@@ -254,7 +254,8 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	// verifying a dirty record reopens or corrects it.
 	decided := closes(billing.DisputeStatus(existing.Status))
 	dirtyPull := r.Pulled && models.NormalizeSyncStatus(existing.SyncStatus) != models.SyncStatusVerified
-	if r.Status != "" && string(r.Kind) == next.Kind && (!decided || escalated || dirtyPull) {
+	lateWin := r.Pulled && r.Rail == models.RailStripe && existing.Status == string(billing.DisputeLost) && r.Status == billing.DisputeWon
+	if r.Status != "" && string(r.Kind) == next.Kind && (!decided || escalated || dirtyPull || lateWin) {
 		if next.Kind == string(billing.DisputeChargeback) || (r.Status != billing.DisputeWon && r.Status != billing.DisputeLost && r.Status != billing.DisputeUnreported) {
 			next.Status = string(r.Status)
 		}

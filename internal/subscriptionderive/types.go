@@ -418,8 +418,8 @@ type ActionFact struct {
 	CompletedAt        *time.Time
 	Pause              bool
 
-	CanceledAt            *time.Time
-	DiscardedRenewalDueAt time.Time
+	RenewalHandoffAt    time.Time
+	RenewalHandoffDueAt time.Time
 }
 
 // PriceCadence holds the recurring cadence and access defaults for a price.
@@ -511,7 +511,7 @@ type DerivedDunningCase struct {
 	WakeFactID         *uuid.UUID
 	UnknownCycle       bool
 
-	DiscardedRetryResolved bool
+	RetryHandoffResolved bool
 }
 
 // DerivedTerminalHold records a terminal outcome held by operator controls,

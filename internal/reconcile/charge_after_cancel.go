@@ -52,8 +52,8 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 		return nil
 	}
 	// Pending refunds already reserve what remains of the charge.
-	refunded, err := payments.NewPaymentService(database).GetRefundTotalByPaymentID(ctx, payment.ID)
-	if err != nil || refunded >= payment.Amount {
+	room, err := payments.NewPaymentService(database).RefundRoom(ctx, &payment)
+	if err != nil || room == 0 {
 		return err
 	}
 	// Never propose a refund for a charge a chargeback already decides or reversed.
@@ -82,7 +82,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	blast := BuildBlastRadius([]BlastRadiusInput{{
 		ID:            payment.ID,
 		Amount:        payment.Amount,
-		Returned:      refunded,
+		Returned:      payment.Amount - room,
 		Currency:      payment.Currency,
 		OccurredAt:    payment.OccurredAt.UTC(),
 		Rail:          string(sub.Rail),

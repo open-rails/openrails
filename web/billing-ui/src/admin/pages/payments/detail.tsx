@@ -55,7 +55,6 @@ import {
   nativeAmountFromInput,
   nativeAmountToInput,
   railLabel,
-  subDecimals,
 } from "#orba/lib/format"
 
 import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
@@ -109,7 +108,7 @@ export function PaymentDetailPage() {
   const refundable =
     isCharge &&
     railRefunds &&
-    (payment.status === "succeeded" || payment.status === "partially_refunded")
+    isPositiveDecimal(payment.refundable_amount ?? "0")
   const refundNote = !payment.rail
     ? `A ${payment.channel} payment is refunded where it was taken`
     : railRefunds
@@ -131,13 +130,7 @@ export function PaymentDetailPage() {
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
             {formatMoneyCode(payment.amount, payment.currency)}
-            <StatusBadge
-              status={
-                payment.refunds.some((r) => r.kind === "chargeback")
-                  ? "disputed"
-                  : payment.status
-              }
-            />
+            <StatusBadge status={payment.status} />
           </h1>
           <p className="text-sm text-muted-foreground">
             {[
@@ -178,7 +171,7 @@ export function PaymentDetailPage() {
           {formatNativeAmount(payment.amount, payment.currency)}
         </Fact>
         {isCharge && (
-          <Fact label="Refunded">
+          <Fact label="Net reversed">
             {!isZeroDecimal(payment.amount_refunded)
               ? formatNativeAmount(payment.amount_refunded, payment.currency)
               : "—"}
@@ -314,7 +307,7 @@ export function PaymentDetailPage() {
                     <TableRow key={r.id}>
                       <TableCell className="text-xs">
                         <Link className={link} to={`/payments/${r.id}`}>
-                          {statusLabel(r.kind)}
+                          {r.kind === "dispute_reversal" ? "Issuer credit" : statusLabel(r.kind)}
                         </Link>
                       </TableCell>
                       <TableCell>
@@ -401,7 +394,7 @@ function RefundDialog({
   const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
-  const remaining = subDecimals(payment.amount, payment.amount_refunded) ?? "0"
+  const remaining = payment.refundable_amount ?? "0"
   const queryClient = useQueryClient()
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),

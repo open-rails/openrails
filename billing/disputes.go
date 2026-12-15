@@ -182,9 +182,10 @@ type Dispute struct {
 	DisputedAt   time.Time  `json:"disputed_at"`
 	ChargebackAt *time.Time `json:"chargeback_at"`
 	ClosedAt     *time.Time `json:"closed_at"`
-	// ReversalPaymentID is the reversal that took the money back: a
+	// ReversalPaymentID identifies the first movement that took money back: a
 	// chargeback, an RDR refund or a fraud warning's refund;
-	// RecoveryPaymentID the payment that returned it when the dispute was won.
+	// RecoveryPaymentID is the first issuer credit, when one has been booked.
+	// The original payment detail lists all credits and their chargeback links.
 	ReversalPaymentID *PaymentID `json:"reversal_payment_id"`
 	RecoveryPaymentID *PaymentID `json:"recovery_payment_id"`
 	// Actionable and Response are a fraud warning's, null on other cases:

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,6 +39,6 @@ func TestDisputeSyncStatusValidation(t *testing.T) {
 
 func TestVerifyUnverifiedDisputesNilService(t *testing.T) {
 	var svc *Service
-	require.NoError(t, svc.VerifyUnverifiedDisputes(t.Context(), uuid.New(), "stripe", nil, nil))
-	require.NoError(t, (&Service{}).VerifyUnverifiedDisputes(t.Context(), uuid.New(), "stripe", nil, nil))
+	require.NoError(t, svc.VerifyUnverifiedDisputes(t.Context(), uuid.New(), "stripe", nil, nil, reconcile.DisputePullPolicy{}))
+	require.NoError(t, (&Service{}).VerifyUnverifiedDisputes(t.Context(), uuid.New(), "stripe", nil, nil, reconcile.DisputePullPolicy{}))
 }
