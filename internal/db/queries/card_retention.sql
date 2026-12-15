@@ -229,15 +229,38 @@ SELECT
               AND orig.payment_method_id = pm.id
         )
     )::boolean AS has_unresolved_refund,
+    -- Keep this schedule blocker in step with CountUnlinkedNMISchedulesBillingPaymentMethod.
     EXISTS (
         SELECT 1
         FROM (
             SELECT sub.id FROM billing.subscriptions sub
+            LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+              AND ps.rail_subscription_key = sub.rail_subscription_key
             WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-              AND sub.provider_read_at IS NULL AND sub.deleted_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps
-                              WHERE ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
-                                AND ps.rail_subscription_key = sub.rail_subscription_key AND ps.remote_customer_ref IS NOT NULL)
+              AND sub.deleted_at IS NULL AND ps.remote_customer_ref IS NULL
+              AND (sub.provider_read_at IS NULL OR (ps.status = 'absent' AND ps.observed_at >= sub.provider_read_at))
+              AND (
+                  ps.status = 'absent' AND ps.observation_source = 'probe'
+                  AND ps.observed_at >= GREATEST(sub.created_at, sqlc.arg(now)::timestamptz - INTERVAL '24 hours')
+                  AND ps.observed_at <= sqlc.arg(now)::timestamptz
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.psps p
+                      WHERE p.merchant_id = ps.merchant_id AND p.id = ps.psp_id
+                        AND p.credentials_validated_at > ps.observed_at
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.psp_reads r
+                      WHERE r.merchant_id = sub.merchant_id AND r.subscription_id = sub.id
+                        AND (r.blocked_by IS NOT NULL OR (r.last_error IS NOT NULL AND r.last_read_at >= ps.observed_at))
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.incidents i
+                      JOIN billing.incident_items item ON item.incident_id = i.id
+                      WHERE i.merchant_id = sub.merchant_id AND i.psp_id = sub.psp_id
+                        AND i.type = 'provider.unapplied' AND i.subject = 'psp_read_unreadable'
+                        AND item.key = 'subscription:' || sub.id::text AND item.last_seen_at >= ps.updated_at
+                  )
+              ) IS NOT TRUE
             UNION
             SELECT sub.id FROM billing.provider_schedules ps
             JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id

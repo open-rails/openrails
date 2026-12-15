@@ -30,6 +30,11 @@ const RenewalVaultMissing = "renewal_vault"
 
 const unresolvedRenewalGraceKey = "unresolved_renewal_grace_at"
 
+const (
+	nmiSubmissionResponseCode = "nmi_submission_response_code"
+	nmiOrderResponseCode      = "nmi_order_response_code"
+)
+
 // keepUnresolvedRenewalAccess opens an active member's grace once a sent NMI
 // charge is unresolved past the settle delay, under suspend only (keep already holds
 // access). The marker and grant commit together under the completion path's
@@ -165,8 +170,34 @@ func (h *SubscriptionCollectionHandler) closeChangedResend(ctx context.Context, 
 // unresolved keeps the operation unknown. Once the settle delay has passed it
 // is also a standing operator finding, closed when the operation completes.
 func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, reason string) intents.Outcome {
+	return h.unresolvedWithOrderCode(ctx, in, p, reason, 0)
+}
+
+func (h *SubscriptionCollectionHandler) unresolvedWithOrderCode(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, reason string, orderCode int) intents.Outcome {
+	outcome := intents.Ambiguous(reason)
+	if orderCode != 0 {
+		outcome.Evidence = map[string]any{nmiOrderResponseCode: orderCode}
+	}
 	if history, err := intents.LoadSubmissionHistory(in); err != nil || history.Settled(h.now()) {
-		evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "rail": in.Rail, "order_reference": p.OrderReference, "reason": reason})
+		details := map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "rail": in.Rail, "order_reference": p.OrderReference, "reason": reason}
+		if in.Rail == "nmi" {
+			var previous struct {
+				SubmissionCode int `json:"nmi_submission_response_code"`
+				OrderCode      int `json:"nmi_order_response_code"`
+			}
+			if json.Unmarshal(in.ResultEvidence, &previous) == nil {
+				if previous.SubmissionCode != 0 {
+					details[nmiSubmissionResponseCode] = previous.SubmissionCode
+				}
+				if orderCode == 0 {
+					orderCode = previous.OrderCode
+				}
+			}
+			if orderCode != 0 {
+				details[nmiOrderResponseCode] = orderCode
+			}
+		}
+		evidence, _ := json.Marshal(details)
 		action := fmt.Sprintf("a submitted renewal charge for subscription %s cannot be settled from the provider (%s). No further charge is sent while this stands; confirm the charge at the provider and resolve the operation", p.Renewal.SubscriptionID, reason)
 		if in.Rail == "nmi" {
 			action += fmt.Sprintf(": `openrails intents resolve --intent %s --receipt <transaction id>` if charged, `--not-executed` once NMI shows the order declined or empty", in.ID)
@@ -179,8 +210,8 @@ func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.B
 			h.Log.ErrorContext(ctx, "engine collection: could not clear the stuck-operation finding", logx.Err(err), "operation_id", in.ID)
 		}
 		if err := h.keepUnresolvedRenewalAccess(ctx, in, p); err != nil {
-			return intents.Ambiguous("keep access while the sent renewal is unresolved: " + err.Error())
+			outcome.Reason = "keep access while the sent renewal is unresolved: " + err.Error()
 		}
 	}
-	return intents.Ambiguous(reason)
+	return outcome
 }

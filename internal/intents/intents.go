@@ -98,8 +98,7 @@ func Retryable(reason string) Outcome { return Outcome{Class: OutcomeRetryable, 
 
 func Ambiguous(reason string) Outcome { return Outcome{Class: OutcomeAmbiguous, Reason: reason} }
 
-// AmbiguousWithEvidence retains an exact provider receipt while local effects
-// remain incomplete. The verifier can resume it without depending on search lag.
+// AmbiguousWithEvidence retains provider facts while the outcome is unresolved.
 func AmbiguousWithEvidence(reason string, evidence map[string]any) Outcome {
 	return Outcome{Class: OutcomeAmbiguous, Reason: reason, Evidence: evidence}
 }

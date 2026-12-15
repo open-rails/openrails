@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -840,6 +842,82 @@ func TestMerchantCardRemoval(t *testing.T) {
 		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(importedCardID(t, c, m.vault)).String(), c.a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Nil(t, c.p.core.Vault(m.vault))
+	})
+
+	t.Run("OR-J12-S248/only-a-current-exact-schedule-absence-releases-the-unread-card-hold", func(t *testing.T) {
+		c := newClaimWorld(t)
+		alice := customerOf(c.a.alice)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		m := claimed{customer: alice, schedule: "absent-legacy-schedule", vault: vault}
+		source := "legacy-" + m.schedule
+		book := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: alice}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + vault, Customer: alice, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{c.subscription(m, source, nil)},
+		})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := importedCardID(t, c, vault)
+		sub := onlySubscription(t, c.a.alpha, alice).ID.UUID()
+		mid := c.a.alpha.MerchantID()
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		rt := internalengine.Graph(c.a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), mid)
+		v := worldVerifier(c.a.world)
+
+		checkHold := func(at time.Time, held bool) {
+			t.Helper()
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				q := rt.DB.Gen(ctx)
+				err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), id, 0, false, at)
+				if held {
+					require.ErrorIs(t, err, payments.ErrPaymentMethodInUse)
+				} else {
+					require.NoError(t, err)
+				}
+				facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, Now: at})
+				require.NoError(t, err)
+				require.Len(t, facts, 1)
+				require.Equal(t, held, facts[0].HasUnlinkedNmiSchedule)
+				return nil
+			}))
+		}
+		readAgain := func(reason string) {
+			t.Helper()
+			c.a.clock.Advance(time.Minute)
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				return reconcile.QueuePSPReads(ctx, rt.DB, mid.UUID(), reason, []uuid.UUID{sub}, c.a.clock.Now())
+			}))
+			_, err := v.ReadQueued(ctx, mid, psp)
+			require.NoError(t, err)
+		}
+
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			return reconcile.MarkProviderScheduleAbsent(ctx, rt.DB.Gen(ctx), mid.UUID(), psp, models.RailNMI, m.schedule, c.now, reconcile.ObservationSourceRoster)
+		}))
+		checkHold(c.now, true)
+		readAgain("import")
+		checkHold(c.a.clock.Now().Add(25*time.Hour), true)
+
+		c.p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/subscriptions/"+m.schedule)
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusNotFound, `{"type":"notFound","error_code":"E_ROUTE_NOT_FOUND","message":"route not found"}`), nil
+		})
+		readAgain("import")
+		checkHold(c.a.clock.Now(), true)
+		c.p.core.ClearIntercepts()
+		readAgain("import")
+		require.Nil(t, c.stored(t, m).Read, "card removal evidence leaves the import unread")
+		require.Equal(t, "unresolved", c.scheduleRecord(t, m.schedule).State)
+		checkHold(c.a.clock.Now(), false)
+
+		readAgain("unverified")
+		require.NotNil(t, c.stored(t, m).Read, "a decision read can stamp the absence")
+		checkHold(c.a.clock.Now().Add(25*time.Hour), true)
+
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(id).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Nil(t, c.p.core.Vault(vault))
 	})
 
 	t.Run("OR-J12-S240/a-dead-card-an-unlinked-nmi-schedule-bills-is-held-by-retention-not-refused", func(t *testing.T) {

@@ -628,15 +628,16 @@ type CardEngineAdapter interface {
 
 // OrderAttempts describes the visible transactions for one accepted attempt.
 type OrderAttempts struct {
-	Transactions         int
-	Declined             bool
-	DeclineCode          int
-	DeclineIsSaleRefusal bool
-	DeclineTransactionID string
-	DeclineCardBrand     string
-	DeclineCardLast4     string
-	DeclineIssuer        decline.Evidence
-	DeclineAt            time.Time
+	Transactions           int
+	UnverifiedResponseCode int
+	Declined               bool
+	DeclineCode            int
+	DeclineIsSaleRefusal   bool
+	DeclineTransactionID   string
+	DeclineCardBrand       string
+	DeclineCardLast4       string
+	DeclineIssuer          decline.Evidence
+	DeclineAt              time.Time
 }
 
 // VaultTransaction is one transaction on a customer vault read back for

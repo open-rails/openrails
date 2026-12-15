@@ -261,7 +261,7 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, r
 		if err := payments.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
-		if err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0, req.By == payments.ErasureByRetention); err != nil {
+		if err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0, req.By == payments.ErasureByRetention, h.Clock.Now()); err != nil {
 			return err
 		}
 		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CardVaultID: pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
@@ -334,7 +334,7 @@ func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingAc
 		if aliases.ForeignCustomers != 0 || (!p.DetachOnly && aliases.Total != 1) || (p.DetachOnly && aliases.Total < 2) {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		return intents.CheckDeletionMethodUnused(ctx, q, in.MerchantID, p.PaymentMethodID, 1, p.ErasedBy == string(payments.ErasureByRetention))
+		return intents.CheckDeletionMethodUnused(ctx, q, in.MerchantID, p.PaymentMethodID, 1, p.ErasedBy == string(payments.ErasureByRetention), h.Clock.Now())
 	})
 }
 

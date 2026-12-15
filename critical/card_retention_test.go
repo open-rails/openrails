@@ -875,6 +875,7 @@ func TestCardRetention(t *testing.T) {
 			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
 				MerchantID: mid.UUID(),
 				Ids:        ids,
+				Now:        evalAt,
 			})
 			require.NoError(t, err)
 			byID := make(map[uuid.UUID]gen.LoadCardRetentionFactsRow, len(facts))
@@ -884,7 +885,7 @@ func TestCardRetention(t *testing.T) {
 			for _, tc := range cases {
 				f, ok := byID[tc.cardID]
 				require.True(t, ok, "category %s: card missing from LoadCardRetentionFacts", tc.name)
-				delErr := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), tc.cardID, 0, true)
+				delErr := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), tc.cardID, 0, true, evalAt)
 				dec := payments.EvaluateCardRetention(f, evalAt)
 				if tc.blocker != "" {
 					require.ErrorIs(t, delErr, payments.ErrPaymentMethodInUse, "category %s: CheckDeletionMethodUnused must block", tc.name)

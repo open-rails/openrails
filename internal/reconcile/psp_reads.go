@@ -1298,6 +1298,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	}
 	var live []*models.Subscription
 	snaps := map[uuid.UUID]*RemoteSnapshot{}
+	settlementErr := map[uuid.UUID]error{}
 	w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
 	for _, sub := range subs {
 		read := reads[sub.ID]
@@ -1337,6 +1338,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			}
 			if read.Err == nil && (!read.Unheld || row.Imported || !needsVerify[sub.ID]) {
 				read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
+				if read.Err != nil {
+					settlementErr[sub.ID] = read.Err
+				}
 			}
 		}
 		decide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
@@ -1391,7 +1395,6 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", err))
 		}
 	}
-	settlementErr := map[uuid.UUID]error{}
 	// The MRR history the facts each settled row's read recorded give: a row
 	// that fails is read again.
 	if err := settleHistory(ctx, v.DB, mid.UUID(), subs, reads, settled, now); err != nil {
@@ -1820,25 +1823,19 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	if err != nil {
 		return err
 	}
-	// Its card is secondary to its start, terms and charges: one the read
-	// cannot record leaves the rest of its settlement standing.
-	if sub.PaymentMethodID == nil && read.Billed != nil {
-		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return linkBilledCard(ctx, d.NewWithPgxTx(tx), sub, *read.Billed, now)
-		}); err != nil {
-			d.Log.WarnContext(ctx, "psp reads: the card its provider bills was not linked", "subscription_id", sub.ID, logx.Err(err))
+	billed := read.Billed
+	live := liveStatus(sub.Status)
+	if !live && len(txns) > 0 {
+		// History can name the card linked by this read. Commit the link
+		// before booking receipts, which are replayed independently.
+		if billed != nil {
+			if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return linkBilledCard(ctx, d.NewWithPgxTx(tx), sub, *billed, now)
+			}); err != nil {
+				return fmt.Errorf("link the billed card: %w", err)
+			}
+			billed = nil
 		}
-	}
-	// A live schedule's recurring agreement, which OpenRails' own recovery
-	// charges cite, from its history.
-	if liveStatus(sub.Status) {
-		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), sub.ID, txns, now)
-		}); err != nil {
-			d.Log.WarnContext(ctx, "psp reads: the schedule's recurring agreement was not recorded", "subscription_id", sub.ID, logx.Err(err))
-		}
-	}
-	if !liveStatus(sub.Status) && len(txns) > 0 {
 		// Its charges are its paid cycles; its declines, its attempts. They
 		// wait for its price; a receipt no bill can hold is kept as a finding.
 		current, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, sub.ID)
@@ -1852,14 +1849,28 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			}
 		}
 	}
-	// The card details come before the stamp, so a read that settles the
-	// subscription has stated its cards.
-	if err := applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now); err != nil {
-		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
-	}
-	err = d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
+		if billed != nil {
+			if err := linkBilledCard(ctx, txdb, sub, *billed, now); err != nil {
+				return fmt.Errorf("link the billed card: %w", err)
+			}
+		} else if !live && len(read.Cards) > 0 {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil {
+				return err
+			}
+		}
+		if live {
+			if err := readRecurringAgreement(ctx, txdb, sub.ID, txns, now); errors.Is(err, ErrAgreementConflict) {
+				d.Log.WarnContext(ctx, "psp reads: the existing recurring agreement stands", "subscription_id", sub.ID, logx.Err(err))
+			} else if err != nil {
+				return fmt.Errorf("record the recurring agreement: %w", err)
+			}
+		}
+		if err := applyPSPCards(ctx, txdb, lc, sub.MerchantID, read.Cards, now); err != nil {
+			return fmt.Errorf("apply card details: %w", err)
+		}
 		if err := subscriptions.StampProviderRead(ctx, txdb, sub.MerchantID, sub.ID, now); err != nil {
 			return err
 		}
@@ -1871,7 +1882,6 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 		return nil
 	})
-	return err
 }
 
 // recoverFutureStart derives a past-or-present started_at when a persisted
@@ -1934,30 +1944,24 @@ func recoverFutureStart(ctx context.Context, d *db.DB, sub *models.Subscription,
 // applyPSPCards gives each stored card the details its provider now holds
 // and stamps its verification standing (verified or unconfirmed).
 func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID uuid.UUID, cards []PSPCard, now time.Time) error {
-	if len(cards) == 0 {
-		return nil
-	}
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := d.NewWithPgxTx(tx)
-		q := txdb.Gen(ctx)
-		for _, c := range cards {
-			if c.Unconfirmed {
-				if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
-					return err
-				}
-				continue
-			}
-			ev := payments.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: payments.SourceProviderRead,
-				Card: payments.Card{Card: c.Card}, At: now}
-			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
+	q := d.Gen(ctx)
+	for _, c := range cards {
+		if c.Unconfirmed {
+			if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
 				return err
 			}
-			if _, err := payments.MarkPaymentMethodVerified(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
-				return err
-			}
+			continue
 		}
-		return nil
-	})
+		ev := payments.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: payments.SourceProviderRead,
+			Card: payments.Card{Card: c.Card}, At: now}
+		if _, _, err := lc.ApplyCardLifecycle(ctx, d, ev); err != nil {
+			return err
+		}
+		if _, err := payments.MarkPaymentMethodVerified(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // linkBilledCard gives a subscription that names no card the one its
@@ -1968,10 +1972,16 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, billed PSPBilledCard, now time.Time) error {
 	q := d.Gen(ctx)
 	psp := sub.PspID
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil {
+		return err
+	}
 	if err := payments.LockNativeVault(ctx, q, sub.MerchantID, psp, billed.CustomerRef); err != nil {
 		return err
 	}
 	if err := payments.RequireNativeVaultAvailable(ctx, q, sub.MerchantID, psp, billed.CustomerRef, billed.MethodRef); err != nil {
+		if errors.Is(err, payments.ErrPaymentMethodDeleteProcessing) || errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) {
+			return nil
+		}
 		return err
 	}
 	existing, err := q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{MerchantID: sub.MerchantID, PspID: psp, RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef})

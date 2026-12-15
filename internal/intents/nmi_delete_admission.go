@@ -84,7 +84,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		autonomous := terms.ErasedBy == string(payments.ErasureByRetention)
-		if err := deletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0, autonomous); err != nil {
+		if err := CheckDeletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0, autonomous, p.NextAttemptAt); err != nil {
 			return err
 		}
 		aliases, err := q.CountNativeVaultAliases(ctx, gen.CountNativeVaultAliasesParams{MerchantID: p.MerchantID, PspID: p.PspID, CustomerRef: terms.RailCustomerRef, ExcludeID: method.ID})

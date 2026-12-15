@@ -524,7 +524,7 @@ func (h *MethodDeleteAdapter) loadPaymentMethod(ctx context.Context, intent gen.
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		autonomous := p.ErasedBy == string(payments.ErasureByRetention)
-		if err := intents.CheckDeletionMethodUnused(ctx, q, intent.MerchantID, p.PaymentMethodID, 1, autonomous); err != nil {
+		if err := intents.CheckDeletionMethodUnused(ctx, q, intent.MerchantID, p.PaymentMethodID, 1, autonomous, h.Clock.Now()); err != nil {
 			return err
 		}
 		pm, err = models.PaymentMethodFromGen(row)
