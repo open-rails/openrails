@@ -1673,6 +1673,8 @@ func TestIncidentNotices(t *testing.T) {
 		spec, _ := incidents.Lookup(typ)
 		require.Equal(t, spec.Label, data["label"])
 		require.Equal(t, spec.Fix, data["fix"])
+		require.Equal(t, spec.Label, data["title"])
+		require.Equal(t, spec.Fix, data["body"])
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, incident.ID))
 		counts(map[string]int64{"missing": 2})
 

@@ -191,6 +191,7 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	}
 	n := notice{id: key, readAt: at, severity: row.Severity, createdAt: row.OpenedAt}
 	n.data = map[string]any{"incident_id": billing.IncidentID(row.ID).String(), "type": row.Type, "label": t.Label, "fix": t.Fix,
+		"title": t.Label, "body": t.Fix,
 		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil,
 		"link": incidentLink(consoleURL, "/ops/incidents/"+billing.IncidentID(row.ID).String(), row.MerchantID), "actions": actions(row)}
 	if row.PspID != nil {
