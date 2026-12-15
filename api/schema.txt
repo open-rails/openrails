@@ -3,6 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:4ee8a74f6471d4f900bcc965eabc51478389f74b5e43833095e691437f58a574
 migration 0002_payment_access_revoked_at.up.sql sha256:26f1b38a3f8b01d519f66a6f65c49ba26621e0833cbe05de3bcd064d580b51b9
+migration 0003_price_migration_notices.up.sql sha256:a8767503c628a12623431139288995174db848fb851f54fd1940886e0147bc9a
 migration 0004_duplicate_refund_requests_contract.up.sql sha256:1891d643617fcd5c47db5dec1cedbefb698c06651ba0e5e5bc6f80aab8482b0f
 
 table billing.actions
@@ -2294,6 +2295,16 @@ table billing.payments
   index CREATE INDEX payments_reverses_payment_id_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'reverses_payment_id'::text))) WHERE (reversal_kind = 'dispute_reversal'::text)
   index CREATE INDEX payments_subscription_id_idx ON billing.payments USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   trigger CREATE TRIGGER guard_payment_reversal_currency BEFORE INSERT OR UPDATE OF currency, refunded_payment_id ON billing.payments FOR EACH ROW WHEN ((new.refunded_payment_id IS NOT NULL)) EXECUTE FUNCTION billing.guard_payment_reversal_currency()
+
+table billing.price_migration_notices
+  column merchant_id uuid NOT NULL
+  column price_migration_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column recorded_at timestamp with time zone NOT NULL
+  constraint price_migration_notices_merchant_id_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations(merchant_id, id) ON DELETE CASCADE
+  constraint price_migration_notices_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  constraint price_migration_notices_pkey PRIMARY KEY (merchant_id, price_migration_id, subscription_id)
+  index CREATE UNIQUE INDEX price_migration_notices_pkey ON billing.price_migration_notices USING btree (merchant_id, price_migration_id, subscription_id)
 
 table billing.price_migrations
   column merchant_id uuid NOT NULL

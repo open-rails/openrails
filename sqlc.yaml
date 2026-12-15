@@ -5,6 +5,7 @@ sql:
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_payment_access_revoked_at.up.sql"
+      - "internal/migrate/postgres/0003_price_migration_notices.up.sql"
       - "internal/migrate/postgres/0004_duplicate_refund_requests_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"

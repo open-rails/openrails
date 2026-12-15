@@ -1634,6 +1634,14 @@ type BillingPriceMigration struct {
 	CanceledAt *time.Time
 }
 
+// Evidence that a migration notice was recorded for a subscription. Retention: permanent, never pruned.
+type BillingPriceMigrationNotice struct {
+	MerchantID       uuid.UUID
+	PriceMigrationID uuid.UUID
+	SubscriptionID   uuid.UUID
+	RecordedAt       time.Time
+}
+
 // Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.
 type BillingPricePspBinding struct {
 	MerchantID uuid.UUID

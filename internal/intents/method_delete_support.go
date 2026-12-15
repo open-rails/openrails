@@ -59,14 +59,14 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 			return payments.ErrPaymentMethodInUse
 		}
 	}
-	n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id, Now: now})
+	dependents, err := q.ListNMIScheduleDependentMethods(ctx, gen.ListNMIScheduleDependentMethodsParams{MerchantID: mid, Ids: []uuid.UUID{id}, Now: now})
 	if err != nil {
 		return err
 	}
-	if n > 0 {
+	if len(dependents) != 0 {
 		return payments.ErrPaymentMethodInUse
 	}
-	n, err = q.CountUnresolvedProviderStopsForPaymentMethod(ctx, gen.CountUnresolvedProviderStopsForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	n, err := q.CountUnresolvedProviderStopsForPaymentMethod(ctx, gen.CountUnresolvedProviderStopsForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
 	if err != nil {
 		return err
 	}
