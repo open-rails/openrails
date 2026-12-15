@@ -1228,3 +1228,25 @@ func (q *Queries) LockSpendableWalletGrants(ctx context.Context, arg LockSpendab
 	}
 	return items, nil
 }
+
+const voidWalletGrant = `-- name: VoidWalletGrant :execrows
+UPDATE billing.credit_grants
+SET voided_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND voided_at IS NULL
+`
+
+type VoidWalletGrantParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) VoidWalletGrant(ctx context.Context, arg VoidWalletGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, voidWalletGrant, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

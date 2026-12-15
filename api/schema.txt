@@ -10,6 +10,7 @@ migration 0006_usage_price_reactivations.up.sql sha256:f3227cdd403d12b8699d10d21
 migration 0007_members_query_indexes.up.sql sha256:495ebf2471a2224fb825946ead51c459f771cd91bc5b80eab01a76df702ef6c8
 migration 0008_scoped_credit_grants.up.sql sha256:90d7e6666d08e557e372f1e98679ab1bba22b01e46213f162ce9a4722c6f254c
 migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b911928328d70d089daa303c0f2698e98a8615404c672182ca41
+migration 0010_commits.up.sql sha256:8a66f49b20bc072aa1ff23dc8d5f0957d8d64e8ed11a59261423002818b6fcbf
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -543,6 +544,120 @@ table billing.checkout_sessions
   index CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions USING btree (pay_url_secret_hash) WHERE (pay_url_secret_hash IS NOT NULL)
   index CREATE UNIQUE INDEX checkout_sessions_pkey ON billing.checkout_sessions USING btree (merchant_id, id)
 
+table billing.commit_installments
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column commit_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column sequence integer NOT NULL
+  column period_starts_at timestamp with time zone NOT NULL
+  column period_ends_at timestamp with time zone NOT NULL
+  column due_at timestamp with time zone NOT NULL
+  column invoice_amount bigint NOT NULL
+  column credit_amount bigint
+  column grant_expires_at timestamp with time zone
+  column rollover_cap bigint
+  column rollover_duration_days integer
+  column status text NOT NULL
+  column invoice_id uuid
+  column credit_grant_id uuid
+  column rollover_grant_id uuid
+  column qualified_spend bigint
+  column shortfall_amount bigint
+  column processed_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint commit_installments_commit_fkey FOREIGN KEY (merchant_id, commit_id) REFERENCES billing.commits(merchant_id, id) ON DELETE RESTRICT
+  constraint commit_installments_credit_amount_check CHECK ((credit_amount > 0))
+  constraint commit_installments_credit_grant_fkey FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants(merchant_id, id) ON DELETE RESTRICT
+  constraint commit_installments_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint commit_installments_grant_expires_check CHECK (((grant_expires_at IS NULL) OR (grant_expires_at > period_starts_at)))
+  constraint commit_installments_invoice_amount_check CHECK ((invoice_amount > 0))
+  constraint commit_installments_invoice_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE RESTRICT
+  constraint commit_installments_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint commit_installments_period_check CHECK ((period_ends_at > period_starts_at))
+  constraint commit_installments_pkey PRIMARY KEY (merchant_id, id)
+  constraint commit_installments_qualified_spend_check CHECK ((qualified_spend >= 0))
+  constraint commit_installments_rollover_cap_check CHECK ((rollover_cap >= 0))
+  constraint commit_installments_rollover_duration_check CHECK (((COALESCE(rollover_cap, (0)::bigint) > 0) = (rollover_duration_days IS NOT NULL)))
+  constraint commit_installments_rollover_duration_days_check CHECK ((rollover_duration_days > 0))
+  constraint commit_installments_rollover_grant_check CHECK (((rollover_grant_id IS NULL) OR (credit_grant_id IS NOT NULL)))
+  constraint commit_installments_rollover_grant_fkey FOREIGN KEY (merchant_id, rollover_grant_id) REFERENCES billing.credit_grants(merchant_id, id) ON DELETE RESTRICT
+  constraint commit_installments_sequence_check CHECK ((sequence >= 1))
+  constraint commit_installments_sequence_key UNIQUE (merchant_id, commit_id, sequence)
+  constraint commit_installments_shortfall_amount_check CHECK ((shortfall_amount >= 0))
+  constraint commit_installments_status_check CHECK ((status = ANY (ARRAY['scheduled'::text, 'invoiced'::text, 'granted'::text, 'completed'::text, 'canceled'::text])))
+  index CREATE INDEX commit_installments_due_idx ON billing.commit_installments USING btree (due_at, merchant_id, id) WHERE (status = 'scheduled'::text)
+  index CREATE INDEX commit_installments_grant_idx ON billing.commit_installments USING btree (merchant_id, credit_grant_id) WHERE (credit_grant_id IS NOT NULL)
+  index CREATE INDEX commit_installments_invoice_idx ON billing.commit_installments USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
+  index CREATE UNIQUE INDEX commit_installments_pkey ON billing.commit_installments USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX commit_installments_sequence_key ON billing.commit_installments USING btree (merchant_id, commit_id, sequence)
+
+table billing.commits
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column customer_id uuid NOT NULL
+  column kind text NOT NULL
+  column status text NOT NULL
+  column currency text NOT NULL
+  column credit_currency text
+  column total_amount bigint NOT NULL
+  column credit_amount bigint
+  column grant_on text
+  column grant_priority smallint
+  column rollover_cap bigint
+  column rollover_duration_days integer
+  column applicable_product_ids uuid[]
+  column applicable_meter_keys text[]
+  column applicable_origins text[]
+  column collection_method text NOT NULL
+  column net_terms_days integer NOT NULL
+  column starts_at timestamp with time zone NOT NULL
+  column ends_at timestamp with time zone NOT NULL
+  column canceled_at timestamp with time zone
+  column cancel_reason text
+  column memo text
+  column idempotency_key text
+  column request_digest bytea
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint commits_applicable_meter_keys_check CHECK (((applicable_meter_keys IS NULL) OR ((COALESCE(array_ndims(applicable_meter_keys), 1) = 1) AND ((cardinality(applicable_meter_keys) >= 1) AND (cardinality(applicable_meter_keys) <= 100)) AND (array_position(applicable_meter_keys, NULL::text) IS NULL) AND (array_position(applicable_meter_keys, ''::text) IS NULL) AND (array_position(applicable_meter_keys, 'rated-spend'::text) IS NULL))))
+  constraint commits_applicable_origins_check CHECK (((applicable_origins IS NULL) OR ((COALESCE(array_ndims(applicable_origins), 1) = 1) AND ((cardinality(applicable_origins) >= 1) AND (cardinality(applicable_origins) <= 4)) AND (array_position(applicable_origins, NULL::text) IS NULL) AND (applicable_origins <@ ARRAY['checkout'::text, 'merchant'::text, 'subscription'::text, 'usage'::text]))))
+  constraint commits_applicable_product_ids_check CHECK (((applicable_product_ids IS NULL) OR ((COALESCE(array_ndims(applicable_product_ids), 1) = 1) AND ((cardinality(applicable_product_ids) >= 1) AND (cardinality(applicable_product_ids) <= 100)) AND (array_position(applicable_product_ids, NULL::uuid) IS NULL))))
+  constraint commits_cancel_reason_check CHECK (((cancel_reason IS NULL) OR ((cancel_reason <> ''::text) AND (canceled_at IS NOT NULL))))
+  constraint commits_canceled_check CHECK (((status = 'canceled'::text) = (canceled_at IS NOT NULL)))
+  constraint commits_collection_method_check CHECK ((collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
+  constraint commits_credit_amount_check CHECK ((credit_amount > 0))
+  constraint commits_credit_currency_check CHECK ((credit_currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint commits_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint commits_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint commits_grant_on_check CHECK ((grant_on = ANY (ARRAY['paid'::text, 'invoiced'::text])))
+  constraint commits_grant_priority_check CHECK (((grant_priority >= 0) AND (grant_priority <= 255)))
+  constraint commits_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
+  constraint commits_idempotency_pair_check CHECK (((idempotency_key IS NULL) = (request_digest IS NULL)))
+  constraint commits_kind_check CHECK ((kind = ANY (ARRAY['prepaid'::text, 'postpaid'::text])))
+  constraint commits_memo_check CHECK ((memo <> ''::text))
+  constraint commits_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint commits_net_terms_days_check CHECK ((net_terms_days >= 0))
+  constraint commits_pkey PRIMARY KEY (merchant_id, id)
+  constraint commits_prepaid_credit_amount_check CHECK (((kind = 'prepaid'::text) = (credit_amount IS NOT NULL)))
+  constraint commits_prepaid_credit_currency_check CHECK (((kind = 'prepaid'::text) = (credit_currency IS NOT NULL)))
+  constraint commits_prepaid_grant_on_check CHECK (((kind = 'prepaid'::text) = (grant_on IS NOT NULL)))
+  constraint commits_prepaid_grant_priority_check CHECK (((kind = 'prepaid'::text) = (grant_priority IS NOT NULL)))
+  constraint commits_request_digest_check CHECK ((octet_length(request_digest) = 32))
+  constraint commits_rollover_cap_check CHECK ((rollover_cap >= 0))
+  constraint commits_rollover_duration_check CHECK (((COALESCE(rollover_cap, (0)::bigint) > 0) = (rollover_duration_days IS NOT NULL)))
+  constraint commits_rollover_duration_days_check CHECK ((rollover_duration_days > 0))
+  constraint commits_rollover_prepaid_check CHECK (((rollover_cap IS NULL) OR (kind = 'prepaid'::text)))
+  constraint commits_scope_coherence_check CHECK (((applicable_meter_keys IS NULL) OR (applicable_origins IS NULL) OR ('usage'::text = ANY (applicable_origins))))
+  constraint commits_status_check CHECK ((status = ANY (ARRAY['scheduled'::text, 'active'::text, 'completed'::text, 'canceled'::text])))
+  constraint commits_total_amount_check CHECK ((total_amount > 0))
+  constraint commits_window_check CHECK ((ends_at > starts_at))
+  index CREATE INDEX commits_applicable_product_ids_idx ON billing.commits USING gin (applicable_product_ids) WHERE (applicable_product_ids IS NOT NULL)
+  index CREATE INDEX commits_customer_idx ON billing.commits USING btree (merchant_id, customer_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX commits_idempotency_key ON billing.commits USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
+  index CREATE UNIQUE INDEX commits_pkey ON billing.commits USING btree (merchant_id, id)
+
 table billing.credit_balances
   column merchant_id uuid NOT NULL
   column customer_id uuid NOT NULL
@@ -773,10 +888,11 @@ table billing.credit_transactions
   constraint credit_transactions_resource_check CHECK ((resource <> ''::text))
   constraint credit_transactions_source_check CHECK (((octet_length(source) >= 1) AND (octet_length(source) <= 512)))
   constraint credit_transactions_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 512)))
-  constraint credit_transactions_type_check CHECK ((((type = 'deposit'::text) AND (amount > 0)) OR ((type = 'spend'::text) AND (amount <> 0)) OR ((type = ANY (ARRAY['expire'::text, 'refund'::text])) AND (amount < 0))))
+  constraint credit_transactions_type_check CHECK ((((type = 'deposit'::text) AND (amount > 0)) OR ((type = 'spend'::text) AND (amount <> 0)) OR ((type = ANY (ARRAY['expire'::text, 'refund'::text, 'rollover'::text])) AND (amount < 0))))
   index CREATE INDEX credit_transactions_customer_id_created_at_idx ON billing.credit_transactions USING btree (merchant_id, customer_id, currency, created_at DESC, id DESC)
   index CREATE INDEX credit_transactions_grant_id_idx ON billing.credit_transactions USING btree (merchant_id, grant_id, id)
   index CREATE UNIQUE INDEX credit_transactions_grant_once_key ON billing.credit_transactions USING btree (merchant_id, grant_id, type) WHERE (type = ANY (ARRAY['deposit'::text, 'expire'::text]))
+  index CREATE UNIQUE INDEX credit_transactions_grant_rollover_once_key ON billing.credit_transactions USING btree (merchant_id, grant_id) WHERE (type = 'rollover'::text)
   index CREATE INDEX credit_transactions_invoice_id_idx ON billing.credit_transactions USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX credit_transactions_occurred_at_idx ON billing.credit_transactions USING btree (merchant_id, occurred_at)
   index CREATE UNIQUE INDEX credit_transactions_once_key ON billing.credit_transactions USING btree (merchant_id, customer_id, currency, operation, source, source_id, type, grant_id)

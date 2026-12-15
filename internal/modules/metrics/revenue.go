@@ -83,8 +83,18 @@ const revenueScope = `WITH scope AS (
 // came from (grantOrigin's).
 func testCredit(g string) string {
 	return "(" + moneyutil.ExcludedTestGrant(g+".merchant_id", g+".payment_id") + `
+		OR (` + g + `.payment_id IS NULL AND ` + g + `.invoice_line_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM billing.invoice_lines tc_il
+			JOIN billing.invoices tc_i ON tc_i.merchant_id = tc_il.merchant_id AND tc_i.id = tc_il.invoice_id
+			WHERE tc_il.merchant_id = ` + g + `.merchant_id AND tc_il.id = ` + g + `.invoice_line_id
+			  AND tc_i.payment_id IS NOT NULL
+			  AND ` + moneyutil.ExcludedTestGrant("tc_i.merchant_id", "tc_i.payment_id") + `
+		))
 		OR EXISTS (SELECT 1 FROM billing.credit_grants tc_o WHERE tc_o.merchant_id = ` + g + `.merchant_id AND tc_o.source <> 'usage_reversal'
-		AND tc_o.id = CASE WHEN ` + g + `.source = 'usage_reversal' THEN COALESCE(NULLIF(split_part(` + g + `.source_id, ':', 3), ''), NULLIF(split_part(` + g + `.source_id, ':', 2), ''))::uuid END
+		AND tc_o.id = COALESCE(
+			` + g + `.origin_grant_id,
+			CASE WHEN ` + g + `.source = 'usage_reversal' THEN COALESCE(NULLIF(split_part(` + g + `.source_id, ':', 3), ''), NULLIF(split_part(` + g + `.source_id, ':', 2), ''))::uuid END
+		)
 		AND ` + moneyutil.ExcludedTestGrant("tc_o.merchant_id", "tc_o.payment_id") + "))"
 }
 
@@ -123,9 +133,16 @@ ORDER BY p.occurred_at, p.id`
 	// money of the units each reversal's adjustment withdrew from it, computing
 	// each refunded grant's running balance in a single windowed scan.
 	revenueCreditSQL = `WITH scoped_grants AS (
-    SELECT g.merchant_id, g.id AS grant_id, g.payment_id, g.paid_amount, g.amount
+    SELECT g.merchant_id, g.id AS grant_id, COALESCE(g.payment_id, inv.payment_id) AS payment_id, g.paid_amount, g.amount
     FROM billing.credit_grants g
-    WHERE g.merchant_id = $1 AND g.payment_id = ANY($2::uuid[]) AND g.funding_source IN ('purchase', 'recurring')
+    LEFT JOIN billing.invoice_lines il
+        ON g.payment_id IS NULL AND g.invoice_line_id IS NOT NULL
+        AND il.merchant_id = g.merchant_id AND il.id = g.invoice_line_id
+    LEFT JOIN billing.invoices inv
+        ON g.payment_id IS NULL AND il.id IS NOT NULL
+        AND inv.merchant_id = il.merchant_id AND inv.id = il.invoice_id
+    WHERE g.merchant_id = $1 AND g.funding_source IN ('purchase', 'recurring')
+      AND (g.payment_id = ANY($2::uuid[]) OR (g.payment_id IS NULL AND inv.payment_id = ANY($2::uuid[])))
 ), refunded_grants AS (
     SELECT DISTINCT sg.merchant_id, sg.grant_id
     FROM scoped_grants sg
@@ -730,6 +747,9 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			post(currency, m.product, m.at, ledger.UsageRevenue, money)
 		case m.typ == "expire":
 			post(currency, m.product, m.at, ledger.BreakageRevenue, money)
+		case m.typ == "rollover":
+			// Unused balance rolled into a successor grant defers revenue rather
+			// than recognizing breakage.
 		}
 	}
 	rows.Close()

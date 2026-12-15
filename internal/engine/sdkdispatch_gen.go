@@ -114,6 +114,55 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetCreditNote(ctx, id)
 	},
+	"POST /v1/commits": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateCommitParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		out, _, err := svc.CreateCommit(ctx, req.IdempotencyKey, p)
+		return out, err
+	},
+	"GET /v1/commits/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCommitID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.GetCommit(ctx, id)
+	},
+	"GET /v1/commits": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CommitListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.ListCommits(ctx, p)
+	},
+	"POST /v1/commits/{id}/cancel": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCommitID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CancelCommitParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		svc := t.eng.App.Runtime.Commits
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "commits unavailable")
+		}
+		return svc.CancelCommit(ctx, id, p)
+	},
 	"GET /v1/duplicate-resolutions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.DuplicateResolutionListParams](req.In)
 		if err != nil {

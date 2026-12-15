@@ -52,6 +52,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/commits"
 	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/discounts"
@@ -202,6 +203,8 @@ type Runtime struct {
 	CustomerSessions *customersessions.Service
 	// Discounts manages reusable discounts and customer-facing promo codes.
 	Discounts *discounts.Service
+	// Commits manages prepaid credit and postpaid minimum spend commitments.
+	Commits *commits.Service
 	// TaxProviders is the registry of external tax provider drivers.
 	TaxProviders *taxproviders.Registry
 	// TaxCalculator is the runtime external tax engine (MerchantTaxRouter

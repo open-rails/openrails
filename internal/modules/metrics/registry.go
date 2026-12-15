@@ -813,7 +813,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.credit_grants cl`,
 		TimeExpr:  `cl.created_at`,
-		BaseWhere: `cl.paid_amount > 0 AND NOT ` + moneyutil.ExcludedTestGrant("cl.merchant_id", "cl.payment_id"),
+		BaseWhere: `cl.paid_amount > 0 AND cl.source <> 'commit_rollover' AND NOT ` + moneyutil.ExcludedTestGrant("cl.merchant_id", "cl.payment_id"),
 		DimExprs: map[string]string{
 			"currency":   `cl.paid_currency`,
 			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,

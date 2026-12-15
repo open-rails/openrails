@@ -13,7 +13,7 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `CreditNotes`, `DuplicateResolutions`, `Payments`, `UsageSessions`, `Usage`, and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Commits`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `CreditNotes`, `DuplicateResolutions`, `Payments`, `UsageSessions`, `Usage`, and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
@@ -363,6 +363,17 @@ Issue and inspect immutable GAAP / EU-VAT credit notes (`Client.CreditNotes()`, 
 | `Preview` | compute line totals, allocations, and remaining ceilings without writing rows or consuming a sequence number (`POST /v1/credit-notes/preview`) |
 | `Get` | read one immutable credit note with its lines (`GET /v1/credit-notes/{id}`) |
 | `List` | list credit notes, newest first, optionally filtered by `InvoiceID` or `CustomerID` (`GET /v1/credit-notes`) |
+
+### Commits
+
+Create and manage first-class prepaid credit commitments and postpaid minimum spend commitments / MARCs (`Client.Commits()`, `/v1/commits`) layered onto scoped credit grants, invoices, and ASC 606 revenue recognition.
+
+| Method | Use it to |
+|---|---|
+| `Create` | create a prepaid (`grant_on: "paid"` or `"invoiced"`, optional rollover cap/duration) or postpaid minimum-spend commit with an explicit or evenly split installment schedule (`POST /v1/commits`); accepts `openrails.WithIdempotencyKey` |
+| `Get` | read one commit with its ordered installment tranches (`GET /v1/commits/{id}`) |
+| `List` | list commits, newest first, optionally filtered by `CustomerID`, `Kind`, or `Status` (`GET /v1/commits`) |
+| `Cancel` | cancel future scheduled installments of a commit while keeping already issued invoices and minted grants intact (`POST /v1/commits/{id}/cancel`) |
 
 ### DuplicateResolutions
 

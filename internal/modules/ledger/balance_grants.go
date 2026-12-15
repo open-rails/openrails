@@ -84,6 +84,9 @@ type Issue struct {
 	// EffectiveAt zero is now; ExpiresAt nil never lapses.
 	EffectiveAt time.Time
 	ExpiresAt   *time.Time
+	// OriginGrantID links derived grants (such as commit rollovers) back to the
+	// original funded grant for refund reclamation and test-PSP exclusion.
+	OriginGrantID *uuid.UUID
 	// ApplicableProductIDs, ApplicableMeterKeys and ApplicableOrigins optionally
 	// restrict what this grant may pay; empty/nil means unrestricted on that axis.
 	ApplicableProductIDs []uuid.UUID
@@ -553,7 +556,7 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 		MerchantID: b.merchant, CustomerID: in.Customer, Currency: in.Currency, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
 		Priority: int16(in.priority()), FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency, // #nosec G115 -- validated 0 to 255
 		Source: in.Source, SourceID: sourceID, Invoker: in.Invoker, ProductID: in.Product, InvoiceLineID: in.InvoiceLine,
-		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt,
+		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt, OriginGrantID: in.OriginGrantID,
 		ApplicableProductIds: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: originsToStrings(scope.Origins),
 	})
 	if err != nil {
@@ -1136,24 +1139,125 @@ func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 		if current.Remaining <= 0 {
 			continue
 		}
-		if err := b.expireGrant(ctx, current); err != nil {
+		broken, err := b.expireGrant(ctx, current)
+		if err != nil {
 			return expired, err
 		}
-		expired += current.Remaining
+		expired += broken
 	}
 	return expired, nil
 }
 
-func (b *Book) expireGrant(ctx context.Context, grant gen.BillingCreditGrant) error {
-	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Expire, Grant: grant.ID, Amount: -grant.Remaining,
+// RolloverSplit computes the exact rolled-over amount, breakage amount, and
+// paid basis conservation when a grant with face amount, paid basis, and
+// remaining balance lapses under rolloverCap.
+// Exact conservation invariant: brokenWorth + rollPaid == Worth(paid, amount, remaining).
+func RolloverSplit(paid, amount, remaining, rolloverCap int64) (roll, broken, rollPaid, brokenWorth int64) {
+	if remaining <= 0 {
+		return 0, 0, 0, 0
+	}
+	if rolloverCap > 0 {
+		roll = min(remaining, rolloverCap)
+	}
+	broken = remaining - roll
+	totalWorth := Worth(paid, amount, remaining)
+	brokenWorth = Worth(paid, amount, broken)
+	rollPaid = totalWorth - brokenWorth
+	return roll, broken, rollPaid, brokenWorth
+}
+
+func (b *Book) expireGrant(ctx context.Context, grant gen.BillingCreditGrant) (int64, error) {
+	remaining := grant.Remaining
+	if remaining <= 0 {
+		return 0, nil
+	}
+	if grant.ExpiresAt != nil {
+		inst, err := b.q.GetCommitInstallmentByGrantID(ctx, gen.GetCommitInstallmentByGrantIDParams{
+			MerchantID:    b.merchant,
+			CreditGrantID: grant.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, fmt.Errorf("balance: check commit rollover for grant %s: %w", grant.ID, err)
+		}
+		if err == nil && inst.RolloverCap != nil && *inst.RolloverCap > 0 && inst.RolloverDurationDays != nil && inst.RolloverGrantID == nil {
+			roll, broken, rollPaid, _ := RolloverSplit(grant.PaidAmount, grant.Amount, remaining, *inst.RolloverCap)
+			if roll > 0 {
+				if _, _, err := b.Post(ctx, Transaction{
+					Customer: grant.CustomerID,
+					Currency: grant.Currency,
+					Type:     Rollover,
+					Grant:    grant.ID,
+					Amount:   -roll,
+					Coord:    Coord{Operation: OpCreditRollover, Source: "commit_rollover", SourceID: grant.ID.String()},
+				}); err != nil {
+					return 0, fmt.Errorf("balance: rollover grant %s: %w", grant.ID, err)
+				}
+				rollSourceID := "rollover:" + grant.ID.String()
+				rolloverGrant, err := b.q.GetWalletGrantBySourceID(ctx, gen.GetWalletGrantBySourceIDParams{
+					MerchantID: b.merchant,
+					CustomerID: grant.CustomerID,
+					SourceID:   rollSourceID,
+				})
+				if errors.Is(err, pgx.ErrNoRows) {
+					prio := int(grant.Priority)
+					funding := Grant
+					var paidCur *string
+					if rollPaid > 0 {
+						funding = Purchase
+						paidCur = grant.PaidCurrency
+					}
+					scope := grantScopeFromColumns(grant.ApplicableProductIds, grant.ApplicableMeterKeys, grant.ApplicableOrigins)
+					exp := grant.ExpiresAt.AddDate(0, 0, int(*inst.RolloverDurationDays))
+					rolloverGrant, err = b.Issue(ctx, Issue{
+						Customer:             grant.CustomerID,
+						Currency:             grant.Currency,
+						Amount:               roll,
+						Funding:              funding,
+						Priority:             &prio,
+						PaidAmount:           rollPaid,
+						PaidCurrency:         paidCur,
+						Source:               "commit_rollover",
+						SourceID:             rollSourceID,
+						Invoker:              "openrails",
+						Product:              grant.ProductID,
+						Description:          grant.Description,
+						EffectiveAt:          *grant.ExpiresAt,
+						ExpiresAt:            &exp,
+						OriginGrantID:        creditOrigin(grant.ID, grant.OriginGrantID),
+						ApplicableProductIDs: scope.ProductIDs,
+						ApplicableMeterKeys:  scope.MeterKeys,
+						ApplicableOrigins:    scope.Origins,
+					})
+				}
+				if err != nil {
+					return 0, fmt.Errorf("balance: issue rollover grant for %s: %w", grant.ID, err)
+				}
+				if _, err := b.q.SetCommitInstallmentRolloverGrant(ctx, gen.SetCommitInstallmentRolloverGrantParams{
+					MerchantID:      b.merchant,
+					ID:              inst.ID,
+					RolloverGrantID: rolloverGrant.ID,
+					Now:             b.now(),
+				}); err != nil {
+					return 0, fmt.Errorf("balance: link rollover grant %s to installment %s: %w", rolloverGrant.ID, inst.ID, err)
+				}
+				remaining = broken
+			}
+		}
+	}
+	if remaining <= 0 {
+		return 0, nil
+	}
+	_, applied, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Expire, Grant: grant.ID, Amount: -remaining,
 		Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}})
 	if err != nil {
-		return fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
+		return 0, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
 	}
 	if applied {
-		return b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, grant, grant.Remaining, b.now(), "credit_grant.expired:"+grant.ID.String())
+		if err := b.recordCreditGrantEvent(ctx, billing.HostEventCreditGrantExpired, grant, remaining, b.now(), "credit_grant.expired:"+grant.ID.String()); err != nil {
+			return 0, err
+		}
 	}
-	return nil
+	return remaining, nil
 }
 
 // DebitRefundGrant posts an exact refund debit after the caller settled usage and locked the customer.

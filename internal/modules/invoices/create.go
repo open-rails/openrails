@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/commits"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -1241,6 +1242,16 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
+		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if db.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
+			return err
+		}
 		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
 		if err != nil {
 			return err
@@ -1252,6 +1263,9 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		now := s.now()
 		if n, err := q.VoidInvoice(ctx, gen.VoidInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, ErrNotVoidable)
+		}
+		if err := commits.HandleVoidedInvoice(ctx, d, invoice.BillingInvoice, now, s.Clock); err != nil {
+			return err
 		}
 		if invoice.TaxProvider == string(billing.TaxProviderExternal) && invoice.ExternalTaxTransactionID != nil {
 			if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{

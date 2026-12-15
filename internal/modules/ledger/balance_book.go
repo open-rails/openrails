@@ -38,6 +38,9 @@ const (
 	// Refund withdraws from a grant when a refund or chargeback of the
 	// purchase that bought it settles.
 	Refund Type = "refund"
+	// Rollover moves unused prepaid commit balance into a successor rollover
+	// grant at tranche expiry without recognizing breakage revenue.
+	Rollover Type = "rollover"
 )
 
 // Operation is the kind of money write a transaction records, part of its
@@ -54,6 +57,7 @@ const (
 	// balance.
 	OpInvoice          Operation = "order"
 	OpCreditExpire     Operation = "credit_expire"
+	OpCreditRollover   Operation = "credit_rollover"
 	OpCreditAdjustment Operation = "credit_adjustment"
 	OpCreditRelease    Operation = "credit_release"
 	// OpUsagePosting is one posting of a customer's usage in a period.

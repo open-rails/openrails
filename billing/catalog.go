@@ -151,7 +151,7 @@ type Price struct {
 	Version  int64 `json:"version"`
 	Archived bool  `json:"archived"`
 	// Currency is empty on a metered price using each cash event's currency.
-	Currency         catalog.Currency      `json:"currency,omitempty"`
+	Currency         catalog.Currency `json:"currency,omitempty"`
 	*FixedPriceTerms `json:"fixed,omitempty"`
 	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
 	// EffectiveFrom and EffectiveUntil bound when a metered price version rates
@@ -377,15 +377,15 @@ type UpdatePriceParams struct {
 // are absent.
 type PriceListParams struct {
 	PageRequest
-	Kind       catalog.PriceKind `form:"kind"`
-	IDs        []PriceID         `form:"ids,comma"`
-	ProductID  ProductID         `form:"product_id"`
-	ProductKey string            `form:"product_key"`
-	Key        string            `form:"key"`
-	Currency   catalog.Currency  `form:"currency"`
-	Recurring   *bool      `form:"recurring"`
-	Archived    *bool      `form:"archived"`
-	EffectiveAt *time.Time `form:"effective_at"`
+	Kind        catalog.PriceKind `form:"kind"`
+	IDs         []PriceID         `form:"ids,comma"`
+	ProductID   ProductID         `form:"product_id"`
+	ProductKey  string            `form:"product_key"`
+	Key         string            `form:"key"`
+	Currency    catalog.Currency  `form:"currency"`
+	Recurring   *bool             `form:"recurring"`
+	Archived    *bool             `form:"archived"`
+	EffectiveAt *time.Time        `form:"effective_at"`
 }
 
 // PriceKeyMovement is one point in a price key's history: from EffectiveAt

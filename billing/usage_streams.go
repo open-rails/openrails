@@ -234,12 +234,12 @@ type ViewMeteredPrice struct {
 	PriceID                 PriceID                 `json:"price_id,omitzero"`
 	CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
 	Meter                   string                  `json:"meter"`
-	EventType     string              `json:"event_type"`
-	ValueProperty string              `json:"value_property"`
-	Aggregation   catalog.Aggregation `json:"aggregation"`
-	Dimensions    map[string]string   `json:"dimensions"`
-	Filter        map[string][]string `json:"filter"`
-	Price         catalog.RatePrice   `json:"price"`
+	EventType               string                  `json:"event_type"`
+	ValueProperty           string                  `json:"value_property"`
+	Aggregation             catalog.Aggregation     `json:"aggregation"`
+	Dimensions              map[string]string       `json:"dimensions"`
+	Filter                  map[string][]string     `json:"filter"`
+	Price                   catalog.RatePrice       `json:"price"`
 }
 
 // PriceBound is the highest marginal price of one meter cell: UnitAmount

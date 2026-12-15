@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
+	"github.com/open-rails/openrails/internal/modules/commits"
 	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/sdktransport"
@@ -92,6 +93,15 @@ var sdkTargets = []sdkTarget{
 		typeName:   "CustomerPriceOverrideService",
 		recvExpr:   "t.eng.App.Runtime.CustomerPriceOverrides",
 		unwiredMsg: "customer price overrides unavailable",
+		usesT:      true,
+	},
+	{
+		recvType:   reflect.TypeFor[*commits.Service](),
+		prefix:     module + "/internal/modules/commits.(*Service).",
+		dir:        "internal/modules/commits",
+		typeName:   "Service",
+		recvExpr:   "t.eng.App.Runtime.Commits",
+		unwiredMsg: "commits unavailable",
 		usesT:      true,
 	},
 }

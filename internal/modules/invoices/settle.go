@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/commits"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -467,6 +468,26 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
 func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
+	if line.Source != nil {
+		switch *line.Source {
+		case commits.LineSourceInstallment:
+			var paymentID *uuid.UUID
+			if charge != nil && charge.PaymentID != uuid.Nil {
+				id := charge.PaymentID
+				paymentID = &id
+			}
+			return commits.SettleInstallmentLine(ctx, d, invoice.BillingInvoice, line, paymentID, now, s.Clock)
+		case commits.LineSourceTrueup:
+			svc, err := commits.SettleTrueupLine(ctx, d, invoice.BillingInvoice, line, now)
+			if err != nil {
+				return err
+			}
+			if svc != nil {
+				services[line.ID] = *svc
+			}
+			return nil
+		}
+	}
 	q := d.Gen(ctx)
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:

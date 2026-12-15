@@ -266,6 +266,10 @@ export type CCBillSubaccountParams = {
   clear_salt?: boolean
 }
 
+export type CancelCommitParams = {
+  reason?: string
+}
+
 export type CancelProviderOperationsParams = {
   ids?: string[]
   type?: string
@@ -512,6 +516,57 @@ export type ClaimDiscountParams = {
   code?: string
 }
 
+export type Commit = {
+  id: string
+  customer_id: string
+  kind: "postpaid" | "prepaid"
+  status: "active" | "canceled" | "completed" | "scheduled"
+  currency: string
+  credit_currency: string | null
+  total_amount: string
+  credit_amount: string | null
+  grant_on: "invoiced" | "paid" | null
+  grant_priority: number | null
+  rollover_cap: string | null
+  rollover_duration_days: number | null
+  applicable_product_ids: string[]
+  applicable_meter_keys: string[]
+  applicable_origins: ("checkout" | "merchant" | "subscription" | "usage")[]
+  collection_method: "charge_automatically" | "send_invoice"
+  net_terms_days: number
+  starts_at: string
+  ends_at: string
+  canceled_at: string | null
+  cancel_reason: string | null
+  memo: string | null
+  installments: CommitInstallment[]
+  created_at: string
+  updated_at: string
+}
+
+export type CommitInstallment = {
+  id: string
+  commit_id: string
+  sequence: number
+  period_starts_at: string
+  period_ends_at: string
+  due_at: string
+  invoice_amount: string
+  credit_amount: string | null
+  grant_expires_at: string | null
+  rollover_cap: string | null
+  rollover_duration_days: number | null
+  status: "canceled" | "completed" | "granted" | "invoiced" | "scheduled"
+  invoice_id: string | null
+  credit_grant_id: string | null
+  rollover_grant_id: string | null
+  qualified_spend: string | null
+  shortfall_amount: string | null
+  processed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type ConfirmParams = {
   signature?: string
 }
@@ -555,6 +610,40 @@ export type CreateCheckoutSessionParams = {
   expected_total?: string
   pay_url?: CheckoutPayURLParams
   attribution?: Attribution
+}
+
+export type CreateCommitInstallmentParams = {
+  period_starts_at?: string
+  period_ends_at?: string
+  due_at?: string
+  invoice_amount?: string
+  credit_amount?: string
+  grant_expires_at?: string
+  rollover_cap?: string
+  rollover_duration_days?: number
+}
+
+export type CreateCommitParams = {
+  customer_id?: string
+  kind?: "postpaid" | "prepaid"
+  currency?: string
+  credit_currency?: string
+  total_amount?: string
+  credit_amount?: string
+  grant_on?: "invoiced" | "paid"
+  grant_priority?: number
+  rollover_cap?: string
+  rollover_duration_days?: number
+  applicable_product_ids?: string[]
+  applicable_meter_keys?: string[]
+  applicable_origins?: ("checkout" | "merchant" | "subscription" | "usage")[]
+  collection_method?: "charge_automatically" | "send_invoice"
+  net_terms_days?: number
+  starts_at?: string
+  ends_at?: string
+  installment_count?: number
+  installments?: CreateCommitInstallmentParams[]
+  memo?: string
 }
 
 export type CreateCreditGrantBatchParams = {
@@ -980,7 +1069,7 @@ export type CreditTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "refund" | "spend"
+  type: "deposit" | "expire" | "refund" | "rollover" | "spend"
   amount: string
   ending_balance: string
   credit_grant_id: string

@@ -283,8 +283,8 @@ type InvoiceLine struct {
 	PriceID                 *PriceID                `json:"price_id"`
 	CustomerPriceOverrideID CustomerPriceOverrideID `json:"customer_price_override_id,omitzero"`
 	ProductID               *ProductID              `json:"product_id"`
-	Source      *string    `json:"source"`
-	Description string     `json:"description"`
+	Source                  *string                 `json:"source"`
+	Description             string                  `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
 	Quantity           *int               `json:"quantity"`
 	UnitAmount         catalog.Decimal    `json:"unit_amount"`

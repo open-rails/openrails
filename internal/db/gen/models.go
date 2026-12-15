@@ -389,6 +389,83 @@ type BillingCheckoutSessionTaxLine struct {
 	ProviderRef       *string
 }
 
+// First-class prepaid credit and postpaid minimum spend commitments (MARCs) with installment schedules, rollover caps, and applicability scopes. Retention: permanent, never pruned.
+type BillingCommit struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// prepaid (invoices tranches that mint scoped credit grants) or postpaid (minimum spend commitment evaluated at each period end with shortfall true-up invoices).
+	Kind string
+	// scheduled (no installment processed yet), active (at least one installment invoiced/granted), completed (every installment terminal), or canceled.
+	Status string
+	// Billing invoice currency in native units.
+	Currency string
+	// Prepaid grant balance currency or merchant unit; NULL on postpaid commits.
+	CreditCurrency *string
+	// Total committed invoice amount across all installments in currency native units.
+	TotalAmount int64
+	// Total prepaid credit face value granted across all installments in credit_currency native units; NULL on postpaid commits.
+	CreditAmount *int64
+	// When prepaid credit grants are minted: paid (upon invoice payment settlement, default) or invoiced (immediately when the installment invoice is finalized).
+	GrantOn *string
+	// Spending priority (0 to 255, lowest first) propagated onto minted prepaid credit grants; NULL on postpaid commits.
+	GrantPriority *int16
+	// Optional maximum unused credit rolled over into a successor grant at tranche expiry; NULL or 0 disables rollover.
+	RolloverCap *int64
+	// Days a rolled-over credit grant remains spendable after its predecessor expires; required iff rollover_cap > 0.
+	RolloverDurationDays *int32
+	// Optional product IDs limiting minted prepaid grants and qualifying postpaid spend; NULL applies to any product.
+	ApplicableProductIds []uuid.UUID
+	// Optional meter keys limiting minted prepaid grants and qualifying postpaid spend; NULL applies to any meter.
+	ApplicableMeterKeys []string
+	// Optional invoice origins limiting minted prepaid grants; NULL applies to any origin.
+	ApplicableOrigins []string
+	CollectionMethod  string
+	NetTermsDays      int32
+	StartsAt          time.Time
+	EndsAt            time.Time
+	CanceledAt        *time.Time
+	CancelReason      *string
+	Memo              *string
+	IdempotencyKey    *string
+	RequestDigest     []byte
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// Scheduled and settled tranches of prepaid and postpaid commits, linking each installment to its invoice, minted credit grant, rollover grant, and postpaid shortfall evaluation. Retention: permanent, never pruned.
+type BillingCommitInstallment struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CommitID   uuid.UUID
+	CustomerID uuid.UUID
+	// 1-based tranche index within its commit.
+	Sequence       int32
+	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
+	// When the billing pass processes this installment (period start for prepaid tranches, period end for postpaid shortfall evaluation).
+	DueAt time.Time
+	// Committed amount for this installment in the parent commit's currency.
+	InvoiceAmount int64
+	// Face value of the prepaid credit grant minted for this tranche; NULL on postpaid commits.
+	CreditAmount *int64
+	// Expiry instant of the minted prepaid credit grant; NULL when non-expiring or postpaid.
+	GrantExpiresAt       *time.Time
+	RolloverCap          *int64
+	RolloverDurationDays *int32
+	Status               string
+	InvoiceID            *uuid.UUID
+	CreditGrantID        *uuid.UUID
+	RolloverGrantID      *uuid.UUID
+	// Postpaid qualifying usage spend evaluated over [period_starts_at, period_ends_at); NULL on prepaid commits or before evaluation.
+	QualifiedSpend *int64
+	// Postpaid shortfall max(invoice_amount - qualified_spend, 0) billed via a true-up invoice; NULL on prepaid commits or before evaluation.
+	ShortfallAmount *int64
+	ProcessedAt     *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
 // A customer's credit in one currency or one of the merchant's units, read in one row on the admission path: what its grants hold, a unit's overdraft, when it opened and its low-balance alerts. Credit is a closed-loop offset against the merchant's own invoices, never withdrawn or transferred; what a customer owes is receivables'. Its first movement opens it.
 type BillingCreditBalance struct {
 	MerchantID uuid.UUID
@@ -519,7 +596,7 @@ type BillingCreditTransaction struct {
 	ID         uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// deposit (a grant's amount added); spend (drawn from a grant, naming the invoice it paid, a usage invoice's posting or what it owed; positive: usage given back as a new grant); expire (a grant's rest lapsed); refund (live amounts a settled refund or chargeback withdrew).
+	// deposit (a grant's amount added); spend (drawn from a grant, naming the invoice it paid, a usage invoice's posting or what it owed; positive: usage given back as a new grant); expire (a grant's rest lapsed); refund (live amounts a settled refund, chargeback or voided commit invoice withdrew); rollover (unused balance carried forward into a successor grant at tranche expiry without recognizing breakage).
 	Type    string
 	GrantID uuid.UUID
 	Amount  int64
