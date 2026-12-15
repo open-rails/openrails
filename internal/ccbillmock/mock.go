@@ -428,8 +428,8 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				subacc = "0000"
 			}
 			// The guide's 26 default fields, after the type and account.
-			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","%s","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
-				subacc, mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
+			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","%s","%s","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
+				r.Form.Get("clientAccnum"), subacc, mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))
 	case r.URL.Path == "/data/main.cgi" && r.Form.Get("transactionTypes") != "":
@@ -497,7 +497,7 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				// The guide's default CHARGEBACK fields after the type and
 				// account: subscription id, timestamp, accounting amount.
-				rows = append(rows, fmt.Sprintf(`"CHARGEBACK","999999","0000","%s","%s","%s"`, c.SubscriptionID, c.At.UTC().Format("20060102150405"), c.Amount))
+				rows = append(rows, fmt.Sprintf(`"CHARGEBACK","%s","0000","%s","%s","%s"`, r.Form.Get("clientAccnum"), c.SubscriptionID, c.At.UTC().Format("20060102150405"), c.Amount))
 			}
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))

@@ -85,3 +85,68 @@ DO UPDATE SET
     history_watermark_at = COALESCE(LEAST(billing.psp_sync_state.history_watermark_at, EXCLUDED.history_watermark_at), EXCLUDED.history_watermark_at, billing.psp_sync_state.history_watermark_at),
     history_rows_watermark_at = COALESCE(LEAST(billing.psp_sync_state.history_rows_watermark_at, EXCLUDED.history_rows_watermark_at), EXCLUDED.history_rows_watermark_at, billing.psp_sync_state.history_rows_watermark_at),
     updated_at = now();
+
+-- name: ListCCBillRefundOriginals :many
+-- An anonymous refund can identify a charge only when exactly one can be its
+-- original. Refund room does not prove which sale the provider reversed.
+SELECT * FROM billing.payments p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND p.psp_id = sqlc.arg(psp_id)::uuid
+  AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND p.currency = sqlc.arg(currency)::text
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.amount >= sqlc.arg(amount)::bigint
+  AND p.occurred_at <= sqlc.arg(occurred_at)::timestamptz
+  AND COALESCE(p.metadata->>'client_subacc', sqlc.arg(subaccount)::text) = sqlc.arg(subaccount)::text
+LIMIT 2;
+
+-- name: ListCCBillReversalReceipts :many
+SELECT * FROM billing.payments p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND p.psp_id = sqlc.arg(psp_id)::uuid
+  AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND p.currency = sqlc.arg(currency)::text
+  AND p.reversal_kind = sqlc.arg(kind)::text AND p.status = 'succeeded' AND p.deleted_at IS NULL
+  AND p.amount = -sqlc.arg(amount)::bigint
+  AND (p.transaction_id = sqlc.arg(receipt_id)::text
+       OR p.metadata->>'ccbill_datalink_receipt' = sqlc.arg(receipt_id)::text
+       OR (p.metadata->>'source' = 'ccbill_datalink_history'
+           AND p.metadata->>'client_subacc' = sqlc.arg(subaccount)::text
+           AND p.occurred_at = sqlc.arg(occurred_at)::timestamptz));
+
+-- name: ListCCBillChargebackCases :many
+-- A DataLink row can match a known case only on its exact subscription and event.
+SELECT d.* FROM billing.disputes d
+JOIN billing.payments p ON p.merchant_id = d.merchant_id AND p.id = d.payment_id
+WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND d.psp_id = sqlc.arg(psp_id)::uuid
+  AND p.psp_id = d.psp_id
+  AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND d.kind = 'chargeback'
+  AND d.disputed_at = sqlc.arg(disputed_at)::timestamptz
+  AND d.amount = sqlc.arg(amount)::bigint
+  AND d.currency = sqlc.arg(currency)::text
+  AND p.currency = d.currency AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND COALESCE(p.metadata->>'client_subacc', sqlc.arg(subaccount)::text) = sqlc.arg(subaccount)::text
+LIMIT 2;
+
+-- name: CountCCBillLiveSubscriptionsBySubaccount :many
+SELECT COALESCE(rail_state->>'client_subacc', '')::text AS subaccount, count(*) AS members
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail = 'ccbill' AND collection_policy <> 'engine'
+  AND status IN ('active', 'past_due') AND rail_subscription_key IS NOT NULL AND deleted_at IS NULL
+GROUP BY 1;
+
+-- name: LockCCBillRosterRead :one
+SELECT reasons FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+FOR UPDATE;
+
+-- name: CCBillRosterHasDecisionReads :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psp_reads
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND subscription_id = ANY(sqlc.arg(ids)::uuid[])
+      AND 'unverified' = ANY(reasons)
+)::boolean AS has_decision_reads;

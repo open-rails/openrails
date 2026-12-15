@@ -403,13 +403,16 @@ func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, orig
 	if err != nil {
 		return false, err
 	}
-	refunds, err := payments.NewPaymentService(d, clock).ListReversals(ctx, original.ID)
+	if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+		return false, err
+	}
+	reversals, err := payments.NewPaymentService(d, clock).ListReversals(ctx, original.ID)
 	if err != nil {
 		return false, err
 	}
-	for i := range refunds {
-		r := &refunds[i]
-		if payments.StatusOf(r) != payments.PaymentStatusPendingValue || r.Amount != -amount {
+	for i := range reversals {
+		r := &reversals[i]
+		if models.DerefStr(r.ReversalKind) != payments.ReversalRefund || payments.StatusOf(r) != payments.PaymentStatusPendingValue || r.Amount != -amount {
 			continue
 		}
 		intent, err := d.Gen(ctx).GetRefundIntentByReservation(ctx, gen.GetRefundIntentByReservationParams{MerchantID: mid.UUID(), PaymentID: original.ID,
@@ -435,26 +438,36 @@ func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, orig
 // BookCCBillRefundOfSubscription is BookCCBillRefund for a notice naming no
 // recorded charge (CCBill may name the refund, not the sale): the refund an
 // operation reserved on subscription for amount in currency books it.
-func BookCCBillRefundOfSubscription(ctx context.Context, d *db.DB, clock clockwork.Clock, subscription, currency, refundID string, amount int64) (bool, error) {
+func BookCCBillRefundOfSubscription(ctx context.Context, d *db.DB, clock clockwork.Clock, o ccbillReversalObservation, refundID string) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
 	}
-	operations, err := d.Gen(ctx).ListCCBillRefundsOfSubscription(ctx, gen.ListCCBillRefundsOfSubscriptionParams{MerchantID: mid.UUID(), Subscription: subscription})
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return false, err
+	}
+	operations, err := d.Gen(ctx).ListCCBillRefundsOfSubscription(ctx, gen.ListCCBillRefundsOfSubscriptionParams{MerchantID: mid.UUID(), Subscription: o.subscription})
 	if err != nil {
 		return false, err
 	}
 	svc := payments.NewPaymentService(d, clock)
 	for _, operation := range operations {
+		if operation.PspID == nil || *operation.PspID != psp {
+			continue
+		}
 		p, err := intents.DecodeRefundPayload(operation)
-		if err != nil || p.Currency != currency {
+		if err != nil || p.Currency != o.currency {
 			continue
 		}
 		original, err := svc.GetByID(ctx, p.OriginalPaymentID)
 		if err != nil {
 			return false, err
 		}
-		if booked, err := BookCCBillRefund(ctx, d, clock, original, refundID, amount); err != nil || booked {
+		if subaccount, _ := payments.MetadataOf(original)[ccbillint.SaleSubaccountKey].(string); subaccount != "" && subaccount != o.subaccount {
+			continue
+		}
+		if booked, err := BookCCBillRefund(ctx, d, clock, original, refundID, o.amount); err != nil || booked {
 			return booked, err
 		}
 	}

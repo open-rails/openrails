@@ -209,7 +209,8 @@ func persistSnapshotSubaccounts(ctx context.Context, database *db.DB, merchantID
 		}
 	}
 	for _, row := range rows {
-		if row.TransactionType == ccbillint.DataLinkTxnChargeback {
+		// A reversal must agree with the sale's scope. It cannot establish it.
+		if row.TransactionType == ccbillint.DataLinkTxnRefund || row.TransactionType == ccbillint.DataLinkTxnChargeback {
 			continue
 		}
 		ref := strings.TrimSpace(row.SubscriptionID())

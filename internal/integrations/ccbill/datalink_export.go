@@ -267,16 +267,17 @@ func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end 
 		if err != nil {
 			return err
 		}
-		if len(c.Subaccounts) > 0 {
-			for _, row := range parsed {
-				if !c.allowsSubaccount(row.Subaccount()) {
-					continue
+		for _, row := range parsed {
+			switch row.TransactionType {
+			case DataLinkTxnRefund, DataLinkTxnChargeback:
+				if row.field(1) != c.ClientAccNum {
+					return fmt.Errorf("CCBill DataLink reversal belongs to another client account")
 				}
+			}
+			if c.allowsSubaccount(row.Subaccount()) {
 				rows = append(rows, row)
 			}
-			return nil
 		}
-		rows = append(rows, parsed...)
 		return nil
 	}
 
