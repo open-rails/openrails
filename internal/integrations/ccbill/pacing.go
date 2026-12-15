@@ -239,3 +239,20 @@ func (c *DataLinkClient) acquireSMS(ctx context.Context) (func(), error) {
 	}
 	return release, nil
 }
+
+// ActiveMembersDue leaves the next paced slot for history after a rejected roster.
+func (c *DataLinkClient) ActiveMembersDue(ctx context.Context) bool {
+	if !c.Paced() {
+		return true
+	}
+	_, deferred := c.slots().Opens(ctx, c.slotKey()+":roster", c.now())
+	return !deferred
+}
+
+// DeferActiveMembers gives history the next request without recording roster progress.
+func (c *DataLinkClient) DeferActiveMembers(ctx context.Context) {
+	if c.Paced() {
+		now := c.now()
+		c.slots().Claim(ctx, c.slotKey()+":roster", now, now.Add(2*DataLinkInterval))
+	}
+}

@@ -27,7 +27,7 @@ const historyRunDays = 31
 type historyStore interface {
 	refreshWatermark(ctx context.Context) (time.Time, bool, error)
 	needsActiveMembers(ctx context.Context) (bool, error)
-	applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, now time.Time) error
+	applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, subaccounts []string, now time.Time) (bool, error)
 	setRosterMark(ctx context.Context, at time.Time) error
 	historyMark(ctx context.Context, domain string) (time.Time, bool, error)
 	setHistoryMark(ctx context.Context, domain string, at time.Time) error
@@ -143,8 +143,8 @@ func (s dbHistoryStore) needsActiveMembers(ctx context.Context) (bool, error) {
 	return newlyImported, err
 }
 
-func (s dbHistoryStore) applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, now time.Time) error {
-	return ApplyActiveMembers(ctx, s.database, s.merchantID, s.psp, records, now)
+func (s dbHistoryStore) applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, subaccounts []string, now time.Time) (bool, error) {
+	return applyActiveMembers(ctx, s.database, s.merchantID, s.psp, records, subaccounts, now)
 }
 
 func (s dbHistoryStore) setRosterMark(ctx context.Context, at time.Time) error {
@@ -196,7 +196,7 @@ func stepHistory(ctx context.Context, store historyStore, dl *ccbillint.DataLink
 	if err != nil {
 		return 0, err
 	}
-	if needActiveMembers {
+	if needActiveMembers && dl.ActiveMembersDue(ctx) {
 		records, err := dl.FetchActiveMembers(ctx)
 		if wait, paced := ccbillint.PacedFor(err); paced {
 			return wait, nil
@@ -204,11 +204,16 @@ func stepHistory(ctx context.Context, store historyStore, dl *ccbillint.DataLink
 		if err != nil {
 			return 0, fmt.Errorf("ccbill active members: %w", err)
 		}
-		if err := store.applyActiveMembers(ctx, records, now); err != nil {
+		complete, err := store.applyActiveMembers(ctx, records, dl.Subaccounts, now)
+		if err != nil {
 			return 0, err
 		}
-		if err := store.setRosterMark(ctx, now); err != nil {
-			return 0, err
+		if complete {
+			if err := store.setRosterMark(ctx, now); err != nil {
+				return 0, err
+			}
+		} else {
+			dl.DeferActiveMembers(ctx)
 		}
 		if dl.Paced() {
 			floor, err := store.historyFloor(ctx)

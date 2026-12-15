@@ -663,13 +663,17 @@ func ccbillHistoryChargebackCase(t *testing.T, known bool) {
 		}))
 	}
 	readHistory()
-	receipt := reversal()
+	var receipt billing.Payment
 	beforeNotice := cases()
 	if known {
+		receipt = reversal()
 		require.Len(t, beforeNotice, 1)
 		require.Equal(t, &receipt.ID, beforeNotice[0].ReversalPaymentID, "the export books and links the known case together")
 	} else {
 		require.Empty(t, beforeNotice, "the export has no case transaction ID")
+		payment, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+		require.NoError(t, err)
+		require.Empty(t, payment.Refunds, "an anonymous export cannot identify the original charge")
 	}
 	for range 2 {
 		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{
@@ -677,9 +681,14 @@ func ccbillHistoryChargebackCase(t *testing.T, known bool) {
 			"amount": "4.00", "currencyCode": "840", "reason": "Fraudulent transaction", "cardType": "VISA",
 		})
 		require.Equal(t, http.StatusOK, status, body)
+		booked := reversal()
+		if receipt.ID.IsZero() {
+			receipt = booked
+		}
+		require.Equal(t, receipt.ID, booked.ID)
 		readHistory()
+		require.Equal(t, receipt.ID, reversal().ID)
 	}
-	require.Equal(t, receipt.ID, reversal().ID)
 	disputes := cases()
 	require.Len(t, disputes, 1)
 	require.Equal(t, &charge.ID, disputes[0].PaymentID)

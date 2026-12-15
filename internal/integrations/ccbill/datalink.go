@@ -138,7 +138,7 @@ func (c *DataLinkClient) FetchActiveMembers(ctx context.Context) ([]CCBillRecord
 			return fmt.Errorf("invalid response format from CCBill: expected ACTIVEMEMBERS data")
 		}
 		var err error
-		records, err = c.processCSVReader(ctx, br)
+		records, err = c.processCSVReader(ctx, br, c.ClientAccNum)
 		return err
 	})
 	if err != nil {
@@ -463,10 +463,10 @@ func containsAny(s string, needles ...string) bool {
 }
 
 func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]CCBillRecord, error) {
-	return c.processCSVReader(ctx, strings.NewReader(csvData))
+	return c.processCSVReader(ctx, strings.NewReader(csvData), "")
 }
 
-func (c *DataLinkClient) processCSVReader(ctx context.Context, r io.Reader) ([]CCBillRecord, error) {
+func (c *DataLinkClient) processCSVReader(ctx context.Context, r io.Reader, account string) ([]CCBillRecord, error) {
 	reader := csv.NewReader(r)
 	reader.Comma = ','
 	reader.Comment = 0
@@ -501,6 +501,9 @@ func (c *DataLinkClient) processCSVReader(ctx context.Context, r io.Reader) ([]C
 			continue
 		}
 
+		if account != "" && strings.TrimSpace(record[1]) != account {
+			return nil, errors.New("CCBill ACTIVEMEMBERS row belongs to another client account")
+		}
 		records = append(records, ccbillRecord)
 	}
 
