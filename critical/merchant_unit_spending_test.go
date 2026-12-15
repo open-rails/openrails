@@ -794,6 +794,7 @@ func unitReversalsAsSettled(t *testing.T) {
 		status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, raw)
 	}
+	a.clock.Advance(time.Second)
 	dispute := stripemock.Object{"id": "dp_invoice", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	notice("evt_invoice_dispute", "charge.dispute.created", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
@@ -833,8 +834,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	require.ElementsMatch(t, []int64{15_000_000, 15_000_000}, reversalCash(t, a, payment), "R2's chargeback and R1's refund, each once")
 
 	// Winning R2's dispute restores its cash.
-	dispute["status"] = "won"
-	notice("evt_invoice_dispute_won", "charge.dispute.closed", dispute)
+	notice("evt_invoice_dispute_won", "charge.dispute.closed", stripeFixtureWin(t, a, dispute))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.ElementsMatch(t, []int64{15_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
 	require.EqualValues(t, 400, unitMoved(t, a, "GOLD", "refund"))

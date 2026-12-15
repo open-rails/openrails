@@ -728,6 +728,29 @@ func (q *Queries) HasPendingRefundForPayment(ctx context.Context, arg HasPending
 	return column_1, err
 }
 
+const hasSentPendingRefundForPayment = `-- name: HasSentPendingRefundForPayment :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.payments r
+    JOIN billing.actions a ON a.merchant_id = r.merchant_id AND a.payment_id = r.refunded_payment_id
+        AND a.intent_type = 'refund' AND a.payload->>'reservation_id' = r.id::text
+    WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+      AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+      AND a.result_evidence ? 'refund_sent_at'
+)::boolean
+`
+
+type HasSentPendingRefundForPaymentParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+func (q *Queries) HasSentPendingRefundForPayment(ctx context.Context, arg HasSentPendingRefundForPaymentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSentPendingRefundForPayment, arg.MerchantID, arg.PaymentID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const linkRefundedPayment = `-- name: LinkRefundedPayment :execrows
 UPDATE billing.payments
 SET refunded_payment_id = $2

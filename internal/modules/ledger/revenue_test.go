@@ -314,25 +314,32 @@ func TestIssuerCreditFillsExcessLossBeforeRestoringFunding(t *testing.T) {
 
 func TestUsageExposureUsesSettledPrincipal(t *testing.T) {
 	exposure := UsageReversalExposure{Principal: 100}
-	change, refund := exposure.Apply(ReversalRefund, -30, false)
+	change, refund, _ := exposure.Apply(ReversalRefund, -30, false)
 	require.Zero(t, change)
 	require.Equal(t, int64(30), refund)
-	change, _ = exposure.Apply(ReversalChargeback, -100, false)
+	change, _, loss := exposure.Apply(ReversalChargeback, -100, false)
 	require.Equal(t, int64(70), change)
-	change, _ = exposure.Apply(ReversalDisputeWon, 30, false)
+	require.Equal(t, int64(70), loss)
+	change, _, loss = exposure.Apply(ReversalDisputeWon, 30, false)
 	require.Zero(t, change)
-	change, _ = exposure.Apply(ReversalDisputeWon, 70, false)
+	require.Zero(t, loss)
+	change, _, loss = exposure.Apply(ReversalDisputeWon, 70, false)
 	require.Equal(t, int64(-70), change)
+	require.Equal(t, int64(-70), loss)
 
 	exposure = UsageReversalExposure{Principal: 100}
-	change, _ = exposure.Apply(ReversalChargeback, -100, false)
+	change, _, _ = exposure.Apply(ReversalChargeback, -100, false)
 	require.Equal(t, int64(100), change)
-	change, _ = exposure.Apply(ReversalRefund, -30, false)
+	change, _, _ = exposure.Apply(ReversalRefund, -30, false)
 	require.Equal(t, int64(-30), change)
 
 	exposure = UsageReversalExposure{Principal: 90, Excess: 10}
-	change, _ = exposure.Apply(ReversalChargeback, -20, false)
+	change, _, loss = exposure.Apply(ReversalChargeback, -20, false)
 	require.Equal(t, int64(10), change)
+	require.Equal(t, int64(20), loss, "the $10 unapplied loss still counts")
+	change, _, loss = exposure.Apply(ReversalDisputeWon, 20, false)
+	require.Equal(t, int64(-10), change)
+	require.Equal(t, int64(-20), loss)
 }
 
 func TestRolloverEmitsZeroBreakageAndConservesPaidBasis(t *testing.T) {

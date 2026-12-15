@@ -101,6 +101,16 @@ SELECT EXISTS (
       AND reversal_kind = 'refund' AND status = 'pending' AND deleted_at IS NULL
 )::boolean;
 
+-- name: HasSentPendingRefundForPayment :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.payments r
+    JOIN billing.actions a ON a.merchant_id = r.merchant_id AND a.payment_id = r.refunded_payment_id
+        AND a.intent_type = 'refund' AND a.payload->>'reservation_id' = r.id::text
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
+      AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+      AND a.result_evidence ? 'refund_sent_at'
+)::boolean;
+
 -- name: ChargeReversalTotals :many
 -- Calculate the signed settled total and bounded room at the charge level.
 -- ReservationsFit includes the reservation already held by the worker.

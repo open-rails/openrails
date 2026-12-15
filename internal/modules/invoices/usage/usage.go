@@ -359,37 +359,39 @@ func WriteDownIssued(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	return complete(ctx, d, invoice, after, nil, now)
 }
 
-// WriteDownReopened takes amount off what a chargeback's reopened debt
-// still has due, as its won dispute recovered it: its chargeback line, total
-// and due fall together, and it completes when nothing is left due. All it
-// has due, with nothing paid, voids it.
-func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount, principal int64, source uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
+// WriteDownReopened posts a reversal's reduction of reopened debt to its
+// chargeback line, total and due. It closes the invoice when nothing is due
+// and voids it when the total is zero.
+func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount, principal int64, source uuid.UUID, now time.Time) error {
 	due := Due(invoice)
 	if invoice.ReopensPaymentID == nil || amount <= 0 || amount > due {
-		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
-	}
-	if amount == due && Paid(invoice) == 0 && invoice.CreditedAmount == 0 {
-		_, err := VoidInvoice(ctx, d, invoice, now)
-		return invoice, err
+		return fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
 	}
 	q := d.Gen(ctx)
 	after, err := q.WriteDownReopenedInvoice(ctx, gen.WriteDownReopenedInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Amount: amount, Now: now})
 	if err != nil {
-		return invoice, err
+		return err
 	}
 	n, err := q.WriteDownChargebackLine(ctx, gen.WriteDownChargebackLineParams{MerchantID: invoice.MerchantID, Amount: amount, Now: now, InvoiceID: invoice.ID, AdjustmentPaymentID: source, AdjustmentPrincipal: principal})
 	if err != nil || n != 1 {
-		return after, errors.Join(err, fmt.Errorf("usage invoice %s: its chargeback line did not take the write-down", invoice.ID))
+		return errors.Join(err, fmt.Errorf("usage invoice %s: its chargeback line did not take the write-down", invoice.ID))
 	}
 	if err := moveDue(ctx, q, after, -amount, now); err != nil {
-		return after, err
+		return err
 	}
-	return complete(ctx, d, invoice, after, nil, now)
+	if after.Total == 0 {
+		voided, err := VoidInvoice(ctx, d, invoice, after, now)
+		if err != nil || voided {
+			return err
+		}
+	}
+	_, err = complete(ctx, d, invoice, after, nil, now)
+	return err
 }
 
-// VoidInvoice voids an unpaid usage invoice, with invoice.voided; false when it
-// was not open or uncollectible.
-func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) (bool, error) {
+// VoidInvoice voids an unpaid usage invoice and reports the transition from
+// before any write-down in this transaction.
+func VoidInvoice(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice, now time.Time) (bool, error) {
 	q := d.Gen(ctx)
 	n, err := q.VoidUsageInvoice(ctx, gen.VoidUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now})
 	if err != nil || n == 0 {
@@ -399,7 +401,6 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	if err := moveDue(ctx, q, invoice, -Due(invoice), now); err != nil {
 		return false, err
 	}
-	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, hostevents.Invoice{}); err != nil {
 		return false, err

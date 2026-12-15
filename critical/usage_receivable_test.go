@@ -285,23 +285,55 @@ func TestUsageReceivable(t *testing.T) {
 			booksAudited(t, w)
 		})
 		t.Run("refund-reserved-then-chargeback-then-won", func(t *testing.T) {
-			// A refund reserved before the chargeback settles after it: the
-			// chargeback reopened what it reopened as it posted, so its won
-			// dispute settles all of it.
+			// An unsent reservation leaves settled funding intact. The debit
+			// takes the $0.009 in unapplied cash and reopens $9.321 of debt.
+			// The refund settles later and the win covers that reopened debt.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
 			ctx, service := paymentService(t, w)
 			reserved, err := service.ReserveRefund(ctx, payment.UUID(), "reserved-refund", 5_000_000, billing.RefundRequestedByCustomer, nil)
 			require.NoError(t, err)
+			w.clock.Advance(time.Second)
 			chargeback, err := service.Refund(ctx, payment.UUID(), "reserved-chargeback", 9_330_000, payments.ReversalChargeback)
 			require.NoError(t, err)
-			owedIsReceivable(t, a, customer, 9_330_000)
+			owedIsReceivable(t, a, customer, 9_321_000)
+			require.Equal(t, []int64{9_321_000}, reopenedDebt(t, w))
+			w.clock.Advance(time.Second)
 			_, err = service.CompleteRefundReservation(ctx, reserved.ID, "reserved-refund-settled", nil)
 			require.NoError(t, err)
-			owedIsReceivable(t, a, customer, 9_330_000)
-			win(t, w, service, payment, chargeback.ID, 9_330_000, "reserved-recovery")
+			owedIsReceivable(t, a, customer, 9_321_000)
+			_, err = service.RecordDisputeReversal(ctx, payment.UUID(), chargeback.ID, "reserved-recovery", 9_330_000, "USD", w.clock.Now())
+			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
-			require.EqualValues(t, -5_000_000, revenueIn(t, a.alpha, window(w), "USD")["refunds"])
+			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			booksAudited(t, w)
+		})
+		t.Run("full-chargeback-after-refund-and-partial-issuer-credit", func(t *testing.T) {
+			a, customer, payment, _ := cardCollectedUsage(t)
+			w := a.world
+			ctx, service := paymentService(t, w)
+			_, err := service.RecordObservedRefund(ctx, payment.UUID(), "before-full-chargeback", 9_000_000, payments.ReversalRefund, w.clock.Now(), nil)
+			require.NoError(t, err)
+			w.clock.Advance(time.Second)
+			debit, err := service.RecordChargeback(ctx, payment.UUID(), "full-chargeback", 30_000_000, "USD", w.clock.Now(), nil)
+			require.NoError(t, err)
+			require.EqualValues(t, -30_000_000, debit.Amount)
+			owedIsReceivable(t, a, customer, 21_000_000)
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -9_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+
+			w.clock.Advance(time.Second)
+			_, err = service.RecordDisputeReversal(ctx, payment.UUID(), debit.ID, "issuer-first-credit", 9_000_000, "USD", w.clock.Now())
+			require.NoError(t, err)
+			owedIsReceivable(t, a, customer, 21_000_000)
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -9_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+			w.clock.Advance(time.Second)
+			_, err = service.RecordDisputeReversal(ctx, payment.UUID(), debit.ID, "issuer-remaining-credit", 21_000_000, "USD", w.clock.Now())
+			require.NoError(t, err)
+			owedIsReceivable(t, a, customer, 0)
+			reopened := chargebackInvoice(t, a, customer)
+			require.Equal(t, billing.InvoiceVoid, reopened.Status)
+			require.Zero(t, parseUSD(t, reopened.Total), "the recovered debt was written down in full")
+			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -9_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
 		})
 	})
