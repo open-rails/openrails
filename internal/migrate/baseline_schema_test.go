@@ -56,15 +56,18 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 		"CREATE TABLE tenant_billing.customer_addresses",
 		"CREATE TABLE tenant_billing.usage_sessions",
 		"CREATE TABLE tenant_billing.allowance_charge_checkpoints",
-		"CREATE TABLE tenant_billing.mrr_recompute_queue",
 		"CREATE TABLE tenant_billing.mrr_movements",
 		"CREATE TABLE tenant_billing.mrr_movement_lines",
-		"CREATE TABLE tenant_billing.mrr_cancel_episodes",
-		"CREATE TABLE tenant_billing.mrr_rollup_hourly",
-		"CREATE TABLE tenant_billing.mrr_checkpoint_daily",
-		"CREATE TABLE tenant_billing.mrr_checkpoint_watermark",
-		"CREATE TABLE tenant_billing.mrr_cohort_monthly",
-		"CREATE TABLE tenant_billing.mrr_retention_monthly",
+		"CREATE TABLE tenant_billing.duplicate_resolutions",
+		"CREATE TABLE tenant_billing.subscription_facts",
+		"CREATE TABLE tenant_billing.provider_schedule_observations",
+		"CREATE FUNCTION tenant_billing.derive_dunning_state(",
+		"CREATE FUNCTION tenant_billing.derive_sub_item_window_start(",
+		"CREATE FUNCTION tenant_billing.derive_sub_item_window_end(",
+		"tenant_billing.rail_subscription_key(rail, rail_subscription_id)",
+		"EXECUTE FUNCTION tenant_billing.reject_immutable_billing_fact();",
+		"COMMENT ON COLUMN tenant_billing.subscriptions.grace_cutoff_at",
+		"ON tenant_billing.actions (merchant_id, invoice_id)",
 		"COMMENT ON INDEX tenant_billing.customers_created_at_id_idx",
 		"COMMENT ON INDEX tenant_billing.payment_attempts_merchant_renewal_due_at_idx",
 		"COMMENT ON INDEX tenant_billing.subscription_changes_renewal_missed_due_idx",
@@ -98,44 +101,6 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	// identifiers are checked for surviving billing.* references.
 	stripped := stripSQLCommentsAndStrings(relocated)
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-
-	// Verify incremental migration 0002 relocates cleanly to another schema.
-	raw0002, err := fs.ReadFile(postgresmigrations.FS, "0002_single_owner_dunning_state.up.sql")
-	require.NoError(t, err)
-	relocated0002, err := sqlschema.Rewrite(string(raw0002), "tenant_billing")
-	require.NoError(t, err)
-	require.Contains(t, relocated0002, "CREATE FUNCTION tenant_billing.derive_dunning_state(")
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0002))
-
-	// Verify incremental migration 0003 relocates cleanly to another schema.
-	raw0003, err := fs.ReadFile(postgresmigrations.FS, "0003_fold_card_charge_collections.up.sql")
-	require.NoError(t, err)
-	relocated0003, err := sqlschema.Rewrite(string(raw0003), "tenant_billing")
-	require.NoError(t, err)
-	require.Contains(t, relocated0003, "ON tenant_billing.actions (merchant_id, invoice_id)")
-	require.Contains(t, relocated0003, "DROP INDEX tenant_billing.payment_collections_action_id_idx;")
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0003))
-
-	// Verify incremental migration 0005 relocates cleanly to another schema.
-	raw0005, err := fs.ReadFile(postgresmigrations.FS, "0005_collapse_mrr_projection.up.sql")
-	require.NoError(t, err)
-	relocated0005, err := sqlschema.Rewrite(string(raw0005), "tenant_billing")
-	require.NoError(t, err)
-	require.Contains(t, relocated0005, "ON tenant_billing.mrr_movements")
-	require.Contains(t, relocated0005, "ON tenant_billing.mrr_movement_lines")
-	require.Contains(t, relocated0005, "DROP TABLE tenant_billing.mrr_log,")
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0005))
-
-	// Verify incremental migration 0009 relocates cleanly to another schema.
-	raw0009, err := fs.ReadFile(postgresmigrations.FS, "0009_subscription_facts.up.sql")
-	require.NoError(t, err)
-	relocated0009, err := sqlschema.Rewrite(string(raw0009), "tenant_billing")
-	require.NoError(t, err)
-	require.Contains(t, relocated0009, "CREATE TABLE tenant_billing.subscription_facts")
-	require.Contains(t, relocated0009, "CREATE TABLE tenant_billing.provider_schedule_observations")
-	require.Contains(t, relocated0009, "tenant_billing.rail_subscription_key(rail, rail_subscription_id)")
-	require.Contains(t, relocated0009, "EXECUTE FUNCTION tenant_billing.reject_immutable_billing_fact();")
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripSQLCommentsAndStrings(relocated0009))
 }
 
 func stripSQLCommentsAndStrings(sql string) string {
