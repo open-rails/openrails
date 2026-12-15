@@ -339,7 +339,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   platform_vault_mixed_class: { status: 409, type: "invalid_request_error", meaning: "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class." },
   platform_vault_unavailable: { status: 409, type: "invalid_request_error", meaning: "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault." },
   price_change_currency_mismatch: { status: 422, type: "invalid_request_error", meaning: "The target price must be in the subscription's currency." },
-  price_change_target_archived: { status: 422, type: "invalid_request_error", meaning: "The target price is archived." },
+  price_change_target_archived: { status: 422, type: "invalid_request_error", meaning: "The target price or product is archived." },
   price_key_cadence_conflict: { status: 409, type: "invalid_request_error", meaning: "The product's default price key is held by a price on another cadence." },
   price_migration_in_progress: { status: 409, type: "invalid_request_error", meaning: "A live price migration already moves these prices' subscribers; cancel it first." },
   price_not_sellable: { status: 400, type: "invalid_request_error", meaning: "None of the price's methods can sell it." },

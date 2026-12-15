@@ -42,6 +42,7 @@ var Tables = map[string]Table{
 	"maintenance_runs":        {Permanent, permanent},
 	"mandates":                {Permanent, permanent},
 	"price_migrations":        {Permanent, permanent},
+	"price_migration_notices": {Permanent, permanent},
 	// What billing judges allowances with overage charge by: the
 	// definitions and grants in force at each use.
 	"catalog_allowance_versions": {Permanent, permanent},

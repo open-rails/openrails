@@ -71,23 +71,64 @@ func TestMoveOfRefusesNonEngineCreditProductMigrations(t *testing.T) {
 	}
 
 	// Engine-owned subscriptions on Stripe and NMI renew at the target price and deliver its credit lot.
-	class, blocked := moveOf(source, target, models.RailStripe, models.CollectionPolicyEngine, false, "")
+	class, blocked := moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "")
 	require.Equal(t, moveRenewal, class)
 	require.Empty(t, blocked)
 
-	class, blocked = moveOf(source, target, models.RailNMI, models.CollectionPolicyEngine, false, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "")
 	require.Equal(t, moveRenewal, class)
 	require.Empty(t, blocked)
 
 	// Legacy NMI gateway schedules cannot deliver engine credit lots and are blocked.
-	class, blocked = moveOf(source, target, models.RailNMI, models.CollectionPolicyNMISchedule, true, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyNMISchedule, true, "")
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedRailUserAction, blocked)
 
 	// Provider-owned Stripe schedules also cannot migrate onto a credit product.
-	class, blocked = moveOf(source, target, models.RailStripe, models.CollectionPolicyProvider, true, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyProvider, true, "")
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedRailUserAction, blocked)
+}
+
+func TestMoveOfBlocksArchivedDestinationProduct(t *testing.T) {
+	source := &models.Price{Currency: "USD", Amount: 10_000_000, BillingIntervalHours: new(24)}
+	target := &models.Price{Currency: "USD", Amount: 20_000_000, BillingIntervalHours: new(24), Product: &models.Product{Archived: true}}
+	class, blocked := moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "")
+	require.Equal(t, moveBlocked, class)
+	require.Equal(t, migrationBlockedTargetArchived, blocked)
+}
+
+func TestMoveOfRequiresStripePricesOnTheSameAccount(t *testing.T) {
+	account, other := uuid.New(), uuid.New()
+	link := func(id string, pspID uuid.UUID) map[string]map[string]string {
+		return map[string]map[string]string{"stripe": {
+			models.RailKeyRail: string(models.RailStripe), models.RailKeyPSPID: pspID.String(), models.RailKeyStripePriceID: id,
+		}}
+	}
+	source := &models.Price{Currency: "USD", PSPLinks: link("price_source", account)}
+	target := &models.Price{Currency: "USD", Product: &models.Product{}, PSPLinks: link("price_target", other)}
+	for _, pspID := range []uuid.UUID{account, other} {
+		class, reason := moveOf(source, target, pspID, models.RailStripe, models.CollectionPolicyProvider, true, "")
+		require.Equal(t, moveBlocked, class)
+		require.Equal(t, migrationBlockedMissingRailPrice, reason)
+	}
+	target.PSPLinks = link("price_target", account)
+	class, reason := moveOf(source, target, account, models.RailStripe, models.CollectionPolicyProvider, true, "")
+	require.Equal(t, movePush, class)
+	require.Empty(t, reason)
+}
+
+func TestMigrationMoveWaitsForItsNoticeAndTheRuleWindow(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	move := &Move{EffectiveAt: start.Add(24 * time.Hour)}
+	require.False(t, move.readyAt(start.Add(48*time.Hour)))
+	move.NoticeRecordedAt = &start
+	require.False(t, move.readyAt(start))
+	require.True(t, move.readyAt(move.EffectiveAt))
+	late := start.Add(36 * time.Hour)
+	move.NoticeRecordedAt = &late
+	require.False(t, move.readyAt(move.EffectiveAt))
+	require.True(t, move.readyAt(late))
 }
 
 func TestNoticeEndsBoundsNoticeWindowDays(t *testing.T) {

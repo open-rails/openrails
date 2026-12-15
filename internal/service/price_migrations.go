@@ -7,7 +7,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -23,7 +22,7 @@ func (s *Service) PreviewPriceMigration(ctx context.Context, p billing.CreatePri
 
 // CreatePriceMigration records the migration's rule with the job that tells
 // its subscribers, then, outliving the caller, archives its sources as
-// ordinary catalog edits and queues the pushes due now. An archive that
+// ordinary catalog edits. The notice job queues the pushes due now. An archive that
 // fails is a warning on the migration, never a refusal. Repeating the
 // request answers the same migration.
 func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
@@ -43,10 +42,6 @@ func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePric
 		}
 	}
 	id := pending.Migration.ID
-	if err := migrations.PushDue(ctx, id); err != nil {
-		// The billing pass queues them.
-		migrations.Log.WarnContext(ctx, "price migration: queueing pushes failed", logx.Err(err), "price_migration_id", id.UUID())
-	}
 	migration, err := migrations.Get(ctx, id)
 	if err != nil {
 		return nil, err
