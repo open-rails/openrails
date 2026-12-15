@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -842,14 +843,21 @@ func newEndRow(id uuid.UUID, e *billing.DeclaredEnd) endRow {
 		r.EndReason = string(e.EndReason)
 	}
 	if !e.At.IsZero() {
-		at := e.At.UTC()
+		at := importEndTime(e.At)
 		r.EndedAt = &at
 	}
 	if e.CanceledAt != nil {
-		at := e.CanceledAt.UTC()
+		at := importEndTime(*e.CanceledAt)
 		r.CanceledAt = &at
 	}
 	return r
+}
+
+// Match PostgreSQL's timestamp parsing when landing a book's end dates from JSON.
+func importEndTime(t time.Time) time.Time {
+	fraction := float64(t.Nanosecond()) / float64(time.Second)
+	microseconds := math.RoundToEven(fraction * 1_000_000)
+	return t.UTC().Truncate(time.Second).Add(time.Duration(microseconds) * time.Microsecond)
 }
 
 type heldSub struct {
@@ -1333,7 +1341,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 
 		stayScheduled := nextEndReason != string(models.EndReasonChargeback) &&
 			endAt != nil &&
-			((s.CancelAtPeriodEnd && (endAt.After(l.now.UTC()) || sameTimePtrMicro(endAt, curPeriodEnd))) ||
+			((s.CancelAtPeriodEnd && (endAt.After(l.now.UTC()) || sameTimePtr(endAt, curPeriodEnd))) ||
 				(!s.CancelAtPeriodEnd && s.ProviderReadAt == nil && endAt.After(l.now.UTC())))
 
 		nextStatus := string(models.StatusEnded)
@@ -1360,9 +1368,9 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 		if s.Status == nextStatus &&
 			s.CancelAtPeriodEnd == stayScheduled &&
 			curEndReason == nextEndReason &&
-			sameTimePtrMicro(curEndedAt, nextEndedAt) &&
-			sameTimePtrMicro(curPeriodEnd, nextPeriodEnd) &&
-			sameTimePtrMicro(curCanceledAt, finalCanceledAt) {
+			sameTimePtr(curEndedAt, nextEndedAt) &&
+			sameTimePtr(curPeriodEnd, nextPeriodEnd) &&
+			sameTimePtr(curCanceledAt, finalCanceledAt) {
 			continue
 		}
 
@@ -1464,16 +1472,6 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 		}
 	}
 	return filled, nil
-}
-
-func sameTimePtrMicro(a, b *time.Time) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.UTC().Truncate(time.Microsecond).Equal(b.UTC().Truncate(time.Microsecond))
 }
 
 func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription, filled, priced, started, history map[uuid.UUID]bool) {
