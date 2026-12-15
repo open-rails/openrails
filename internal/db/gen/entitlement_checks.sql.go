@@ -14,21 +14,6 @@ import (
 
 const checkDerivedEntitlements = `-- name: CheckDerivedEntitlements :many
 
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = $6::uuid AND object_type = 'merchant'
-      AND object_id = $6::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT c.customer_id::uuid AS customer_id, k.key::text AS entitlement, COALESCE(held.quantity, 0)::int AS quantity
 FROM unnest($1::uuid[]) AS c(customer_id)
 CROSS JOIN unnest($2::text[]) AS k(key)
@@ -136,7 +121,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $3::timestamptz)
@@ -284,21 +281,6 @@ func (q *Queries) CheckDerivedEntitlements(ctx context.Context, arg CheckDerived
 }
 
 const checkDerivedEntitlementsWithBoundary = `-- name: CheckDerivedEntitlementsWithBoundary :many
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = $6::uuid AND object_type = 'merchant'
-      AND object_id = $6::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT k.key::text AS entitlement, held.allowed, held.quantity, held.valid_until
 FROM unnest($1::text[]) AS k(key)
 CROSS JOIN LATERAL (
@@ -411,7 +393,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $2::timestamptz)
@@ -554,21 +548,6 @@ func (q *Queries) CheckDerivedEntitlementsWithBoundary(ctx context.Context, arg 
 }
 
 const listDerivedEntitlementHolders = `-- name: ListDerivedEntitlementHolders :many
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = $1::uuid AND object_type = 'merchant'
-      AND object_id = $1::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT x.customer_id, COALESCE(max(x.quantity), 0)::int AS quantity
 FROM billing.products p
 CROSS JOIN LATERAL (
@@ -700,7 +679,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, $5::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $3::timestamptz)
@@ -835,37 +826,23 @@ func (q *Queries) ListDerivedEntitlementHolders(ctx context.Context, arg ListDer
 }
 
 const listDerivedEntitlementsPage = `-- name: ListDerivedEntitlementsPage :many
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = $1::uuid AND object_type = 'merchant'
-      AND object_id = $1::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, $7::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-), owned AS MATERIALIZED (
+WITH owned AS MATERIALIZED (
     SELECT u.customer_id, u.product_id, max(u.quantity) AS quantity
     FROM (
         SELECT pa.customer_id, pa.product_id, pa.quantity
         FROM billing.product_access pa
-        WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY ($8::uuid[])
+        WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY ($7::uuid[])
           AND pa.customer_id >= $3::uuid
           AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-          AND pa.starts_at <= $9::timestamptz
-          AND (pa.ends_at IS NULL OR pa.ends_at > $9::timestamptz)
+          AND pa.starts_at <= $8::timestamptz
+          AND (pa.ends_at IS NULL OR pa.ends_at > $8::timestamptz)
         UNION ALL
         SELECT si.customer_id, si.product_id, si.quantity
         FROM billing.subscription_items si
         JOIN billing.subscriptions s
           ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
          AND s.deleted_at IS NULL
-         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $9::timestamptz))
+         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $8::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
@@ -894,7 +871,7 @@ WITH dunning_policy AS (
                     s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                     s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
-                    pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $9::timestamptz
+                    pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $8::timestamptz
                      ) END AS w_start,
                 billing.derive_sub_item_window_end(
                     CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -914,7 +891,7 @@ WITH dunning_policy AS (
                                       AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
                                       AND (bh.ends_at IS NULL OR bh.ends_at >= book.as_of)))
                     ELSE true END,
-                    (s.collection_policy = 'engine' AND s.status = 'active' AND $10::boolean AND EXISTS (
+                    (s.collection_policy = 'engine' AND s.status = 'active' AND $9::boolean AND EXISTS (
                         SELECT 1 FROM billing.actions a
                         WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
                           AND a.intent_type = 'subscription_collection'
@@ -926,7 +903,7 @@ WITH dunning_policy AS (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $9::timestamptz
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $8::timestamptz
                         )
                         FROM billing.invoices o
                         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -936,9 +913,9 @@ WITH dunning_policy AS (
                         ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
                         LIMIT 1
                     ), false),
-                    (s.collection_policy <> 'engine' AND $7::boolean),
-                    $10::boolean,
-                    $9::timestamptz
+                    (s.collection_policy <> 'engine' AND $10::boolean),
+                    $9::boolean,
+                    $8::timestamptz
                 ) AS w_end
         ) raw
         CROSS JOIN LATERAL (
@@ -951,17 +928,29 @@ WITH dunning_policy AS (
             UNION ALL
             SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                    LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-            FROM dunning_spans span
+            FROM (
+                SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                FROM (
+                    SELECT id, occurred_at AS starts_at,
+                           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                    FROM billing.merchant_config_changes
+                    WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                    UNION ALL
+                    -- Use the caller's policy before the first recorded document.
+                    SELECT NULL::uuid, '-infinity'::timestamptz, $10::boolean
+                ) policy
+            ) span
             WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
               AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
-              AND (span.ends_at IS NULL OR span.ends_at > $9::timestamptz)
+              AND (span.ends_at IS NULL OR span.ends_at > $8::timestamptz)
         ) d
-        WHERE si.merchant_id = $1::uuid AND si.customer_id = ANY ($8::uuid[])
+        WHERE si.merchant_id = $1::uuid AND si.customer_id = ANY ($7::uuid[])
           AND si.customer_id >= $3::uuid
           AND si.removed_at IS NULL
           AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
-          AND d.w_start <= $9::timestamptz
-          AND d.w_end > $9::timestamptz
+          AND d.w_start <= $8::timestamptz
+          AND d.w_end > $8::timestamptz
           AND d.w_start < d.w_end
         UNION ALL
         SELECT l.customer_id, l.product_id, l.quantity
@@ -1012,13 +1001,13 @@ WITH dunning_policy AS (
                 END
             ) AS eff_end
         ) ef
-        WHERE l.merchant_id = $1::uuid AND l.customer_id = ANY ($8::uuid[])
+        WHERE l.merchant_id = $1::uuid AND l.customer_id = ANY ($7::uuid[])
           AND l.customer_id >= $3::uuid
           AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
           AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
           AND NOT (
               s.status IN ('active', 'past_due')
-              AND $9::timestamptz >= COALESCE(s.current_period_starts_at, s.started_at, s.created_at)
+              AND $8::timestamptz >= COALESCE(s.current_period_starts_at, s.started_at, s.created_at)
               AND EXISTS (
                   SELECT 1 FROM billing.subscription_items si_cur
                   WHERE si_cur.merchant_id = s.merchant_id AND si_cur.subscription_id = s.id
@@ -1029,13 +1018,13 @@ WITH dunning_policy AS (
               SELECT 1 FROM billing.payments rp
               WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                 AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $9::timestamptz
+                AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $8::timestamptz
           )
           AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
           AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
                    AND ls.line_start >= s.ended_at)
-          AND ls.line_start <= $9::timestamptz
-          AND ef.eff_end > $9::timestamptz
+          AND ls.line_start <= $8::timestamptz
+          AND ef.eff_end > $8::timestamptz
           AND ls.line_start < ef.eff_end
     ) u
     GROUP BY u.customer_id, u.product_id
@@ -1063,10 +1052,10 @@ type ListDerivedEntitlementsPageParams struct {
 	AfterKey             string
 	BeforeKey            string
 	RowLimit             int32
-	SuspendDuringDunning bool
 	CustomerIds          []uuid.UUID
 	AtTime               time.Time
 	SuspendWhenHeld      bool
+	SuspendDuringDunning bool
 }
 
 type ListDerivedEntitlementsPageRow struct {
@@ -1089,10 +1078,10 @@ func (q *Queries) ListDerivedEntitlementsPage(ctx context.Context, arg ListDeriv
 		arg.AfterKey,
 		arg.BeforeKey,
 		arg.RowLimit,
-		arg.SuspendDuringDunning,
 		arg.CustomerIds,
 		arg.AtTime,
 		arg.SuspendWhenHeld,
+		arg.SuspendDuringDunning,
 	)
 	if err != nil {
 		return nil, err

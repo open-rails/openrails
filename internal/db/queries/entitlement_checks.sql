@@ -10,21 +10,6 @@
 -- granting the key, then the customer's live windows of each. Each level
 -- aggregates, so neither is flattened into a join the planner could start
 -- from every window the customer holds instead.
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type = 'merchant'
-      AND object_id = sqlc.arg(merchant_id)::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT c.customer_id::uuid AS customer_id, k.key::text AS entitlement, COALESCE(held.quantity, 0)::int AS quantity
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
 CROSS JOIN unnest(sqlc.arg(entitlements)::text[]) AS k(key)
@@ -132,7 +117,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
@@ -229,21 +226,6 @@ LIMIT sqlc.arg(row_limit)::int;
 -- one snapshot: the earliest start or end among the customer's windows of
 -- the products granting the key. A boundary equal to at_time means that no
 -- future boundary exists. Key-first, as CheckDerivedEntitlements.
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type = 'merchant'
-      AND object_id = sqlc.arg(merchant_id)::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT k.key::text AS entitlement, held.allowed, held.quantity, held.valid_until
 FROM unnest(sqlc.arg(entitlements)::text[]) AS k(key)
 CROSS JOIN LATERAL (
@@ -356,7 +338,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
@@ -452,21 +446,7 @@ CROSS JOIN LATERAL (
 -- its row by primary key, then its keys in range. Callers plan it for their
 -- parameters (a generic plan prices a 3-product and a 50,000-product
 -- customer alike).
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type = 'merchant'
-      AND object_id = sqlc.arg(merchant_id)::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-), owned AS MATERIALIZED (
+WITH owned AS MATERIALIZED (
     SELECT u.customer_id, u.product_id, max(u.quantity) AS quantity
     FROM (
         SELECT pa.customer_id, pa.product_id, pa.quantity
@@ -568,7 +548,19 @@ WITH dunning_policy AS (
             UNION ALL
             SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                    LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-            FROM dunning_spans span
+            FROM (
+                SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                FROM (
+                    SELECT id, occurred_at AS starts_at,
+                           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                    FROM billing.merchant_config_changes
+                    WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                    UNION ALL
+                    -- Use the caller's policy before the first recorded document.
+                    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                ) policy
+            ) span
             WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
               AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
               AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
@@ -676,21 +668,6 @@ LIMIT sqlc.arg(row_limit)::int;
 -- Find candidates in customer order from the product indexes. The limited
 -- stream advances past candidates with no live window and merges the seats
 -- from every source of access for each holder.
-WITH dunning_policy AS (
-    -- The first recorded document starts the policy timeline. Before it,
-    -- use the caller's current policy. A removed or omitted policy keeps access.
-    SELECT id, occurred_at AS starts_at,
-           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
-    FROM billing.merchant_config_changes
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type = 'merchant'
-      AND object_id = sqlc.arg(merchant_id)::uuid::text
-      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
-    UNION ALL
-    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
-), dunning_spans AS MATERIALIZED (
-    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
-    FROM dunning_policy
-)
 SELECT x.customer_id, COALESCE(max(x.quantity), 0)::int AS quantity
 FROM billing.products p
 CROSS JOIN LATERAL (
@@ -822,7 +799,19 @@ CROSS JOIN LATERAL (
                 UNION ALL
                 SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
                        LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
-                FROM dunning_spans span
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
                 WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)

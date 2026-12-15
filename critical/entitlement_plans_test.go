@@ -104,6 +104,9 @@ func requirePlanShape(t *testing.T, plan map[string]any, table, index string) []
 	require.NotEmpty(t, scans, "%s", raw)
 	for _, scan := range scans {
 		require.NotEqual(t, "Seq Scan", scan["Node Type"], "no read scans a table: %s", raw)
+		if scan["Relation Name"] == "merchant_config_changes" {
+			require.Equal(t, float64(0), scan["Actual Loops"], "ordinary entitlement reads skip policy history: %s", raw)
+		}
 	}
 	require.Equal(t, table, scans[0]["Relation Name"], "%s", raw)
 	require.Equal(t, index, scanIndex(scans[0]), "%s", raw)
