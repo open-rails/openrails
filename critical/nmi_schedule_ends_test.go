@@ -176,6 +176,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		t.Run("a-schedule-nmi-paused-resumes-on-a-new-card", func(t *testing.T) {
 			n := newNMIEnds(t)
 			fleet := startFleet(t, n.a.world)
+			require.Nil(t, n.sub.Dunning, "the schedule has no dunning case to wake")
 			// NMI's card updater paused the schedule on a closed account.
 			n.p.core.EditSchedule(n.schedule, func(s *nmimock.Schedule) { s.Paused = true })
 			n.newCard(t)
@@ -183,6 +184,8 @@ func TestNMIScheduleEnds(t *testing.T) {
 			wakeOperations(t, fleet)
 			n.paused(t, false, "a schedule NMI paused resumes once a new card is on it")
 			eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
+			active := subscriptionState(t, n.a, n.sub.ID, "active")
+			require.False(t, active.CancelAtPeriodEnd)
 		})
 
 		t.Run("an-expired-wait-ends-it-and-deletes-the-schedule", func(t *testing.T) {

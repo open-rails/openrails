@@ -306,12 +306,19 @@ func ScheduleStateDigest(obs ScheduleObservationParams) []byte {
 // RecordScheduleObservation appends an immutable provider schedule observation
 // with state-change deduplication so unchanged roster polls add zero rows.
 func RecordScheduleObservation(ctx context.Context, q *gen.Queries, obs ScheduleObservationParams) error {
+	_, err := AppendScheduleObservation(ctx, q, obs)
+	return err
+}
+
+// AppendScheduleObservation returns the identity of the newly recorded observation.
+// An unchanged or duplicate observation has no new identity.
+func AppendScheduleObservation(ctx context.Context, q *gen.Queries, obs ScheduleObservationParams) (uuid.UUID, error) {
 	if q == nil {
-		return nil
+		return uuid.Nil, nil
 	}
 	norm, ok := NormalizeScheduleObservation(obs)
 	if !ok {
-		return nil
+		return uuid.Nil, nil
 	}
 	digest := ScheduleStateDigest(norm)
 	latest, err := q.GetLatestProviderScheduleObservationDigest(ctx, gen.GetLatestProviderScheduleObservationDigestParams{
@@ -322,12 +329,12 @@ func RecordScheduleObservation(ctx context.Context, q *gen.Queries, obs Schedule
 	})
 	if err == nil {
 		if bytes.Equal(latest.StateDigest, digest) && (latest.ExhaustiveRoster == norm.ExhaustiveRoster || !norm.ExhaustiveRoster) {
-			return nil
+			return uuid.Nil, nil
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read latest schedule observation digest: %w", err)
+		return uuid.Nil, fmt.Errorf("read latest schedule observation digest: %w", err)
 	}
-	return q.AppendProviderScheduleObservation(ctx, gen.AppendProviderScheduleObservationParams{
+	id, err := q.AppendProviderScheduleObservation(ctx, gen.AppendProviderScheduleObservationParams{
 		MerchantID:         norm.MerchantID,
 		PspID:              norm.PspID,
 		Rail:               norm.Rail,
@@ -353,6 +360,10 @@ func RecordScheduleObservation(ctx context.Context, q *gen.Queries, obs Schedule
 		ExhaustiveRoster:   norm.ExhaustiveRoster,
 		StateDigest:        digest,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	return id, err
 }
 
 // NormalizeFactSource maps an arbitrary attribution origin to a CHECK-valid

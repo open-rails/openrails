@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -885,14 +884,9 @@ func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 
 	if derived.TerminalHold != nil && derived.TerminalHold.Held {
 		h := derived.TerminalHold
-		if h.Control != "" {
-			if err := holds.RaiseItem(ctx, q, holds.Control(after.MerchantID, h.Control, h.Reason), heldSubject(after.ID),
-				map[string]any{"subscription_id": after.ID, "status": after.Status, "refusal": h.Reason}); err != nil {
-				return fmt.Errorf("reproject and sync: raise control hold %s: %w", after.ID, err)
-			}
-		} else if !h.Stale && s != nil {
-			action := fmt.Sprintf("subscription %s reached a terminal outcome but ending it was refused (%s); it waits %s with no further charges. %s", after.ID, h.Reason, after.Status, SwitchRemedy)
-			if err := s.raiseTerminalHeld(ctx, txdb, after, TerminalHold{Reason: h.Reason, Remedy: SwitchRemedy}, action, nil, now); err != nil {
+		if !h.Stale && s != nil {
+			action := fmt.Sprintf("subscription %s reached a terminal outcome but ending it was refused (%s); it waits %s with no further charges. %s", after.ID, h.Reason, after.Status, terminalVerificationRemedy)
+			if err := s.raiseTerminalHeld(ctx, txdb, after, TerminalHold{Reason: h.Reason, Remedy: terminalVerificationRemedy}, action, nil); err != nil {
 				return err
 			}
 		}
@@ -902,11 +896,6 @@ func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 			(after.Status == models.StatusActive || after.Status == models.StatusEnded) {
 			if _, err := incidents.ClearSubject(ctx, q, after.MerchantID, incidents.RenewalStalled, TerminalHeld, after.ID.String()); err != nil {
 				return fmt.Errorf("reproject and sync: clear terminal hold %s: %w", after.ID, err)
-			}
-			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
-				if _, err := incidents.ClearSubject(ctx, q, after.MerchantID, incidents.HoldControls, control, heldSubject(after.ID)); err != nil {
-					return fmt.Errorf("reproject and sync: clear control hold %s: %w", after.ID, err)
-				}
 			}
 		}
 	}
@@ -1236,11 +1225,6 @@ func reprojectEngineWithPending(
 			(sub.Status == models.StatusActive || sub.Status == models.StatusEnded) {
 			if _, err := incidents.ClearSubject(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.RenewalStalled, TerminalHeld, sub.ID.String()); err != nil {
 				return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: resolve held terminal outcome for %s: %w", sub.ID, err)
-			}
-			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
-				if _, err := incidents.ClearSubject(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.HoldControls, control, heldSubject(sub.ID)); err != nil {
-					return subscriptionderive.DerivedSubscription{}, uuid.Nil, fmt.Errorf("reproject engine: resolve held outcome of %s: %w", sub.ID, err)
-				}
 			}
 		}
 		if err := closeLeftCase(ctx, txdb, sub); err != nil {

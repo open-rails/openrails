@@ -48,7 +48,7 @@ func TestDerivePausedScheduleReconciliation(t *testing.T) {
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
 			PriceCadence:       subscriptionderive.PriceCadence{CycleHours: 720},
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true, EvidenceFloor: now.Add(-day)},
+			Controls:           subscriptionderive.MerchantControls{EvidenceFloor: now.Add(-day)},
 			Facts: []subscriptionderive.Fact{
 				{
 					ID:          uuid.New(),
@@ -143,6 +143,53 @@ func TestDerivePausedScheduleReconciliation(t *testing.T) {
 		require.True(t, got.CancelAtPeriodEnd)
 		require.NotNil(t, got.CurrentPeriodEndsAt)
 		require.True(t, got.CurrentPeriodEndsAt.Equal(end), "must keep local paid_through %v, never rolling %v", end, rollingNext)
+	})
+
+	t.Run("a_card_swap_readback_keeps_a_paused_schedule_eligible_to_resume", func(t *testing.T) {
+		// A paid weekly schedule pauses at NMI before its first renewal. It
+		// has no failed attempts or open dunning case for the swap to wake.
+		start := now.Add(-day)
+		end := start.Add(7 * day)
+		in := baseNMI(&start, &end)
+		in.PriceCadence = subscriptionderive.PriceCadence{CycleHours: 7 * 24}
+		readback := pausedObs(false, nil)
+		readback.ID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
+		readback.Source = "action"
+		readback.IntervalDays = 7
+		readback.ExhaustiveRoster = false
+		readback.NextBillingAt = nil
+		in.Observations = []subscriptionderive.ObservationFact{readback}
+		newCard := uuid.New()
+		in.Now = now.Add(time.Microsecond)
+		in.Facts = append(in.Facts, subscriptionderive.Fact{
+			ID: uuid.New(), Type: subscriptionderive.FactPaymentMethodUpdated, EffectiveAt: in.Now,
+			PaymentMethod: &subscriptionderive.PaymentMethodPayload{
+				PaymentMethodID: &newCard, Replaced: true, ScheduleReadbackID: readback.ID,
+			},
+		})
+
+		got := subscriptionderive.Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.False(t, got.CancelAtPeriodEnd)
+		require.Nil(t, got.Dunning)
+		require.NoError(t, subscriptionderive.ValidateDerivedInvariants(got))
+		require.Len(t, got.DesiredIntents, 1)
+		require.Equal(t, subscriptionderive.IntentNMISchedulePause, got.DesiredIntents[0].Kind)
+		require.False(t, got.DesiredIntents[0].Pause)
+
+		for _, source := range []string{"webhook", "probe", "action"} {
+			other := readback
+			other.ID = uuid.MustParse("00000000-0000-0000-0000-000000000002")
+			other.Source = source
+			in.Observations = []subscriptionderive.ObservationFact{readback, other}
+			got := subscriptionderive.Derive(in)
+			require.Equal(t, models.StatusActive, got.Status, source)
+			require.True(t, got.CancelAtPeriodEnd, source)
+			require.NotNil(t, got.EndReason, source)
+			require.Equal(t, models.EndReasonProviderEnded, *got.EndReason, source)
+			require.Len(t, got.DesiredIntents, 1, source)
+			require.Equal(t, subscriptionderive.IntentProviderCancel, got.DesiredIntents[0].Kind, source)
+		}
 	})
 
 	t.Run("externally_paused_already_cancel_at_period_end_waits_for_period_end", func(t *testing.T) {
@@ -254,7 +301,6 @@ func TestDerivePausedScheduleReconciliation(t *testing.T) {
 			CreatedAt:          created,
 			Now:                now,
 			Policy:             collection.DefaultPolicy,
-			Controls:           subscriptionderive.MerchantControls{TerminalCancelsArmed: true},
 			Facts: []subscriptionderive.Fact{{
 				ID: uuid.New(), Type: subscriptionderive.FactOpeningAgreement, EffectiveAt: created,
 				Opening: &subscriptionderive.OpeningAgreementPayload{

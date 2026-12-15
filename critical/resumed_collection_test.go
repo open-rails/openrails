@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -492,17 +493,26 @@ func TestResumedCollection(t *testing.T) {
 		hold.Release()
 		settleOperations(t, fleet)
 
-		held := subscriptionState(t, n.a, n.sub.ID, "past_due")
-		require.NotNil(t, held.Dunning)
-		require.Nil(t, held.Dunning.NextRetryAt)
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
+		require.Nil(t, ended.Dunning)
+		require.NotNil(t, ended.EndReason)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Len(t, n.p.charges(), 2, "the final retry actually ran")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "confirmed exhaustion ends grace")
-		require.Zero(t, n.intents(t, "provider_cancel", ""), "the provider stop is held")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending queues the provider stop")
+		n.a.clock.Advance(8 * 24 * time.Hour)
+		wakeOperations(t, fleet)
+		eventually(t, func() bool {
+			return allHeld(t, n.a.world, n.a.alpha, "provider_cancel", 1, incidents.HoldControls, incidents.ControlDisarmed)
+		}, 20*time.Second, 20*time.Millisecond, "only the provider stop waits on arming")
+		require.True(t, n.p.core.ScheduleLive(n.schedule))
 
 		armDestructive(t, n.a, true)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, n.a, n.sub.ID, "ended")
-		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "arming queues the provider stop")
+		wakeOperations(t, fleet)
+		eventually(t, func() bool { return n.intents(t, "provider_cancel", "succeeded") == 1 },
+			20*time.Second, 20*time.Millisecond, "arming releases the provider stop")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "arming releases the existing stop")
+		require.False(t, n.p.core.ScheduleLive(n.schedule))
 		require.Len(t, n.p.charges(), 2, "arming never retries the exhausted charge")
 	})
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -30,7 +29,7 @@ const (
 	// EndAdviceDeferred: the network's advice deferred every retry past the
 	// next renewal.
 	EndAdviceDeferred
-	// EndHeldOutcome: a terminal outcome waited for a control to lift.
+	// EndHeldOutcome: a held terminal outcome is due for a fresh check.
 	EndHeldOutcome
 	// EndPolicySpent: a retry came due on a case whose charged declines
 	// already spend the merchant's current, lowered policy; it ends then,
@@ -61,12 +60,6 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 		}
 		return true, CancelIssuerDeferred, nil
 	case EndHeldOutcome:
-		if locked.CollectionPolicy == models.CollectionPolicyNMISchedule {
-			c, err := controls.Load(ctx, d.Gen(ctx), locked.MerchantID)
-			if err != nil || !c.DestructiveArmed {
-				return false, "", err
-			}
-		}
 		ok, err := waitEnded(ctx, d, locked, collection.WaitHeld, now)
 		return ok, "", err
 	case EndPolicySpent:
@@ -87,8 +80,8 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 // ApplyDueEnd applies e to subID in one atomic transaction (subscription row
 // lock, premise re-check, stale-record guard, lifecycle transition,
 // product_access recomputation, and enqueuing any follow-up external
-// provider_cancel in billing.actions). A held NMI terminal outcome is
-// reprojected once its merchant arms destructive writes.
+// provider_cancel in billing.actions). Local subscription endings execute
+// regardless of writes=readonly or destructive_armed=false.
 func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd) (bool, error) {
 	now := s.now()
 	applied := false
@@ -113,11 +106,6 @@ func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB
 		}
 		ok, cancelReason, err := e.holds(ctx, txdb, locked, now)
 		if err != nil || !ok {
-			return err
-		}
-		if e == EndHeldOutcome && locked.CollectionPolicy == models.CollectionPolicyNMISchedule {
-			out, err := s.ReprojectAndSync(ctx, txdb, locked.ID, now, ReprojectOptions{})
-			applied = out.Changed
 			return err
 		}
 		// An end its PSP's record does not reach waits, the row as it is,
@@ -178,21 +166,9 @@ func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB
 	return applied, nil
 }
 
-// heldSubject is a held outcome's item on the hold of its control.
-func heldSubject(id uuid.UUID) string { return "subscription:" + id.String() }
-
-// heldByArming is the merchant's destructive arming when it is disarmed: the
-// control a terminal outcome its gate refused waits on.
-func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) string {
-	if c, err := controls.Load(ctx, d.Gen(ctx), merchantID); err == nil && !c.DestructiveArmed {
-		return incidents.ControlDisarmed
-	}
-	return ""
-}
-
 // raiseTerminalHeld records a terminal outcome a hold refused as an item of
 // the merchant's held endings, on d, the caller's transaction.
-func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d *db.DB, sub *models.Subscription, held TerminalHold, action string, extra map[string]any, now time.Time) error {
+func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d *db.DB, sub *models.Subscription, held TerminalHold, action string, extra map[string]any) error {
 	facts := map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "status": sub.Status, "refusal": held.Reason, "remedy": held.Remedy}
 	maps.Copy(facts, extra)
 	evidence, err := json.Marshal(facts)

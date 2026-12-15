@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const appendProviderScheduleObservation = `-- name: AppendProviderScheduleObservation :exec
+const appendProviderScheduleObservation = `-- name: AppendProviderScheduleObservation :one
 INSERT INTO billing.provider_schedule_observations (
     merchant_id,
     psp_id,
@@ -65,6 +65,7 @@ INSERT INTO billing.provider_schedule_observations (
     $24::bytea
 )
 ON CONFLICT (merchant_id, psp_id, rail_subscription_key, observation_source, observed_at, state_digest) DO NOTHING
+RETURNING id
 `
 
 type AppendProviderScheduleObservationParams struct {
@@ -94,8 +95,8 @@ type AppendProviderScheduleObservationParams struct {
 	StateDigest        []byte
 }
 
-func (q *Queries) AppendProviderScheduleObservation(ctx context.Context, arg AppendProviderScheduleObservationParams) error {
-	_, err := q.db.Exec(ctx, appendProviderScheduleObservation,
+func (q *Queries) AppendProviderScheduleObservation(ctx context.Context, arg AppendProviderScheduleObservationParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, appendProviderScheduleObservation,
 		arg.MerchantID,
 		arg.PspID,
 		arg.Rail,
@@ -121,7 +122,9 @@ func (q *Queries) AppendProviderScheduleObservation(ctx context.Context, arg App
 		arg.ExhaustiveRoster,
 		arg.StateDigest,
 	)
-	return err
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const appendSubscriptionFact = `-- name: AppendSubscriptionFact :exec
