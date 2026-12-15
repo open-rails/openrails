@@ -271,11 +271,7 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
 	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid - i.credited_amount, i.voided_at
 FROM billing.invoices i
 WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
-  AND i.voided_at >= $2 AND i.voided_at < $3 AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
-  AND NOT EXISTS (SELECT 1 FROM billing.usage_line_postings a
-    JOIN billing.invoice_lines l ON l.merchant_id = a.merchant_id AND l.id = a.line_id
-    JOIN billing.payments d ON d.merchant_id = a.merchant_id AND d.id = a.adjustment_payment_id
-    WHERE l.merchant_id = i.merchant_id AND l.invoice_id = i.id AND a.posted_at = i.voided_at)`
+  AND i.voided_at >= $2 AND i.voided_at < $3 AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id")
 
 	// reversalAt dates a usage payment's reversal r: when it occurred, but a
 	// won dispute when it was resolved (its receivable_change written), if
@@ -283,8 +279,7 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
 	reversalAt = `CASE WHEN r.reversal_kind = 'dispute_reversal' THEN GREATEST(r.occurred_at, r.receivable_change_at) ELSE r.occurred_at END`
 
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
-	// a reversal dated in [$2, $3) reversed, in the order they were stored
-	// (at one instant a won dispute follows the chargebacks it may recover),
+	// a reversal dated in [$2, $3) reversed, in the ledger's movement order,
 	// with what each reopened or settled of what is owed. The hit CTE splits
 	// reversalAt into sargable occurred_at / dispute_reversal branches.
 	revenueUsageReversalsSQL = `WITH hit AS (
@@ -314,7 +309,7 @@ FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id
 JOIN billing.payments sale ON sale.merchant_id = r.merchant_id AND sale.id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
   AND (r.reversal_kind = 'refund' OR r.receivable_change IS NOT NULL) AND NOT ` + moneyutil.ExcludedTestPSP("r.merchant_id", "r.psp_id") + `
-ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
+ORDER BY r.refunded_payment_id, GREATEST(r.created_at, r.occurred_at), r.reversal_kind = 'dispute_reversal', r.id`
 
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
 	// a currency) open at $2, with their movements before $3.
@@ -373,8 +368,10 @@ FROM grid g`
     FROM billing.usage_line_postings p
     JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
     JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
-    WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND (l.source IS DISTINCT FROM 'chargeback' OR EXISTS (
-        SELECT 1 FROM billing.payments src WHERE src.merchant_id = p.merchant_id AND src.id = p.adjustment_payment_id AND src.reversal_kind = 'refund')) AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
+    WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND (l.source IS DISTINCT FROM 'chargeback' OR (
+        SELECT src.reversal_kind FROM billing.payments src
+        WHERE src.merchant_id = p.merchant_id AND src.id = p.adjustment_payment_id
+    ) = 'refund') AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
     UNION ALL
     SELECT i.currency, (l.amount - l.discount_amount + l.tax_amount), l.created_at AS at
     FROM billing.invoice_lines l
@@ -398,10 +395,6 @@ FROM grid g`
     SELECT i.currency, -(i.total - i.amount_paid - i.credited_amount), i.voided_at FROM billing.invoices i
     WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
     AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
-    AND NOT EXISTS (SELECT 1 FROM billing.usage_line_postings a
-    JOIN billing.invoice_lines l ON l.merchant_id = a.merchant_id AND l.id = a.line_id
-    JOIN billing.payments d ON d.merchant_id = a.merchant_id AND d.id = a.adjustment_payment_id
-    WHERE l.merchant_id = i.merchant_id AND l.invoice_id = i.id AND a.posted_at = i.voided_at AND d.reversal_kind = 'dispute_reversal')
     UNION ALL
     SELECT cn.currency, -cn.applied_to_invoice_amount, cn.issued_at FROM billing.credit_notes cn
     JOIN billing.invoices i ON i.merchant_id = cn.merchant_id AND i.id = cn.invoice_id AND i.origin = 'usage'
@@ -844,16 +837,16 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			last = original
 			exposure = ledger.UsageReversalExposure{Principal: applied, Excess: max(charged-applied, 0)}
 		}
-		change, refund := exposure.Apply(ledger.ReversalKind(kind), amount, originalOverpayment && reason == string(billing.RefundOverpayment))
+		_, refund, loss := exposure.Apply(ledger.ReversalKind(kind), amount, originalOverpayment && reason == string(billing.RefundOverpayment))
 		switch ledger.ReversalKind(kind) {
 		case ledger.ReversalRefund:
 			if reason != string(billing.RefundOverpayment) {
 				post(currency, "", at, ledger.Refunds, -refund)
 			}
 		case ledger.ReversalChargeback:
-			post(currency, "", at, ledger.Chargebacks, -max(change-owed, 0))
+			post(currency, "", at, ledger.Chargebacks, -max(loss-owed, 0))
 		case ledger.ReversalDisputeWon:
-			post(currency, "", at, ledger.Chargebacks, max(-change-returned-owed-held, 0))
+			post(currency, "", at, ledger.Chargebacks, max(-loss-returned-owed-held, 0))
 		}
 	}
 	return revRows.Err()

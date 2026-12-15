@@ -30,7 +30,7 @@ import (
 func stripeNotice(t *testing.T, id, kind string, object stripemock.Object) []byte {
 	t.Helper()
 	if strings.HasPrefix(kind, "charge.dispute.") {
-		object = stripeFixtureBalanceTransactions(t, object)
+		object = stripeFixtureBalanceTransactions(t, object, 0)
 	}
 	body, err := json.Marshal(map[string]any{"id": id, "object": "event", "type": kind, "created": time.Now().Unix(), "livemode": false, "data": map[string]any{"object": object}})
 	require.NoError(t, err)
@@ -40,7 +40,7 @@ func stripeNotice(t *testing.T, id, kind string, object stripemock.Object) []byt
 // stripeFixtureBalanceTransactions supplies Stripe's cash evidence for the
 // ordinary full-dispute fixtures. Scenarios about claim-only or partial
 // movements set their own balance_transactions.
-func stripeFixtureBalanceTransactions(t *testing.T, obj stripemock.Object) stripemock.Object {
+func stripeFixtureBalanceTransactions(t *testing.T, obj stripemock.Object, creditedAt int64) stripemock.Object {
 	t.Helper()
 	if _, explicit := obj["balance_transactions"]; explicit {
 		return obj
@@ -68,12 +68,24 @@ func stripeFixtureBalanceTransactions(t *testing.T, obj stripemock.Object) strip
 	}
 	moves := []stripemock.Object{{"id": "txn_fixture_debit_" + d.ID, "amount": -d.Amount, "currency": d.Currency, "created": d.Created, "reporting_category": "dispute"}}
 	if status == "won" {
-		moves = append(moves, stripemock.Object{"id": "txn_fixture_credit_" + d.ID, "amount": d.Amount, "currency": d.Currency, "created": d.Created, "reporting_category": "dispute_reversal"})
+		if creditedAt == 0 {
+			creditedAt = d.Created
+		}
+		moves = append(moves, stripemock.Object{"id": "txn_fixture_credit_" + d.ID, "amount": d.Amount, "currency": d.Currency, "created": creditedAt, "reporting_category": "dispute_reversal"})
 	}
 	var out stripemock.Object
 	require.NoError(t, json.Unmarshal(raw, &out))
 	out["balance_transactions"] = moves
 	return out
+}
+
+// stripeFixtureWin keeps the original withdrawal date and dates the issuer
+// credit after any intervening refund.
+func stripeFixtureWin(t *testing.T, a *authorityWorld, dispute stripemock.Object) stripemock.Object {
+	t.Helper()
+	a.clock.Advance(time.Second)
+	dispute["status"] = "won"
+	return stripeFixtureBalanceTransactions(t, dispute, a.clock.Now().Unix())
 }
 
 func stripeSignature(body []byte, secret string) string {

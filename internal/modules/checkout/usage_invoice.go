@@ -127,7 +127,7 @@ func (s *Collector) destructiveUsageInvoice(ctx context.Context, id uuid.UUID, k
 			}
 			return changed, err
 		}
-		changed, err := usage.VoidInvoice(ctx, txDB, invoice, s.now())
+		changed, err := usage.VoidInvoice(ctx, txDB, invoice, invoice, s.now())
 		if err == nil && !changed {
 			err = ErrUsageActionNotAllowed
 		}

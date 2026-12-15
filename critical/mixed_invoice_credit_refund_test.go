@@ -566,18 +566,19 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	payment := m.buy(t, "mixed-dispute-around-refund")
 	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	charge, intent := m.charge(t, payment)
+	a.clock.Advance(time.Second)
 	dispute := stripemock.Object{"id": "dp_credit_line", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix()}
 	m.notice(t, "evt_credit_line_dispute", "charge.dispute.created", dispute)
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
+	a.clock.Advance(time.Second)
 	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(90_000_000), Reason: "Return the toolkit"}, openrails.WithIdempotencyKey("toolkit-return"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.Equal(t, decUSD(-90_000_000), refund.Amount)
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 
-	dispute["status"] = "won"
-	m.notice(t, "evt_credit_line_dispute_won", "charge.dispute.closed", dispute)
+	m.notice(t, "evt_credit_line_dispute_won", "charge.dispute.closed", stripeFixtureWin(t, a, dispute))
 	read, err := a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 3, "the chargeback, the refund and the won dispute are recorded")

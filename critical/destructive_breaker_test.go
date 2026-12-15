@@ -228,7 +228,7 @@ func configManager(t *testing.T, a *authorityWorld) (authtest.User, string) {
 	t.Helper()
 	user := authtest.NewUser(t, a.auth)
 	role, err := a.auth.Groups().CreateRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "breaker-config-" + user.ID[:8],
-		Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigManage))}})
+		Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))}})
 	require.NoError(t, err)
 	_, err = a.auth.Groups().SetRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
 	require.NoError(t, err)

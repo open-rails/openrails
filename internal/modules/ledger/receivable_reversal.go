@@ -23,8 +23,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// SyncUsageReversals records, once each and in the order they were stored
-// (at one instant a won dispute after the chargebacks it may recover), the
+// SyncUsageReversals records, once each in the order their cash was confirmed
+// (at one instant an issuer credit follows the debits it may recover), the
 // chargebacks and won disputes of a usage invoice payment, in the caller's
 // transaction. A chargeback reopens what the payment settled, less what its
 // refunds already gave back: the usage was delivered and the network took
@@ -58,7 +58,7 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 	if err := q.LockUsagePaymentReversals(ctx, gen.LockUsagePaymentReversalsParams{MerchantID: merchantID, PaymentID: p.ID}); err != nil {
 		return err
 	}
-	pending, err := q.HasPendingRefundForPayment(ctx, gen.HasPendingRefundForPaymentParams{MerchantID: merchantID, PaymentID: p.ID})
+	pending, err := q.HasSentPendingRefundForPayment(ctx, gen.HasSentPendingRefundForPaymentParams{MerchantID: merchantID, PaymentID: p.ID})
 	if err != nil || pending {
 		return err
 	}
@@ -75,7 +75,7 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 		if kind == ReversalDisputeWon && r.ChargebackPaymentID == nil {
 			continue
 		}
-		change, _ := exposure.Apply(kind, r.Amount, isOriginalOverpayment(r, p.ID))
+		change, _, _ := exposure.Apply(kind, r.Amount, isOriginalOverpayment(r, p.ID))
 		if kind == ReversalChargeback {
 			if r.ReceivableChange != nil {
 				change = *r.ReceivableChange
@@ -224,7 +224,7 @@ func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoic
 		off = max(min(usage.Due(invoice), claim), 0)
 	}
 	if off > 0 {
-		if _, err := usage.WriteDownReopened(ctx, d, invoice, off, claim, recovery, now); err != nil {
+		if err := usage.WriteDownReopened(ctx, d, invoice, off, claim, recovery, now); err != nil {
 			return 0, err
 		}
 	}
@@ -313,15 +313,17 @@ func ResolveWonReopened(ctx context.Context, d *db.DB, merchantID, invoiceID uui
 // checkout installs it (intents.RefundOverpayment).
 var RefundOverpaid func(ctx context.Context, d *db.DB, paymentID, source uuid.UUID, excess int64, clock clockwork.Clock) error
 
-// UsageReversalExposure bounds cash movements to the principal a receipt
-// actually settled. An overpayment refund gives back only unapplied cash.
+// UsageReversalExposure bounds loss to a receipt's original cash and reopened
+// debt to the principal it settled. A refund of the original overpayment
+// gives back only unapplied cash.
 type UsageReversalExposure struct {
 	Principal, Excess int64
 	outstanding       big.Int
-	reopened          int64
+	loss              int64
 }
 
-func (e *UsageReversalExposure) Apply(kind ReversalKind, amount int64, overpayment bool) (debtChange, refundPrincipal int64) {
+func (e *UsageReversalExposure) Apply(kind ReversalKind, amount int64, overpayment bool) (debtChange, refundPrincipal, chargebackChange int64) {
+	reopened := max(e.loss-e.Excess, 0)
 	switch kind {
 	case ReversalRefund:
 		if overpayment {
@@ -333,20 +335,16 @@ func (e *UsageReversalExposure) Apply(kind ReversalKind, amount int64, overpayme
 	case ReversalChargeback, ReversalDisputeWon:
 		e.outstanding.Sub(&e.outstanding, big.NewInt(amount))
 	}
-	var debt big.Int
-	debt.Sub(&e.outstanding, big.NewInt(e.Excess))
-	if debt.Sign() < 0 {
-		debt.SetInt64(0)
+	// Include unapplied original cash in the loss. Debt excludes it.
+	loss := e.Principal + e.Excess
+	if e.outstanding.Sign() <= 0 {
+		loss = 0
+	} else if e.outstanding.Cmp(big.NewInt(loss)) < 0 {
+		loss = e.outstanding.Int64()
 	}
-	var target int64
-	if debt.Cmp(big.NewInt(e.Principal)) >= 0 {
-		target = e.Principal
-	} else {
-		target = debt.Int64()
-	}
-	debtChange = target - e.reopened
-	e.reopened = target
-	return debtChange, refundPrincipal
+	chargebackChange = loss - e.loss
+	e.loss = loss
+	return max(loss-e.Excess, 0) - reopened, refundPrincipal, chargebackChange
 }
 
 func isOriginalOverpayment(r gen.BillingPayment, original uuid.UUID) bool {

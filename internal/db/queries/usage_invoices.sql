@@ -482,13 +482,12 @@ UPDATE billing.payments SET receivable_change = sqlc.arg(change)::bigint, receiv
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND receivable_change IS NULL;
 
 -- name: ListUsagePaymentReversals :many
--- A usage invoice payment's settled reversals (refunds, chargebacks and won
--- disputes), in the order they were stored; at one instant a won dispute
--- follows the chargebacks it may recover.
+-- A usage invoice payment's settled reversals, ordered by when the movement
+-- was known. A refund reservation only enters that order once it settles.
 SELECT * FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = sqlc.arg(payment_id)::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
-ORDER BY created_at, reversal_kind = 'dispute_reversal', id;
+ORDER BY GREATEST(created_at, occurred_at), reversal_kind = 'dispute_reversal', id;
 
 -- name: GetReopenedInvoice :one
 -- The usage invoice of its own a chargeback's reopened debt was billed on.
