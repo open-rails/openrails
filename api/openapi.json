@@ -7669,6 +7669,74 @@
         "x-openrails-error-sets": [
           "tier:merchant"
         ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "UpdateSubscription",
+        "description": "UpdateSubscription updates mutable engine-owned subscription settings such as consolidate_with_usage, returning the updated subscription. Provider-owned subscriptions refuse consolidate_with_usage=true.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSubscriptionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
       }
     },
     "/v1/subscriptions/{id}/history": {
@@ -14718,7 +14786,7 @@
           "app"
         ],
         "operationId": "CreateUsageBackfill",
-        "description": "CreateUsageBackfill submits 1 to billing.MaxUsageEvents historical usage events dated up to 35 days back (bypassing the 6-day POST /v1/usage/events cutoff) into open billing periods while refusing any event that falls in a closed (invoiced) period with usage_period_closed. Batches of up to billing.UsageBackfillSyncLimit (1,000) events run synchronously; larger batches enqueue an asynchronous background job.",
+        "description": "CreateUsageBackfill submits historical usage events or a closed-period re-rating window. Under the default closed_period_mode=\"refuse\", closed billing periods are rejected with usage_period_closed. Under closed_period_mode=\"preview\", closed periods compute deterministic expected-vs-billed diffs with a canonical SHA-256 diff_digest and park the job in pending_confirmation until applied or discarded.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -14805,7 +14873,7 @@
           "app"
         ],
         "operationId": "GetUsageBackfill",
-        "description": "GetUsageBackfill returns the status, counts, and per-event refusal details of a usage backfill job.",
+        "description": "GetUsageBackfill returns the status, counts, refusal details, and closed-period diffs of a usage backfill job.",
         "parameters": [
           {
             "name": "id",
@@ -14856,6 +14924,161 @@
         ],
         "x-openrails-error-sets": [
           "tier:application",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/usage/backfills/{id}/apply": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "ApplyUsageBackfill",
+        "description": "ApplyUsageBackfill confirms a pending_confirmation closed-period backfill after verifying expected_diff_digest. It idempotently emits GAAP credit notes (diff < 0) or finalized merchant adjustment invoices (diff > 0), commits staged events to ClickHouse, and marks the job completed. Requires Idempotency-Key.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyUsageBackfillParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBackfill"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/usage/backfills/{id}/discard": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "DiscardUsageBackfill",
+        "description": "DiscardUsageBackfill explicitly discards a pending_confirmation closed-period backfill without modifying ClickHouse or issuing any credit notes or adjustment invoices.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardUsageBackfillParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBackfill"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
           "event_store"
         ]
       }
@@ -24387,6 +24610,14 @@
           "psp"
         ]
       },
+      "ApplyUsageBackfillParams": {
+        "type": "object",
+        "properties": {
+          "expected_diff_digest": {
+            "type": "string"
+          }
+        }
+      },
       "ApprovePendingActionsParams": {
         "type": "object",
         "properties": {
@@ -27635,6 +27866,27 @@
             "items": {
               "$ref": "#/components/schemas/UsageEvent"
             }
+          },
+          "closed_period_mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "refuse"
+            ]
+          },
+          "window_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -30366,6 +30618,14 @@
           "discarded",
           "skipped"
         ]
+      },
+      "DiscardUsageBackfillParams": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
       },
       "Discount": {
         "type": "object",
@@ -42857,6 +43117,9 @@
               "provider"
             ]
           },
+          "consolidate_with_usage": {
+            "type": "boolean"
+          },
           "recovery": {
             "$ref": "#/components/schemas/PaymentRecovery"
           },
@@ -43154,6 +43417,7 @@
         },
         "required": [
           "collection_policy",
+          "consolidate_with_usage",
           "dunning",
           "id",
           "customer_id",
@@ -45513,6 +45777,14 @@
           }
         }
       },
+      "UpdateSubscriptionParams": {
+        "type": "object",
+        "properties": {
+          "consolidate_with_usage": {
+            "type": "boolean"
+          }
+        }
+      },
       "Usage": {
         "type": "object",
         "properties": {
@@ -45591,9 +45863,18 @@
             "type": "string",
             "enum": [
               "completed",
+              "discarded",
               "failed",
+              "pending_confirmation",
               "queued",
               "running"
+            ]
+          },
+          "closed_period_mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "refuse"
             ]
           },
           "total_events": {
@@ -45611,6 +45892,15 @@
               "$ref": "#/components/schemas/UsageEventRefusal"
             }
           },
+          "diff_digest": {
+            "type": "string"
+          },
+          "diffs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBackfillDiff"
+            }
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -45623,6 +45913,14 @@
             "type": "string",
             "format": "date-time"
           },
+          "confirmed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "discarded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "last_error": {
             "type": "string"
           }
@@ -45631,11 +45929,131 @@
           "id",
           "reason",
           "status",
+          "closed_period_mode",
           "total_events",
           "accepted_count",
           "refused_count",
           "refused",
           "created_at"
+        ]
+      },
+      "UsageBackfillDiff": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "target_invoice_id": {
+            "type": "string"
+          },
+          "billed_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "expected_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "diff_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBackfillDiffLine"
+            }
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "adjustment_invoice",
+              "credit_note",
+              "none"
+            ]
+          },
+          "credit_note_id": {
+            "type": "string"
+          },
+          "adjustment_invoice_id": {
+            "type": "string"
+          },
+          "applied_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "period_starts_at",
+          "period_ends_at",
+          "target_invoice_id",
+          "billed_amount",
+          "expected_amount",
+          "diff_amount",
+          "lines",
+          "resolution"
+        ]
+      },
+      "UsageBackfillDiffLine": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string"
+          },
+          "price_id": {
+            "type": "string"
+          },
+          "customer_price_override_id": {
+            "type": "string"
+          },
+          "billed_quantity": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "expected_quantity": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "billed_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "expected_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "diff_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          }
+        },
+        "required": [
+          "meter_key",
+          "billed_quantity",
+          "expected_quantity",
+          "billed_amount",
+          "expected_amount",
+          "diff_amount"
         ]
       },
       "UsageBillingAccount": {

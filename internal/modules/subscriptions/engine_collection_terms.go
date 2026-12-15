@@ -226,8 +226,10 @@ func EngineCollectionDue(sub *models.Subscription, c collection.Case, hasCase bo
 }
 
 // EngineRenewalDue reports a live engine renewal whose period has ended.
+// Subscriptions configured with ConsolidateWithUsage renew onto the customer's
+// period usage invoice instead of standalone renewal collection.
 func EngineRenewalDue(sub *models.Subscription, at time.Time) bool {
-	return sub != nil && !sub.CancelAtPeriodEnd && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
+	return sub != nil && !sub.ConsolidateWithUsage && !sub.CancelAtPeriodEnd && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
 		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue)
 }
 

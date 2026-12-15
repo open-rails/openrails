@@ -60,6 +60,30 @@ func (id *UsageBackfillID) UnmarshalText(text []byte) error {
 	return err
 }
 
+// UsageBackfillDiffID names one closed-period expected-vs-billed backfill diff.
+type UsageBackfillDiffID uuid.UUID
+
+const usageBackfillDiffIDPrefix = "bfd_"
+
+// ParseUsageBackfillDiffID parses a prefixed usage backfill diff id (bfd_<uuid>);
+// "" is the zero id.
+func ParseUsageBackfillDiffID(s string) (UsageBackfillDiffID, error) {
+	u, err := parsePrefixedID("usage backfill diff", usageBackfillDiffIDPrefix, s)
+	return UsageBackfillDiffID(u), err
+}
+
+func (id UsageBackfillDiffID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id UsageBackfillDiffID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id UsageBackfillDiffID) String() string {
+	return formatPrefixedID(usageBackfillDiffIDPrefix, uuid.UUID(id))
+}
+func (id UsageBackfillDiffID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id *UsageBackfillDiffID) UnmarshalText(text []byte) error {
+	parsed, err := ParseUsageBackfillDiffID(string(text))
+	*id = parsed
+	return err
+}
+
 // UsageCorrectionAction is the operation recorded in a UsageEventCorrection.
 type UsageCorrectionAction string
 
@@ -72,10 +96,31 @@ const (
 type UsageBackfillStatus string
 
 const (
-	UsageBackfillQueued    UsageBackfillStatus = "queued"
-	UsageBackfillRunning   UsageBackfillStatus = "running"
-	UsageBackfillCompleted UsageBackfillStatus = "completed"
-	UsageBackfillFailed    UsageBackfillStatus = "failed"
+	UsageBackfillQueued              UsageBackfillStatus = "queued"
+	UsageBackfillRunning             UsageBackfillStatus = "running"
+	UsageBackfillPendingConfirmation UsageBackfillStatus = "pending_confirmation"
+	UsageBackfillCompleted           UsageBackfillStatus = "completed"
+	UsageBackfillDiscarded           UsageBackfillStatus = "discarded"
+	UsageBackfillFailed              UsageBackfillStatus = "failed"
+)
+
+// UsageBackfillClosedPeriodMode controls how a backfill handles events or
+// windows covering closed (finalized) billing periods.
+type UsageBackfillClosedPeriodMode string
+
+const (
+	UsageBackfillClosedPeriodRefuse  UsageBackfillClosedPeriodMode = "refuse"
+	UsageBackfillClosedPeriodPreview UsageBackfillClosedPeriodMode = "preview"
+)
+
+// UsageBackfillDiffResolution is the financial settlement artifact for a
+// closed-period backfill diff.
+type UsageBackfillDiffResolution string
+
+const (
+	UsageBackfillDiffNone              UsageBackfillDiffResolution = "none"
+	UsageBackfillDiffCreditNote        UsageBackfillDiffResolution = "credit_note"
+	UsageBackfillDiffAdjustmentInvoice UsageBackfillDiffResolution = "adjustment_invoice"
 )
 
 // UsageEventSnapshot captures the active state of a usage event immediately
@@ -131,25 +176,81 @@ type VoidUsageEventParams struct {
 	Reason string `json:"reason"`
 }
 
-// CreateUsageBackfillParams submits 1 to MaxUsageEvents historical usage events
-// dated within the 35-day ingest window into open billing periods.
+// CreateUsageBackfillParams submits historical usage events or a closed-period
+// re-rating window. When ClosedPeriodMode is "preview", closed periods produce
+// deterministic expected-vs-billed diffs parked in pending_confirmation until
+// explicitly applied or discarded.
 type CreateUsageBackfillParams struct {
-	Reason string       `json:"reason"`
-	Events []UsageEvent `json:"events"`
+	Reason           string                        `json:"reason"`
+	Events           []UsageEvent                  `json:"events,omitempty"`
+	ClosedPeriodMode UsageBackfillClosedPeriodMode `json:"closed_period_mode,omitempty"`
+	WindowFrom       *time.Time                    `json:"window_from,omitempty"`
+	WindowTo         *time.Time                    `json:"window_to,omitempty"`
+	CustomerIDs      []CustomerID                  `json:"customer_ids,omitempty"`
+}
+
+// ApplyUsageBackfillParams confirms and applies a pending_confirmation
+// closed-period backfill after verifying its canonical diff digest.
+type ApplyUsageBackfillParams struct {
+	ExpectedDiffDigest string `json:"expected_diff_digest"`
+}
+
+// DiscardUsageBackfillParams explicitly discards a pending_confirmation
+// closed-period backfill without modifying ClickHouse or invoices.
+type DiscardUsageBackfillParams struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// UsageBackfillDiffLine is one meter/cell/price breakdown entry of a
+// closed-period expected-vs-billed backfill diff.
+type UsageBackfillDiffLine struct {
+	MeterKey                string                   `json:"meter_key"`
+	Cell                    string                   `json:"cell,omitempty"`
+	PriceID                 *PriceID                 `json:"price_id,omitempty"`
+	CustomerPriceOverrideID *CustomerPriceOverrideID `json:"customer_price_override_id,omitempty"`
+	BilledQuantity          catalog.Decimal          `json:"billed_quantity"`
+	ExpectedQuantity        catalog.Decimal          `json:"expected_quantity"`
+	BilledAmount            catalog.Decimal          `json:"billed_amount"`
+	ExpectedAmount          catalog.Decimal          `json:"expected_amount"`
+	DiffAmount              catalog.Decimal          `json:"diff_amount"`
+}
+
+// UsageBackfillDiff is one deterministic closed-period expected-vs-billed diff
+// computed for an immutable issued usage invoice.
+type UsageBackfillDiff struct {
+	ID                  UsageBackfillDiffID         `json:"id"`
+	CustomerID          CustomerID                  `json:"customer_id"`
+	Currency            catalog.Currency            `json:"currency"`
+	PeriodStartsAt      time.Time                   `json:"period_starts_at"`
+	PeriodEndsAt        time.Time                   `json:"period_ends_at"`
+	TargetInvoiceID     InvoiceID                   `json:"target_invoice_id"`
+	BilledAmount        catalog.Decimal             `json:"billed_amount"`
+	ExpectedAmount      catalog.Decimal             `json:"expected_amount"`
+	DiffAmount          catalog.Decimal             `json:"diff_amount"`
+	Lines               []UsageBackfillDiffLine     `json:"lines"`
+	Resolution          UsageBackfillDiffResolution `json:"resolution"`
+	CreditNoteID        *CreditNoteID               `json:"credit_note_id,omitempty"`
+	AdjustmentInvoiceID *InvoiceID                  `json:"adjustment_invoice_id,omitempty"`
+	AppliedAt           *time.Time                  `json:"applied_at,omitempty"`
 }
 
 // UsageBackfill is the status and result of a synchronous or asynchronous
 // usage event backfill job.
 type UsageBackfill struct {
-	ID            UsageBackfillID     `json:"id"`
-	Reason        string              `json:"reason"`
-	Status        UsageBackfillStatus `json:"status"`
-	TotalEvents   int                 `json:"total_events"`
-	AcceptedCount int                 `json:"accepted_count"`
-	RefusedCount  int                 `json:"refused_count"`
-	Refused       []UsageEventRefusal `json:"refused"`
-	CreatedAt     time.Time           `json:"created_at"`
-	StartedAt     *time.Time          `json:"started_at,omitempty"`
-	CompletedAt   *time.Time          `json:"completed_at,omitempty"`
-	LastError     *string             `json:"last_error,omitempty"`
+	ID               UsageBackfillID               `json:"id"`
+	Reason           string                        `json:"reason"`
+	Status           UsageBackfillStatus           `json:"status"`
+	ClosedPeriodMode UsageBackfillClosedPeriodMode `json:"closed_period_mode"`
+	TotalEvents      int                           `json:"total_events"`
+	AcceptedCount    int                           `json:"accepted_count"`
+	RefusedCount     int                           `json:"refused_count"`
+	Refused          []UsageEventRefusal           `json:"refused"`
+	DiffDigest       *string                       `json:"diff_digest,omitempty"`
+	Diffs            []UsageBackfillDiff           `json:"diffs,omitempty"`
+	CreatedAt        time.Time                     `json:"created_at"`
+	StartedAt        *time.Time                    `json:"started_at,omitempty"`
+	CompletedAt      *time.Time                    `json:"completed_at,omitempty"`
+	ConfirmedAt      *time.Time                    `json:"confirmed_at,omitempty"`
+	DiscardedAt      *time.Time                    `json:"discarded_at,omitempty"`
+	LastError        *string                       `json:"last_error,omitempty"`
 }

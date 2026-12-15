@@ -90,8 +90,12 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
     OR EXISTS (
         SELECT 1 FROM billing.usage_backfill_jobs ubj
         WHERE ubj.merchant_id = m.id
-          AND ubj.status IN ('completed', 'failed')
-          AND COALESCE(ubj.completed_at, ubj.created_at) < sqlc.arg(usage_backfill_job_cutoff)::timestamptz
+          AND ubj.status IN ('completed', 'discarded', 'failed')
+          AND COALESCE(ubj.completed_at, ubj.discarded_at, ubj.created_at) < sqlc.arg(usage_backfill_job_cutoff)::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.usage_backfill_diffs ubd
+              WHERE ubd.merchant_id = ubj.merchant_id AND ubd.backfill_id = ubj.id
+          )
     )
     OR EXISTS (
         SELECT 1 FROM billing.customer_discounts cd
@@ -250,16 +254,21 @@ WHERE (f.merchant_id, f.event_id) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- Completed or failed usage backfill jobs past retention.
+-- Completed, discarded, or failed usage backfill jobs past retention that have
+-- no permanent closed-period diff audit records.
 -- name: DeleteTerminalUsageBackfillJobsBefore :execrows
 DELETE FROM billing.usage_backfill_jobs j
 WHERE (j.merchant_id, j.id) IN (
     SELECT e.merchant_id, e.id
     FROM billing.usage_backfill_jobs e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND e.status IN ('completed', 'failed')
-      AND COALESCE(e.completed_at, e.created_at) < sqlc.arg(cutoff)::timestamptz
-    ORDER BY COALESCE(e.completed_at, e.created_at)
+      AND e.status IN ('completed', 'discarded', 'failed')
+      AND COALESCE(e.completed_at, e.discarded_at, e.created_at) < sqlc.arg(cutoff)::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.usage_backfill_diffs d
+          WHERE d.merchant_id = e.merchant_id AND d.backfill_id = e.id
+      )
+    ORDER BY COALESCE(e.completed_at, e.discarded_at, e.created_at)
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

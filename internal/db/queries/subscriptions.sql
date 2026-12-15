@@ -570,7 +570,7 @@ FROM (
     SELECT s.merchant_id
       FROM billing.subscriptions s
      WHERE sqlc.arg(include_engine)::boolean
-       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.consolidate_with_usage AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
        AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND NOT EXISTS (
@@ -628,7 +628,7 @@ WITH candidates AS MATERIALIZED (
           FROM billing.subscriptions s
          WHERE sqlc.arg(include_engine)::boolean
            AND s.merchant_id = sqlc.arg(merchant_id)::uuid
-           AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+           AND s.collection_policy = 'engine' AND NOT s.consolidate_with_usage AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
            AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
            AND s.rail = ANY(sqlc.arg(rails)::text[])
            AND NOT EXISTS (
@@ -678,7 +678,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
         -- An engine renewal due that nothing schedules: no open renewal
         -- invoice, or one charged automatically with no next attempt or wait.
      OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
-         AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'past_due')
+         AND sub.collection_policy = 'engine' AND NOT sub.consolidate_with_usage AND sub.status IN ('active', 'past_due')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection'
                            AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
@@ -1107,3 +1107,64 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT cancel_at_period_end
   AND deleted_at IS NULL
 RETURNING *;
+
+-- name: UpdateSubscriptionConsolidateWithUsage :many
+-- Toggles consolidate_with_usage on an engine-owned subscription.
+UPDATE billing.subscriptions
+SET consolidate_with_usage = sqlc.arg(consolidate_with_usage)::boolean,
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz),
+    row_version = row_version + 1
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND collection_policy = 'engine'
+  AND deleted_at IS NULL
+RETURNING *;
+
+-- name: ListDueConsolidatedSubscriptionsForCustomer :many
+-- Locks active or past_due engine-owned consolidated subscriptions for one
+-- customer whose renewal boundary is due by period_end.
+SELECT * FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND collection_policy = 'engine'
+  AND consolidate_with_usage
+  AND deleted_at IS NULL
+  AND NOT cancel_at_period_end
+  AND status IN ('active', 'past_due')
+  AND current_period_ends_at IS NOT NULL
+  AND current_period_ends_at <= sqlc.arg(period_end)::timestamptz
+ORDER BY current_period_ends_at, id
+FOR UPDATE;
+
+-- name: ConsolidatedSubscriptionsDueBy :one
+-- CROSS-MERCHANT: indexed due-work probe for consolidated engine subscriptions
+-- so zero-usage billing cycles still wake up and issue hybrid usage invoices.
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.consolidate_with_usage
+      AND s.collection_policy = 'engine'
+      AND s.deleted_at IS NULL
+      AND NOT s.cancel_at_period_end
+      AND s.status IN ('active', 'past_due')
+      AND s.current_period_ends_at IS NOT NULL
+      AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+)::boolean;
+
+-- name: ListDueConsolidatedAccounts :many
+-- CROSS-MERCHANT: customer accounts with a due consolidated engine subscription
+-- so the usage invoice worker wakes them up even in zero-usage cycles.
+SELECT DISTINCT s.merchant_id, s.customer_id, p.currency::text AS currency,
+       MIN(s.current_period_ends_at)::timestamptz AS due_at
+FROM billing.subscriptions s
+JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
+WHERE s.consolidate_with_usage
+  AND s.collection_policy = 'engine'
+  AND s.deleted_at IS NULL
+  AND NOT s.cancel_at_period_end
+  AND s.status IN ('active', 'past_due')
+  AND s.current_period_ends_at IS NOT NULL
+  AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+  AND p.currency IS NOT NULL
+GROUP BY s.merchant_id, s.customer_id, p.currency
+ORDER BY MIN(s.current_period_ends_at), s.merchant_id, s.customer_id, p.currency
+LIMIT sqlc.arg(row_limit)::int;

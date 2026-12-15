@@ -162,6 +162,17 @@ func (s *Service) InvalidateViewPending(q *gen.Queries, merchantID, customerID u
 // a non-nil error, the event is excluded from CommitUsageTx and its error is
 // recorded in b.Results[i].Err.
 func (b *UsageIntake) FilterEvents(check func(i int, ev *eventstore.UsageEvent) error) {
+	b.PartitionEvents(func(i int, ev *eventstore.UsageEvent) (bool, error) {
+		return false, check(i, ev)
+	})
+}
+
+// PartitionEvents invokes check for each prepared event in b. When check
+// returns a non-nil error, the event is excluded from CommitUsageTx and its
+// error is recorded in b.Results[i].Err. When check returns stage=true and
+// err=nil, the event is withheld from CommitUsageTx (and throttles) without
+// recording a refusal so closed-period preview mode can stage it safely.
+func (b *UsageIntake) PartitionEvents(check func(i int, ev *eventstore.UsageEvent) (stage bool, err error)) {
 	if b == nil {
 		return
 	}
@@ -170,17 +181,21 @@ func (b *UsageIntake) FilterEvents(check func(i int, ev *eventstore.UsageEvent) 
 		if ev == nil || b.Results[i].Err != nil {
 			continue
 		}
-		if err := check(i, ev); err != nil {
+		stage, err := check(i, ev)
+		if err != nil {
 			b.events[i] = nil
 			b.Results[i].Err = err
+			dropped = true
+		} else if stage {
+			b.events[i] = nil
 			dropped = true
 		}
 	}
 	if dropped && len(b.throttled) > 0 {
-		// Rebuild throttled counts excluding dropped items.
+		// Rebuild throttled counts excluding dropped or staged items.
 		b.throttled = map[uuid.UUID][]admissionstate.Count{}
 		for i, it := range b.items {
-			if b.Results[i].Err == nil && len(b.stamped[i].throttles) > 0 {
+			if b.events[i] != nil && b.Results[i].Err == nil && len(b.stamped[i].throttles) > 0 {
 				b.throttled[it.Customer.UUID()] = append(b.throttled[it.Customer.UUID()], b.stamped[i].throttles...)
 			}
 		}

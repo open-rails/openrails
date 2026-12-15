@@ -78,18 +78,32 @@ var meteringRoutes = []Route{
 		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsagePeriodClosed),
 		Handler: h(handlers.VoidUsageEvent), Service: (*service.Service).VoidUsageEvent},
 	{Method: POST, Path: "/v1/usage/backfills", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "CreateUsageBackfill",
-		Doc: "CreateUsageBackfill submits 1 to billing.MaxUsageEvents historical usage events dated up to 35 days back " +
-			"(bypassing the 6-day POST /v1/usage/events cutoff) into open billing periods while refusing any event that " +
-			"falls in a closed (invoiced) period with usage_period_closed. Batches of up to billing.UsageBackfillSyncLimit " +
-			"(1,000) events run synchronously; larger batches enqueue an asynchronous background job.",
+		Doc: "CreateUsageBackfill submits historical usage events or a closed-period re-rating window. Under the " +
+			"default closed_period_mode=\"refuse\", closed billing periods are rejected with usage_period_closed. " +
+			"Under closed_period_mode=\"preview\", closed periods compute deterministic expected-vs-billed diffs " +
+			"with a canonical SHA-256 diff_digest and park the job in pending_confirmation until applied or discarded.",
 		Request: billing.CreateUsageBackfillParams{}, Responses: []Reply{{201, billing.UsageBackfill{}}, {200, billing.UsageBackfill{}}},
 		Errors:  codes(billing.CodeCurrencyUnsupported, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsagePeriodClosed, billing.CodeUsageValueMissing),
 		Handler: h(handlers.CreateUsageBackfill), Service: (*service.Service).CreateUsageBackfill},
 	{Method: GET, Path: "/v1/usage/backfills/{id}", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetUsageBackfill",
-		Doc:       "GetUsageBackfill returns the status, counts, and per-event refusal details of a usage backfill job.",
+		Doc:       "GetUsageBackfill returns the status, counts, refusal details, and closed-period diffs of a usage backfill job.",
 		Responses: []Reply{{200, billing.UsageBackfill{}}},
 		Errors:    codes(billing.CodeResourceNotFound),
 		Handler:   h(handlers.GetUsageBackfill), Service: (*service.Service).GetUsageBackfill},
+	{Method: POST, Path: "/v1/usage/backfills/{id}/apply", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "ApplyUsageBackfill",
+		Doc: "ApplyUsageBackfill confirms a pending_confirmation closed-period backfill after verifying " +
+			"expected_diff_digest. It idempotently emits GAAP credit notes (diff < 0) or finalized merchant " +
+			"adjustment invoices (diff > 0), commits staged events to ClickHouse, and marks the job completed. " +
+			"Requires Idempotency-Key.",
+		Request: billing.ApplyUsageBackfillParams{}, Responses: []Reply{{200, billing.UsageBackfill{}}},
+		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeInvalidParam, billing.CodeResourceConflict, billing.CodeResourceNotFound, billing.CodeServiceUnavailable),
+		Handler: h(handlers.ApplyUsageBackfill), Service: (*service.Service).ApplyUsageBackfill},
+	{Method: POST, Path: "/v1/usage/backfills/{id}/discard", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "DiscardUsageBackfill",
+		Doc: "DiscardUsageBackfill explicitly discards a pending_confirmation closed-period backfill without " +
+			"modifying ClickHouse or issuing any credit notes or adjustment invoices.",
+		Request: billing.DiscardUsageBackfillParams{}, Responses: []Reply{{200, billing.UsageBackfill{}}},
+		Errors:  codes(billing.CodeInvalidParam, billing.CodeResourceConflict, billing.CodeResourceNotFound),
+		Handler: h(handlers.DiscardUsageBackfill), Service: (*service.Service).DiscardUsageBackfill},
 	{Method: POST, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartUsageSession",
 		Doc: "StartUsageSession starts charging a customer at a rate per hour, or answers the session " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +

@@ -23,6 +23,12 @@ func (g Subscriptions) Get(ctx context.Context, id billing.SubscriptionID) (*bil
 	return call[*billing.Subscription](ctx, g.c, "GET /v1/subscriptions/{id}", []string{id.String()}, "", nil)
 }
 
+// Update updates mutable engine-owned subscription settings such as
+// consolidate_with_usage and returns the updated subscription.
+func (g Subscriptions) Update(ctx context.Context, id billing.SubscriptionID, params billing.UpdateSubscriptionParams) (*billing.Subscription, error) {
+	return call[*billing.Subscription](ctx, g.c, "PATCH /v1/subscriptions/{id}", []string{id.String()}, "", params)
+}
+
 // Cancel ends a subscription from the server side (a ban, fraud): at period
 // end, at once with params.RevokeAccess; params.StopDunning ends one in
 // dunning.

@@ -181,6 +181,28 @@ func AdminCancelSubscription(r *httprequest.Request) {
 	r.SuccessJSON(sub)
 }
 
+// AdminUpdateSubscription handles PATCH /v1/subscriptions/{id}.
+func AdminUpdateSubscription(r *httprequest.Request) {
+	id, ok := subscriptionIDParam(r)
+	if !ok {
+		return
+	}
+	var req billing.UpdateSubscriptionParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	sub, err := svc.UpdateSubscription(r.Request.Context(), billing.SubscriptionID(id), req)
+	if err != nil {
+		writeRefusal(r, err, "failed to update subscription")
+		return
+	}
+	r.SuccessJSON(sub)
+}
+
 // resume restores a resumable subscription, writing the refusal when it is
 // not resumable or the resume fails. origin is who asked.
 func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Origin) bool {

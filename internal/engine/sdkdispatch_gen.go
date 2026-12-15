@@ -591,6 +591,17 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetSubscription(ctx, id)
 	},
+	"PATCH /v1/subscriptions/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateSubscriptionParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateSubscription(ctx, id, p)
+	},
 	"POST /v1/subscriptions/{id}/cancel": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseSubscriptionID(req.Args[0])
 		if err != nil {
@@ -1048,6 +1059,29 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
 		return s.GetUsageBackfill(ctx, id)
+	},
+	"POST /v1/usage/backfills/{id}/apply": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseUsageBackfillID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.ApplyUsageBackfillParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.ApplyUsageBackfill(ctx, req.IdempotencyKey, id, p, func(billing.CustomerID) bool { return true })
+		return out, err
+	},
+	"POST /v1/usage/backfills/{id}/discard": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseUsageBackfillID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.DiscardUsageBackfillParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.DiscardUsageBackfill(ctx, id, p)
 	},
 	"POST /v1/usage-sessions": func(ctx context.Context, t *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.StartUsageSessionParams](req.In)

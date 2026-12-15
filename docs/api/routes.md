@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (304), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (307), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -134,6 +134,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/subscriptions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Subscription>` |  |
 | GET | `/v1/subscriptions/dunning-plan` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DunningPlan` |  |
 | GET | `/v1/subscriptions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Subscription` |  |
+| PATCH | `/v1/subscriptions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateSubscriptionParams` | 200 `Subscription` |  |
 | GET | `/v1/subscriptions/{id}/history` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `SubscriptionHistory` |  |
 | GET | `/v1/subscriptions/{id}/explain` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `SubscriptionExplanation` |  |
 | POST | `/v1/subscriptions/{id}/cancel` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CancelSubscriptionParams` | 200 `Subscription` |  |
@@ -349,6 +350,8 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/usage/events/{id}/void` | application | `merchant:usage:manage`<br>`root:usage:manage` | `VoidUsageEventParams` | 200 `UsageEventCorrection` | `Idempotency-Key`; event store |
 | POST | `/v1/usage/backfills` | application | `merchant:usage:manage`<br>`root:usage:manage` | `CreateUsageBackfillParams` | 201 `UsageBackfill`<br>200 `UsageBackfill` | `Idempotency-Key`; event store |
 | GET | `/v1/usage/backfills/{id}` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `UsageBackfill` | event store |
+| POST | `/v1/usage/backfills/{id}/apply` | application | `merchant:usage:manage`<br>`root:usage:manage` | `ApplyUsageBackfillParams` | 200 `UsageBackfill` | `Idempotency-Key`; event store |
+| POST | `/v1/usage/backfills/{id}/discard` | application | `merchant:usage:manage`<br>`root:usage:manage` | `DiscardUsageBackfillParams` | 200 `UsageBackfill` | event store |
 | POST | `/v1/usage-sessions` | application | `merchant:usage:manage`<br>`root:usage:manage` | `StartUsageSessionParams` | 201 `UsageSession`<br>200 `UsageSession` |  |
 | POST | `/v1/usage-sessions/{reference}/stop` | application | `merchant:usage:manage`<br>`root:usage:manage` | `StopUsageSessionParams` | 200 `UsageSession` |  |
 | GET | `/v1/usage-sessions/{reference}` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `UsageSession` |  |

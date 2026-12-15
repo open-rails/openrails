@@ -37,6 +37,19 @@ import (
 // module installs it.
 var Changed func(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error
 
+// OnPaid runs in the transaction when an issued usage invoice reaches paid
+// status (either immediately at Issue when wallet credits cover all lines or
+// later via Pay / ApplyCreditNote / WriteDownIssued). Modules that attach
+// consolidated lines (such as postpaid commit true-ups) install it.
+var OnPaid func(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error
+
+func onPaid(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error {
+	if OnPaid == nil || invoice.Origin != string(billing.InvoiceOriginUsage) || invoice.Status != string(billing.InvoicePaid) {
+		return nil
+	}
+	return OnPaid(ctx, d, invoice, now)
+}
+
 // changed runs Changed for a usage invoice; the collection functions here
 // also run a merchant invoice's automatic collection, which no delinquency
 // counts.
@@ -165,6 +178,9 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 	if !paid {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
+	if err := onPaid(ctx, d, invoice, now); err != nil {
+		return invoice, err
+	}
 	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: invoice.Number})
 }
 
@@ -241,6 +257,9 @@ func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice,
 		return invoice, err
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
+		return invoice, err
+	}
+	if err := onPaid(ctx, d, invoice, now); err != nil {
 		return invoice, err
 	}
 	return invoice, changed(ctx, d, before, invoice, now)

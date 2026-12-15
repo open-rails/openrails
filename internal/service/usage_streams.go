@@ -104,6 +104,33 @@ func (s *Service) GetUsageBackfill(ctx context.Context, id billing.UsageBackfill
 	return s.usageSyncer(nil).GetBackfill(ctx, id)
 }
 
+// ApplyUsageBackfill confirms a pending_confirmation closed-period backfill
+// after verifying its diff digest, idempotently emitting GAAP credit notes or
+// finalized adjustment invoices and committing staged events to ClickHouse.
+func (s *Service) ApplyUsageBackfill(ctx context.Context, idempotencyKey string, id billing.UsageBackfillID, params billing.ApplyUsageBackfillParams, allows func(billing.CustomerID) bool) (*billing.UsageBackfill, bool, error) {
+	key, err := RequireIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return nil, false, err
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	return s.usageSyncer(allows).ApplyBackfill(ctx, key, id, params)
+}
+
+// DiscardUsageBackfill explicitly discards a pending_confirmation closed-period
+// backfill without touching ClickHouse or issuing invoices/credit notes.
+func (s *Service) DiscardUsageBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.DiscardUsageBackfillParams) (*billing.UsageBackfill, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.usageSyncer(nil).DiscardBackfill(ctx, id, params)
+}
+
 func (s *Service) usageSyncer(allows func(billing.CustomerID) bool) usagestreams.Syncer {
 	return usagestreams.Syncer{DB: s.rt.DB, Ledger: s.ledgerService(), FX: s.rt.FXProvider, Fair: s.rt.UsageSyncGate, Allows: allows, Now: s.now}
 }
