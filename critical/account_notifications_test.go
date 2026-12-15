@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +46,9 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // accountInbox is the host's inbox in process, User Intelligence's store.
@@ -108,6 +113,14 @@ func withOperatorInbox(t *testing.T, box **operatorInbox) func(*world) {
 func (b *operatorInbox) notices(t *testing.T) []uinotify.Item {
 	t.Helper()
 	return accountNotices(t, b.store, b.operator)
+}
+
+type changingOperatorChannel struct {
+	atomic.Pointer[embedded.NotificationChannel]
+}
+
+func (c *changingOperatorChannel) Channel(merchant billing.MerchantID) *embedded.NotificationChannel {
+	return c.Load().Channel(merchant)
 }
 
 // incidentNoticesDelivered waits until every incident notice job queued so
@@ -1569,5 +1582,127 @@ func TestIncidentNotices(t *testing.T) {
 			incidents.Item{Key: "subscription:" + uuid.NewString()})
 		require.Equal(t, w.URL+"/admin/billing/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+alpha.String(),
 			linkOf(func(d map[string]any) bool { return d["type"] == incidents.OrphanUnplaced }))
+	})
+
+	t.Run("OR-J06-S192/critical-incident-delivery-retries-missing-routes-and-exports-failures", func(t *testing.T) {
+		var box *operatorInbox
+		var route changingOperatorChannel
+		var logs capturedLogs
+		reader := sdkmetric.NewManualReader()
+		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) {
+			w.deps.Notifications = &route
+			w.deps.Meter = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			w.deps.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		})
+		fleet := quietFleet(t, a.world, 1)
+		database := incidentDB(t, a.world)
+		const typ = incidents.RenewalStalled
+		open := func(subject string) (billing.Incident, int64) {
+			t.Helper()
+			raise(t, a.world, database, incidents.Incident{Type: typ, Subject: subject, Severity: incidents.Critical}, incidents.Item{Key: subject})
+			found := incidentsOf(t, a.alpha, typ, subject, "")
+			require.Len(t, found, 1)
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(incidents.NoticeKind).
+				Where("args->>'incident_id' = @incident_id", river.NamedArgs{"incident_id": found[0].ID.UUID().String()}))
+			require.NoError(t, err)
+			require.Len(t, jobs.Jobs, 1)
+			return found[0], jobs.Jobs[0].ID
+		}
+		waitFor := func(id int64, state rivertype.JobState) *rivertype.JobRow {
+			t.Helper()
+			var job *rivertype.JobRow
+			eventually(t, func() bool {
+				var err error
+				job, err = fleet.JobGet(t.Context(), id)
+				require.NoError(t, err)
+				return job.State == state
+			}, 20*time.Second, 20*time.Millisecond, "incident notice %d reaches %s", id, state)
+			return job
+		}
+		wake := func(id int64) {
+			t.Helper()
+			_, err := fleet.JobRetry(t.Context(), id)
+			require.NoError(t, err)
+		}
+		counts := func(want map[string]int64) {
+			t.Helper()
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(t.Context(), &rm))
+			got := map[string]int64{}
+			for _, scope := range rm.ScopeMetrics {
+				for _, m := range scope.Metrics {
+					if m.Name != "openrails.incidents.delivery_failures" {
+						continue
+					}
+					for _, p := range m.Data.(metricdata.Sum[int64]).DataPoints {
+						outcome, ok := p.Attributes.Value("outcome")
+						require.True(t, ok)
+						require.ElementsMatch(t, []attribute.KeyValue{attribute.String("outcome", outcome.AsString()),
+							attribute.String("type", typ), attribute.String("audience", "merchant")}, p.Attributes.ToSlice())
+						got[outcome.AsString()] = p.Value
+					}
+				}
+			}
+			require.Equal(t, want, got)
+		}
+
+		ready := inboxChannels{store: box.store, operators: []string{box.operator}}.Channel(a.alpha.MerchantID())
+		route.Store(&embedded.NotificationChannel{Merchant: ready.Merchant, Publisher: ready.Publisher})
+		incident, id := open("route-restored")
+		job := waitFor(id, rivertype.JobStateScheduled)
+		require.WithinDuration(t, riverNow(fleet).Add(time.Hour), job.ScheduledAt, 10*time.Second)
+		counts(map[string]int64{"missing": 1})
+		require.Contains(t, logs.text(), `"incident_id":"`+incident.ID.String()+`"`)
+		require.Contains(t, logs.text(), `"outcome":"missing"`)
+		require.Empty(t, box.notices(t))
+
+		route.Store(&embedded.NotificationChannel{Merchant: ready.Merchant, Operators: ready.Operators})
+		wake(id)
+		waitFor(id, rivertype.JobStateScheduled)
+		counts(map[string]int64{"missing": 2})
+
+		route.Store(ready)
+		wake(id)
+		waitFor(id, rivertype.JobStateCompleted)
+		notices := box.notices(t)
+		require.Len(t, notices, 1)
+		require.Equal(t, incidents.NoticeID(incident.ID.UUID(), incident.Episode), notices[0].Origin.ID)
+		require.Equal(t, string(incidents.Critical), notices[0].Severity)
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(notices[0].Data, &data))
+		spec, _ := incidents.Lookup(typ)
+		require.Equal(t, spec.Label, data["label"])
+		require.Equal(t, spec.Fix, data["fix"])
+		require.Equal(t, spec.Label, data["title"])
+		require.Equal(t, spec.Fix, data["body"])
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, incident.ID))
+		counts(map[string]int64{"missing": 2})
+
+		route.Store(nil)
+		_, closedJob := open("closed-during-retry")
+		waitFor(closedJob, rivertype.JobStateScheduled)
+		counts(map[string]int64{"missing": 3})
+		clearItem(t, a.world, database, typ, "closed-during-retry")
+		wake(closedJob)
+		waitFor(closedJob, rivertype.JobStateCompleted)
+		counts(map[string]int64{"missing": 3})
+		require.Len(t, box.notices(t), 1)
+
+		route.Store(&embedded.NotificationChannel{Merchant: ready.Merchant, Publisher: ready.Publisher, Operators: []string{"invalid-recipient"}})
+		_, refusedJob := open("refused")
+		refused := waitFor(refusedJob, rivertype.JobStateCancelled)
+		require.Contains(t, refused.Errors[0].Error, incidents.ErrRefused.Error())
+		counts(map[string]int64{"missing": 3, "refused": 1})
+
+		route.Store(nil)
+		_, exhaustedJob := open("route-still-missing")
+		waitFor(exhaustedJob, rivertype.JobStateScheduled)
+		jobs := pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+jobs+" SET created_at = now() - interval '24 hours' WHERE id = $1", exhaustedJob)
+		require.NoError(t, err)
+		wake(exhaustedJob)
+		exhausted := waitFor(exhaustedJob, rivertype.JobStateCancelled)
+		require.Contains(t, exhausted.Errors[0].Error, "routing retry window exhausted")
+		counts(map[string]int64{"missing": 4, "refused": 1, "exhausted": 1})
 	})
 }

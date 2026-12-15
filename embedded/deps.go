@@ -76,8 +76,9 @@ type Deps struct {
 	// Meter is where OpenRails reports its own operation for the
 	// deployment's operator: openrails.signals, each counted signal's
 	// occurrences by signal (webhooks refused, accepted or naming no known
-	// account, changes only a provider read found), and
-	// openrails.incidents.open, the open incidents by type and severity. No
+	// account, changes only a provider read found), openrails.incidents.open,
+	// the open incidents by type and severity, and openrails.incidents.delivery_failures,
+	// critical notice delivery failures by type, audience and outcome. No
 	// instrument names a merchant, PSP or customer. Nil reports nothing.
 	Meter metric.MeterProvider
 

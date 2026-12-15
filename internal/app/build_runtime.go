@@ -435,7 +435,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 
 	var exported metric.Int64Counter
 	if opts.Meter != nil {
-		if exported, runtime.meterRegistration, err = signals.Export(opts.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
+		if exported, runtime.incidentDeliveryFailures, runtime.meterRegistration, err = signals.Export(opts.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
 			return nil, fmt.Errorf("register the operator's metrics: %w", err)
 		}
 	}

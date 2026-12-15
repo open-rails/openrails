@@ -36,6 +36,20 @@ type Inbox interface {
 // ErrRefused is an inbox's refusal of a notice change itself.
 var ErrRefused = errors.New("incident notice refused by the inbox")
 
+// ErrNoNoticeRoute means an actionable critical notice has no publisher or recipients.
+var ErrNoNoticeRoute = errors.New("critical incident notice has no publisher or recipients")
+
+// CriticalDeliveryError describes a failed publication of a current critical notice.
+type CriticalDeliveryError struct {
+	Type     string
+	Audience string
+	ReadAt   time.Time
+	Err      error
+}
+
+func (e *CriticalDeliveryError) Error() string { return e.Err.Error() }
+func (e *CriticalDeliveryError) Unwrap() error { return e.Err }
+
 // Notice is one change to one operator's notice of an incident: its content
 // published, or withdrawn. Sequence orders a notice's changes.
 type Notice struct {
@@ -58,7 +72,7 @@ type notice struct {
 	id        string
 	previous  string
 	withdrawn bool
-	sequence  int64
+	readAt    time.Time
 	severity  string
 	createdAt time.Time
 	data      map[string]any
@@ -70,8 +84,7 @@ type notice struct {
 // never the merchant's. A grouped type has one notice per type and PSP while
 // any is open. Each change
 // carries the database's clock at the read, taken under the notice's lock,
-// so the latest read wins whatever order jobs run in. The inbox's refusal
-// cancels the job; any other failure is retried.
+// so the latest read wins whatever order jobs run in.
 func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL string, args NoticeArgs) error {
 	var scope *billing.MerchantID
 	if args.MerchantID != nil {
@@ -80,7 +93,8 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		ctx = merchant.WithID(ctx, m)
 	}
 	var n notice
-	found, ops := true, false
+	found := true
+	var typ string
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
 		get := func() (gen.BillingIncident, error) {
@@ -103,41 +117,55 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		if row, err = get(); err != nil {
 			return err
 		}
-		ops = IsOps(row.Type)
+		typ = row.Type
 		n, err = read(ctx, q, row, args.Episode, key, consoleURL)
 		return err
 	})
 	if err != nil || !found {
 		return err
 	}
-	if ops {
+	if IsOps(typ) {
 		scope = nil
 	}
+	critical := !n.withdrawn && n.severity == string(Critical)
+	failure := func(err error) error {
+		if !critical || err == nil {
+			return err
+		}
+		target := "merchant"
+		if scope == nil {
+			target = "deployment"
+		}
+		return &CriticalDeliveryError{Type: typ, Audience: target, ReadAt: n.readAt, Err: err}
+	}
 	inbox, operators, err := audience.Operators(ctx, scope)
-	if err != nil || inbox == nil || len(operators) == 0 {
-		return err
+	if err != nil {
+		return failure(err)
+	}
+	if inbox == nil || len(operators) == 0 {
+		if critical {
+			return failure(ErrNoNoticeRoute)
+		}
+		return nil
 	}
 	data, err := json.Marshal(n.data)
 	if err != nil {
 		return river.JobCancel(err)
 	}
 	changes := make([]Notice, 0, len(operators))
+	sequence := n.readAt.UnixMicro()
 	for _, op := range operators {
-		c := Notice{Recipient: op, ID: n.id, Sequence: n.sequence, Withdrawn: n.withdrawn}
+		c := Notice{Recipient: op, ID: n.id, Sequence: sequence, Withdrawn: n.withdrawn}
 		if !n.withdrawn {
 			c.Kind, c.Data, c.CreatedAt, c.Severity = NoticeKindOf, data, n.createdAt, n.severity
 		}
 		changes = append(changes, c)
 		if n.previous != "" {
 			// The episode before may have closed where no job could tell.
-			changes = append(changes, Notice{Recipient: op, ID: n.previous, Sequence: n.sequence, Withdrawn: true})
+			changes = append(changes, Notice{Recipient: op, ID: n.previous, Sequence: sequence, Withdrawn: true})
 		}
 	}
-	if err := inbox.Send(ctx, changes); errors.Is(err, ErrRefused) {
-		return river.JobCancel(err)
-	} else {
-		return err
-	}
+	return failure(inbox.Send(ctx, changes))
 }
 
 // noticeKey is the inbox id of row's notice in episode: one per incident and
@@ -161,8 +189,9 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	if err != nil {
 		return notice{}, err
 	}
-	n := notice{id: key, sequence: at.UnixMicro(), severity: row.Severity, createdAt: row.OpenedAt}
+	n := notice{id: key, readAt: at, severity: row.Severity, createdAt: row.OpenedAt}
 	n.data = map[string]any{"incident_id": billing.IncidentID(row.ID).String(), "type": row.Type, "label": t.Label, "fix": t.Fix,
+		"title": t.Label, "body": t.Fix,
 		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil,
 		"link": incidentLink(consoleURL, "/ops/incidents/"+billing.IncidentID(row.ID).String(), row.MerchantID), "actions": actions(row)}
 	if row.PspID != nil {
