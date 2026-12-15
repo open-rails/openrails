@@ -354,7 +354,7 @@ SELECT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
        cm.dimensions,
        price.public_id AS price_id,
-       price.id AS price_version,
+       COALESCE(activation.id, price.id)::uuid AS price_version,
        price.currency,
        price.metered_terms,
        product.id AS product_id,
@@ -365,6 +365,12 @@ JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
  AND price.kind = 'metered' AND NOT price.archived
 JOIN billing.products product ON product.merchant_id = price.merchant_id AND product.id = price.product_id
+LEFT JOIN LATERAL (
+    SELECT a.id FROM billing.usage_price_reactivations a
+    WHERE a.merchant_id = price.merchant_id AND a.price_id = price.id
+    ORDER BY a.after_revision DESC, a.key_edits DESC
+    LIMIT 1
+) activation ON true
 WHERE cm.merchant_id = $1::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
 ORDER BY cm.key, product.id

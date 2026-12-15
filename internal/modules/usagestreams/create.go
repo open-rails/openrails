@@ -46,7 +46,9 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 		return nil, err
 	}
 	var out *billing.CreateUsageEventsResult
-	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	txCtx, cancel := context.WithTimeoutCause(ctx, allowances.SyncTimeout-commitMargin, errIntakeTimeout)
+	defer cancel()
+	err = s.DB.MerchantTx(txCtx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
 			return err
@@ -69,11 +71,8 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 		out = &billing.CreateUsageEventsResult{Refused: run.refused}
 		return run.withinTimeout()
 	})
-	if lockTimedOut(err) {
-		return nil, errLockBudget
-	}
 	if err != nil {
-		return nil, err
+		return nil, intakeTxError(txCtx, err)
 	}
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: EventsFailpointKind}); err != nil {
 		return nil, err

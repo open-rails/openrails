@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const addUsagePriceReactivation = `-- name: AddUsagePriceReactivation :exec
+INSERT INTO billing.usage_price_reactivations (merchant_id, id, price_id, after_revision, key_edits)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type AddUsagePriceReactivationParams struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	PriceID       uuid.UUID
+	AfterRevision int64
+	KeyEdits      int64
+}
+
+func (q *Queries) AddUsagePriceReactivation(ctx context.Context, arg AddUsagePriceReactivationParams) error {
+	_, err := q.db.Exec(ctx, addUsagePriceReactivation,
+		arg.MerchantID,
+		arg.ID,
+		arg.PriceID,
+		arg.AfterRevision,
+		arg.KeyEdits,
+	)
+	return err
+}
+
 const createPrice = `-- name: CreatePrice :one
 
 INSERT INTO billing.prices (
@@ -628,6 +652,31 @@ func (q *Queries) GetPriceWithProductByStripePriceID(ctx context.Context, arg Ge
 		&i.BillingProduct.ShippingProfile,
 		&i.BillingProduct.ShippingSpec,
 	)
+	return i, err
+}
+
+const getUsagePriceReactivationOrder = `-- name: GetUsagePriceReactivationOrder :one
+SELECT max(revision)::bigint AS after_revision, sum(edits)::bigint AS key_edits
+FROM billing.prices
+WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND key = $3::text
+`
+
+type GetUsagePriceReactivationOrderParams struct {
+	MerchantID uuid.UUID
+	ProductID  uuid.UUID
+	Key        string
+}
+
+type GetUsagePriceReactivationOrderRow struct {
+	AfterRevision int64
+	KeyEdits      int64
+}
+
+// A reactivation follows every revision and edit already made to its key.
+func (q *Queries) GetUsagePriceReactivationOrder(ctx context.Context, arg GetUsagePriceReactivationOrderParams) (GetUsagePriceReactivationOrderRow, error) {
+	row := q.db.QueryRow(ctx, getUsagePriceReactivationOrder, arg.MerchantID, arg.ProductID, arg.Key)
+	var i GetUsagePriceReactivationOrderRow
+	err := row.Scan(&i.AfterRevision, &i.KeyEdits)
 	return i, err
 }
 
@@ -1447,7 +1496,7 @@ func (q *Queries) UpdatePriceSellVia(ctx context.Context, arg UpdatePriceSellVia
 	return result.RowsAffected(), nil
 }
 
-const updatePriceStatus = `-- name: UpdatePriceStatus :execrows
+const updatePriceStatus = `-- name: UpdatePriceStatus :one
 
 WITH prior AS (
     SELECT archived FROM billing.prices WHERE merchant_id=$2::uuid AND id=$3::uuid FOR UPDATE
@@ -1457,6 +1506,7 @@ UPDATE billing.prices AS price SET
     edits=price.edits + (prior.archived IS DISTINCT FROM $1::boolean)::int
 FROM prior
 WHERE price.merchant_id=$2::uuid AND price.id=$3::uuid
+RETURNING (prior.archived AND NOT price.archived AND price.kind = 'metered')::boolean AS reactivated, price.product_id, price.key
 `
 
 type UpdatePriceStatusParams struct {
@@ -1465,15 +1515,20 @@ type UpdatePriceStatusParams struct {
 	ID         uuid.UUID
 }
 
+type UpdatePriceStatusRow struct {
+	Reactivated bool
+	ProductID   uuid.UUID
+	Key         string
+}
+
 // A price's money and identity columns are immutable: a reprice creates a new
 // row and archives the old. Only archived and sell_via are settable, each by
 // its own narrow query.
 // A moved flag is an edit of the version; an equal write moves only
 // updated_at.
-func (q *Queries) UpdatePriceStatus(ctx context.Context, arg UpdatePriceStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePriceStatus, arg.Archived, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) UpdatePriceStatus(ctx context.Context, arg UpdatePriceStatusParams) (UpdatePriceStatusRow, error) {
+	row := q.db.QueryRow(ctx, updatePriceStatus, arg.Archived, arg.MerchantID, arg.ID)
+	var i UpdatePriceStatusRow
+	err := row.Scan(&i.Reactivated, &i.ProductID, &i.Key)
+	return i, err
 }

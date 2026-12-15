@@ -63,7 +63,7 @@ func (s *Store) CreditUsage(ctx context.Context, customers []billing.CustomerID,
 		var end *time.Time
 		var units big.Int
 		err := s.readRollup(ctx, "read credit allowance stamps", rollupOf("limit_usage"), who, func(src string) string {
-			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units), max(rolled_through) FROM (` + src + `)
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units), ` + rollupReadMarks + ` FROM (` + src + `)
 WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
 		}, []any{&customer, &limit, &start, &end, &units}, func() {
 			k := key{customer, limit, start.UTC()}

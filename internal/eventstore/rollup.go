@@ -40,6 +40,19 @@ func (w window) start() time.Time {
 
 func (w window) end() time.Time { return (w + 1).start() }
 
+// RollupGap means a checkpoint cannot safely advance without restored data.
+type RollupGap struct {
+	Table string
+	Start time.Time
+	Cause string
+}
+
+func (e *RollupGap) Error() string {
+	return fmt.Sprintf("eventstore: %s rollup at %s: %s", e.Table, e.Start.Format(time.RFC3339), e.Cause)
+}
+
+func (e *RollupGap) Unwrap() error { return ErrUnavailable }
+
 // dedupedEvents are the usage events of where whose earliest copy was stored
 // at or after from, and before to unless it is zero, refused ones left out:
 // an event with a copy stored before from, however long before and in
@@ -130,9 +143,7 @@ func (r rollup) columns() []string {
 	return append(append(append([]string{}, r.keys...), r.sums...), r.last...)
 }
 
-// pass is the insert that brings the running total and window w's ledger
-// to w's events, with the mark when rolled or checked moves it.
-func (r rollup) pass(w window, rolled, checked window) string {
+func (r rollup) delta(w window) string {
 	var inner, outer, group, having []string
 	ledger := make([]string, 0, len(r.columns()))
 	for i, k := range r.keys {
@@ -172,16 +183,28 @@ func (r rollup) pass(w window, rolled, checked window) string {
 		out = append(append(out, sums...), tail...)
 	}
 	events := dedupedEvents("1", w.start(), w.end())
-	sql := fmt.Sprintf(`INSERT INTO {database}.%[1]s (ingest_window, %[2]s, rolled_through, checked_through)
-SELECT iw AS ingest_window, %[3]s, toUInt32(0) AS rolled_through, toUInt32(0) AS checked_through FROM (
-  SELECT %[4]s FROM (
-    SELECT %[5]s FROM (%[6]s)
+	return fmt.Sprintf(`SELECT %[1]s FROM (
+  SELECT %[2]s FROM (
+    SELECT %[3]s FROM (%[4]s)
     UNION ALL
-    SELECT %[7]s FROM {database}.%[1]s WHERE ingest_window = %[8]d AND merchant_id != %[9]s
-  ) GROUP BY %[10]s HAVING %[11]s
-) ARRAY JOIN [toUInt32(%[8]d), toUInt32(0)] AS iw`,
-		r.table, strings.Join(r.columns(), ", "), strings.Join(out, ", "), strings.Join(outer, ", "), strings.Join(inner, ", "),
-		r.rows(events), strings.Join(ledger, ", "), w, zeroUUID, strings.Join(group, ", "), strings.Join(having, " OR "))
+    SELECT %[5]s FROM {database}.%[6]s WHERE ingest_window = %[7]d AND merchant_id != %[8]s
+  ) GROUP BY %[9]s HAVING %[10]s
+)`, strings.Join(out, ", "), strings.Join(outer, ", "), strings.Join(inner, ", "),
+		r.rows(events), strings.Join(ledger, ", "), r.table, w, zeroUUID, strings.Join(group, ", "), strings.Join(having, " OR "))
+}
+
+// pass moves the total, the window's contribution and the checkpoint in one
+// insert. An unchecked window also records that it has a retained ledger.
+func (r rollup) pass(w window, rolled, checked window) string {
+	columns := strings.Join(r.columns(), ", ")
+	sql := fmt.Sprintf(`INSERT INTO {database}.%[1]s (ingest_window, %[2]s, rolled_through, checked_through)
+SELECT iw AS ingest_window, %[2]s, toUInt32(0) AS rolled_through, toUInt32(0) AS checked_through
+FROM (%[3]s) ARRAY JOIN [toUInt32(%[4]d), toUInt32(0)] AS iw`, r.table, columns, r.delta(w), w)
+	if rolled != 0 && checked < w {
+		sql += fmt.Sprintf(`
+UNION ALL
+SELECT toUInt32(%d), %s, toUInt32(%d), toUInt32(0)`, w, r.mark, w)
+	}
 	if rolled != 0 || checked != 0 {
 		sql += fmt.Sprintf(`
 UNION ALL
@@ -234,10 +257,28 @@ func insertSettings(token string) clickhouse.Settings {
 
 // passOver brings rollup r to window w's events; rolled and checked, when
 // set, move its mark.
-func (s *Store) passOver(ctx context.Context, r rollup, w, rolled, checked window) error {
+func (s *Store) passOver(ctx context.Context, r rollup, w, rolled, checked window, verifyLedger bool) error {
 	var digest uint64
-	if err := s.query(ctx, "read rollup ledger", r.digest(w), func(rows interface{ Scan(...any) error }) error { return rows.Scan(&digest) }); err != nil {
+	if err := s.query(ctx, "read rollup ledger", r.digest(w), func(rows interface{ Scan(...any) error }) error {
+		return rows.Scan(&digest)
+	}); err != nil {
 		return err
+	}
+	// A window first rolled under the old TTL can lose some or all of its
+	// contribution. Without a retained-ledger marker, only a no-op is safe.
+	if verifyLedger {
+		var unsafe bool
+		sql := fmt.Sprintf(`SELECT NOT EXISTS (
+    SELECT 1 FROM {database}.%s WHERE ingest_window = %d AND merchant_id = %s AND rolled_through = %d
+) AND EXISTS (SELECT 1 FROM (%s))`, r.table, w, zeroUUID, w, r.delta(w))
+		if err := s.query(ctx, "check missing rollup contribution", sql, func(rows interface{ Scan(...any) error }) error {
+			return rows.Scan(&unsafe)
+		}); err != nil {
+			return err
+		}
+		if unsafe {
+			return &RollupGap{Table: r.table, Start: w.start(), Cause: "the recorded contribution cannot be verified"}
+		}
 	}
 	token := fmt.Sprintf("%s/%d/%x/%d/%d", r.table, w, digest, rolled, checked)
 	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(insertSettings(token)))
@@ -248,9 +289,8 @@ func (s *Store) passOver(ctx context.Context, r rollup, w, rolled, checked windo
 // far behind catches up over several runs.
 const rollupBatch = 240
 
-// RollUp passes over every ingest window due: each window not rolled up
-// whose end is IngestMargin past, then each not checked again whose end is
-// RecheckAfter past. It runs alone (a periodic job); two at once add each
+// RollUp rechecks rolled windows after RecheckAfter, then rolls new windows
+// after IngestMargin. It runs alone (a periodic job); two at once add each
 // window's rows once.
 func (s *Store) RollUp(ctx context.Context) error {
 	if err := s.Availability(); err != nil {
@@ -271,6 +311,16 @@ func (s *Store) RollUp(ctx context.Context) error {
 				return err
 			}
 			rolled, checked = first-1, first-1
+		} else if unreconciled := checked + 1; unreconciled.start().Before(now.Add(-s.EventsKept())) {
+			return &RollupGap{Table: r.table, Start: unreconciled.start(), Cause: "unprocessed usage may have expired"}
+		}
+		priorChecked := checked
+		ledgerFloor := now.Add(-LedgerKept)
+		for i, w := 0, checked+1; i < rollupBatch && w <= rolled && !w.end().Add(RecheckAfter).After(now); i, w = i+1, w+1 {
+			if err := s.passOver(ctx, r, w, 0, w, !w.start().After(ledgerFloor)); err != nil {
+				return err
+			}
+			checked = w
 		}
 		// A first pass records how far rechecks stand too: on a new store,
 		// before its first window.
@@ -278,18 +328,67 @@ func (s *Store) RollUp(ctx context.Context) error {
 			if !w.end().Add(RecheckAfter).After(now) && checked == w-1 {
 				checked = w
 			}
-			if err := s.passOver(ctx, r, w, w, checked); err != nil {
+			if err := s.passOver(ctx, r, w, w, checked, false); err != nil {
 				return err
 			}
-			rolled = w
 		}
-		for i, w := 0, checked+1; i < rollupBatch && w <= rolled && !w.end().Add(RecheckAfter).After(now); i, w = i+1, w+1 {
-			if err := s.passOver(ctx, r, w, 0, w); err != nil {
+		// Reclaim only verified windows, in day-sized batches. Keep recent
+		// contributions available to Rebuild.
+		cut, err := windowOf(ledgerFloor.Truncate(24 * time.Hour))
+		if err != nil {
+			return err
+		}
+		const windowsPerDay = window(24 * time.Hour / RollupWindow)
+		if checked/windowsPerDay != priorChecked/windowsPerDay && cut > 0 {
+			sql := fmt.Sprintf("DELETE FROM {database}.%s WHERE ingest_window > 0 AND ingest_window <= %d SETTINGS lightweight_deletes_sync = 0",
+				r.table, min(checked, cut-1))
+			if err := s.fail(ctx, "discard checked rollup contributions", s.conn.Exec(ctx, s.resolve(sql))); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// RecheckRestoredWindow applies one window after an operator has verified its
+// restored raw events and the exact contribution already included in the total.
+// The operator must stop the rollup job and intake during the repair.
+func (s *Store) RecheckRestoredWindow(ctx context.Context, table string, start time.Time) error {
+	for _, r := range rollups {
+		if r.table != table {
+			continue
+		}
+		w, err := windowOf(start)
+		if err != nil {
+			return err
+		}
+		if w == 0 || !w.start().Equal(start) {
+			return fmt.Errorf("eventstore: recovery requires the ingest window's start minute")
+		}
+		rolled, checked, err := s.marks(ctx, r)
+		if err != nil {
+			return err
+		}
+		if w <= checked {
+			return nil // The checkpoint already moved, possibly on a lost reply.
+		}
+		if w != checked+1 {
+			return fmt.Errorf("eventstore: %s recovery must begin with the first unchecked window at %s", table, (checked + 1).start().Format(time.RFC3339))
+		}
+		now, err := s.serverNow(ctx)
+		if err != nil {
+			return err
+		}
+		if w.end().Add(RecheckAfter).After(now) {
+			return fmt.Errorf("eventstore: %s window at %s is not due for recheck", table, start.Format(time.RFC3339))
+		}
+		var advance window
+		if w > rolled {
+			advance = w
+		}
+		return s.passOver(ctx, r, w, advance, w, false)
+	}
+	return fmt.Errorf("eventstore: unknown rollup table %q", table)
 }
 
 // Rebuild passes over the ingest windows from from to to again, as a recheck
@@ -317,7 +416,7 @@ func (s *Store) Rebuild(ctx context.Context, from, to time.Time) error {
 			return err
 		}
 		for w := first; w <= last && w <= rolled; w++ {
-			if err := s.passOver(ctx, r, w, 0, 0); err != nil {
+			if err := s.passOver(ctx, r, w, 0, 0, false); err != nil {
 				return err
 			}
 		}
@@ -332,8 +431,8 @@ func (s *Store) serverNow(ctx context.Context) (time.Time, error) {
 	return now.UTC(), err
 }
 
-// firstWindow is where a store's first roll-up starts: the window of its
-// earliest event still kept and LedgerKept old at most, or the current one.
+// firstWindow is where a store's first roll-up starts: its oldest retained
+// event, or the current window on an empty store.
 func (s *Store) firstWindow(ctx context.Context, now time.Time) (window, error) {
 	var earliest *time.Time
 	err := s.query(ctx, "read the earliest usage", "SELECT minOrNull(ingested_at) FROM {database}.usage_events",
@@ -341,13 +440,8 @@ func (s *Store) firstWindow(ctx context.Context, now time.Time) (window, error) 
 	if err != nil {
 		return 0, err
 	}
-	floor, err := windowOf(now.Add(-LedgerKept + RollupWindow))
-	if err != nil {
-		return 0, err
-	}
 	if earliest == nil {
 		return windowOf(now.Add(-IngestMargin - RollupWindow))
 	}
-	first, err := windowOf(*earliest)
-	return max(first, floor), err
+	return windowOf(*earliest)
 }

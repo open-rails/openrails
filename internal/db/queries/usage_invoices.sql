@@ -125,11 +125,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 RETURNING *;
 
 -- name: ExtendUsageDraft :exec
--- A draft whose due is below the minimum invoice carries into the next
--- period.
+-- Move the draft's end on an anchor change or when it carries forward.
 UPDATE billing.invoices
 SET period_ends_at = sqlc.arg(period_ends_at)::timestamptz, due_at = sqlc.arg(period_ends_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft';
+
+-- name: MoveUsageDraftServiceEnd :exec
+-- Move metered lines of the rescheduled period. Running charges keep their
+-- own service dates and late usage keeps its original period.
+WITH lines AS (
+    UPDATE billing.invoice_lines
+    SET period_ends_at = sqlc.arg(new_end)::timestamptz
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
+      AND metered_quantity IS NOT NULL AND period_ends_at = sqlc.arg(old_end)::timestamptz
+)
+UPDATE billing.usage_totals
+SET period_ends_at = sqlc.arg(new_end)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND period_ends_at = sqlc.arg(old_end)::timestamptz;
 
 -- name: IssueUsageInvoice :one
 -- Issues a draft at the end of its period (period_ends_at): numbered and open

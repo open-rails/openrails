@@ -197,7 +197,9 @@ func (q *Queries) ListQueuedUsageAccounts(ctx context.Context, arg ListQueuedUsa
 }
 
 const listUsagePositions = `-- name: ListUsagePositions :many
-SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated, updated_at
+SELECT customer_id, period_starts_at, meter_key, cell,
+       COALESCE(NULLIF(activation_id, '00000000-0000-0000-0000-000000000000'), price_id)::uuid AS version_id,
+       quantity, stated, updated_at
 FROM billing.usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
   AND period_starts_at >= $4::timestamptz
@@ -216,7 +218,7 @@ type ListUsagePositionsRow struct {
 	PeriodStartsAt time.Time
 	MeterKey       string
 	Cell           string
-	PriceID        uuid.UUID
+	VersionID      uuid.UUID
 	Quantity       int64
 	Stated         int64
 	UpdatedAt      time.Time
@@ -244,7 +246,7 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 			&i.PeriodStartsAt,
 			&i.MeterKey,
 			&i.Cell,
-			&i.PriceID,
+			&i.VersionID,
 			&i.Quantity,
 			&i.Stated,
 			&i.UpdatedAt,
@@ -260,8 +262,15 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 }
 
 const listUsagePriceVersions = `-- name: ListUsagePriceVersions :many
-SELECT id, public_id, product_id, key, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND kind = 'metered'
+SELECT p.id AS version_id, p.id AS price_id, p.public_id, p.product_id, p.key, p.meter_key::text AS meter_key, p.currency, p.metered_terms,
+       p.revision AS after_revision, 0::bigint AS key_edits
+FROM billing.prices p
+WHERE p.merchant_id = $1::uuid AND p.id = ANY($2::uuid[]) AND p.kind = 'metered'
+UNION ALL
+SELECT a.id, p.id, p.public_id, p.product_id, p.key, p.meter_key::text, p.currency, p.metered_terms, a.after_revision, a.key_edits
+FROM billing.usage_price_reactivations a
+JOIN billing.prices p ON p.merchant_id = a.merchant_id AND p.id = a.price_id
+WHERE a.merchant_id = $1::uuid AND a.id = ANY($2::uuid[])
 `
 
 type ListUsagePriceVersionsParams struct {
@@ -270,14 +279,16 @@ type ListUsagePriceVersionsParams struct {
 }
 
 type ListUsagePriceVersionsRow struct {
-	ID           uuid.UUID
-	PublicID     string
-	ProductID    uuid.UUID
-	Key          string
-	MeterKey     string
-	Currency     *string
-	MeteredTerms []byte
-	CreatedAt    time.Time
+	VersionID     uuid.UUID
+	PriceID       uuid.UUID
+	PublicID      string
+	ProductID     uuid.UUID
+	Key           string
+	MeterKey      string
+	Currency      *string
+	MeteredTerms  []byte
+	AfterRevision int64
+	KeyEdits      int64
 }
 
 // The price versions usage was priced under, with the price (product and
@@ -293,14 +304,16 @@ func (q *Queries) ListUsagePriceVersions(ctx context.Context, arg ListUsagePrice
 	for rows.Next() {
 		var i ListUsagePriceVersionsRow
 		if err := rows.Scan(
-			&i.ID,
+			&i.VersionID,
+			&i.PriceID,
 			&i.PublicID,
 			&i.ProductID,
 			&i.Key,
 			&i.MeterKey,
 			&i.Currency,
 			&i.MeteredTerms,
-			&i.CreatedAt,
+			&i.AfterRevision,
+			&i.KeyEdits,
 		); err != nil {
 			return nil, err
 		}
@@ -429,15 +442,15 @@ func (q *Queries) QueueUsagePostingIfEarlier(ctx context.Context, arg QueueUsage
 }
 
 const setUsagePositions = `-- name: SetUsagePositions :exec
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id,
     quantity, stated, updated_at)
 SELECT $1::uuid, $2::uuid, $3::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
-       m.price_id, m.quantity, m.stated, $4::timestamptz
+       m.price_id, m.activation_id, m.quantity, m.stated, $4::timestamptz
 FROM unnest($5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[],
-    $9::uuid[], $10::bigint[], $11::bigint[])
-    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
-ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
+    $9::uuid[], $10::uuid[], $11::bigint[], $12::bigint[])
+    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id, quantity, stated)
+ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id, m.activation_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id) DO UPDATE SET
     period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at
 `
 
@@ -451,6 +464,7 @@ type SetUsagePositionsParams struct {
 	MeterKeys       []string
 	Cells           []string
 	PriceIds        []uuid.UUID
+	ActivationIds   []uuid.UUID
 	Quantities      []int64
 	Stateds         []int64
 }
@@ -469,6 +483,7 @@ func (q *Queries) SetUsagePositions(ctx context.Context, arg SetUsagePositionsPa
 		arg.MeterKeys,
 		arg.Cells,
 		arg.PriceIds,
+		arg.ActivationIds,
 		arg.Quantities,
 		arg.Stateds,
 	)

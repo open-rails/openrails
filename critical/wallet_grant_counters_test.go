@@ -233,7 +233,7 @@ func usageInvoiceRoundingStays(t *testing.T) {
 	oneUsage(t, a.alpha, input)
 	fleet := startFleet(t, a.world)
 	runUsageDue(t, fleet)
-	a.clock.Advance(12 * time.Hour)
+	toBillDate(a.world)
 	runUsageDue(t, fleet)
 	eventually(t, func() bool {
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})

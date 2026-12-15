@@ -124,7 +124,7 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 		if u == nil {
 			continue
 		}
-		line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+		line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.VersionID}}
 		u.posted.add(line.period, line.key, r.Quantity, r.Stated)
 		u.recorded[line] = r.UpdatedAt
 	}
@@ -182,7 +182,7 @@ func (s *Service) readViewUsage(ctx context.Context, q *gen.Queries, merchantID 
 	for _, c := range customers {
 		if rows, ok := preloaded[c]; ok {
 			for _, r := range rows {
-				line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+				line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.VersionID}}
 				out[c].posted.add(line.period, line.key, r.Quantity, r.Stated)
 				out[c].recorded[line] = r.UpdatedAt
 			}
@@ -200,7 +200,7 @@ func (s *Service) readViewUsage(ctx context.Context, q *gen.Queries, merchantID 
 			if u == nil {
 				continue
 			}
-			line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+			line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.VersionID}}
 			u.posted.add(line.period, line.key, r.Quantity, r.Stated)
 			u.recorded[line] = r.UpdatedAt
 		}

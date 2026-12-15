@@ -35,8 +35,7 @@ func usageNotPriced(param, format string, args ...any) error {
 }
 
 // ratingCard is a meter and the rate card that prices it, as an admission
-// pins it. Version is the price row: its terms are immutable, so posting
-// prices usage with them.
+// pins it. Version names the active interval of immutable price terms.
 type ratingCard struct {
 	Version       uuid.UUID           `json:"-"`
 	Currency      catalog.Currency    `json:"currency,omitempty"`

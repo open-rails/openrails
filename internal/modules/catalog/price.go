@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 type PriceService struct {
@@ -458,8 +459,9 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 	}
 
 	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		mid := queryMerchant.UUID()
 		if !archived {
-			price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: queryMerchant.UUID(), ID: id})
+			price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: mid, ID: id})
 			if err != nil {
 				return err
 			}
@@ -469,14 +471,25 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 				}
 			}
 		}
-		n, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: queryMerchant.UUID(), ID: id, Archived: archived})
+		change, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: mid, ID: id, Archived: archived})
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return pgx.ErrNoRows
+		if err := Authored(ctx, q, mid); err != nil {
+			return err
 		}
-		return Authored(ctx, q, queryMerchant.UUID())
+		if !change.Reactivated {
+			return nil
+		}
+		order, err := q.GetUsagePriceReactivationOrder(ctx, gen.GetUsagePriceReactivationOrderParams{
+			MerchantID: mid, ProductID: change.ProductID, Key: change.Key,
+		})
+		if err != nil {
+			return err
+		}
+		return q.AddUsagePriceReactivation(ctx, gen.AddUsagePriceReactivationParams{
+			MerchantID: mid, ID: uuidutil.NewV7(), PriceID: id, AfterRevision: order.AfterRevision, KeyEdits: order.KeyEdits,
+		})
 	})
 }
 

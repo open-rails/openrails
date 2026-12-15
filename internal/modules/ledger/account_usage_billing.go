@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -89,6 +90,68 @@ func NextUsageBillingDate(now, anchor time.Time) time.Time {
 		next = anniversaryInMonth(month.Year(), month.Month(), anchor)
 	}
 	return next
+}
+
+// UpdateUsageBillingAccountTx applies account settings under the customer
+// lock, moving a draft that ends at the bill date with the schedule.
+func (s *Service) UpdateUsageBillingAccountTx(ctx context.Context, q *gen.Queries, arg gen.UpdateUsageBillingAccountParams) error {
+	if !arg.SetAnchor {
+		return q.UpdateUsageBillingAccount(ctx, arg)
+	}
+	row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: arg.MerchantID, CustomerID: arg.CustomerID, Currency: arg.Currency})
+	if err != nil {
+		return err
+	}
+	if sameInstantPtr(row.UsageBillingAnchor, arg.Anchor) {
+		return q.UpdateUsageBillingAccount(ctx, arg)
+	}
+	cfg, cur, err := s.usageBillingConfig(ctx, arg.Currency)
+	if err != nil {
+		return err
+	}
+	if arg.Anchor != nil || cur != nil {
+		anchor := arg.Anchor
+		if anchor == nil {
+			at := usageAnchor(gen.BillingReceivable{}, cfg)
+			anchor = &at
+		}
+		next := NextUsageBillingDate(arg.Now, *anchor)
+		if row.UsagePeriodStartsAt != nil {
+			next = earlier(next, row.UsagePeriodStartsAt.Add(retention.MaxPricingPeriod))
+		}
+		arg.NextBillAt = &next
+	}
+	if err := q.UpdateUsageBillingAccount(ctx, arg); err != nil {
+		return err
+	}
+	if cur == nil || row.UsageNextBillAt == nil || row.UsageNextBillAt.Equal(*arg.NextBillAt) {
+		return nil
+	}
+	draft, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: arg.MerchantID, CustomerID: arg.CustomerID, Currency: arg.Currency})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A minimum carry already spans the old bill date. Its existing service
+	// periods are complete.
+	if !draft.PeriodEndsAt.Equal(*row.UsageNextBillAt) {
+		return nil
+	}
+	if err := q.ExtendUsageDraft(ctx, gen.ExtendUsageDraftParams{
+		MerchantID: arg.MerchantID, ID: draft.ID, PeriodEndsAt: *arg.NextBillAt, Now: arg.Now,
+	}); err != nil {
+		return err
+	}
+	return q.MoveUsageDraftServiceEnd(ctx, gen.MoveUsageDraftServiceEndParams{
+		MerchantID: arg.MerchantID, InvoiceID: draft.ID, CustomerID: arg.CustomerID, Currency: arg.Currency,
+		OldEnd: *row.UsageNextBillAt, NewEnd: *arg.NextBillAt,
+	})
+}
+
+func sameInstantPtr(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
 // usageAnchor is the monthly anchor an account's usage bills on: the
@@ -373,7 +436,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 			return err
 		}
 		if a.queued {
-			if billed, err = svc.closeEndedPeriods(ctx, q, a, a.now); err != nil {
+			if billed, err = svc.closeEndedPeriods(ctx, q, a, a.now, billPeriodEnd); err != nil {
 				return err
 			}
 		}
@@ -391,7 +454,14 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 		if err != nil {
 			return err
 		}
-		due := row.UsageNextBillAt != nil && !row.UsageNextBillAt.After(now)
+		billDate := *row.UsageNextBillAt
+		if !now.Before(billDate) && now.Before(billDate.Add(UsageInvoiceGrace)) {
+			retryAt := billDate.Add(UsageInvoiceGrace)
+			return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{
+				MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: &billDate, DueAt: &retryAt, Now: now,
+			})
+		}
+		due := !billDate.After(now)
 		terms := resolveUsageTerms(row, cur)
 		// The check posts the period so far first: a threshold is judged on
 		// what is owed now, and past it the period so far is billed, unless
@@ -405,7 +475,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 		if err != nil {
 			return err
 		}
-		if owed > 0 && owed >= terms.threshold && a.draft != nil {
+		if owed > 0 && owed >= terms.threshold && a.draft != nil && a.now.Before(*a.draft.PeriodEndsAt) {
 			end := later(a.now, a.draft.PeriodStartsAt.Add(time.Microsecond))
 			issued, err := svc.issueDraft(ctx, q, a, earlier(end, a.draft.PeriodEndsAt.UTC()), billEarly)
 			if err != nil {
@@ -429,7 +499,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 			started = &start
 		}
 		if _, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
-			at := *row.UsageNextBillAt
+			at := billDate
 			if due {
 				at = NextUsageBillingDate(now, usageAnchor(row, cfg))
 			}
@@ -437,7 +507,7 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, PeriodStartsAt: started, Now: now})
+		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, DueAt: next, PeriodStartsAt: started, Now: now})
 	})
 	return billed, s.reportOverflow(ctx, err)
 }

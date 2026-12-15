@@ -56,6 +56,29 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 	}
 }
 
+func TestRollupReadGapHoldsOnlyUnresolvedAgedWindows(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	store := &Store{eventsKept: DefaultEventsKeptDays}
+	r := rollupOf("usage_periods")
+	recent, err := windowOf(now.Add(-time.Hour))
+	require.NoError(t, err)
+	aged, err := windowOf(now.Add(-3 * 24 * time.Hour))
+	require.NoError(t, err)
+	expired, err := windowOf(now.Add(-8 * 24 * time.Hour))
+	require.NoError(t, err)
+
+	require.NoError(t, store.rollupReadGap(r, 0, 0, now))
+	require.NoError(t, store.rollupReadGap(r, recent, recent-1, now))
+	require.NoError(t, store.rollupReadGap(r, aged, aged, now))
+	for _, marks := range [][2]window{{aged, aged - 1}, {expired, expired}} {
+		var gap *RollupGap
+		err := store.rollupReadGap(r, marks[0], marks[1], now)
+		require.ErrorAs(t, err, &gap)
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.Equal(t, r.table, gap.Table)
+	}
+}
+
 func TestNumberedMigrationsLoadInVersionOrder(t *testing.T) {
 	file := func(body string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(body)} }
 	migrations, err := loadMigrations(fstest.MapFS{

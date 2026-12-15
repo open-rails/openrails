@@ -22,6 +22,45 @@ import (
 func TestUsageInvoices(t *testing.T) {
 	t.Run("OR-J24-S100/usage-in-a-period-is-billed-once-on-one-invoice-at-its-end-paid-from-the-balance", periodBilledOnce)
 	t.Run("OR-J24-S101/a-price-version-change-mid-period-bills-two-lines-at-the-two-prices", priceVersionSplit)
+	t.Run("OR-J24-S252/restored-terms-keep-their-id-and-rate-in-activation-order", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		earlyInMonth(w)
+		_, first := usageMeter(t, w.alpha, 1_000_000)
+		a := computePrice(t, w.alpha)
+		customer := billing.CustomerID(uuid.New())
+		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "a-first", 1)).Refused)
+
+		w.clock.Advance(time.Minute)
+		second := first
+		second.Metered = &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{
+			Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{
+				{UpTo: ptr(catalog.Decimal("2")), UnitAmount: "2"}, {UnitAmount: "10"},
+			}},
+		}}}
+		b, err := w.alpha.Catalog().CreatePrice(t.Context(), second)
+		require.NoError(t, err)
+		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "b", 1)).Refused)
+
+		w.clock.Advance(time.Minute)
+		restored, err := w.alpha.Catalog().CreatePrice(t.Context(), first)
+		require.NoError(t, err)
+		require.Equal(t, a, restored.ID)
+		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "a-again", 1)).Refused)
+
+		fleet := quietFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 1)
+		require.EqualValues(t, 4_000_000, parseUSD(t, invoices[0].Total))
+		amounts := map[billing.PriceID]int64{}
+		for _, line := range meteredLines(t, invoices[0]) {
+			amounts[line.price] += line.amount
+		}
+		require.Equal(t, map[billing.PriceID]int64{a: 2_000_000, b.ID: 2_000_000}, amounts)
+		postDays(t, fleet)
+		require.Len(t, periodUsageInvoices(t, w.alpha, customer), 1)
+	})
 	t.Run("OR-J24-S102/a-grant-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice", lapseOnTheDraft)
 	t.Run("OR-J24-S103", func(t *testing.T) {
 		t.Run("a-running-charge-is-a-line-of-the-periods-invoice", runningChargeLine)

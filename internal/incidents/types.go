@@ -142,6 +142,7 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	UsageRollupGap   = "usage.rollup_gap"
 	// UsageOverbilled: usage that arrived after a posting left a posted line
 	// owing less than posted under its allowances with overage charge, and
 	// the meter's lines not yet posted could not take all of it off: the
@@ -291,6 +292,8 @@ var registry = []Type{
 		Fix: deployment + "check the hosted payment page, billing-ui assets, CSP headers, and payment provider scripts for the driver and reason the incident names; it resolves once deployment client failures drop below threshold."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Audience: AudienceOps, Resolver: ByCondition,
 		Fix: deployment + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageRollupGap, Label: "Usage rollup blocked by missing data", Severity: Critical, Audience: AudienceOps, Resolver: ByPerson, Deployment: true,
+		Fix: deployment + "restore a consistent event-store backup, or verify and restore the raw usage and the contribution already counted for the named window, then run `openrails usage recheck-restored-window TABLE WINDOW_START`."},
 	{Name: UsageOverbilled, Label: "Customer overbilled for usage", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix: operator + "refund or credit the customer the overbilled quantity each line of the evidence lists, at that line's price; OpenRails never credits a posted line back."},
 	{Name: UsageTotalOverflow, Label: "Usage total past what OpenRails counts", Severity: High, Audience: AudienceMerchant, Resolver: ByPerson,

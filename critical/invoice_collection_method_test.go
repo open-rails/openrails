@@ -125,7 +125,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "profile-follow", 3))
 		fleet := quietFleet(t, a.world)
-		a.clock.Advance(12 * time.Hour)
+		toBillDate(a.world)
 		runUsageDue(t, fleet)
 		issued, err := a.alpha.Invoices().Get(t.Context(), oneUsageInvoice(t, a, customer).ID)
 		require.NoError(t, err)

@@ -275,7 +275,7 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 	late := usageInput(customer, "late", 4)
 	late.Timestamp = occurred
 	settleUsage(t, a.alpha, newStream(), late)
-	w.clock.advanceTo(billDate(w.clock.Now().AddDate(0, 1, 0)).Add(10 * time.Second))
+	w.clock.advanceTo(billDate(w.clock.Now().AddDate(0, 1, 0)).Add(time.Hour + 10*time.Second))
 	runUsageDue(t, fleet)
 	after, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 	require.NoError(t, err)
@@ -344,7 +344,7 @@ func creditPaidPriceDrop(t *testing.T) {
 	late := usageInput(customer, "late", 4)
 	late.Timestamp = occurred
 	settleUsage(t, a.alpha, newStream(), late)
-	w.clock.advanceTo(billDate(w.clock.Now().AddDate(0, 1, 0)).Add(10 * time.Second))
+	w.clock.advanceTo(billDate(w.clock.Now().AddDate(0, 1, 0)).Add(time.Hour + 10*time.Second))
 	runUsageDue(t, fleet)
 	balance(t, a.alpha, customer, amount("40 USD"), 0, amount("40 USD"))
 	owedIsReceivable(t, a, customer, 0)

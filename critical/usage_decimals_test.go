@@ -381,7 +381,7 @@ products:
 		require.NoError(t, err)
 
 		fleet := startFleet(t, a.world)
-		a.clock.Advance(12 * time.Hour)
+		a.clock.Advance(13 * time.Hour)
 		runUsageDue(t, fleet)
 		overflowIncident(t, a.alpha, overflowed, "USD")
 		eventually(t, func() bool {

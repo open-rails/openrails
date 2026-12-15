@@ -110,7 +110,7 @@ WHERE binding.merchant_id = sqlc.arg(merchant_id)::uuid AND binding.psp_id = sql
 -- row and archives the old. Only archived and sell_via are settable, each by
 -- its own narrow query.
 
--- name: UpdatePriceStatus :execrows
+-- name: UpdatePriceStatus :one
 -- A moved flag is an edit of the version; an equal write moves only
 -- updated_at.
 WITH prior AS (
@@ -120,7 +120,18 @@ UPDATE billing.prices AS price SET
     archived=sqlc.arg(archived)::boolean, updated_at=now(),
     edits=price.edits + (prior.archived IS DISTINCT FROM sqlc.arg(archived)::boolean)::int
 FROM prior
-WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid;
+WHERE price.merchant_id=sqlc.arg(merchant_id)::uuid AND price.id=sqlc.arg(id)::uuid
+RETURNING (prior.archived AND NOT price.archived AND price.kind = 'metered')::boolean AS reactivated, price.product_id, price.key;
+
+-- name: GetUsagePriceReactivationOrder :one
+-- A reactivation follows every revision and edit already made to its key.
+SELECT max(revision)::bigint AS after_revision, sum(edits)::bigint AS key_edits
+FROM billing.prices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid AND key = sqlc.arg(key)::text;
+
+-- name: AddUsagePriceReactivation :exec
+INSERT INTO billing.usage_price_reactivations (merchant_id, id, price_id, after_revision, key_edits)
+VALUES (sqlc.arg(merchant_id), sqlc.arg(id), sqlc.arg(price_id), sqlc.arg(after_revision), sqlc.arg(key_edits));
 
 -- name: UpdatePriceSellVia :execrows
 -- Moved methods are an edit of the version; an equal write moves only

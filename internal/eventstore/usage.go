@@ -64,8 +64,8 @@ type UsageEvent struct {
 	Limits  []UsageLimit
 }
 
-// UsageCharge is a meter cell of an item under PriceID, the price version in
-// force (prices.id): its quantity, and what it stated under a dynamic price.
+// UsageCharge is a meter cell of an item under PriceID, the rating interval
+// in force: its quantity, and what it stated under a dynamic price.
 // Nothing is priced at intake: postings and reads price the totals.
 type UsageCharge struct {
 	Meter    string    `json:"meter"`
