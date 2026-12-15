@@ -485,14 +485,3 @@ activity AS (
 SELECT payment_method_id::uuid AS payment_method_id, max(at)::timestamptz AS latest_at
 FROM activity
 GROUP BY payment_method_id;
-
-
--- name: ListCCBillChargebackCandidates :many
-SELECT * FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND subscription_id = sqlc.arg(subscription_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)::text AND amount >= sqlc.arg(debit_amount)::bigint
-  AND occurred_at <= sqlc.arg(observed_at)::timestamptz
-  AND reversal_kind IS NULL AND deleted_at IS NULL
-ORDER BY occurred_at DESC, id DESC
-LIMIT 2;

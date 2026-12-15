@@ -644,6 +644,7 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 			},
 			{name: "empty body", body: "", wantNil: true},
 			{name: "whitespace only", body: "   \r\n  ", wantNil: true},
+			{name: "wrong client account", body: `"ACTIVEMEMBERS","999998","0001","0123","20260105103000","m","m@example.test","Y","2026-02-06",""`, wantErr: "belongs to another client account"},
 			{name: "wrong CSV type", body: `"REBILL","999999","0001","0123","2026-11-28","0425","10.00"`, wantErr: "expected ACTIVEMEMBERS data"},
 			{name: "malformed CSV", body: `"ACTIVEMEMBERS","999999","unclosed`, wantErr: "reading CSV record"},
 		} {

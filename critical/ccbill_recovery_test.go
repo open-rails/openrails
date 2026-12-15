@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -664,13 +665,17 @@ func ccbillHistoryChargebackCase(t *testing.T, known bool) {
 		}))
 	}
 	readHistory()
-	receipt := reversal()
+	var receipt billing.Payment
 	beforeNotice := cases()
 	if known {
+		receipt = reversal()
 		require.Len(t, beforeNotice, 1)
 		require.Equal(t, &receipt.ID, beforeNotice[0].ReversalPaymentID, "the export books and links the known case together")
 	} else {
 		require.Empty(t, beforeNotice, "the export has no case transaction ID")
+		payment, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+		require.NoError(t, err)
+		require.Empty(t, payment.Refunds, "an anonymous export cannot identify the original charge")
 	}
 	for range 2 {
 		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{
@@ -678,9 +683,14 @@ func ccbillHistoryChargebackCase(t *testing.T, known bool) {
 			"amount": "4.00", "currencyCode": "840", "reason": "Fraudulent transaction", "cardType": "VISA",
 		})
 		require.Equal(t, http.StatusOK, status, body)
+		booked := reversal()
+		if receipt.ID.IsZero() {
+			receipt = booked
+		}
+		require.Equal(t, receipt.ID, booked.ID)
 		readHistory()
+		require.Equal(t, receipt.ID, reversal().ID)
 	}
-	require.Equal(t, receipt.ID, reversal().ID)
 	disputes := cases()
 	require.Len(t, disputes, 1)
 	require.Equal(t, &charge.ID, disputes[0].PaymentID)
@@ -734,6 +744,13 @@ func ccbillOverlappingChargeback(t *testing.T) {
 				read()
 			} else {
 				read()
+				payment, err := a.alpha.Payments().Get(t.Context(), sale.ID)
+				require.NoError(t, err)
+				require.Len(t, payment.Refunds, 1)
+				require.Equal(t, billing.PaymentRefund, payment.Refunds[0].Kind)
+				unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+				require.Len(t, unbooked, 1)
+				require.EqualValues(t, 1, unbooked[0].OpenItems)
 				notice()
 			}
 			read()
@@ -743,6 +760,7 @@ func ccbillOverlappingChargeback(t *testing.T) {
 			require.NotNil(t, caseRecord.ReversalPaymentID)
 			require.Nil(t, caseRecord.RecoveryPaymentID)
 			assertOverlappingDebit(t, a, sale.ID, *caseRecord.ReversalPaymentID)
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen))
 		})
 	}
 }

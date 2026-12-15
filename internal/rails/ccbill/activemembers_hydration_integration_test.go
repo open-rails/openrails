@@ -117,7 +117,8 @@ func TestApplyActiveMembers28ColHydratesPriceAndSchedule(t *testing.T) {
 	require.Equal(t, "VISA", records[0].CardType)
 
 	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
-		return ApplyActiveMembers(ctx, database, mid.UUID(), pspID, records, now)
+		_, err := applyActiveMembers(ctx, database, mid.UUID(), pspID, records, nil, now)
+		return err
 	}))
 
 	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {

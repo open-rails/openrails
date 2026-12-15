@@ -57,6 +57,66 @@ func (q *Queries) CCBillHistoryWaitsForStart(ctx context.Context, arg CCBillHist
 	return waits, err
 }
 
+const cCBillRosterHasDecisionReads = `-- name: CCBillRosterHasDecisionReads :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psp_reads
+    WHERE merchant_id = $1::uuid
+      AND subscription_id = ANY($2::uuid[])
+      AND 'unverified' = ANY(reasons)
+)::boolean AS has_decision_reads
+`
+
+type CCBillRosterHasDecisionReadsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+func (q *Queries) CCBillRosterHasDecisionReads(ctx context.Context, arg CCBillRosterHasDecisionReadsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cCBillRosterHasDecisionReads, arg.MerchantID, arg.Ids)
+	var has_decision_reads bool
+	err := row.Scan(&has_decision_reads)
+	return has_decision_reads, err
+}
+
+const countCCBillLiveSubscriptionsBySubaccount = `-- name: CountCCBillLiveSubscriptionsBySubaccount :many
+SELECT COALESCE(rail_state->>'client_subacc', '')::text AS subaccount, count(*) AS members
+FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+  AND rail = 'ccbill' AND collection_policy <> 'engine'
+  AND status IN ('active', 'past_due') AND rail_subscription_key IS NOT NULL AND deleted_at IS NULL
+GROUP BY 1
+`
+
+type CountCCBillLiveSubscriptionsBySubaccountParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+type CountCCBillLiveSubscriptionsBySubaccountRow struct {
+	Subaccount string
+	Members    int64
+}
+
+func (q *Queries) CountCCBillLiveSubscriptionsBySubaccount(ctx context.Context, arg CountCCBillLiveSubscriptionsBySubaccountParams) ([]CountCCBillLiveSubscriptionsBySubaccountRow, error) {
+	rows, err := q.db.Query(ctx, countCCBillLiveSubscriptionsBySubaccount, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountCCBillLiveSubscriptionsBySubaccountRow
+	for rows.Next() {
+		var i CountCCBillLiveSubscriptionsBySubaccountRow
+		if err := rows.Scan(&i.Subaccount, &i.Members); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getPSPHistoryMark = `-- name: GetPSPHistoryMark :one
 SELECT (CASE $1::text
             WHEN 'history' THEN history_watermark_at
@@ -82,6 +142,91 @@ func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkPa
 	var watermark_at time.Time
 	err := row.Scan(&watermark_at)
 	return watermark_at, err
+}
+
+const listCCBillChargebackCases = `-- name: ListCCBillChargebackCases :many
+SELECT d.merchant_id, d.id, d.psp_id, d.rail, d.provider_ref, d.customer_id, d.payment_id, d.kind, d.network, d.reason, d.reason_code, d.provider_reason, d.amount, d.currency, d.status, d.disputed_at, d.chargeback_at, d.closed_at, d.reversal_payment_id, d.recovery_payment_id, d.absorbed_refund_ref, d.observed_via, d.actionable, d.response, d.ended_at, d.responded_at, d.created_at, d.updated_at, d.sync_status FROM billing.disputes d
+JOIN billing.payments p ON p.merchant_id = d.merchant_id AND p.id = d.payment_id
+WHERE d.merchant_id = $1::uuid
+  AND d.psp_id = $2::uuid
+  AND p.psp_id = d.psp_id
+  AND p.subscription_id = $3::uuid
+  AND d.kind = 'chargeback'
+  AND d.disputed_at = $4::timestamptz
+  AND d.amount = $5::bigint
+  AND d.currency = $6::text
+  AND p.currency = d.currency AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND COALESCE(p.metadata->>'client_subacc', $7::text) = $7::text
+LIMIT 2
+`
+
+type ListCCBillChargebackCasesParams struct {
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	SubscriptionID uuid.UUID
+	DisputedAt     time.Time
+	Amount         int64
+	Currency       string
+	Subaccount     string
+}
+
+// A DataLink row can match a known case only on its exact subscription and event.
+func (q *Queries) ListCCBillChargebackCases(ctx context.Context, arg ListCCBillChargebackCasesParams) ([]BillingDispute, error) {
+	rows, err := q.db.Query(ctx, listCCBillChargebackCases,
+		arg.MerchantID,
+		arg.PspID,
+		arg.SubscriptionID,
+		arg.DisputedAt,
+		arg.Amount,
+		arg.Currency,
+		arg.Subaccount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingDispute
+	for rows.Next() {
+		var i BillingDispute
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.PspID,
+			&i.Rail,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.PaymentID,
+			&i.Kind,
+			&i.Network,
+			&i.Reason,
+			&i.ReasonCode,
+			&i.ProviderReason,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.DisputedAt,
+			&i.ChargebackAt,
+			&i.ClosedAt,
+			&i.ReversalPaymentID,
+			&i.RecoveryPaymentID,
+			&i.AbsorbedRefundRef,
+			&i.ObservedVia,
+			&i.Actionable,
+			&i.Response,
+			&i.EndedAt,
+			&i.RespondedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SyncStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCCBillEndedBookSubs = `-- name: ListCCBillEndedBookSubs :many
@@ -199,6 +344,180 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 	return items, nil
 }
 
+const listCCBillRefundOriginals = `-- name: ListCCBillRefundOriginals :many
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments p
+WHERE p.merchant_id = $1::uuid
+  AND p.psp_id = $2::uuid
+  AND p.subscription_id = $3::uuid
+  AND p.currency = $4::text
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.amount >= $5::bigint
+  AND p.occurred_at <= $6::timestamptz
+  AND COALESCE(p.metadata->>'client_subacc', $7::text) = $7::text
+LIMIT 2
+`
+
+type ListCCBillRefundOriginalsParams struct {
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	SubscriptionID uuid.UUID
+	Currency       string
+	Amount         int64
+	OccurredAt     time.Time
+	Subaccount     string
+}
+
+// An anonymous refund can identify a charge only when exactly one can be its
+// original. Refund room does not prove which sale the provider reversed.
+func (q *Queries) ListCCBillRefundOriginals(ctx context.Context, arg ListCCBillRefundOriginalsParams) ([]BillingPayment, error) {
+	rows, err := q.db.Query(ctx, listCCBillRefundOriginals,
+		arg.MerchantID,
+		arg.PspID,
+		arg.SubscriptionID,
+		arg.Currency,
+		arg.Amount,
+		arg.OccurredAt,
+		arg.Subaccount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPayment
+	for rows.Next() {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.Metadata,
+			&i.OccurredAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
+			&i.TaxReversedAmount,
+			&i.ExternalTaxReversalID,
+			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCCBillReversalReceipts = `-- name: ListCCBillReversalReceipts :many
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id FROM billing.payments p
+WHERE p.merchant_id = $1::uuid
+  AND p.psp_id = $2::uuid
+  AND p.subscription_id = $3::uuid
+  AND p.currency = $4::text
+  AND p.reversal_kind = $5::text AND p.status = 'succeeded' AND p.deleted_at IS NULL
+  AND p.amount = -$6::bigint
+  AND (p.transaction_id = $7::text
+       OR p.metadata->>'ccbill_datalink_receipt' = $7::text
+       OR (p.metadata->>'source' = 'ccbill_datalink_history'
+           AND p.metadata->>'client_subacc' = $8::text
+           AND p.occurred_at = $9::timestamptz))
+`
+
+type ListCCBillReversalReceiptsParams struct {
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	SubscriptionID uuid.UUID
+	Currency       string
+	Kind           string
+	Amount         int64
+	ReceiptID      string
+	Subaccount     string
+	OccurredAt     time.Time
+}
+
+func (q *Queries) ListCCBillReversalReceipts(ctx context.Context, arg ListCCBillReversalReceiptsParams) ([]BillingPayment, error) {
+	rows, err := q.db.Query(ctx, listCCBillReversalReceipts,
+		arg.MerchantID,
+		arg.PspID,
+		arg.SubscriptionID,
+		arg.Currency,
+		arg.Kind,
+		arg.Amount,
+		arg.ReceiptID,
+		arg.Subaccount,
+		arg.OccurredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPayment
+	for rows.Next() {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.Metadata,
+			&i.OccurredAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
+			&i.TaxReversedAmount,
+			&i.ExternalTaxReversalID,
+			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCCBillUnknownsByKey = `-- name: ListCCBillUnknownsByKey :many
 SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, end_reason, started_at, ended_at
 FROM billing.subscriptions
@@ -266,6 +585,24 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockCCBillRosterRead = `-- name: LockCCBillRosterRead :one
+SELECT reasons FROM billing.psp_reads
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+FOR UPDATE
+`
+
+type LockCCBillRosterReadParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+func (q *Queries) LockCCBillRosterRead(ctx context.Context, arg LockCCBillRosterReadParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, lockCCBillRosterRead, arg.MerchantID, arg.SubscriptionID)
+	var reasons []string
+	err := row.Scan(&reasons)
+	return reasons, err
 }
 
 const markCCBillSignupRead = `-- name: MarkCCBillSignupRead :exec

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	"github.com/open-rails/openrails/internal/db/gen"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -36,9 +37,9 @@ func (s *stubHistoryStore) needsActiveMembers(context.Context) (bool, error) {
 	return s.wantActiveMembers && s.rosterMark == nil, nil
 }
 
-func (s *stubHistoryStore) applyActiveMembers(_ context.Context, records []ccbillint.CCBillRecord, _ time.Time) error {
+func (s *stubHistoryStore) applyActiveMembers(_ context.Context, records []ccbillint.CCBillRecord, _ []string, _ time.Time) (bool, error) {
 	s.appliedMembers = append(s.appliedMembers, records...)
-	return nil
+	return len(records) > 0, nil
 }
 
 func (s *stubHistoryStore) setRosterMark(_ context.Context, at time.Time) error {
@@ -297,4 +298,76 @@ func TestStepHistoryActiveMembersRespectsPacedErrorWithoutSettingRosterMark(t *t
 	require.Nil(t, store.rosterMark, "paced ACTIVEMEMBERS must not stamp the roster mark")
 	require.Empty(t, store.appliedMembers)
 	require.Len(t, mock.Requests(), 1)
+}
+
+func TestStepHistoryDoesNotMarkAnEmptyRoster(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	mock := ccbillmock.New()
+	t.Cleanup(mock.Close)
+	mock.AddMember(ccbillmock.Member{SubscriptionID: "123", Subaccount: "0002", Signup: now.Add(-historyDay)})
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum: "945280", Subaccounts: []string{"0001"}, Environment: billing.EnvironmentSandbox,
+		DatalinkUsername: "u", DatalinkPassword: "p",
+	})
+	dl.BaseURL = mock.URL()
+	store := &stubHistoryStore{wantActiveMembers: true, marks: map[string]time.Time{}}
+	_, err := stepHistory(t.Context(), store, dl, now)
+	require.NoError(t, err)
+	require.Nil(t, store.rosterMark)
+}
+
+func TestActiveMembersRejectsTruncationAndConflictingRows(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	next := now.Add(5 * historyDay)
+	first := ccbillint.CCBillRecord{SubscriptionID: "0123", Subaccount: "0001", StartedAt: now.Add(-20 * historyDay), NextBillingAt: &next, Status: "Y"}
+	duplicate := first
+	duplicate.SubscriptionID = "123"
+	baseline := []gen.CountCCBillLiveSubscriptionsBySubaccountRow{{Subaccount: "0001", Members: 11}, {Subaccount: "0002", Members: 100}}
+	members, conflicts := activeMemberRoster([]ccbillint.CCBillRecord{first, duplicate}, now)
+	require.Len(t, members, 1)
+	require.Empty(t, conflicts)
+	require.False(t, plausibleActiveMembers(members, conflicts, baseline, []string{"0001"}))
+
+	second := first
+	second.SubscriptionID = "0124"
+	members, conflicts = activeMemberRoster([]ccbillint.CCBillRecord{first, second}, now)
+	require.True(t, plausibleActiveMembers(members, conflicts, baseline, []string{"0001"}))
+	require.False(t, plausibleActiveMembers(members, conflicts, baseline, []string{"0001", "0002"}))
+
+	duplicate.ExpiresAt = new(next.Add(-historyDay))
+	members, conflicts = activeMemberRoster([]ccbillint.CCBillRecord{first, duplicate, second}, now)
+	require.Contains(t, members, "124")
+	require.NotContains(t, members, "123")
+	require.False(t, plausibleActiveMembers(members, conflicts, nil, []string{"0001"}))
+}
+
+func TestStepHistoryRejectedRosterLeavesTheNextPacedSlotForTransactions(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	mock := ccbillmock.New()
+	t.Cleanup(mock.Close)
+	mock.SetClock(clock)
+	logger := slog.New(slog.DiscardHandler)
+	dl := ccbillint.NewDataLinkClient(logger, &billing.CCBillPSP{
+		ClientAccnum: "945280", Subaccounts: []string{"0001"}, Environment: billing.EnvironmentLive,
+		DatalinkUsername: "u", DatalinkPassword: "p",
+	})
+	dl.BaseURL = mock.URL()
+	dl.Pacing = ccbillint.Pacing{Slots: abusestate.New(logger, nil), Now: clock}
+	earliest := now.Add(-historyDay)
+	store := &stubHistoryStore{wantActiveMembers: true, earliest: &earliest, marks: map[string]time.Time{}}
+
+	wait, err := stepHistory(t.Context(), store, dl, now)
+	require.NoError(t, err)
+	require.Equal(t, ccbillint.DataLinkInterval, wait)
+	require.Nil(t, store.rosterMark)
+
+	now = now.Add(wait)
+	_, err = stepHistory(t.Context(), store, dl, now)
+	require.NoError(t, err)
+	requests := mock.Requests()
+	require.Len(t, requests, 2)
+	require.Equal(t, "ACTIVEMEMBERS", requests[0].Types)
+	require.Contains(t, requests[1].Types, "REBILL")
+	require.Nil(t, store.rosterMark)
 }

@@ -274,7 +274,7 @@ func TestApplyHistoryRecordsPaymentsIdempotentlyAndBoundsPeriod(t *testing.T) {
 		}
 	}
 
-	require.Len(t, pricedPays, 3, "expected existing webhook 9001 (no dup) + new 9002 + chargeback")
+	require.Len(t, pricedPays, 2, "the two charges are booked, while the anonymous chargeback cannot name one")
 	var count9001, count9002, countCB int
 	for _, p := range pricedPays {
 		switch {
@@ -289,7 +289,7 @@ func TestApplyHistoryRecordsPaymentsIdempotentlyAndBoundsPeriod(t *testing.T) {
 	}
 	require.Equal(t, 1, count9001, "webhook payment 9001 must never be duplicated by DataLink")
 	require.Equal(t, 1, count9002)
-	require.Equal(t, 1, countCB)
+	require.Zero(t, countCB)
 	require.Empty(t, eurPays, "USD accounting DataLink row must not write payments onto a EUR subscription")
 
 	// Verify every recorded REBILL payment has a matching approved payment_attempts row.
