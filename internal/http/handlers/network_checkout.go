@@ -543,7 +543,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 	var boundView *billing.CheckoutSession
 	var fromCredit bool
 	err = r.State.DB.RunInMerchantConn(mctx, func(mctx context.Context) error {
-		if err := db.AdmitCustomer(mctx, r.State.DB.Gen(mctx), mid.UUID(), link.CustomerID.UUID(), profile.Issuer, true); err != nil {
+		if err := db.AdmitLinkedCustomer(mctx, r.State.DB.Gen(mctx), mid.UUID(), link.CustomerID.UUID(), profile.Issuer); err != nil {
 			return err
 		}
 		// Only apply default shipping address if session has no shipping address yet or caller supplied one.

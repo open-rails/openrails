@@ -653,6 +653,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			s.Log.ErrorContext(ctx, "Failed to reproject subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
+		if h := derived.TerminalHold; h != nil && h.Control == incidents.ControlDisarmed {
+			held = TerminalHold{Reason: h.Reason, Control: h.Control, Remedy: SwitchRemedy}
+		}
 
 		if subscription.Status == models.StatusPastDue {
 			preserveAwaitMethod := c.Wait == collection.WaitPaymentMethod && (derived.Dunning == nil || derived.Dunning.Wait != collection.WaitPaymentMethod)

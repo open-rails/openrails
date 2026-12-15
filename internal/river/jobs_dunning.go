@@ -522,10 +522,8 @@ type DueStep struct {
 }
 
 // PlanDue decides the pass's step for one due subscription at now, reading
-// through d and writing nothing. DueEnd executes directly in an atomic
-// Postgres transaction (without waiting on writes=readonly or
-// destructive_armed=false), while any follow-up external provider_cancel is
-// enqueued and gated in billing.actions.
+// through d and writing nothing. DueEnd applies the local transition in a
+// transaction. Any following provider_cancel goes through billing.actions.
 func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subscription, limited bool, now time.Time) (DueStep, error) {
 	end := func(e subscriptions.DueEnd, dueAt *time.Time) DueStep {
 		step := DueStep{Kind: DueEnd, End: e}

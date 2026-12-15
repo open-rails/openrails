@@ -147,13 +147,15 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
 		return "", err
 	}
-	if checkoutHasAttempt(row, charge.OperationID) {
+	// The first matching cash-only charge can hold an expired checkout.
+	// With credit, only the attempt that owns the draw can hold it.
+	if checkoutHasAttempt(row, charge.OperationID) || row.CreditedAmount == 0 && charge.Amount == sessionAmountDue(row) {
 		if _, err := q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
 			MerchantID: row.MerchantID, ID: row.ID, PaymentID: p.ID, Now: now,
 		}); err != nil {
 			return "", err
 		}
-		if p.Amount == 0 {
+		if p.Amount == 0 && row.CreditedAmount > 0 {
 			if err := releaseCheckoutCredit(ctx, q, row, charge.OperationID, now); err != nil {
 				return "", err
 			}

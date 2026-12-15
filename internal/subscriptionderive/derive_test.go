@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/causalgraph"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
@@ -2315,10 +2316,13 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.False(t, gotDay5.EndedAt.Before(day5))
 
 		in.Controls.TerminalCancelsArmed = false
+		in.Controls.TerminalHoldControl = incidents.ControlDisarmed
 		held := Derive(in)
 		require.Equal(t, models.StatusPastDue, held.Status)
 		require.NotNil(t, held.GraceCutoffAt)
 		require.True(t, held.GraceCutoffAt.Equal(day5))
+		require.Equal(t, collection.WaitHeld, held.Dunning.Wait)
+		require.Nil(t, held.Dunning.NextAttemptAt)
 		require.False(t, hasIntentKind(held.DesiredIntents, IntentProviderCancel))
 	})
 

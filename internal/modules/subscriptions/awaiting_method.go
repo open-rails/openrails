@@ -30,8 +30,7 @@ const (
 	// EndAdviceDeferred: the network's advice deferred every retry past the
 	// next renewal.
 	EndAdviceDeferred
-	// EndHeldOutcome: an engine case's terminal outcome waited for the
-	// merchant's destructive arming.
+	// EndHeldOutcome: a terminal outcome waited for a control to lift.
 	EndHeldOutcome
 	// EndPolicySpent: a retry came due on a case whose charged declines
 	// already spend the merchant's current, lowered policy; it ends then,
@@ -62,8 +61,11 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 		}
 		return true, CancelIssuerDeferred, nil
 	case EndHeldOutcome:
-		if locked.CollectionPolicy != models.CollectionPolicyEngine {
-			return false, "", nil
+		if locked.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			c, err := controls.Load(ctx, d.Gen(ctx), locked.MerchantID)
+			if err != nil || !c.DestructiveArmed {
+				return false, "", err
+			}
 		}
 		ok, err := waitEnded(ctx, d, locked, collection.WaitHeld, now)
 		return ok, "", err
@@ -85,8 +87,8 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 // ApplyDueEnd applies e to subID in one atomic transaction (subscription row
 // lock, premise re-check, stale-record guard, lifecycle transition,
 // product_access recomputation, and enqueuing any follow-up external
-// provider_cancel in billing.actions). Local subscription endings execute
-// regardless of writes=readonly or destructive_armed=false.
+// provider_cancel in billing.actions). A held NMI terminal outcome is
+// reprojected once its merchant arms destructive writes.
 func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd) (bool, error) {
 	now := s.now()
 	applied := false
@@ -111,6 +113,11 @@ func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB
 		}
 		ok, cancelReason, err := e.holds(ctx, txdb, locked, now)
 		if err != nil || !ok {
+			return err
+		}
+		if e == EndHeldOutcome && locked.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			out, err := s.ReprojectAndSync(ctx, txdb, locked.ID, now, ReprojectOptions{})
+			applied = out.Changed
 			return err
 		}
 		// An end its PSP's record does not reach waits, the row as it is,

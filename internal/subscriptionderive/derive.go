@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
@@ -652,7 +653,7 @@ func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunni
 			if floored {
 				out.EvidenceFloored = true
 			}
-			if st.collectionPolicy == models.CollectionPolicyEngine {
+			if st.collectionPolicy == models.CollectionPolicyEngine || hold.Control == incidents.ControlDisarmed {
 				dc.Wait = collection.WaitHeld
 				t := ci.now
 				dc.EndsAt = &t
@@ -722,7 +723,7 @@ func evaluateTerminalHold(ci canonicalInput, st stage1State, dc DerivedDunningCa
 			Reason: "no certainty leg for terminal outcome",
 		}, false
 	}
-	if !ci.in.Controls.TerminalCancelsArmed {
+	if !ci.in.Controls.TerminalCancelsArmed && dc.TerminalCertainty != collection.CertaintyResumeCutoff {
 		reason := ci.in.Controls.TerminalBlockedReason
 		if reason == "" {
 			reason = "terminal_cancels_disarmed"
