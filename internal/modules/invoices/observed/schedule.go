@@ -415,17 +415,29 @@ func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versi
 
 // cycleBill is the bill of the cycle due at due on terms: their amount on
 // their price, named and owned as the subscription's last bill of the
-// price's product named and owned it. lead also takes the cycle just before
-// the terms' first due: the one their provider's record was in when they
-// were accepted.
+// price's product named and owned it. lead also takes exact cadence cycles
+// before the terms' first due: NMI rolls next_billing_at forward across
+// consecutive declined cycles, so an unpaid cycle reconstructed from history
+// can lie multiple cycles before the first accepted next_billing_at.
 func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow, due time.Time, lead bool) (Bill, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
 		return Bill{}, err
 	}
-	index := offset - 1
-	if !lead || !scheduleBoundary(anchor, hours, months, index).Truncate(24*time.Hour).Equal(due.Truncate(24*time.Hour)) {
+	var index int
+	if lead {
+		if idx, ok := leadBoundaryIndex(anchor, hours, months, offset, due); ok {
+			index = idx
+		} else {
+			if index, err = scheduleBoundaryIndex(anchor, hours, months, due); err != nil {
+				return Bill{}, err
+			}
+			if index < offset {
+				return Bill{}, ErrConflict
+			}
+		}
+	} else {
 		if index, err = scheduleBoundaryIndex(anchor, hours, months, due); err != nil {
 			return Bill{}, err
 		}
@@ -757,6 +769,35 @@ func scheduleBoundaryIndex(first time.Time, hours, months int, boundary time.Tim
 		return 0, errors.New("provider schedule boundary differs from accepted billing day")
 	}
 	return index, nil
+}
+
+// leadBoundaryIndex matches boundary strictly before offset on the exact
+// accepted cadence (e.g. offset-1, offset-2 for consecutive declined NMI
+// cycles before the first observed next_billing_at).
+func leadBoundaryIndex(first time.Time, hours, months, offset int, boundary time.Time) (int, bool) {
+	if !validCadence(hours, months) || boundary.IsZero() {
+		return 0, false
+	}
+	anchor, target := first.UTC().Truncate(24*time.Hour), boundary.UTC().Truncate(24*time.Hour)
+	var index int
+	if months > 0 {
+		delta := (target.Year()-anchor.Year())*12 + int(target.Month()-anchor.Month())
+		if delta%months != 0 {
+			return 0, false
+		}
+		index = delta / months
+	} else {
+		period := time.Duration(hours) * time.Hour
+		delta := target.Sub(anchor)
+		if delta%period != 0 {
+			return 0, false
+		}
+		index = int(delta / period)
+	}
+	if index >= offset {
+		return 0, false
+	}
+	return index, scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour).Equal(target)
 }
 
 // scheduleBoundaryIndexWithSkew matches boundary to a cadence boundary,

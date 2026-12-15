@@ -96,3 +96,48 @@ func TestCycleAndBoundarySkewTolerance(t *testing.T) {
 		require.Error(t, ValidTimebase(anchor, time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), 0, 1))
 	})
 }
+
+func TestLeadBoundaryIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("hourly_cadence_multi_cycle_lead", func(t *testing.T) {
+		anchor := time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)
+
+		idx, ok := leadBoundaryIndex(anchor, 720, 0, 0, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
+		require.True(t, ok)
+		require.Equal(t, -1, idx)
+
+		idx, ok = leadBoundaryIndex(anchor, 720, 0, 0, time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+		require.True(t, ok)
+		require.Equal(t, -2, idx)
+
+		idx, ok = leadBoundaryIndex(anchor, 720, 0, 0, time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC))
+		require.True(t, ok)
+		require.Equal(t, -3, idx)
+
+		// On or after offset is not a lead boundary.
+		_, ok = leadBoundaryIndex(anchor, 720, 0, 0, anchor)
+		require.False(t, ok)
+		_, ok = leadBoundaryIndex(anchor, 720, 0, 0, time.Date(2027, 2, 8, 0, 0, 0, 0, time.UTC))
+		require.False(t, ok)
+
+		// Off-cadence dates before anchor remain rejected.
+		_, ok = leadBoundaryIndex(anchor, 720, 0, 0, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC))
+		require.False(t, ok)
+	})
+
+	t.Run("monthly_cadence_multi_cycle_lead", func(t *testing.T) {
+		anchor := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+
+		idx, ok := leadBoundaryIndex(anchor, 0, 1, 0, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+		require.True(t, ok)
+		require.Equal(t, -1, idx)
+
+		idx, ok = leadBoundaryIndex(anchor, 0, 1, 0, time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
+		require.True(t, ok)
+		require.Equal(t, -2, idx)
+
+		_, ok = leadBoundaryIndex(anchor, 0, 1, 0, time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
+		require.False(t, ok)
+	})
+}

@@ -26,6 +26,7 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -616,7 +617,11 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		}
 		if current.Status.Live() && current.CollectionPolicy != models.CollectionPolicyEngine && current.CurrentPeriodEndsAt != nil {
 			if _, err := lc.ReprojectAndSync(ctx, d, sub, now, subscriptions.ReprojectOptions{}); err != nil {
-				return fmt.Errorf("reproject %s from its charges: %w", billing.SubscriptionID(sub), err)
+				if errors.Is(err, observed.ErrNoTerms) || errors.Is(err, observed.ErrConflict) || errors.Is(err, subscriptions.ErrNoCaseInvoice) {
+					d.Log.WarnContext(ctx, "psp history: could not reproject subscription from its charges", "subscription_id", sub, logx.Err(err))
+				} else {
+					return fmt.Errorf("reproject %s from its charges: %w", billing.SubscriptionID(sub), err)
+				}
 			}
 		}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notice"
@@ -322,17 +323,23 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		caseSub.CollectionPolicy = preDerived.CollectionPolicy
 		c, cerr := openCaseAt(ctx, txdb, &caseSub, due, now)
 		if cerr != nil {
-			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: open dunning case for %s: %w", before.ID, cerr)
-		}
-		if dunningCaseDiffers(c, *preDerived.Dunning) {
-			applyDerivedDunningToCase(&c, *preDerived.Dunning)
-			if err := SaveCase(ctx, txdb, before.MerchantID, c, now); err != nil {
-				return ReprojectOutcome{}, err
+			if preDerived.CollectionPolicy == models.CollectionPolicyNMISchedule && errors.Is(cerr, observed.ErrNoTerms) {
+				// Paused or undated NMI schedules have no accepted terms to bill
+				// a cycle invoice; continue projecting the derived shadow state.
+			} else {
+				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: open dunning case for %s: %w", before.ID, cerr)
 			}
-			caseChanged = true
+		} else {
+			if dunningCaseDiffers(c, *preDerived.Dunning) {
+				applyDerivedDunningToCase(&c, *preDerived.Dunning)
+				if err := SaveCase(ctx, txdb, before.MerchantID, c, now); err != nil {
+					return ReprojectOutcome{}, err
+				}
+				caseChanged = true
+			}
+			savedCase = c
+			hasCase = true
 		}
-		savedCase = c
-		hasCase = true
 	}
 
 	// 2. Project billing.subscriptions via subscriptionlog.ReprojectInTx.
