@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/riverqueue/river"
@@ -459,4 +460,109 @@ func TestDunningSchedule(t *testing.T) {
 		require.Equal(t, 3, named, "two declines and the paid retry")
 	})
 
+}
+
+func TestHistoricalDunningAccess(t *testing.T) {
+	t.Run("OR-J16-S230/keep-grace-survives-exhaustion-up-to-the-actual-final-decline", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, atMicrosecond)
+		enableLifecycleMaintenance(t, a)
+		fleet := quietFleet(t, a.world)
+		due := *sub.CurrentPeriodEndsAt
+		const key = "membership:paid"
+		check := func(at time.Time, allowed bool) {
+			t.Helper()
+			got, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+				CustomerID: sub.CustomerID, Entitlements: []string{key}, Prefixes: []string{"membership:"}, At: at,
+			})
+			require.NoError(t, err)
+			require.Equal(t, allowed, got.Entitlements[key], at.String())
+			if allowed {
+				require.Equal(t, []string{key}, got.Held["membership:"].Keys)
+			} else {
+				require.Empty(t, got.Held["membership:"].Keys)
+			}
+		}
+
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		first := dunnedOnce(t, a, sub.ID)
+		a.clock.advanceTo(*first.Dunning.NextRetryAt)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		var scheduled time.Time
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			if err != nil || current.Dunning == nil || current.Dunning.Attempts != 2 || current.Dunning.NextRetryAt == nil {
+				return false
+			}
+			scheduled = *current.Dunning.NextRetryAt
+			return true
+		}, 20*time.Second, 20*time.Millisecond, "the final retry is scheduled")
+		actual := scheduled.Add(time.Hour)
+		a.clock.advanceTo(actual)
+		subscriptionState(t, a, sub.ID, "past_due")
+		check(actual, true)
+		check(due.Add(time.Hour), true)
+		live, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+			CustomerID: sub.CustomerID, Entitlements: []string{key}, IncludeValidity: true,
+		})
+		require.NoError(t, err)
+		require.True(t, live.Entitlements[key])
+		require.Nil(t, live.ValidUntil)
+
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		ended := subscriptionState(t, a, sub.ID, "ended")
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
+		sameInstant(t, actual, *ended.EndedAt)
+		check(due.Add(time.Hour), true)
+		check(scheduled, true)
+		check(actual.Add(-time.Microsecond), true)
+		check(actual, false)
+
+		holders, err := invoke[*billing.ListPage[billing.CustomerEntitlement]](t.Context(), a.alpha, "ListEntitlements", billing.EntitlementListParams{
+			Entitlements: []string{key}, At: scheduled,
+		})
+		require.NoError(t, err)
+		require.Equal(t, []billing.CustomerEntitlement{{CustomerID: sub.CustomerID, Entitlement: key}}, holders.Items)
+		tenure, err := invoke[*billing.AccessTenure](t.Context(), a.alpha, "GetAccessTenure", sub.CustomerID, billing.GetAccessTenureParams{
+			Entitlements: []string{key}, At: actual,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(actual.Sub(*sub.CurrentPeriodStartsAt)/time.Second), tenure.Seconds[key])
+
+		compStarts := actual.Add(time.Hour)
+		a.clock.advanceTo(compStarts)
+		_, err = a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{
+			CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(1), Reason: billing.GrantReasonComp,
+		}}, openrails.WithIdempotencyKey("comp-after-dunning"))
+		require.NoError(t, err)
+		check(actual, false)
+		check(compStarts, true)
+	})
+	t.Run("OR-J16-S231/a-renewal-suspended-throughout-dunning-gains-no-historical-grace", func(t *testing.T) {
+		policy := billing.DunningPolicy{
+			Tiers:               []billing.DunningTier{{MaxCycleHours: 96}, {RetryAfterHours: []int{24}}},
+			AccessDuringDunning: billing.DunningAccessSuspend,
+		}
+		a, p, sub := purchasedMembershipWith(t, 7*24, atMicrosecond, dunningPolicy(policy))
+		enableLifecycleMaintenance(t, a)
+		fleet := quietFleet(t, a.world)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		first := dunnedOnce(t, a, sub.ID)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		a.clock.advanceTo(*first.Dunning.NextRetryAt)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "ended")
+		a.clock.Advance(time.Hour)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = nil })
+		followed(t, fleet)
+		check, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+			CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: due,
+		})
+		require.NoError(t, err)
+		require.False(t, check.Entitlements["membership:paid"])
+	})
 }

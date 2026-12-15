@@ -759,8 +759,8 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			paidAt = in.PaidAt.UTC()
 		}
 		// Money received outside OpenRails buys what a purchase would then: a
-		// product still requires its underlying entitlement. Today’s dunning
-		// policy cannot refuse money already received.
+		// product still requires its underlying entitlement. Use the dunning
+		// access at payment time and ignore the current held-renewal rule.
 		if err := entitled(ctx, s.DB, q, mid.UUID(), invoice.CustomerID, invoice.Lines, paidAt, false); err != nil {
 			return err
 		}

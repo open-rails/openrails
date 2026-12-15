@@ -5,7 +5,21 @@
 -- range_agg unions overlaps before time is counted. A key a product gained
 -- later counts from each window's start; a removed key counts nowhere. Future
 -- access, removed windows and other customers or merchants cannot contribute.
-WITH windows AS (
+WITH dunning_policy AS (
+    -- The first recorded document starts the policy timeline. Before it,
+    -- use the caller's current policy. A removed or omitted policy keeps access.
+    SELECT id, occurred_at AS starts_at,
+           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+    FROM billing.merchant_config_changes
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type = 'merchant'
+      AND object_id = sqlc.arg(merchant_id)::uuid::text
+      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+    UNION ALL
+    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+), dunning_spans AS MATERIALIZED (
+    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+    FROM dunning_policy
+), windows AS (
     SELECT k.key AS entitlement,
            pa.starts_at,
            least(pa.ends_at, pa.revoked_at, sqlc.arg(at_time)::timestamptz) AS ends_at
@@ -36,6 +50,17 @@ WITH windows AS (
           AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
     ) book ON true
     CROSS JOIN LATERAL (
+        SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+               AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+               AND EXISTS (
+                   SELECT 1 FROM billing.subscription_changes sc
+                   WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                     AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                     AND sc.from_current_period_ends_at = s.current_period_ends_at
+                     AND sc.occurred_at >= s.current_period_ends_at
+               ) AS was_past_due
+    ) closed_case
+    CROSS JOIN LATERAL (
         SELECT
             CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
                  THEN GREATEST(book.as_of, s.started_at)
@@ -46,7 +71,9 @@ WITH windows AS (
                 pr.billing_interval_months, pr.billing_interval_hours, book.as_of, sqlc.arg(at_time)::timestamptz
                  ) END AS w_start,
             billing.derive_sub_item_window_end(
-                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                s.collection_policy, s.cancel_at_period_end,
+                CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                 s.end_reason, s.ended_at, s.provider_read_at,
                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                 s.calendar_anchor_at, si.is_primary,
@@ -69,7 +96,7 @@ WITH windows AS (
                       AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
                 )),
                 false,
-                sqlc.arg(suspend_during_dunning)::boolean,
+                (s.collection_policy <> 'engine' AND sqlc.arg(suspend_during_dunning)::boolean),
                 sqlc.arg(suspend_when_held)::boolean,
                 sqlc.arg(at_time)::timestamptz
             ) AS w_end,
@@ -90,8 +117,18 @@ WITH windows AS (
             ) AS access_revoked_at
     ) raw
     CROSS JOIN LATERAL (
+        -- Engine grace is split at recorded policy changes.
         SELECT raw.w_start,
-               CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at, raw.access_revoked_at) END AS w_end
+               LEAST(raw.w_end, s.grace_cutoff_at,
+                     CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END, raw.access_revoked_at) AS w_end
+        WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+        UNION ALL
+        SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+               LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at, raw.access_revoked_at)
+        FROM dunning_spans span
+        WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+          AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
     ) d
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid

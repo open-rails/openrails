@@ -13,22 +13,36 @@ import (
 )
 
 const getAccessTenure = `-- name: GetAccessTenure :many
-WITH windows AS (
+WITH dunning_policy AS (
+    -- The first recorded document starts the policy timeline. Before it,
+    -- use the caller's current policy. A removed or omitted policy keeps access.
+    SELECT id, occurred_at AS starts_at,
+           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+    FROM billing.merchant_config_changes
+    WHERE merchant_id = $2::uuid AND object_type = 'merchant'
+      AND object_id = $2::uuid::text
+      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+    UNION ALL
+    SELECT NULL::uuid, '-infinity'::timestamptz, $3::boolean
+), dunning_spans AS MATERIALIZED (
+    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+    FROM dunning_policy
+), windows AS (
     SELECT k.key AS entitlement,
            pa.starts_at,
-           least(pa.ends_at, pa.revoked_at, $2::timestamptz) AS ends_at
+           least(pa.ends_at, pa.revoked_at, $4::timestamptz) AS ends_at
     FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
-    WHERE pa.merchant_id = $3::uuid
-      AND pa.customer_id = $4::uuid
+    WHERE pa.merchant_id = $2::uuid
+      AND pa.customer_id = $5::uuid
       AND pa.deleted_at IS NULL
       AND p.entitlements && $1::text[]
       AND k.key = ANY($1::text[])
     UNION ALL
     SELECT k.key AS entitlement,
            d.w_start AS starts_at,
-           least(d.w_end, $2::timestamptz) AS ends_at
+           least(d.w_end, $4::timestamptz) AS ends_at
     FROM billing.subscription_items si
     JOIN billing.products p ON p.merchant_id = si.merchant_id AND p.id = si.product_id
     JOIN billing.subscriptions s
@@ -44,6 +58,17 @@ WITH windows AS (
           AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
     ) book ON true
     CROSS JOIN LATERAL (
+        SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+               AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+               AND EXISTS (
+                   SELECT 1 FROM billing.subscription_changes sc
+                   WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                     AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                     AND sc.from_current_period_ends_at = s.current_period_ends_at
+                     AND sc.occurred_at >= s.current_period_ends_at
+               ) AS was_past_due
+    ) closed_case
+    CROSS JOIN LATERAL (
         SELECT
             CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
                  THEN GREATEST(book.as_of, s.started_at)
@@ -51,10 +76,12 @@ WITH windows AS (
                 s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                 s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
-                pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
+                pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $4::timestamptz
                  ) END AS w_start,
             billing.derive_sub_item_window_end(
-                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                s.collection_policy, s.cancel_at_period_end,
+                CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                 s.end_reason, s.ended_at, s.provider_read_at,
                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                 s.calendar_anchor_at, si.is_primary,
@@ -67,9 +94,9 @@ WITH windows AS (
                      OR EXISTS (SELECT 1 FROM billing.product_access bh
                                 WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
                                   AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                  AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
+                                  AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $4::timestamptz))))
                 ELSE true END,
-                (s.collection_policy = 'engine' AND s.status = 'active' AND $5::boolean AND EXISTS (
+                (s.collection_policy = 'engine' AND s.status = 'active' AND $6::boolean AND EXISTS (
                     SELECT 1 FROM billing.actions a
                     WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
                       AND a.intent_type = 'subscription_collection'
@@ -77,9 +104,9 @@ WITH windows AS (
                       AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
                 )),
                 false,
+                (s.collection_policy <> 'engine' AND $3::boolean),
                 $6::boolean,
-                $5::boolean,
-                $2::timestamptz
+                $4::timestamptz
             ) AS w_end,
             (
                 SELECT (
@@ -98,12 +125,22 @@ WITH windows AS (
             ) AS access_revoked_at
     ) raw
     CROSS JOIN LATERAL (
+        -- Engine grace is split at recorded policy changes.
         SELECT raw.w_start,
-               CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at, raw.access_revoked_at) END AS w_end
+               LEAST(raw.w_end, s.grace_cutoff_at,
+                     CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END, raw.access_revoked_at) AS w_end
+        WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+        UNION ALL
+        SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+               LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at, raw.access_revoked_at)
+        FROM dunning_spans span
+        WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+          AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
     ) d
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
-    WHERE si.merchant_id = $3::uuid
-      AND si.customer_id = $4::uuid
+    WHERE si.merchant_id = $2::uuid
+      AND si.customer_id = $5::uuid
       AND si.removed_at IS NULL
       AND p.entitlements && $1::text[]
       AND k.key = ANY($1::text[])
@@ -130,7 +167,7 @@ WITH windows AS (
                        THEN s.ended_at
                    ELSE 'infinity'::timestamptz
                END,
-               $2::timestamptz
+               $4::timestamptz
            ) AS ends_at
     FROM billing.invoice_lines l
     JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
@@ -165,8 +202,8 @@ WITH windows AS (
            )) AS superseded_at
     ) le
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
-    WHERE l.merchant_id = $3::uuid
-      AND l.customer_id = $4::uuid
+    WHERE l.merchant_id = $2::uuid
+      AND l.customer_id = $5::uuid
       AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
       AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
       AND p.entitlements && $1::text[]
@@ -193,11 +230,11 @@ LIMIT cardinality($1::text[])
 
 type GetAccessTenureParams struct {
 	Entitlements         []string
-	AtTime               time.Time
 	MerchantID           uuid.UUID
+	SuspendDuringDunning bool
+	AtTime               time.Time
 	CustomerID           uuid.UUID
 	SuspendWhenHeld      bool
-	SuspendDuringDunning bool
 }
 
 type GetAccessTenureRow struct {
@@ -214,11 +251,11 @@ type GetAccessTenureRow struct {
 func (q *Queries) GetAccessTenure(ctx context.Context, arg GetAccessTenureParams) ([]GetAccessTenureRow, error) {
 	rows, err := q.db.Query(ctx, getAccessTenure,
 		arg.Entitlements,
-		arg.AtTime,
 		arg.MerchantID,
+		arg.SuspendDuringDunning,
+		arg.AtTime,
 		arg.CustomerID,
 		arg.SuspendWhenHeld,
-		arg.SuspendDuringDunning,
 	)
 	if err != nil {
 		return nil, err
