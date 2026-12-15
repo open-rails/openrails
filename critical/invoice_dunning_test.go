@@ -293,11 +293,12 @@ func TestInvoiceDunning(t *testing.T) {
 			w.posture = "full"
 			now := w.clock.Now().UTC().Truncate(time.Second)
 			paid = now.Add(24 * time.Hour)
+			signup, nextRebill := paid.Add(-720*time.Hour), paid.Add(720*time.Hour)
 			// DataLink lists the member active through CCBill's next rebill, and
 			// its record by id says the same, under either form of its number.
-			feed = newCallbackEvidenceFeed(t, ccbillProvider, true, paid.Add(720*time.Hour))
+			feed = newCallbackEvidenceFeed(t, ccbillProvider, true, signup, nextRebill)
 			for _, id := range []string{ccbillStored, ccbillProvider} {
-				sms.SetStatus(ccbillmock.Status{SubscriptionID: id, Status: 2, Recurring: true, Signup: paid.Add(-720 * time.Hour), Expires: paid.Add(720 * time.Hour)})
+				sms.SetStatus(ccbillmock.Status{SubscriptionID: id, Status: 2, Recurring: true, Signup: signup, Expires: nextRebill})
 			}
 			datalink := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/utils/subscriptionManagement.cgi" {
