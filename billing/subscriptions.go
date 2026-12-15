@@ -181,7 +181,10 @@ const (
 type Subscription struct {
 	// CollectionPolicy is read-only scheduling/recovery ownership.
 	CollectionPolicy CollectionPolicy `json:"collection_policy"`
-	Recovery         *PaymentRecovery `json:"recovery,omitempty"`
+	// ConsolidateWithUsage attaches aligned engine subscription renewals onto
+	// the customer's period usage invoice instead of issuing a standalone bill.
+	ConsolidateWithUsage bool             `json:"consolidate_with_usage"`
+	Recovery             *PaymentRecovery `json:"recovery,omitempty"`
 	// Dunning is the declined renewal being collected; null unless the
 	// subscription is past_due or awaiting_method.
 	Dunning    *SubscriptionDunning `json:"dunning"`
@@ -260,6 +263,13 @@ type Subscription struct {
 	NextAction *NextAction `json:"next_action"`
 	CreatedAt  time.Time   `json:"created_at"`
 	UpdatedAt  time.Time   `json:"updated_at"`
+}
+
+// UpdateSubscriptionParams updates mutable engine-owned subscription settings.
+type UpdateSubscriptionParams struct {
+	// ConsolidateWithUsage attaches aligned renewals onto the customer's period
+	// usage invoice. Only allowed on engine-owned subscriptions.
+	ConsolidateWithUsage *bool `json:"consolidate_with_usage,omitempty"`
 }
 
 // MaxSubscriptionItems is the maximum number of live recurring items a single

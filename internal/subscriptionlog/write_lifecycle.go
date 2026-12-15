@@ -52,3 +52,11 @@ func InheritCheckout(ctx context.Context, q *gen.Queries, by Attribution, p gen.
 		return q.InheritSubscriptionCheckout(ctx, p)
 	})
 }
+
+// SetConsolidateWithUsage toggles consolidate_with_usage on an engine-owned
+// subscription.
+func SetConsolidateWithUsage(ctx context.Context, q *gen.Queries, by Attribution, p gen.UpdateSubscriptionConsolidateWithUsageParams) ([]gen.BillingSubscription, error) {
+	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.UpdateSubscriptionConsolidateWithUsage(ctx, p)
+	})
+}

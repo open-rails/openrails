@@ -12,6 +12,58 @@ import (
 	"github.com/google/uuid"
 )
 
+const addUsagePositions = `-- name: AddUsagePositions :exec
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id,
+    quantity, stated, updated_at)
+SELECT $1::uuid, $2::uuid, $3::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
+       m.price_id, m.activation_id, m.quantity, m.stated, $4::timestamptz
+FROM unnest($5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[],
+    $9::uuid[], $10::uuid[], $11::bigint[], $12::bigint[])
+    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id, quantity, stated)
+ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id, m.activation_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id) DO UPDATE SET
+    period_ends_at = EXCLUDED.period_ends_at,
+    quantity = t.quantity + EXCLUDED.quantity,
+    stated = t.stated + EXCLUDED.stated,
+    updated_at = EXCLUDED.updated_at
+`
+
+type AddUsagePositionsParams struct {
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	Now             time.Time
+	PeriodStartsAts []time.Time
+	PeriodEndsAts   []time.Time
+	MeterKeys       []string
+	Cells           []string
+	PriceIds        []uuid.UUID
+	ActivationIds   []uuid.UUID
+	Quantities      []int64
+	Stateds         []int64
+}
+
+// Increments posted usage totals when closed-period staged backfill events are
+// committed to ClickHouse and settled via credit note or adjustment invoice,
+// preventing future open-period postings from double-billing those events.
+func (q *Queries) AddUsagePositions(ctx context.Context, arg AddUsagePositionsParams) error {
+	_, err := q.db.Exec(ctx, addUsagePositions,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Now,
+		arg.PeriodStartsAts,
+		arg.PeriodEndsAts,
+		arg.MeterKeys,
+		arg.Cells,
+		arg.PriceIds,
+		arg.ActivationIds,
+		arg.Quantities,
+		arg.Stateds,
+	)
+	return err
+}
+
 const getUsagePosting = `-- name: GetUsagePosting :one
 SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text

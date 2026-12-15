@@ -195,6 +195,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		Rail:                  Rail(s.Rail),
 		RailSubscriptionID:    DerefStr(s.RailSubscriptionID),
 		CollectionPolicy:      CollectionPolicy(s.CollectionPolicy),
+		ConsolidateWithUsage:  s.ConsolidateWithUsage,
 		PspID:                 s.PspID,
 		PaymentMethodID:       s.PaymentMethodID,
 		CanceledAt:            s.CanceledAt,

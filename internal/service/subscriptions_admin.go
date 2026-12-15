@@ -141,6 +141,29 @@ func (s *Service) CancelSubscription(ctx context.Context, id billing.Subscriptio
 	return s.GetSubscription(ctx, id)
 }
 
+// UpdateSubscription updates mutable engine-owned subscription settings such as
+// consolidate_with_usage and returns the updated subscription.
+func (s *Service) UpdateSubscription(ctx context.Context, id billing.SubscriptionID, p billing.UpdateSubscriptionParams) (*billing.Subscription, error) {
+	if id.IsZero() {
+		return nil, apperr.Invalidf("invalid subscription ID").WithParam("id")
+	}
+	svc, err := s.adminSubscriptions()
+	if err != nil {
+		return nil, err
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if p.ConsolidateWithUsage != nil {
+		if err := svc.UpdateConsolidateWithUsage(ctx, id.UUID(), *p.ConsolidateWithUsage); err != nil {
+			return nil, err
+		}
+	}
+	return s.GetSubscription(ctx, id)
+}
+
 // MerchantSubscriptionViews sets what a merchant's view of each subscription
 // adds: its MRR and the mandate it renews under.
 func (s *Service) MerchantSubscriptionViews(ctx context.Context, subs []billing.Subscription) error {

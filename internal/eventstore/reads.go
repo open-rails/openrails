@@ -486,6 +486,88 @@ func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql s
 	return out, err
 }
 
+// ListPeriodUsageEvents reads the active raw usage events stored in
+// usage_events for one customer, currency, and pricing period. Compensating
+// (-1) and replacement (+1) revision rows are collapsed per root event so
+// voided events are omitted and amended events return their latest active
+// revision. Returns an empty slice when raw events for the period have aged
+// out past EventsKeptDays.
+func (s *Store) ListPeriodUsageEvents(ctx context.Context, customer billing.CustomerID, currency string, periodStartsAt time.Time) ([]UsageEvent, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), sign, revision, supersedes_event_id, toString(refusal), source, id, stream_id, occurred_at,
+       admitted_at, ingested_at, period_starts_at, properties, stated, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated
+FROM {database}.usage_events FINAL
+WHERE merchant_id = %s
+  AND customer_id = %s
+  AND currency = %s
+  AND period_starts_at = %s
+  AND outcome != 'refused'
+  AND erased = 0
+ORDER BY occurred_at, event_id`,
+		mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(currency), timeLiteral(periodStartsAt))
+
+	type rootState struct {
+		netSign int
+		rev     uint32
+		latest  UsageEvent
+		hasPos  bool
+	}
+	byRoot := map[uuid.UUID]*rootState{}
+	var order []uuid.UUID
+	err = s.query(ctx, "list period usage events", sql, func(rows interface{ Scan(...any) error }) error {
+		var e UsageEvent
+		var cust uuid.UUID
+		var outcome, refusal string
+		var meter, cell []string
+		var price []uuid.UUID
+		var quantity, stated []int64
+		if err := rows.Scan(&e.EventID, &cust, &e.Currency, &e.EventType, &e.Invoker, &outcome, &e.Sign, &e.Revision, &e.SupersedesEventID, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
+			&e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated, &meter, &cell, &price, &quantity, &stated); err != nil {
+			return err
+		}
+		e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(cust), UsageOutcome(outcome), billing.ErrorCode(refusal)
+		e.OccurredAt, e.AdmittedAt, e.IngestedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC()
+		for i := range meter {
+			e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
+		}
+		sign := int(e.Sign)
+		if sign == 0 {
+			sign = 1
+		}
+		rootID := e.EventID
+		if e.SupersedesEventID != uuid.Nil {
+			rootID = e.SupersedesEventID
+		}
+		st := byRoot[rootID]
+		if st == nil {
+			st = &rootState{}
+			byRoot[rootID] = st
+			order = append(order, rootID)
+		}
+		st.netSign += sign
+		if sign > 0 && (!st.hasPos || e.Revision >= st.rev) {
+			st.rev = e.Revision
+			st.latest = e
+			st.hasPos = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UsageEvent, 0, len(order))
+	for _, rootID := range order {
+		st := byRoot[rootID]
+		if st.netSign > 0 && st.hasPos {
+			out = append(out, st.latest)
+		}
+	}
+	return out, nil
+}
+
 // PeriodUsage is a customer's usage of one meter cell under one price
 // version in a pricing period, named by its start: a running total of
 // usage_periods, or what of it occurred before an instant. Overflow is a

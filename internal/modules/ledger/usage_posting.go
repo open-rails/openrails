@@ -1456,6 +1456,9 @@ func (s *Service) billUsageTx(ctx context.Context, q *gen.Queries, merchantID, c
 // false when mode keeps it a draft: below the minimum invoice at its period's
 // end it carries into the next period, and early it stays as it is.
 func (s *Service) issueDraft(ctx context.Context, q *gen.Queries, a *usageAccount, end time.Time, mode billMode) (bool, error) {
+	if err := s.attachConsolidatedLines(ctx, q, a, end, mode); err != nil {
+		return false, err
+	}
 	draft := *a.draft
 	due := usage.Due(draft)
 	if mode != billForced {

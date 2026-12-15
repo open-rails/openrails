@@ -295,9 +295,13 @@ WHERE (j.merchant_id, j.id) IN (
     SELECT e.merchant_id, e.id
     FROM billing.usage_backfill_jobs e
     WHERE e.merchant_id = $1::uuid
-      AND e.status IN ('completed', 'failed')
-      AND COALESCE(e.completed_at, e.created_at) < $2::timestamptz
-    ORDER BY COALESCE(e.completed_at, e.created_at)
+      AND e.status IN ('completed', 'discarded', 'failed')
+      AND COALESCE(e.completed_at, e.discarded_at, e.created_at) < $2::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.usage_backfill_diffs d
+          WHERE d.merchant_id = e.merchant_id AND d.backfill_id = e.id
+      )
+    ORDER BY COALESCE(e.completed_at, e.discarded_at, e.created_at)
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -309,7 +313,8 @@ type DeleteTerminalUsageBackfillJobsBeforeParams struct {
 	RowLimit   int32
 }
 
-// Completed or failed usage backfill jobs past retention.
+// Completed, discarded, or failed usage backfill jobs past retention that have
+// no permanent closed-period diff audit records.
 func (q *Queries) DeleteTerminalUsageBackfillJobsBefore(ctx context.Context, arg DeleteTerminalUsageBackfillJobsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteTerminalUsageBackfillJobsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -517,8 +522,12 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
     OR EXISTS (
         SELECT 1 FROM billing.usage_backfill_jobs ubj
         WHERE ubj.merchant_id = m.id
-          AND ubj.status IN ('completed', 'failed')
-          AND COALESCE(ubj.completed_at, ubj.created_at) < $14::timestamptz
+          AND ubj.status IN ('completed', 'discarded', 'failed')
+          AND COALESCE(ubj.completed_at, ubj.discarded_at, ubj.created_at) < $14::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.usage_backfill_diffs ubd
+              WHERE ubd.merchant_id = ubj.merchant_id AND ubd.backfill_id = ubj.id
+          )
     )
     OR EXISTS (
         SELECT 1 FROM billing.customer_discounts cd

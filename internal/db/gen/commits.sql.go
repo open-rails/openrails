@@ -664,6 +664,62 @@ func (q *Queries) ListCommitInstallmentsByCommitIDs(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const listCommitInstallmentsByInvoiceIDForUpdate = `-- name: ListCommitInstallmentsByInvoiceIDForUpdate :many
+SELECT merchant_id, id, commit_id, customer_id, sequence, period_starts_at, period_ends_at, due_at, invoice_amount, credit_amount, grant_expires_at, rollover_cap, rollover_duration_days, status, invoice_id, credit_grant_id, rollover_grant_id, qualified_spend, shortfall_amount, processed_at, created_at, updated_at FROM billing.commit_installments
+WHERE merchant_id = $1::uuid
+  AND invoice_id = $2::uuid
+ORDER BY commit_id, sequence ASC
+FOR UPDATE
+`
+
+type ListCommitInstallmentsByInvoiceIDForUpdateParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+}
+
+func (q *Queries) ListCommitInstallmentsByInvoiceIDForUpdate(ctx context.Context, arg ListCommitInstallmentsByInvoiceIDForUpdateParams) ([]BillingCommitInstallment, error) {
+	rows, err := q.db.Query(ctx, listCommitInstallmentsByInvoiceIDForUpdate, arg.MerchantID, arg.InvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCommitInstallment
+	for rows.Next() {
+		var i BillingCommitInstallment
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CommitID,
+			&i.CustomerID,
+			&i.Sequence,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.DueAt,
+			&i.InvoiceAmount,
+			&i.CreditAmount,
+			&i.GrantExpiresAt,
+			&i.RolloverCap,
+			&i.RolloverDurationDays,
+			&i.Status,
+			&i.InvoiceID,
+			&i.CreditGrantID,
+			&i.RolloverGrantID,
+			&i.QualifiedSpend,
+			&i.ShortfallAmount,
+			&i.ProcessedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCommitInstallmentsForUpdate = `-- name: ListCommitInstallmentsForUpdate :many
 SELECT merchant_id, id, commit_id, customer_id, sequence, period_starts_at, period_ends_at, due_at, invoice_amount, credit_amount, grant_expires_at, rollover_cap, rollover_duration_days, status, invoice_id, credit_grant_id, rollover_grant_id, qualified_spend, shortfall_amount, processed_at, created_at, updated_at FROM billing.commit_installments
 WHERE merchant_id = $1::uuid
@@ -858,6 +914,111 @@ func (q *Queries) ListDueCommitInstallments(ctx context.Context, arg ListDueComm
 	return items, nil
 }
 
+const listDuePostpaidInstallmentsForCustomer = `-- name: ListDuePostpaidInstallmentsForCustomer :many
+SELECT ci.merchant_id, ci.id, ci.commit_id, ci.customer_id, ci.sequence, ci.period_starts_at, ci.period_ends_at, ci.due_at, ci.invoice_amount, ci.credit_amount, ci.grant_expires_at, ci.rollover_cap, ci.rollover_duration_days, ci.status, ci.invoice_id, ci.credit_grant_id, ci.rollover_grant_id, ci.qualified_spend, ci.shortfall_amount, ci.processed_at, ci.created_at, ci.updated_at, c.merchant_id, c.id, c.customer_id, c.kind, c.status, c.currency, c.credit_currency, c.total_amount, c.credit_amount, c.grant_on, c.grant_priority, c.rollover_cap, c.rollover_duration_days, c.applicable_product_ids, c.applicable_meter_keys, c.applicable_origins, c.collection_method, c.net_terms_days, c.starts_at, c.ends_at, c.canceled_at, c.cancel_reason, c.memo, c.idempotency_key, c.request_digest, c.created_at, c.updated_at
+FROM billing.commit_installments ci
+JOIN billing.commits c ON c.merchant_id = ci.merchant_id AND c.id = ci.commit_id
+WHERE ci.merchant_id = $1::uuid
+  AND ci.customer_id = $2::uuid
+  AND c.currency = $3::text
+  AND c.kind = 'postpaid'
+  AND c.status IN ('scheduled', 'active')
+  AND ci.status = 'scheduled'
+  AND ci.period_ends_at <= $4::timestamptz
+ORDER BY ci.period_ends_at, ci.commit_id, ci.sequence
+FOR UPDATE OF ci, c
+`
+
+type ListDuePostpaidInstallmentsForCustomerParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	PeriodEnd  time.Time
+}
+
+type ListDuePostpaidInstallmentsForCustomerRow struct {
+	BillingCommitInstallment BillingCommitInstallment
+	BillingCommit            BillingCommit
+}
+
+// Locks due scheduled postpaid commit installments for one customer and
+// currency whose period has ended by period_end, for direct consolidation onto
+// the customer's period usage invoice.
+func (q *Queries) ListDuePostpaidInstallmentsForCustomer(ctx context.Context, arg ListDuePostpaidInstallmentsForCustomerParams) ([]ListDuePostpaidInstallmentsForCustomerRow, error) {
+	rows, err := q.db.Query(ctx, listDuePostpaidInstallmentsForCustomer,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.PeriodEnd,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePostpaidInstallmentsForCustomerRow
+	for rows.Next() {
+		var i ListDuePostpaidInstallmentsForCustomerRow
+		if err := rows.Scan(
+			&i.BillingCommitInstallment.MerchantID,
+			&i.BillingCommitInstallment.ID,
+			&i.BillingCommitInstallment.CommitID,
+			&i.BillingCommitInstallment.CustomerID,
+			&i.BillingCommitInstallment.Sequence,
+			&i.BillingCommitInstallment.PeriodStartsAt,
+			&i.BillingCommitInstallment.PeriodEndsAt,
+			&i.BillingCommitInstallment.DueAt,
+			&i.BillingCommitInstallment.InvoiceAmount,
+			&i.BillingCommitInstallment.CreditAmount,
+			&i.BillingCommitInstallment.GrantExpiresAt,
+			&i.BillingCommitInstallment.RolloverCap,
+			&i.BillingCommitInstallment.RolloverDurationDays,
+			&i.BillingCommitInstallment.Status,
+			&i.BillingCommitInstallment.InvoiceID,
+			&i.BillingCommitInstallment.CreditGrantID,
+			&i.BillingCommitInstallment.RolloverGrantID,
+			&i.BillingCommitInstallment.QualifiedSpend,
+			&i.BillingCommitInstallment.ShortfallAmount,
+			&i.BillingCommitInstallment.ProcessedAt,
+			&i.BillingCommitInstallment.CreatedAt,
+			&i.BillingCommitInstallment.UpdatedAt,
+			&i.BillingCommit.MerchantID,
+			&i.BillingCommit.ID,
+			&i.BillingCommit.CustomerID,
+			&i.BillingCommit.Kind,
+			&i.BillingCommit.Status,
+			&i.BillingCommit.Currency,
+			&i.BillingCommit.CreditCurrency,
+			&i.BillingCommit.TotalAmount,
+			&i.BillingCommit.CreditAmount,
+			&i.BillingCommit.GrantOn,
+			&i.BillingCommit.GrantPriority,
+			&i.BillingCommit.RolloverCap,
+			&i.BillingCommit.RolloverDurationDays,
+			&i.BillingCommit.ApplicableProductIds,
+			&i.BillingCommit.ApplicableMeterKeys,
+			&i.BillingCommit.ApplicableOrigins,
+			&i.BillingCommit.CollectionMethod,
+			&i.BillingCommit.NetTermsDays,
+			&i.BillingCommit.StartsAt,
+			&i.BillingCommit.EndsAt,
+			&i.BillingCommit.CanceledAt,
+			&i.BillingCommit.CancelReason,
+			&i.BillingCommit.Memo,
+			&i.BillingCommit.IdempotencyKey,
+			&i.BillingCommit.RequestDigest,
+			&i.BillingCommit.CreatedAt,
+			&i.BillingCommit.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setCommitInstallmentRolloverGrant = `-- name: SetCommitInstallmentRolloverGrant :execrows
 UPDATE billing.commit_installments
 SET rollover_grant_id = $1::uuid,
@@ -989,6 +1150,66 @@ func (q *Queries) SumPostpaidQualifiedSpend(ctx context.Context, arg SumPostpaid
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
+		arg.PeriodStartsAt,
+		arg.PeriodEndsAt,
+		arg.ApplicableMeterKeys,
+		arg.ApplicableProductIds,
+	)
+	var qualified_spend int64
+	err := row.Scan(&qualified_spend)
+	return qualified_spend, err
+}
+
+const sumPostpaidQualifiedSpendIncludingDraft = `-- name: SumPostpaidQualifiedSpendIncludingDraft :one
+SELECT GREATEST(
+    COALESCE(SUM((l.amount - l.discount_amount - l.tax_inclusive_amount) - COALESCE(cn.credited, 0)), 0),
+    0
+)::bigint AS qualified_spend
+FROM billing.invoices i
+JOIN billing.invoice_lines l
+    ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+LEFT JOIN billing.prices pr
+    ON pr.merchant_id = l.merchant_id AND pr.id = l.price_id
+LEFT JOIN LATERAL (
+    SELECT COALESCE(SUM(cnl.amount - cnl.tax_inclusive_amount), 0)::bigint AS credited
+    FROM billing.credit_note_lines cnl
+    WHERE cnl.merchant_id = l.merchant_id AND cnl.invoice_line_id = l.id
+) cn ON true
+WHERE i.merchant_id = $1::uuid
+  AND i.customer_id = $2::uuid
+  AND i.currency = $3::text
+  AND i.origin = 'usage'
+  AND (i.finalized_at IS NOT NULL OR i.id = $4::uuid)
+  AND i.status <> 'void'
+  AND (l.source LIKE 'metered:%' OR l.source = 'usage_session' OR l.source = 'price_drop')
+  AND COALESCE(l.period_starts_at, i.period_starts_at) >= $5::timestamptz
+  AND COALESCE(l.period_starts_at, i.period_starts_at) < $6::timestamptz
+  AND ($7::text[] IS NULL
+       OR (l.source LIKE 'metered:%' AND substring(l.source FROM 9) = ANY($7::text[])))
+  AND ($8::uuid[] IS NULL
+       OR COALESCE(l.product_id, pr.product_id) = ANY($8::uuid[]))
+`
+
+type SumPostpaidQualifiedSpendIncludingDraftParams struct {
+	MerchantID           uuid.UUID
+	CustomerID           uuid.UUID
+	Currency             string
+	DraftInvoiceID       uuid.UUID
+	PeriodStartsAt       time.Time
+	PeriodEndsAt         time.Time
+	ApplicableMeterKeys  []string
+	ApplicableProductIds []uuid.UUID
+}
+
+// Evaluates a customer's qualifying usage spend over [period_starts_at, period_ends_at)
+// across both finalized non-void usage invoices and the specified draft usage
+// invoice being finalized right now.
+func (q *Queries) SumPostpaidQualifiedSpendIncludingDraft(ctx context.Context, arg SumPostpaidQualifiedSpendIncludingDraftParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumPostpaidQualifiedSpendIncludingDraft,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.DraftInvoiceID,
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.ApplicableMeterKeys,

@@ -11,6 +11,7 @@ migration 0007_members_query_indexes.up.sql sha256:495ebf2471a2224fb825946ead51c
 migration 0008_scoped_credit_grants.up.sql sha256:90d7e6666d08e557e372f1e98679ab1bba22b01e46213f162ce9a4722c6f254c
 migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b911928328d70d089daa303c0f2698e98a8615404c672182ca41
 migration 0010_commits.up.sql sha256:8a66f49b20bc072aa1ff23dc8d5f0957d8d64e8ed11a59261423002818b6fcbf
+migration 0011_backfill_diffs_and_hybrid_invoices.up.sql sha256:18069c2f5097f8d8225842498a5b096d76f8006fb9b409806ca09889ece2184f
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1685,7 +1686,7 @@ table billing.invoice_lines
   constraint invoice_lines_quantity_check CHECK ((quantity >= 1))
   constraint invoice_lines_seats_check CHECK (((quantity IS NULL) OR (quantity = 1) OR (ownership = 'consumable'::text) OR (billing_interval_hours IS NOT NULL)))
   constraint invoice_lines_service_check CHECK ((((service_starts_at IS NULL) = (service_ends_at IS NULL)) AND (service_ends_at >= service_starts_at) AND ((service_ended_at IS NULL) OR (service_starts_at IS NOT NULL))))
-  constraint invoice_lines_source_check CHECK ((((source IS NULL) = ((product_id IS NOT NULL) AND (ownership IS NOT NULL))) AND ((source IS NULL) OR (price_id IS NULL) OR (metered_quantity IS NOT NULL)) AND (source <> ''::text) AND (("position" < 100) OR (source IS NOT NULL))))
+  constraint invoice_lines_source_check CHECK ((((source IS NULL) = ((product_id IS NOT NULL) AND (ownership IS NOT NULL))) AND ((source IS NULL) OR (price_id IS NULL) OR (metered_quantity IS NOT NULL)) AND (source <> ''::text) AND (("position" < 100) OR (source IS NOT NULL) OR (subscription_id IS NOT NULL))))
   constraint invoice_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
   constraint invoice_lines_subscription_item_check CHECK (((subscription_item_id IS NULL) OR (subscription_id IS NOT NULL)))
   constraint invoice_lines_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
@@ -1694,6 +1695,7 @@ table billing.invoice_lines
   constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR (((price_id IS NOT NULL) <> (customer_price_override_id IS NOT NULL)) AND (period_starts_at IS NOT NULL))) AND ((customer_price_override_id IS NULL) OR (metered_quantity IS NOT NULL)) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   constraint invoice_lines_usage_session_id_fkey FOREIGN KEY (merchant_id, usage_session_id) REFERENCES billing.usage_sessions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
+  index CREATE UNIQUE INDEX invoice_lines_consolidated_sub_period_key ON billing.invoice_lines USING btree (merchant_id, subscription_id, subscription_item_id, price_id, service_starts_at) WHERE ((subscription_id IS NOT NULL) AND (subscription_item_id IS NOT NULL) AND (price_id IS NOT NULL) AND (service_starts_at IS NOT NULL) AND ((billing_interval_hours IS NOT NULL) OR (billing_interval_months IS NOT NULL)))
   index CREATE INDEX invoice_lines_customer_price_override_id_idx ON billing.invoice_lines USING btree (merchant_id, customer_price_override_id) WHERE (customer_price_override_id IS NOT NULL)
   index CREATE INDEX invoice_lines_customer_product_sub_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, product_id, service_ends_at) INCLUDE (invoice_id, subscription_id, subscription_item_id, service_starts_at, service_ended_at, quantity, access_duration_hours, provider_access_default, billing_interval_months, billing_interval_hours, amount) WHERE ((product_id IS NOT NULL) AND (source IS NULL))
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
@@ -3407,12 +3409,14 @@ table billing.subscriptions
   column cancel_at_period_end boolean NOT NULL DEFAULT false
   column end_reason text
   column grace_cutoff_at timestamp with time zone
+  column consolidate_with_usage boolean NOT NULL DEFAULT false
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_calendar_anchor_check CHECK (((calendar_anchor_at IS NULL) OR (collection_policy = 'engine'::text)))
   constraint subscriptions_cancel_at_period_end_check CHECK (((NOT cancel_at_period_end) OR ((status = 'active'::text) AND (canceled_at IS NOT NULL) AND (end_reason IS NOT NULL) AND (ended_at IS NULL) AND (current_period_ends_at IS NOT NULL))))
   constraint subscriptions_canceled_ended_check CHECK (((status <> 'ended'::text) OR (ended_at IS NOT NULL) OR (provider_read_at IS NULL)))
   constraint subscriptions_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
   constraint subscriptions_collection_policy_check CHECK ((collection_policy = ANY (ARRAY['provider'::text, 'nmi_schedule'::text, 'engine'::text])))
+  constraint subscriptions_consolidate_engine_check CHECK (((NOT consolidate_with_usage) OR (collection_policy = 'engine'::text)))
   constraint subscriptions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint subscriptions_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id)
@@ -3452,6 +3456,7 @@ table billing.subscriptions
   index CREATE INDEX subscriptions_cancel_at_period_end_due_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id, id) WHERE (cancel_at_period_end AND (status = 'active'::text) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions USING btree (merchant_id, canceled_at DESC, id DESC) WHERE ((deleted_at IS NULL) AND (canceled_at IS NOT NULL))
   index CREATE INDEX subscriptions_checkout_session_id_idx ON billing.subscriptions USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
+  index CREATE INDEX subscriptions_consolidated_due_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id, customer_id, id) WHERE (consolidate_with_usage AND (collection_policy = 'engine'::text) AND (deleted_at IS NULL) AND (NOT cancel_at_period_end) AND (status = ANY (ARRAY['active'::text, 'past_due'::text])) AND (current_period_ends_at IS NOT NULL))
   index CREATE INDEX subscriptions_created_at_id_idx ON billing.subscriptions USING btree (merchant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)
   index CREATE INDEX subscriptions_current_period_ends_at_engine_due_global_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id) WHERE ((collection_policy = 'engine'::text) AND (status = ANY (ARRAY['active'::text, 'past_due'::text])) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_current_period_ends_at_id_idx ON billing.subscriptions USING btree (merchant_id, current_period_ends_at, id) WHERE ((deleted_at IS NULL) AND (current_period_ends_at IS NOT NULL))
@@ -3499,6 +3504,46 @@ table billing.usage_accounts
   trigger CREATE TRIGGER guard_usage_account BEFORE DELETE OR UPDATE ON billing.usage_accounts FOR EACH ROW EXECUTE FUNCTION billing.guard_usage_account()
   trigger CREATE TRIGGER immutable_usage_accounts_truncate BEFORE TRUNCATE ON billing.usage_accounts FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
+table billing.usage_backfill_diffs
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column backfill_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column currency text NOT NULL
+  column period_starts_at timestamp with time zone NOT NULL
+  column period_ends_at timestamp with time zone NOT NULL
+  column target_invoice_id uuid NOT NULL
+  column billed_amount bigint NOT NULL
+  column expected_amount bigint NOT NULL
+  column diff_amount bigint NOT NULL
+  column lines jsonb NOT NULL DEFAULT '[]'::jsonb
+  column staged_events jsonb NOT NULL DEFAULT '[]'::jsonb
+  column resolution text NOT NULL
+  column credit_note_id uuid
+  column adjustment_invoice_id uuid
+  column applied_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint usage_backfill_diffs_adjustment_invoice_fkey FOREIGN KEY (merchant_id, adjustment_invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_backfill_diffs_applied_artifact_check CHECK (((applied_at IS NULL) OR ((resolution = 'none'::text) AND (credit_note_id IS NULL) AND (adjustment_invoice_id IS NULL)) OR ((resolution = 'credit_note'::text) AND (credit_note_id IS NOT NULL) AND (adjustment_invoice_id IS NULL)) OR ((resolution = 'adjustment_invoice'::text) AND (adjustment_invoice_id IS NOT NULL) AND (credit_note_id IS NULL))))
+  constraint usage_backfill_diffs_backfill_fkey FOREIGN KEY (merchant_id, backfill_id) REFERENCES billing.usage_backfill_jobs(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_backfill_diffs_check CHECK ((diff_amount = (expected_amount - billed_amount)))
+  constraint usage_backfill_diffs_credit_note_fkey FOREIGN KEY (merchant_id, credit_note_id) REFERENCES billing.credit_notes(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_backfill_diffs_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint usage_backfill_diffs_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_backfill_diffs_lines_check CHECK ((jsonb_typeof(lines) = 'array'::text))
+  constraint usage_backfill_diffs_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_backfill_diffs_period_check CHECK ((period_starts_at < period_ends_at))
+  constraint usage_backfill_diffs_pkey PRIMARY KEY (merchant_id, id)
+  constraint usage_backfill_diffs_resolution_check CHECK ((resolution = ANY (ARRAY['none'::text, 'credit_note'::text, 'adjustment_invoice'::text])))
+  constraint usage_backfill_diffs_resolution_sign_check CHECK ((((resolution = 'none'::text) AND (diff_amount = 0)) OR ((resolution = 'credit_note'::text) AND (diff_amount < 0)) OR ((resolution = 'adjustment_invoice'::text) AND (diff_amount > 0))))
+  constraint usage_backfill_diffs_scope_key UNIQUE (merchant_id, backfill_id, customer_id, currency, period_starts_at)
+  constraint usage_backfill_diffs_staged_events_check CHECK ((jsonb_typeof(staged_events) = 'array'::text))
+  constraint usage_backfill_diffs_target_invoice_fkey FOREIGN KEY (merchant_id, target_invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE RESTRICT
+  index CREATE INDEX usage_backfill_diffs_backfill_idx ON billing.usage_backfill_diffs USING btree (merchant_id, backfill_id, customer_id, currency, period_starts_at)
+  index CREATE UNIQUE INDEX usage_backfill_diffs_pkey ON billing.usage_backfill_diffs USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX usage_backfill_diffs_scope_key ON billing.usage_backfill_diffs USING btree (merchant_id, backfill_id, customer_id, currency, period_starts_at)
+  index CREATE INDEX usage_backfill_diffs_target_invoice_idx ON billing.usage_backfill_diffs USING btree (merchant_id, target_invoice_id)
+
 table billing.usage_backfill_jobs
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3514,21 +3559,30 @@ table billing.usage_backfill_jobs
   column started_at timestamp with time zone
   column completed_at timestamp with time zone
   column last_error text
+  column closed_period_mode text NOT NULL DEFAULT 'refuse'::text
+  column diff_digest bytea
+  column confirmed_at timestamp with time zone
+  column discarded_at timestamp with time zone
   constraint usage_backfill_jobs_accepted_count_check CHECK ((accepted_count >= 0))
+  constraint usage_backfill_jobs_closed_period_mode_check CHECK ((closed_period_mode = ANY (ARRAY['refuse'::text, 'preview'::text])))
+  constraint usage_backfill_jobs_confirmed_check CHECK (((confirmed_at IS NULL) OR (status = 'completed'::text)))
   constraint usage_backfill_jobs_counts_check CHECK (((accepted_count + refused_count) <= total_events))
+  constraint usage_backfill_jobs_diff_digest_check CHECK (((diff_digest IS NULL) OR (octet_length(diff_digest) = 32)))
+  constraint usage_backfill_jobs_discarded_check CHECK (((status = 'discarded'::text) = (discarded_at IS NOT NULL)))
   constraint usage_backfill_jobs_idempotency_key_check CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (octet_length(idempotency_key) <= 255))))
   constraint usage_backfill_jobs_idempotency_pair_check CHECK (((idempotency_key IS NULL) = (request_digest IS NULL)))
   constraint usage_backfill_jobs_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_backfill_jobs_pending_digest_check CHECK (((status <> 'pending_confirmation'::text) OR (diff_digest IS NOT NULL)))
   constraint usage_backfill_jobs_pkey PRIMARY KEY (merchant_id, id)
   constraint usage_backfill_jobs_reason_check CHECK (((btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024)))
   constraint usage_backfill_jobs_refused_count_check CHECK ((refused_count >= 0))
   constraint usage_backfill_jobs_refused_details_check CHECK ((jsonb_typeof(refused_details) = 'array'::text))
   constraint usage_backfill_jobs_request_digest_check CHECK (((request_digest IS NULL) OR (octet_length(request_digest) = 32)))
-  constraint usage_backfill_jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text])))
-  constraint usage_backfill_jobs_total_events_check CHECK ((total_events >= 1))
+  constraint usage_backfill_jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'pending_confirmation'::text, 'completed'::text, 'discarded'::text, 'failed'::text])))
+  constraint usage_backfill_jobs_total_events_check CHECK ((total_events >= 0))
   index CREATE UNIQUE INDEX usage_backfill_jobs_idempotency_key ON billing.usage_backfill_jobs USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
   index CREATE UNIQUE INDEX usage_backfill_jobs_pkey ON billing.usage_backfill_jobs USING btree (merchant_id, id)
-  index CREATE INDEX usage_backfill_jobs_terminal_completed_at_idx ON billing.usage_backfill_jobs USING btree (merchant_id, COALESCE(completed_at, created_at)) WHERE (status = ANY (ARRAY['completed'::text, 'failed'::text]))
+  index CREATE INDEX usage_backfill_jobs_terminal_completed_at_idx ON billing.usage_backfill_jobs USING btree (merchant_id, COALESCE(completed_at, discarded_at, created_at)) WHERE (status = ANY (ARRAY['completed'::text, 'discarded'::text, 'failed'::text]))
 
 table billing.usage_event_corrections
   column merchant_id uuid NOT NULL
@@ -3751,7 +3805,7 @@ function billing.check_billing_restore_balances(uuid)
                 ON x.customer_id = w.customer_id AND x.currency = w.currency
               WHERE w.customer_id IS NULL OR COALESCE(x.amount, 0) <> w.balance OR COALESCE(x.ending, 0) <> w.balance)
          OR EXISTS (SELECT 1 FROM (SELECT * FROM billing.receivables WHERE merchant_id = p_merchant) r
-              FULL JOIN (SELECT customer_id, currency, sum(total - amount_paid) AS due FROM billing.invoices
+              FULL JOIN (SELECT customer_id, currency, sum(total - amount_paid - credited_amount) AS due FROM billing.invoices
                   WHERE merchant_id = p_merchant AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible')
                   GROUP BY customer_id, currency) i
                 ON i.customer_id = r.customer_id AND i.currency = r.currency
@@ -3760,7 +3814,9 @@ function billing.check_billing_restore_balances(uuid)
               JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
               LEFT JOIN (SELECT line_id, sum(amount) AS amount FROM billing.usage_line_postings
                   WHERE merchant_id = p_merchant GROUP BY line_id) p ON p.line_id = l.id
-              WHERE l.merchant_id = p_merchant AND l.amount <> COALESCE(p.amount, 0)) THEN
+              WHERE l.merchant_id = p_merchant
+                AND (l.metered_quantity IS NOT NULL OR l.usage_session_id IS NOT NULL OR l.source IN ('chargeback', 'price_drop', 'forgiven'))
+                AND l.amount <> COALESCE(p.amount, 0)) THEN
           RAISE EXCEPTION 'billing restore balance integrity mismatch' USING ERRCODE = '23514';
       END IF;
   END;

@@ -2257,6 +2257,8 @@ type BillingSubscription struct {
 	EndReason *string
 	// Ends derived access from the current terms or grace when verified renewal evidence does not support it. Independent and paid historical windows are evaluated separately.
 	GraceCutoffAt *time.Time
+	// When true on an engine-owned subscription, aligned renewals attach onto the customer's period usage invoice instead of issuing a standalone renewal invoice.
+	ConsolidateWithUsage bool
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: permanent, never pruned.
@@ -2415,7 +2417,35 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// Audit and status ledger of usage event backfill batches, both synchronous and asynchronous. Retention: completed and failed jobs are deleted 90 days after completed_at.
+// Deterministic closed-period expected-vs-billed backfill diffs awaiting confirmation or already applied. Retention: permanent, never pruned.
+type BillingUsageBackfillDiff struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	BackfillID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	PeriodStartsAt  time.Time
+	PeriodEndsAt    time.Time
+	TargetInvoiceID uuid.UUID
+	// Net usage amount previously billed for the closed period on target_invoice_id (including prior applied backfill diffs) in native units.
+	BilledAmount int64
+	// Re-rated expected usage amount for the closed period in native units.
+	ExpectedAmount int64
+	// Signed expected_amount - billed_amount delta in native units.
+	DiffAmount int64
+	// Per-meter/cell/price breakdown of expected vs billed quantities and amounts in native units.
+	Lines []byte
+	// Validated closed-period usage events held out of ClickHouse until explicit apply.
+	StagedEvents []byte
+	// Financial settlement artifact for diff_amount: none (=0), credit_note (<0), or adjustment_invoice (>0).
+	Resolution          string
+	CreditNoteID        *uuid.UUID
+	AdjustmentInvoiceID *uuid.UUID
+	AppliedAt           *time.Time
+	CreatedAt           time.Time
+}
+
+// Audit and status ledger of usage event backfill batches, both synchronous and asynchronous. Retention: completed, discarded, and failed jobs without persisted closed-period diffs are deleted 90 days after completed_at.
 type BillingUsageBackfillJob struct {
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
@@ -2432,6 +2462,14 @@ type BillingUsageBackfillJob struct {
 	StartedAt      *time.Time
 	CompletedAt    *time.Time
 	LastError      *string
+	// How closed billing periods are handled: refuse (reject with 409 usage_period_closed) or preview (compute deterministic expected-vs-billed diffs and park in pending_confirmation).
+	ClosedPeriodMode string
+	// Canonical 32-byte SHA-256 digest over persisted closed-period diffs required for confirmation via apply.
+	DiffDigest []byte
+	// When a previewed closed-period backfill was confirmed and applied.
+	ConfirmedAt *time.Time
+	// When a previewed closed-period backfill was explicitly discarded without modifying ClickHouse or invoices.
+	DiscardedAt *time.Time
 }
 
 // Append-only immutable audit, concurrency, and idempotency ledger of usage event amendments and voids. Retention: permanent, never pruned.

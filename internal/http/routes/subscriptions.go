@@ -45,6 +45,10 @@ var subscriptionsRoutes = []Route{
 	{Method: GET, Path: "/v1/subscriptions/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetSubscription", Level: LevelRead,
 		Doc:       "GetSubscription reads one subscription.",
 		Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetAdminSubscription), Service: (*service.Service).GetSubscription},
+	{Method: PATCH, Path: "/v1/subscriptions/{id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateSubscription", Level: LevelUpdate,
+		Doc: "UpdateSubscription updates mutable engine-owned subscription settings such as consolidate_with_usage, " +
+			"returning the updated subscription. Provider-owned subscriptions refuse consolidate_with_usage=true.",
+		Request: billing.UpdateSubscriptionParams{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.AdminUpdateSubscription), Service: (*service.Service).UpdateSubscription},
 	{Method: GET, Path: "/v1/subscriptions/{id}/history", Group: Admin, Auth: AuthMerchant, Name: "GetSubscriptionHistory", Level: LevelRead,
 		Doc: "GetSubscriptionHistory reads retained subscription evidence, newest first. It uses the merchant's " +
 			"subscription read permission, including when embedded.",

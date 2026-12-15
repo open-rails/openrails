@@ -111,8 +111,9 @@ func (r EndReason) IsPaymentLapse() bool {
 }
 
 type Subscription struct {
-	CollectionPolicy CollectionPolicy `json:"collection_policy"`
-	ID               uuid.UUID        `json:"id"`
+	CollectionPolicy     CollectionPolicy `json:"collection_policy"`
+	ConsolidateWithUsage bool             `json:"consolidate_with_usage"`
+	ID                   uuid.UUID        `json:"id"`
 	// MerchantID is the owning merchant, so workers can pin
 	// openrails.merchant_id when writing on this subscription's behalf.
 	MerchantID uuid.UUID `json:"merchant_id"`

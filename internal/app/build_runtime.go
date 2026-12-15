@@ -696,6 +696,25 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	})
 
 	ledgerService := ledger.NewService(database, collector.CanCollectUsage, clock)
+	ledgerService.SetDraftConsolidator(func(ctx context.Context, q *gen.Queries, in ledger.ConsolidateDraftInput) (ledger.ConsolidateDraftResult, error) {
+		txDB := database.InTx(q)
+		subTotal, subAllocs, err := subscriptions.ConsolidateSubscriptionsTx(
+			ctx, txDB, in.MerchantID, in.CustomerID, in.Currency, in.InvoiceID, in.PeriodEndsAt, in.Now,
+		)
+		if err != nil {
+			return ledger.ConsolidateDraftResult{}, err
+		}
+		commitTotal, commitAllocs, err := commits.ConsolidatePostpaidInstallmentsTx(
+			ctx, q, in.MerchantID, in.CustomerID, in.Currency, in.InvoiceID, in.PeriodEndsAt, in.Now,
+		)
+		if err != nil {
+			return ledger.ConsolidateDraftResult{}, err
+		}
+		return ledger.ConsolidateDraftResult{
+			AddedTotal:  subTotal + commitTotal,
+			Allocations: append(subAllocs, commitAllocs...),
+		}, nil
+	})
 
 	// Deliveries are claimed in Postgres; webhook_events is the applied fact.
 	deduplicationService, err := webhooks.NewDeduplicationService(database.Log, webhookClaims, database)

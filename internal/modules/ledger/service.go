@@ -70,6 +70,10 @@ type Service struct {
 	db               *db.DB
 	clock            clockwork.Clock
 	usageCollectible UsageCollectibility
+	// consolidateDraft attaches aligned consolidated subscription renewal lines
+	// and due postpaid commit shortfall true-up lines onto a usage draft right
+	// before issuance.
+	consolidateDraft DraftConsolidator
 	// posting is set on the service a usage posting's ledger write runs on.
 	posting *ledgerPosting
 	// known is pending usage a batch already read, by account.

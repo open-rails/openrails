@@ -100,6 +100,24 @@ ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id, m.activation_id
 ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id) DO UPDATE SET
     period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
 
+-- name: AddUsagePositions :exec
+-- Increments posted usage totals when closed-period staged backfill events are
+-- committed to ClickHouse and settled via credit note or adjustment invoice,
+-- preventing future open-period postings from double-billing those events.
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id,
+    quantity, stated, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
+       m.price_id, m.activation_id, m.quantity, m.stated, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats)::timestamptz[], sqlc.arg(meter_keys)::text[], sqlc.arg(cells)::text[],
+    sqlc.arg(price_ids)::uuid[], sqlc.arg(activation_ids)::uuid[], sqlc.arg(quantities)::bigint[], sqlc.arg(stateds)::bigint[])
+    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, activation_id, quantity, stated)
+ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id, m.activation_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, activation_id) DO UPDATE SET
+    period_ends_at = EXCLUDED.period_ends_at,
+    quantity = t.quantity + EXCLUDED.quantity,
+    stated = t.stated + EXCLUDED.stated,
+    updated_at = EXCLUDED.updated_at;
+
 -- name: ListUsagePriceVersions :many
 -- The price versions usage was priced under, with the price (product and
 -- key) each is a version of: a price rates its own usage, its versions each
