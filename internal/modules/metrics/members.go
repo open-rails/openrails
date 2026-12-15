@@ -196,12 +196,12 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
     UNION ALL
     SELECT b.customer_id, b.product_id` + sc.unit("b") + `, 'subscription'::text AS source_type,
            b.win_start AS starts_at, b.renews_at AS ends_at, b.subscription_id,
-           COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at), b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, 'infinity'::timestamptz) AS closes_at
+           COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, b.access_revoked_at), 'infinity'::timestamptz) AS closes_at
     FROM (
       SELECT o.customer_id, l.product_id` + sc.keyCol("l") + `, s.id AS subscription_id,
              COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) AS win_start,
              COALESCE(o.period_ends_at, l.service_ends_at) AS renews_at,
-             l.service_ended_at,
+             l.service_ended_at, pay.access_revoked_at,
              CASE WHEN s.status = 'ended' AND s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') <> 'upgrade' THEN s.ended_at END AS ended_clamp,
              billing.derive_invoice_line_end(
                o.subscription_bill_kind,
@@ -244,10 +244,10 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
         AND COALESCE(l.service_starts_at, o.period_starts_at, o.completed_at) <= ` + hi + `::timestamptz
         AND (l.service_ended_at IS NULL OR l.service_ended_at > ` + lo + `::timestamptz)
         AND (s.ended_at IS NULL OR COALESCE(s.end_reason, '') = 'upgrade' OR s.ended_at > ` + lo + `::timestamptz)
-        AND NOT (pay.id IS NOT NULL AND (COALESCE(pay.reversal_kind = 'chargeback', false) OR COALESCE((pay.metadata->>'refund_access_revoked')::boolean, false)))` + sc.in("l") + `
+        AND pay.reversal_kind IS DISTINCT FROM 'chargeback'` + sc.in("l") + `
     ) b
     WHERE NOT (b.ended_clamp IS NOT NULL AND b.win_start >= b.ended_clamp)
-      AND COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at), b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, 'infinity'::timestamptz) > ` + lo + `::timestamptz
+      AND COALESCE(LEAST(b.raw_end, b.service_ended_at, b.ended_clamp, b.superseded_at, b.access_revoked_at), 'infinity'::timestamptz) > ` + lo + `::timestamptz
     UNION ALL
     SELECT c.customer_id, c.product_id` + sc.unit("c") + `,
            CASE WHEN c.is_grace THEN 'grace'::text ELSE 'subscription'::text END AS source_type,

@@ -13,6 +13,7 @@ sql:
       - "internal/migrate/postgres/0008_fix_derived_access_helpers.up.sql"
       - "internal/migrate/postgres/0009_subscription_facts.up.sql"
       - "internal/migrate/postgres/0010_subscription_grace_cutoff.up.sql"
+      - "internal/migrate/postgres/0011_payment_access_revoked_at.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

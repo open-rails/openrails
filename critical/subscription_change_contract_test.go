@@ -521,7 +521,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		var paymentID uuid.UUID
 		var review string
 		var accessRevoked bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, metadata->>'refund_review', (metadata->>'refund_access_revoked')::boolean FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, metadata->>'refund_review', access_revoked_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND transaction_id = $3", mid.UUID(), sub.ID.UUID(), *changed.TransactionID).Scan(&paymentID, &review, &accessRevoked))
 		require.Equal(t, subscriptions.LateChargeReview, review)
 		require.True(t, accessRevoked)

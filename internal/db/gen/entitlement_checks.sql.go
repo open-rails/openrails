@@ -83,7 +83,7 @@ CROSS JOIN LATERAL (
                                 SELECT 1 FROM billing.payments rp
                                 WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                                   AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                                  AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                                  AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
                             )
                             FROM billing.invoices o
                             JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -173,7 +173,7 @@ CROSS JOIN LATERAL (
                   SELECT 1 FROM billing.payments rp
                   WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                     AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                    AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                    AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
               )
               AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
               AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
@@ -319,7 +319,7 @@ CROSS JOIN LATERAL (
                                 SELECT 1 FROM billing.payments rp
                                 WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                                   AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                                  AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                                  AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
                             )
                             FROM billing.invoices o
                             JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -410,7 +410,7 @@ CROSS JOIN LATERAL (
                   SELECT 1 FROM billing.payments rp
                   WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                     AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                    AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                    AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
               )
               AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
               AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
@@ -568,7 +568,7 @@ CROSS JOIN LATERAL (
                                 SELECT 1 FROM billing.payments rp
                                 WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                                   AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                                  AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                                  AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
                             )
                             FROM billing.invoice_lines l
                             JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
@@ -656,7 +656,7 @@ CROSS JOIN LATERAL (
                       SELECT 1 FROM billing.payments rp
                       WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                         AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                        AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                        AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
                   )
               END
         ) w
@@ -782,7 +782,7 @@ WITH owned AS MATERIALIZED (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $8::timestamptz
                         )
                         FROM billing.invoices o
                         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -874,7 +874,7 @@ WITH owned AS MATERIALIZED (
               SELECT 1 FROM billing.payments rp
               WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                 AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $8::timestamptz
           )
           AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
           AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'

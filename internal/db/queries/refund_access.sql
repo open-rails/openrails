@@ -1,14 +1,16 @@
 -- name: MarkPaymentAccessRevoked :exec
 -- This local access decision survives later policy changes and receipt replay.
 UPDATE billing.payments
-SET metadata = (coalesce(metadata, '{}'::jsonb) - 'refund_access_waiting_for_credit') || '{"refund_access_revoked":true}'::jsonb
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid AND deleted_at IS NULL;
+SET access_revoked_at = sqlc.arg(access_revoked_at)::timestamptz,
+    metadata = metadata - 'refund_access_waiting_for_credit'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid AND deleted_at IS NULL
+  AND access_revoked_at IS NULL;
 
 -- name: DeferRefundAccessUntilCreditReturn :exec
 UPDATE billing.payments
 SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_waiting_for_credit":true}'::jsonb
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid AND deleted_at IS NULL
-  AND metadata->>'refund_access_revoked' IS DISTINCT FROM 'true';
+  AND access_revoked_at IS NULL;
 
 -- name: LockPaymentSubscriptions :many
 -- A cart payment can fund more than one membership. The caller locks the
@@ -31,7 +33,7 @@ SELECT EXISTS (
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
       AND p.customer_id = sqlc.arg(customer_id)::uuid
       AND p.id = sqlc.narg(payment_id)::uuid
-      AND p.metadata->>'refund_access_revoked' = 'true'
+      AND p.access_revoked_at IS NOT NULL
 );
 
 -- name: RefundAccessNeedsReview :one
@@ -61,7 +63,7 @@ WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.i
 SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
  SELECT 1 FROM billing.payments p
  WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(payment_id)::uuid
-   AND p.metadata->>'refund_access_revoked'='true'
+   AND p.access_revoked_at IS NOT NULL
 ) AND (EXISTS (SELECT 1 FROM periods w WHERE w.subscription_bill_kind='adjustment')
  OR EXISTS (
    SELECT 1 FROM periods w

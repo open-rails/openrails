@@ -113,7 +113,9 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 			return err
 		}
 
-		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
+		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID, AccessRevokedAt: now,
+		}); err != nil {
 			return err
 		}
 		removed, err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{

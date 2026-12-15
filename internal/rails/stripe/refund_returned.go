@@ -71,7 +71,7 @@ func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, mid uui
 	}
 	// Set once the payment's refunds, together, revoked its access: not
 	// necessarily by this refund.
-	revoked, _ := payments.MetadataOf(original)["refund_access_revoked"].(bool)
+	revoked := original.AccessRevokedAt != nil
 	withdrew, err := s.PaymentService.UnitsWithdrawn(ctx, mid, original.ID, reversal.ID)
 	if err != nil {
 		return err

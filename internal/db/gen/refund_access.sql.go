@@ -7,6 +7,7 @@ package gen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -15,7 +16,7 @@ const deferRefundAccessUntilCreditReturn = `-- name: DeferRefundAccessUntilCredi
 UPDATE billing.payments
 SET metadata = coalesce(metadata, '{}'::jsonb) || '{"refund_access_waiting_for_credit":true}'::jsonb
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
-  AND metadata->>'refund_access_revoked' IS DISTINCT FROM 'true'
+  AND access_revoked_at IS NULL
 `
 
 type DeferRefundAccessUntilCreditReturnParams struct {
@@ -69,18 +70,21 @@ func (q *Queries) LockPaymentSubscriptions(ctx context.Context, arg LockPaymentS
 
 const markPaymentAccessRevoked = `-- name: MarkPaymentAccessRevoked :exec
 UPDATE billing.payments
-SET metadata = (coalesce(metadata, '{}'::jsonb) - 'refund_access_waiting_for_credit') || '{"refund_access_revoked":true}'::jsonb
-WHERE merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
+SET access_revoked_at = $1::timestamptz,
+    metadata = metadata - 'refund_access_waiting_for_credit'
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
+  AND access_revoked_at IS NULL
 `
 
 type MarkPaymentAccessRevokedParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
+	AccessRevokedAt time.Time
+	MerchantID      uuid.UUID
+	PaymentID       uuid.UUID
 }
 
 // This local access decision survives later policy changes and receipt replay.
 func (q *Queries) MarkPaymentAccessRevoked(ctx context.Context, arg MarkPaymentAccessRevokedParams) error {
-	_, err := q.db.Exec(ctx, markPaymentAccessRevoked, arg.MerchantID, arg.PaymentID)
+	_, err := q.db.Exec(ctx, markPaymentAccessRevoked, arg.AccessRevokedAt, arg.MerchantID, arg.PaymentID)
 	return err
 }
 
@@ -108,7 +112,7 @@ WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
  SELECT 1 FROM billing.payments p
  WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
-   AND p.metadata->>'refund_access_revoked'='true'
+   AND p.access_revoked_at IS NOT NULL
 ) AND (EXISTS (SELECT 1 FROM periods w WHERE w.subscription_bill_kind='adjustment')
  OR EXISTS (
    SELECT 1 FROM periods w
@@ -143,7 +147,7 @@ SELECT EXISTS (
     WHERE p.merchant_id = $1::uuid
       AND p.customer_id = $2::uuid
       AND p.id = $3::uuid
-      AND p.metadata->>'refund_access_revoked' = 'true'
+      AND p.access_revoked_at IS NOT NULL
 )
 `
 

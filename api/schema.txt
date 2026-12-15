@@ -11,6 +11,7 @@ migration 0007_import_first_active_as_of.up.sql sha256:42100033102a86551a2bf232a
 migration 0008_fix_derived_access_helpers.up.sql sha256:7e3b4dadece790f342083329f7773613e237a428de884c64db9d4bff279f01c3
 migration 0009_subscription_facts.up.sql sha256:820db61fa20e868ed280191a7f450e2c5872fc915efcb43fde7998e56fc6bad5
 migration 0010_subscription_grace_cutoff.up.sql sha256:8bbff16b1c7577f0b1cf6e91ad814d2d49775592f04749de41f5b00cfcf02f12
+migration 0011_payment_access_revoked_at.up.sql sha256:26f1b38a3f8b01d519f66a6f65c49ba26621e0833cbe05de3bcd064d580b51b9
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2241,6 +2242,7 @@ table billing.payments
   column recovery_held bigint
   column tax_reversed_amount bigint
   column external_tax_reversal_id text
+  column access_revoked_at timestamp with time zone
   constraint payments_channel_check CHECK ((channel = ANY (ARRAY['rail'::text, 'manual'::text])))
   constraint payments_channel_psp_check CHECK ( CASE WHEN (channel = 'rail'::text) THEN ((rail IS NOT NULL) AND (psp_id IS NOT NULL)) ELSE ((rail IS NULL) AND (psp_id IS NULL)) END)
   constraint payments_check CHECK (((tax_reversed_amount IS NULL) OR ((reversal_kind = 'refund'::text) AND (tax_reversed_amount >= 0))))
@@ -2268,6 +2270,7 @@ table billing.payments
   constraint payments_sign_check CHECK ( CASE WHEN ((reversal_kind IS NULL) OR (reversal_kind = 'dispute_reversal'::text)) THEN (amount >= 0) ELSE (amount <= 0) END)
   constraint payments_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text])))
   constraint payments_token_type_check CHECK (((token_type IS NULL) OR (token_type = ANY (ARRAY['network_token'::text, 'pan_via_proxy'::text, 'psp_token'::text]))))
+  index CREATE INDEX payments_access_revoked_at_idx ON billing.payments USING btree (merchant_id, customer_id, access_revoked_at) WHERE (access_revoked_at IS NOT NULL)
   index CREATE UNIQUE INDEX payments_channel_transaction_id_key ON billing.payments USING btree (merchant_id, channel, transaction_id) WHERE ((channel <> 'rail'::text) AND (deleted_at IS NULL))
   index CREATE INDEX payments_created_at_id_idx ON billing.payments USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments USING btree (merchant_id, customer_id, created_at DESC, id DESC)

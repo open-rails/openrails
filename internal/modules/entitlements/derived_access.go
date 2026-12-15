@@ -32,7 +32,7 @@ func accessWindowRank(row gen.ListProductAccessPageRow, at time.Time) int {
 }
 
 func isWindowLiveAt(row gen.ListProductAccessPageRow, at time.Time) bool {
-	return row.RevokedAt == nil && !row.StartsAt.After(at) && (row.EndsAt == nil || row.EndsAt.After(at))
+	return (row.RevokedAt == nil || row.RevokedAt.After(at)) && !row.StartsAt.After(at) && (row.EndsAt == nil || row.EndsAt.After(at))
 }
 
 func derivePeriodStartGo(r gen.ListDerivedSubscriptionAccessSourcesRow, spec AccessPeriodSpec, at time.Time) time.Time {
@@ -125,21 +125,18 @@ func synthesizeDerivedAccessRows(
 		}
 		start := pr.StartsAt.UTC()
 		end := pr.EndsAt.UTC()
-		if !pr.RefundAccessRevoked {
+		if pr.AccessRevokedAt == nil || pr.AccessRevokedAt.After(at) {
 			pk := [2]uuid.UUID{pr.SubscriptionID, pr.ProductID}
 			if cur, ok := latestPaidEnd[pk]; !ok || end.After(cur) {
 				latestPaidEnd[pk] = end
 			}
 		}
-		var revokedAt *time.Time
 		var revokeReason *string
-		if pr.RefundAccessRevoked {
-			if liveOnly {
+		if pr.AccessRevokedAt != nil {
+			if liveOnly && !pr.AccessRevokedAt.After(at) {
 				continue
 			}
-			t := pr.UpdatedAt.UTC()
 			r := string(models.AccessRevokeRefund)
-			revokedAt = &t
 			revokeReason = &r
 		}
 		qty := pr.Quantity
@@ -172,7 +169,7 @@ func synthesizeDerivedAccessRows(
 			StartsAt:      start,
 			EndsAt:        &endCopy,
 			GrantedEndsAt: &endCopy,
-			RevokedAt:     revokedAt,
+			RevokedAt:     pr.AccessRevokedAt,
 			RevokeReason:  revokeReason,
 			CreatedAt:     pr.CreatedAt,
 			UpdatedAt:     pr.UpdatedAt,

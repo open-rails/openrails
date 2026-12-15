@@ -149,7 +149,7 @@ SELECT ends_at FROM (
          SELECT 1 FROM billing.payments rp
          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-           AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+           AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
      )
      FROM billing.invoices o
      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -223,7 +223,7 @@ FROM (
          SELECT 1 FROM billing.payments rp
          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-           AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+           AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(now)::timestamptz
      )
      FROM billing.invoices o
      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -425,7 +425,7 @@ SELECT (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
                         )
                         FROM billing.invoices o
                         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -513,7 +513,7 @@ SELECT (
               SELECT 1 FROM billing.payments rp
               WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                 AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
           )
           AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
           AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
@@ -579,7 +579,7 @@ SELECT si.subscription_id, si.customer_id, si.product_id, p.key AS product_key, 
                SELECT 1 FROM billing.payments rp
                WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                  AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                 AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                 AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at_time)::timestamptz
            )
            FROM billing.invoices o
            JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -665,12 +665,7 @@ SELECT COALESCE(o.subscription_id, l.subscription_id)::uuid AS subscription_id,
                ELSE 'infinity'::timestamptz
            END
        )::timestamptz AS ends_at,
-       EXISTS (
-           SELECT 1 FROM billing.payments rp
-           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-             AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
-       )::boolean AS refund_access_revoked,
+       refund.access_revoked_at,
        o.created_at, o.updated_at
 FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
@@ -679,6 +674,14 @@ JOIN billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 LEFT JOIN billing.subscription_changes pt
   ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
+LEFT JOIN LATERAL (
+    SELECT rp.access_revoked_at FROM billing.payments rp
+    WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+      AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+      AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
+    ORDER BY rp.access_revoked_at
+    LIMIT 1
+) refund ON true
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR l.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
@@ -770,7 +773,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at)::timestamptz
                         )
                         FROM billing.invoice_lines l
                         JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
@@ -858,7 +861,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                   SELECT 1 FROM billing.payments rp
                   WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                     AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                    AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                    AND rp.deleted_at IS NULL AND rp.access_revoked_at <= sqlc.arg(at)::timestamptz
               )
           END
     ) holder
@@ -941,7 +944,7 @@ SELECT EXISTS(
           SELECT 1 FROM billing.payments rp
           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+            AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
       )
 )::boolean;
 

@@ -76,29 +76,30 @@ WITH windows AS (
                       AND a.status IN ('in_flight', 'unknown_needs_verify')
                       AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
                 )),
-                COALESCE((
-                    SELECT EXISTS (
-                        SELECT 1 FROM billing.payments rp
-                        WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-                          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                          AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
-                    )
-                    FROM billing.invoices o
-                    JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
-                    WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
-                      AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
-                      AND COALESCE(o.subscription_id, l.subscription_id) = s.id
-                    ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
-                    LIMIT 1
-                ), false),
+                false,
                 $6::boolean,
                 $5::boolean,
                 $2::timestamptz
-            ) AS w_end
+            ) AS w_end,
+            (
+                SELECT (
+                    SELECT min(rp.access_revoked_at) FROM billing.payments rp
+                    WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                      AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                      AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
+                )
+                FROM billing.invoices o
+                JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+                WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+                  AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+                  AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+                ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+                LIMIT 1
+            ) AS access_revoked_at
     ) raw
     CROSS JOIN LATERAL (
         SELECT raw.w_start,
-               CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+               CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at, raw.access_revoked_at) END AS w_end
     ) d
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE si.merchant_id = $3::uuid
@@ -112,6 +113,12 @@ WITH windows AS (
            ls.line_start AS starts_at,
            least(
                le.raw_end,
+               (
+                   SELECT min(rp.access_revoked_at) FROM billing.payments rp
+                   WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                     AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                     AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
+               ),
                COALESCE(l.service_ended_at, 'infinity'::timestamptz),
                COALESCE(le.superseded_at, 'infinity'::timestamptz),
                CASE
@@ -164,12 +171,6 @@ WITH windows AS (
       AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
       AND p.entitlements && $1::text[]
       AND k.key = ANY($1::text[])
-      AND NOT EXISTS (
-          SELECT 1 FROM billing.payments rp
-          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
-      )
       AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
       AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
                AND ls.line_start >= s.ended_at)

@@ -128,7 +128,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
                         )
                         FROM billing.invoice_lines l
                         JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
@@ -216,7 +216,7 @@ SELECT candidate.product_id::uuid AS product_id, (
                   SELECT 1 FROM billing.payments rp
                   WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                     AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                    AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                    AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
               )
           END
     ) holder
@@ -374,7 +374,7 @@ SELECT ends_at FROM (
          SELECT 1 FROM billing.payments rp
          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-           AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+           AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
      )
      FROM billing.invoices o
      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -632,7 +632,7 @@ SELECT EXISTS(
           SELECT 1 FROM billing.payments rp
           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+            AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
       )
 )::boolean
 `
@@ -714,7 +714,7 @@ SELECT (
                             SELECT 1 FROM billing.payments rp
                             WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                               AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $4::timestamptz
                         )
                         FROM billing.invoices o
                         JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -802,7 +802,7 @@ SELECT (
               SELECT 1 FROM billing.payments rp
               WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                 AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $4::timestamptz
           )
           AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
           AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
@@ -982,7 +982,7 @@ SELECT si.subscription_id, si.customer_id, si.product_id, p.key AS product_key, 
                SELECT 1 FROM billing.payments rp
                WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
                  AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                 AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                 AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $1::timestamptz
            )
            FROM billing.invoices o
            JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
@@ -1021,21 +1021,21 @@ LEFT JOIN LATERAL (
     ORDER BY sc.occurred_at DESC
     LIMIT 1
 ) upg ON true
-WHERE si.merchant_id = $1::uuid
+WHERE si.merchant_id = $2::uuid
   AND si.removed_at IS NULL
-  AND ($2::uuid[] IS NULL OR si.customer_id = ANY ($2::uuid[]))
-  AND ($3::uuid[] IS NULL OR si.product_id = ANY ($3::uuid[]))
-  AND ($4::uuid[] IS NULL OR si.subscription_id = ANY ($4::uuid[]))
-  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND book.as_of IS NOT NULL AND (s.ended_at > $5::timestamptz OR s.provider_read_at IS NULL)))
+  AND ($3::uuid[] IS NULL OR si.customer_id = ANY ($3::uuid[]))
+  AND ($4::uuid[] IS NULL OR si.product_id = ANY ($4::uuid[]))
+  AND ($5::uuid[] IS NULL OR si.subscription_id = ANY ($5::uuid[]))
+  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND book.as_of IS NOT NULL AND (s.ended_at > $1::timestamptz OR s.provider_read_at IS NULL)))
 ORDER BY s.id, si."position", si.id
 `
 
 type ListDerivedSubscriptionAccessSourcesParams struct {
+	AtTime          time.Time
 	MerchantID      uuid.UUID
 	CustomerIds     []uuid.UUID
 	ProductIds      []uuid.UUID
 	SubscriptionIds []uuid.UUID
-	AtTime          time.Time
 }
 
 type ListDerivedSubscriptionAccessSourcesRow struct {
@@ -1075,11 +1075,11 @@ type ListDerivedSubscriptionAccessSourcesRow struct {
 // metadata for synthesizing derived subscription & grace entitlement grants.
 func (q *Queries) ListDerivedSubscriptionAccessSources(ctx context.Context, arg ListDerivedSubscriptionAccessSourcesParams) ([]ListDerivedSubscriptionAccessSourcesRow, error) {
 	rows, err := q.db.Query(ctx, listDerivedSubscriptionAccessSources,
+		arg.AtTime,
 		arg.MerchantID,
 		arg.CustomerIds,
 		arg.ProductIds,
 		arg.SubscriptionIds,
-		arg.AtTime,
 	)
 	if err != nil {
 		return nil, err
@@ -1167,12 +1167,7 @@ SELECT COALESCE(o.subscription_id, l.subscription_id)::uuid AS subscription_id,
                ELSE 'infinity'::timestamptz
            END
        )::timestamptz AS ends_at,
-       EXISTS (
-           SELECT 1 FROM billing.payments rp
-           WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-             AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-             AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
-       )::boolean AS refund_access_revoked,
+       refund.access_revoked_at,
        o.created_at, o.updated_at
 FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
@@ -1181,6 +1176,14 @@ JOIN billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
 LEFT JOIN billing.subscription_changes pt
   ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
+LEFT JOIN LATERAL (
+    SELECT rp.access_revoked_at FROM billing.payments rp
+    WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+      AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+      AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
+    ORDER BY rp.access_revoked_at
+    LIMIT 1
+) refund ON true
 WHERE l.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR l.invoice_id = $2::uuid)
   AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
@@ -1211,18 +1214,18 @@ type ListDerivedSubscriptionPaidWindowsParams struct {
 }
 
 type ListDerivedSubscriptionPaidWindowsRow struct {
-	SubscriptionID      uuid.UUID
-	CustomerID          uuid.UUID
-	ProductID           uuid.UUID
-	ProductKey          string
-	ProductName         string
-	PaymentID           *uuid.UUID
-	Quantity            *int32
-	StartsAt            time.Time
-	EndsAt              time.Time
-	RefundAccessRevoked bool
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	SubscriptionID  uuid.UUID
+	CustomerID      uuid.UUID
+	ProductID       uuid.UUID
+	ProductKey      string
+	ProductName     string
+	PaymentID       *uuid.UUID
+	Quantity        *int32
+	StartsAt        time.Time
+	EndsAt          time.Time
+	AccessRevokedAt *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Paid subscription invoice lines with product labels for synthesizing
@@ -1253,7 +1256,7 @@ func (q *Queries) ListDerivedSubscriptionPaidWindows(ctx context.Context, arg Li
 			&i.Quantity,
 			&i.StartsAt,
 			&i.EndsAt,
-			&i.RefundAccessRevoked,
+			&i.AccessRevokedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1554,7 +1557,7 @@ FROM (
          SELECT 1 FROM billing.payments rp
          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-           AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+           AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $4::timestamptz
      )
      FROM billing.invoices o
      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id

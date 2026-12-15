@@ -23,16 +23,31 @@ import (
 func TestMixedMembershipRefunds(t *testing.T) {
 	t.Run("OR-J20-S221/the-card-refund-keeps-access-until-the-prepaid-share-is-returned", func(t *testing.T) {
 		period := buyMixedMembership(t, true)
+		refundState := func() (revokedAt *time.Time, waiting bool) {
+			t.Helper()
+			require.NoError(t, period.a.pool.QueryRow(t.Context(), `SELECT access_revoked_at, COALESCE(metadata ? 'refund_access_waiting_for_credit', false) FROM `+
+				pgx.Identifier{period.a.schema, "payments"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
+				period.a.alpha.MerchantID().UUID(), period.payment.UUID()).Scan(&revokedAt, &waiting))
+			return revokedAt, waiting
+		}
 		refund := period.refundCard(t, false)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		period.checkAccess(t, true)
+		revokedAt, waiting := refundState()
+		require.Nil(t, revokedAt)
+		require.True(t, waiting)
 		balanceIn(t, period.a.alpha, period.customer, "USD", 0, 0, 0)
 		require.Equal(t, refund.ID, period.refundCard(t, false).ID)
 
+		period.a.clock.Advance(time.Minute)
 		params := period.note(0)
 		note, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("return-prepaid"))
 		require.NoError(t, err)
 		period.checkAccess(t, false)
+		revokedAt, waiting = refundState()
+		require.NotNil(t, revokedAt)
+		sameInstant(t, period.a.clock.Now().Truncate(time.Microsecond), *revokedAt)
+		require.False(t, waiting)
 		replay, err := period.a.alphaRemote.CreditNotes().Create(t.Context(), params, openrails.WithIdempotencyKey("return-prepaid"))
 		require.NoError(t, err)
 		require.Equal(t, note.ID, replay.ID)
@@ -147,6 +162,8 @@ func buyMixedMembership(t *testing.T, onRenewal bool) mixedMembership {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	if onRenewal {
+		checkout := invoice.CheckoutSessionID
+		require.NotNil(t, checkout)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 		require.NoError(t, err)
@@ -168,6 +185,7 @@ func buyMixedMembership(t *testing.T, onRenewal bool) mixedMembership {
 			break
 		}
 		require.NotNil(t, invoice.Renewal)
+		require.Equal(t, checkout, invoice.CheckoutSessionID)
 		sameInstant(t, due, invoice.Renewal.PeriodStartsAt)
 	}
 	require.Equal(t, decUSD(10_000_000), invoice.Total)

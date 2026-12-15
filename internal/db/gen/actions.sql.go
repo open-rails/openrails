@@ -4093,7 +4093,7 @@ WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[]) AND i.status IN ('supe
   AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
   AND r.id::text = i.payload->>'reservation_id'
   AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
-RETURNING r.id, r.channel, r.rail, r.transaction_id, r.amount, r.currency, r.status, r.subscription_id, r.refunded_payment_id, r.metadata, r.occurred_at, r.created_at, r.card_brand, r.card_last4, r.merchant_id, r.customer_id, r.psp_id, r.reversal_kind, r.token_type, r.deleted_at, r.invoice_id, r.checkout_session_id, r.refund_reason, r.payment_method_id, r.receivable_change, r.receivable_change_at, r.recovery_held, r.tax_reversed_amount, r.external_tax_reversal_id
+RETURNING r.id, r.channel, r.rail, r.transaction_id, r.amount, r.currency, r.status, r.subscription_id, r.refunded_payment_id, r.metadata, r.occurred_at, r.created_at, r.card_brand, r.card_last4, r.merchant_id, r.customer_id, r.psp_id, r.reversal_kind, r.token_type, r.deleted_at, r.invoice_id, r.checkout_session_id, r.refund_reason, r.payment_method_id, r.receivable_change, r.receivable_change_at, r.recovery_held, r.tax_reversed_amount, r.external_tax_reversal_id, r.access_revoked_at
 `
 
 type ReleaseCanceledRefundReservationsParams struct {
@@ -4142,6 +4142,7 @@ func (q *Queries) ReleaseCanceledRefundReservations(ctx context.Context, arg Rel
 			&i.RecoveryHeld,
 			&i.TaxReversedAmount,
 			&i.ExternalTaxReversalID,
+			&i.AccessRevokedAt,
 		); err != nil {
 			return nil, err
 		}
