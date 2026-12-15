@@ -295,6 +295,12 @@ func (r Route) Staff() bool {
 	return r.Group == Admin || r.Group == CatalogAdmin || r.Group == MerchantConfig || r.Group == Metrics
 }
 
+// StaffWrite reports a mutating staff route: a staff route other than a GET
+// that is not listed as a read-only query route.
+func (r Route) StaffWrite() bool {
+	return r.Staff() && r.Method != GET && !queryRoutes[r.Key()]
+}
+
 // CatalogUpdate reports a catalog edit or document application.
 func (r Route) CatalogUpdate() bool { return r.Group == CatalogAdmin && r.Level == LevelUpdate }
 

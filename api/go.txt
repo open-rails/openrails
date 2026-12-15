@@ -6408,6 +6408,7 @@ pkg openrails/embedded, type RouteGroups = billing.RouteGroups
 pkg openrails/embedded, type Routes struct
 pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
 pkg openrails/embedded, type Routes struct, Prefix string
+pkg openrails/embedded, type Routes struct, RequireRecentSignInForStaffWrites bool
 pkg openrails/embedded, type Routes struct, RouteGroups RouteGroups
 pkg openrails/embedded, var ErrContactsRequired error
 pkg openrails/network, const DefaultSchema string = "billing_network"

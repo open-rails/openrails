@@ -17,9 +17,10 @@ import (
 )
 
 type routeCacheKey struct {
-	auth   billingauth.Authenticator
-	prefix string
-	groups billing.RouteGroups
+	auth                              billingauth.Authenticator
+	prefix                            string
+	groups                            billing.RouteGroups
+	requireRecentSignInForStaffWrites bool
 }
 
 // Routes materializes the HTTP surface selected for the host's root router,
@@ -27,7 +28,7 @@ type routeCacheKey struct {
 // mounted open. It is the public, customer and webhook routes and the route
 // groups turned on, under prefix. A standalone server's engine refuses: its
 // surface is the server's.
-func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups) (routes []router.Route, err error) {
+func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool) (routes []router.Route, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -38,11 +39,11 @@ func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, 
 	}
 	// Mounting one selection again reuses its handlers, so in-memory rate
 	// limits are shared rather than reset per mount.
-	key := fmt.Sprintf("%#v", routeCacheKey{auth: authenticator, prefix: prefix, groups: groups})
+	key := fmt.Sprintf("%#v", routeCacheKey{auth: authenticator, prefix: prefix, groups: groups, requireRecentSignInForStaffWrites: requireRecentSignInForStaffWrites})
 	if routes, ok := e.routes[key]; ok {
 		return append([]router.Route(nil), routes...), nil
 	}
-	routes, err = e.buildRoutes(authenticator, prefix, groups)
+	routes, err = e.buildRoutes(authenticator, prefix, groups, requireRecentSignInForStaffWrites)
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +70,8 @@ func (e *Engine) PublicConfig(groups billing.RouteGroups) (billing.PublicConfig,
 
 // CustomerConfig serves GET /v1/me/config on the selected mount to the
 // customer r, the host's own request, is signed in as: its status and body.
-func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, r *http.Request) (int, []byte, error) {
-	routes, err := e.Routes(authenticator, prefix, groups)
+func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool, r *http.Request) (int, []byte, error) {
+	routes, err := e.Routes(authenticator, prefix, groups, requireRecentSignInForStaffWrites)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -95,7 +96,7 @@ func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix 
 	return 0, nil, fmt.Errorf("openrails: the mount serves no GET %s", path)
 }
 
-func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups) (routes []router.Route, err error) {
+func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool) (routes []router.Route, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			mount, ok := v.(httproutes.MountError)
@@ -110,7 +111,7 @@ func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix str
 			return nil, fmt.Errorf("openrails: %w", err)
 		}
 	}
-	table, err := embedhttp.ConfiguredRoutes(e.Log, e.App.Runtime, authenticator, groups)
+	table, err := embedhttp.ConfiguredRoutes(e.Log, e.App.Runtime, authenticator, groups, requireRecentSignInForStaffWrites)
 	if err != nil {
 		return nil, err
 	}

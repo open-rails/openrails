@@ -54,6 +54,10 @@ type Options struct {
 	// each route behind its own permission (Route.Needs).
 	Groups billing.RouteGroups
 
+	// RequireRecentSignInForStaffWrites enforces CheckRecentSignIn on mutating
+	// staff routes (Route.StaffWrite) after permission authorization succeeds.
+	RequireRecentSignInForStaffWrites bool
+
 	// Capabilities is what the assembly mounts, as GET /v1/config reports
 	// it; without it the public read is not mounted.
 	Capabilities *billing.Capabilities

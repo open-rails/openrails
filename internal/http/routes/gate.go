@@ -848,7 +848,8 @@ func bindCustomer(r *httprequest.Request, c billingauth.Identity, id billing.Cus
 
 // staffGates gates a merchant-tier route: a person or an application holding
 // the route's permission at the merchant its credential is bound to, or in
-// the root scope. Admin operations do not ask for a recent sign-in.
+// the root scope. Staff write routes also ask for CheckRecentSignIn when the
+// mount enables RequireRecentSignInForStaffWrites.
 func (e *Env) staffGates(route Route) []router.Middleware {
 	a := e.Auth
 	if IsNilAuth(a) {
@@ -915,6 +916,12 @@ func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.P
 				refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePersonRequired))
 				return
 			}
+			if !isInProcessHost && e.RequireRecentSignInForStaffWrites && route.StaffWrite() {
+				if err := recentSignIn(r.Request.Context(), v); err != nil {
+					refuse(r, route, a, stepRecentSignIn, err)
+					return
+				}
+			}
 			bindRoot(r, c, route)
 			next(r)
 		}
@@ -948,6 +955,12 @@ func (e *Env) callerCheck(route Route, a billingauth.Authenticator, pair Pair) r
 			if st, err := authorize(r.Request.Context(), route, a, v, c, target, pair); err != nil {
 				refuse(r, route, a, st, err)
 				return
+			}
+			if e.RequireRecentSignInForStaffWrites && route.StaffWrite() {
+				if err := recentSignIn(r.Request.Context(), v); err != nil {
+					refuse(r, route, a, stepRecentSignIn, err)
+					return
+				}
 			}
 			bindStaff(r, c, route, target)
 			next(r)

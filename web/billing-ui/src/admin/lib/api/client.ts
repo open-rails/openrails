@@ -1,4 +1,8 @@
-import type { BillingAdminAuth, BillingAdminResource } from "../../types"
+import type {
+  BillingAdminAuth,
+  BillingAdminGuard,
+  BillingAdminResource,
+} from "../../types"
 import type { OpenRailsErrorCode } from "#orck/wire"
 import type { ListPage } from "#orck/wire"
 import { transportFailure } from "#orck/client"
@@ -121,6 +125,8 @@ export interface AdminClientOptions {
   isCurrent?: () => boolean
   baseUrl: string
   auth: BillingAdminAuth
+  guard?: BillingAdminGuard
+  getGuard?: () => BillingAdminGuard | undefined
   merchant?: { id: string; slug: string }
   exchange?: Omit<BillingAdminResource, "group">
 }
@@ -136,57 +142,61 @@ export function createAdminClient(options: AdminClientOptions) {
     path: string,
     opts: RequestOptions
   ): Promise<Response> {
-    const headers: Record<string, string> = { ...opts.headers }
-    if (opts.body !== undefined) headers["Content-Type"] = "application/json"
-    const init: RequestInit = {
-      method: opts.method ?? "GET",
-      headers,
-      signal: opts.signal,
-      body:
-        opts.rawBody ??
-        (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
-    }
-    const url = buildURL(baseUrl, path, opts.query)
-    let res: Response
-    if (options.exchange) {
-      if (!options.merchant?.id || !options.auth.resourceFetch)
-        throw new Error(
-          "Merchant token exchange needs a merchant id and resourceFetch transport"
-        )
-      try {
-        res = await options.auth.resourceFetch(url, {
-          ...init,
-          ...options.exchange,
-          group: options.merchant.id,
-        })
-      } catch (error) {
-        if (
-          error &&
-          typeof error === "object" &&
-          "error" in error &&
-          error.error === "invalid_target"
-        )
-          throw new ApiError(
-            403,
-            {
-              error: {
-                code: "merchant_unresolved",
-                message: "You hold no role at this merchant.",
-              },
-            },
-            "Merchant refused"
+    const attempt = async (): Promise<Response> => {
+      const headers: Record<string, string> = { ...opts.headers }
+      if (opts.body !== undefined) headers["Content-Type"] = "application/json"
+      const init: RequestInit = {
+        method: opts.method ?? "GET",
+        headers,
+        signal: opts.signal,
+        body:
+          opts.rawBody ??
+          (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+      }
+      const url = buildURL(baseUrl, path, opts.query)
+      let res: Response
+      if (options.exchange) {
+        if (!options.merchant?.id || !options.auth.resourceFetch)
+          throw new Error(
+            "Merchant token exchange needs a merchant id and resourceFetch transport"
           )
-        throw (!opts.signal?.aborted && unanswered(error)) || error
+        try {
+          res = await options.auth.resourceFetch(url, {
+            ...init,
+            ...options.exchange,
+            group: options.merchant.id,
+          })
+        } catch (error) {
+          if (
+            error &&
+            typeof error === "object" &&
+            "error" in error &&
+            error.error === "invalid_target"
+          )
+            throw new ApiError(
+              403,
+              {
+                error: {
+                  code: "merchant_unresolved",
+                  message: "You hold no role at this merchant.",
+                },
+              },
+              "Merchant refused"
+            )
+          throw (!opts.signal?.aborted && unanswered(error)) || error
+        }
+      } else {
+        try {
+          res = await options.auth.authFetch(url, init)
+        } catch (error) {
+          throw (!opts.signal?.aborted && unanswered(error)) || error
+        }
       }
-    } else {
-      try {
-        res = await options.auth.authFetch(url, init)
-      } catch (error) {
-        throw (!opts.signal?.aborted && unanswered(error)) || error
-      }
+      if (!res.ok) throw await parseError(res)
+      return res
     }
-    if (!res.ok) throw await parseError(res)
-    return res
+    const guard = options.getGuard?.() ?? options.guard
+    return guard ? guard(attempt) : attempt()
   }
   async function send<T>(
     path: string,

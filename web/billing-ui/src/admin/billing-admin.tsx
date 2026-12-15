@@ -124,6 +124,11 @@ function ProviderInstance(
     }
   }, [scope])
   const isCurrent = useCallback(() => currentScope.current === scope, [scope])
+  const guardRef = useRef(props.guard)
+  useLayoutEffect(() => {
+    guardRef.current = props.guard
+  }, [props.guard])
+  const getGuard = useCallback(() => guardRef.current, [])
   const queryClient = useMemo(
     () => props.queryClient ?? createAdminQueryClient(namespace),
     [namespace, props.queryClient]
@@ -137,11 +142,13 @@ function ProviderInstance(
         isCurrent,
         baseUrl: props.baseUrl,
         auth: props.auth,
+        getGuard,
         merchant: activeMerchant,
         exchange: props.exchange,
       }),
     [
       isCurrent,
+      getGuard,
       namespace,
       props.baseUrl,
       props.auth,

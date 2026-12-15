@@ -39,6 +39,7 @@ export {
 export type {
   BillingAdminProps,
   BillingAdminAuth,
+  BillingAdminGuard,
   BillingAdminMerchant,
   BillingAdminNavigation,
   BillingAdminResource,
