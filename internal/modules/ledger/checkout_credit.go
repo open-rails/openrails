@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 )
@@ -65,7 +66,8 @@ func (b *Book) checkoutDrawAttempt(ctx context.Context, row gen.BillingCheckoutS
 // or renewal. The caller holds the customer's lock and validates the invoice.
 func (b *Book) ReturnInvoicePrepaidCredit(ctx context.Context, invoice gen.BillingInvoice) error {
 	draw := Draw{Coord: Coord{Operation: OpInvoice, Source: "renewal_credit"}, Invoice: invoice.ID}
-	if invoice.CheckoutSessionID != nil {
+	// Renewal invoices also name the checkout that started the subscription.
+	if invoice.Origin == string(billing.InvoiceOriginCheckout) {
 		row, err := b.q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: b.merchant, ID: *invoice.CheckoutSessionID})
 		if err != nil {
 			return err
