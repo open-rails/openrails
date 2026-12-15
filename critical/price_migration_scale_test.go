@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -26,6 +27,16 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
+
+// recordMigrationNotices runs the notice stage without starting workers for
+// the provider operations that the test itself is driving.
+func recordMigrationNotices(t *testing.T, w *world, id billing.PriceMigrationID) {
+	t.Helper()
+	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+	_, done, err := internalengine.Graph(w.engine).Runtime.PriceMigrationService.Notify(ctx, id, uuid.Nil, nil)
+	require.NoError(t, err)
+	require.True(t, done)
+}
 
 // noticesTold waits until every price migration notice job the fleet holds
 // has finished.

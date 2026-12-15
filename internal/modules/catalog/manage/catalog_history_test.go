@@ -5,11 +5,36 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/history"
 )
+
+func TestCatalogShippingFieldsExportAndReportChanges(t *testing.T) {
+	product := productObject("book")
+	ship := catalog.ShippingSpec{WeightGrams: new(450), RequiresSignature: true}
+	decl := catalog.ApplyProduct{DisplayName: catalog.Value("Book"), ShippingProfile: catalog.Value("books"), ShippingSpec: catalog.Value(ship)}
+	fields, err := documentProductFields("book", decl, currency.Registry{})
+	require.NoError(t, err)
+	before := catalogState{product: {fields: fields}}
+	document, err := catalogDocument(before, false, currency.Registry{})
+	require.NoError(t, err)
+	require.Equal(t, catalog.Value("books"), document.Products["book"].ShippingProfile)
+	require.Equal(t, catalog.Value(ship), document.Products["book"].ShippingSpec)
+
+	ship.WeightGrams = new(500)
+	decl.ShippingSpec = catalog.Value(ship)
+	fields, err = documentProductFields("book", decl, currency.Registry{})
+	require.NoError(t, err)
+	after := catalogState{product: {fields: fields}}
+	entries, err := catalogHistory(before, after, nil, nil, "")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Contains(t, entries[0].Changes.(history.Fields).Fields, "shipping_spec")
+}
 
 // moveState is a catalog with one product and its price key, each archived or
 // not, the key's current version named by its public id.

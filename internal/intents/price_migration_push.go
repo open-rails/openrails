@@ -130,6 +130,8 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 	case push.Superseded != "":
 		// Lost the race with CheckRelevance: nothing was sent.
 		return Terminal(push.Superseded)
+	case push.AwaitingNotice:
+		return Parked("the move is waiting for its customer notice")
 	case !push.Until.IsZero():
 		return Deferred("the move is pushed in the subscription's last period before it", push.Until)
 	case push.Blocked != "":

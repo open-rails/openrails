@@ -137,7 +137,7 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		return s.ConvertDuplicateResolutionToRefund(ctx, id, p)
+		return s.ConvertDuplicateResolutionToRefund(ctx, req.IdempotencyKey, id, p)
 	},
 	"POST /v1/checkout-sessions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCheckoutSessionParams](req.In)

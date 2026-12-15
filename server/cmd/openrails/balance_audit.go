@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"text/tabwriter"
 
@@ -81,14 +81,18 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 		results = append(results, res)
 	}
 
+	return writeBalanceAudit(cmd.OutOrStdout(), format, results, drifted)
+}
+
+func writeBalanceAudit(out io.Writer, format string, results []balanceAuditResult, drifted int) error {
 	if strings.EqualFold(strings.TrimSpace(format), "json") {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(map[string]any{"merchants": results, "unhealthy": drifted}); err != nil {
 			return err
 		}
 	} else {
-		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "MERCHANT\tGRANTS\tWALLETS\tRECEIVABLES\tUSAGE LINES\tDETAIL")
 		for _, res := range results {
 			detail := res.Err
@@ -114,11 +118,14 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 		if err := w.Flush(); err != nil {
 			return err
 		}
+		if drifted == 0 {
+			_, err := fmt.Fprintf(out, "\nBalance integrity OK across %d merchant(s).\n", len(results))
+			return err
+		}
 	}
 	if drifted > 0 {
 		return fmt.Errorf("balance integrity FAILED for %d of %d merchant(s)", drifted, len(results))
 	}
-	fmt.Printf("\nBalance integrity OK across %d merchant(s).\n", len(results))
 	return nil
 }
 

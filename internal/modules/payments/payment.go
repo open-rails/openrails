@@ -629,7 +629,7 @@ func (s *PaymentService) syncReversals(ctx context.Context, paymentID uuid.UUID,
 	if err != nil {
 		return err
 	}
-	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current.ID); err != nil {
+	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
 		return err
 	}
 	if current.InvoiceID == nil && current.CheckoutSessionID != nil &&

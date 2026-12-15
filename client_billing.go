@@ -151,7 +151,9 @@ func (g DuplicateResolutions) Get(ctx context.Context, id billing.DuplicateResol
 }
 
 // ConvertToRefund atomically debits remaining unspent credit and queues cash
-// refunds newest-first for eligible duplicate charges within 180 days.
+// refunds newest-first for eligible duplicate charges within 180 days. Use
+// WithIdempotencyKey once per confirmation and reuse the key to read its
+// reservations’ current outcomes.
 func (g DuplicateResolutions) ConvertToRefund(ctx context.Context, id billing.DuplicateResolutionID, params billing.ConvertDuplicateResolutionToRefundParams, opts ...CallOption) (*billing.DuplicateResolutionRefundResult, error) {
 	key := resolveCallOptions(opts).idempotencyKey
 	return call[*billing.DuplicateResolutionRefundResult](ctx, g.c, "POST /v1/duplicate-resolutions/{id}/convert-to-refund", []string{id.String()}, key, params)

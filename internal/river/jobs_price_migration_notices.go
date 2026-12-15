@@ -29,7 +29,7 @@ func (w *PriceMigrationNoticesWorker) Work(ctx context.Context, job *river.Job[s
 		return river.JobCancel(errors.New("price migration notices: merchant_id and price_migration_id are required"))
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(job.Args.MerchantID))
-	last, done, err := w.Migrations.Notify(ctx, billing.PriceMigrationID(job.Args.PriceMigrationID), job.Args.After)
+	last, done, err := w.Migrations.Notify(ctx, billing.PriceMigrationID(job.Args.PriceMigrationID), job.Args.After, job.Args.SubscriptionID)
 	if err != nil || done {
 		return err
 	}

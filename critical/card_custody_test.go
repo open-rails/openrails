@@ -452,6 +452,57 @@ func TestCardCustody(t *testing.T) {
 }
 
 func TestNMICardEditOrdering(t *testing.T) {
+	t.Run("OR-J12-S252/nmi-card-edit-credential-refusals-hold-the-edit-until-key-recovery", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			t.Run(method, func(t *testing.T) {
+				h := newHeldWorld(t)
+				h.takeNewPayments(t)
+				a, p := h.a, h.p
+				psp := onlyPSP(t, a.alpha)
+				saved := saveStoredCard(t, a, a.aliceToken, psp, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}))
+				vault := vaultHolding(t, p, "4242")
+				var writes atomic.Int32
+				p.core.Intercept(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/customers/"+vault) },
+					func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+						if r.Method == method && r.Header.Get("Authorization") == "critical-nmi-key" {
+							return answer(r, http.StatusUnauthorized, `{"type":"error","error_code":"unauthorized","message":"Authentication failed"}`), nil
+						}
+						if r.Method == http.MethodPatch {
+							writes.Add(1)
+						}
+						return serve(), nil
+					})
+				status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+saved.ID.String(), a.aliceToken,
+					billing.UpdatePaymentMethodParams{ExpMonth: ptr(2), ExpYear: ptr(2036)})
+				require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+				held := heldOn(t, a.world, intents.TypeNMICardEdit, 1)
+				require.False(t, held.IsZero())
+				incident := incidentByID(t, a.alpha, held)
+				require.Equal(t, incidents.HoldPSPCredentials, incident.Type)
+				require.Equal(t, &psp, incident.PSPID)
+				op := opsOf(t, a.world, intents.TypeNMICardEdit)[0]
+				require.Zero(t, op.Attempts)
+				var sent bool
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(result_evidence ? 'card_edit_sent', false) FROM "+
+					booksTable(a.world, "actions")+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), op.ID).Scan(&sent))
+				require.False(t, sent)
+				require.Zero(t, writes.Load())
+
+				quietFleet(t, a.world, 1)
+				h.putPSPKey(t, "critical-nmi-key-rotated")
+				h.announce(t)
+				eventually(t, func() bool {
+					ops := opsOf(t, a.world, intents.TypeNMICardEdit)
+					return len(ops) == 1 && ops[0].ID == op.ID && ops[0].Status == intents.StatusSucceeded && ops[0].BlockedBy == nil
+				}, 20*time.Second, 50*time.Millisecond, "the recovered key runs the existing edit")
+				require.EqualValues(t, 1, writes.Load())
+				require.Equal(t, "0236", p.core.Vault(vault).Card.Exp)
+				require.Equal(t, ptr(2), storedCardByID(t, a, saved.CustomerID, saved.ID).Card.ExpMonth)
+				require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, held).Status)
+			})
+		}
+	})
+
 	t.Run("OR-J12-S249/an-nmi-card-edit-holds-the-entry-until-its-lost-reply-is-verified", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -543,6 +594,23 @@ func TestNMICardEditOrdering(t *testing.T) {
 			" WHERE merchant_id = $1 AND payment_method_id = $2 AND intent_type = $3", mid.UUID(), editID, intents.TypeNMICardEdit).Scan(&id))
 		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), mid)
+		refuseNMI(journal.core, "critical-nmi-key")
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			row, err := rt.IntentRunner().VerifyByID(ctx, id)
+			if err == nil {
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				require.Nil(t, row.BlockedBy, "an ambiguous write must remain in verification")
+			}
+			return err
+		}))
+		require.EqualValues(t, 1, writes.Load())
+		journal.core.ClearIntercepts()
+		journal.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/customers/"+vault)
+		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+			writes.Add(1)
+			return serve(), nil
+		})
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			row, err := rt.IntentRunner().VerifyByID(ctx, id)
 			if err == nil {

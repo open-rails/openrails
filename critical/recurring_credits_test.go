@@ -519,6 +519,7 @@ func recurringCreditMigrationNotice(t *testing.T) {
 	require.Equal(t, money("25 USD"), kept.Amount, "inside the window the renewal keeps what she accepted")
 	require.Equal(t, money("20 USD"), kept.PaidAmount)
 	sameInstant(t, kept.EffectiveAt.AddDate(0, 0, 90), *kept.ExpiresAt)
+	noticesTold(t, c.fleet)
 	moved := c.lot(t, c.renew(t, lower.ID))
 	require.Equal(t, money("12 USD"), moved.Amount, "the move takes the credit as it stands")
 	require.Equal(t, money("18 USD"), moved.PaidAmount)

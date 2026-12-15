@@ -33,24 +33,26 @@ import (
 )
 
 func (s *Service) chargeFromNow(_ context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
-	return s.recoverRenewal(item, reason, true, row.Subject == incidents.RenewalDiscarded), nil
+	return s.recoverRenewal(item, reason, true, row.Subject), nil
 }
 
 func (s *Service) endSubscription(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	if row.Type == incidents.DriftWrongAccount {
 		return s.endWrongAccountSubscription(ctx, row, item, params)
 	}
-	return s.recoverRenewal(item, reason, false, row.Subject == incidents.RenewalDiscarded), nil
+	return s.recoverRenewal(item, reason, false, row.Subject), nil
 }
 
-func (s *Service) recoverRenewal(item gen.BillingIncidentItem, reason string, reanchor, discarded bool) itemWork {
+func (s *Service) recoverRenewal(item gen.BillingIncidentItem, reason string, reanchor bool, subject string) itemWork {
 	return func(ctx context.Context) (actionDone, error) {
 		stale := actionDone{skipped: "the subscription no longer has an elapsed OpenRails renewal"}
+		discarded := subject == incidents.RenewalDiscarded
+		periodScoped := discarded || subject == incidents.RenewalExpired
 		if discarded {
 			stale.skipped = "the subscription no longer has this discarded OpenRails renewal"
 		}
 		key := item.Key
-		if discarded {
+		if periodScoped {
 			key, _, _ = strings.Cut(key, ":")
 		}
 		id, err := uuid.Parse(key)
@@ -64,7 +66,7 @@ func (s *Service) recoverRenewal(item gen.BillingIncidentItem, reason string, re
 		if err != nil {
 			return actionDone{}, err
 		}
-		if discarded && (sub.CurrentPeriodEndsAt == nil || item.Key != incidents.DiscardedRenewalKey(id, *sub.CurrentPeriodEndsAt)) {
+		if periodScoped && (sub.CurrentPeriodEndsAt == nil || item.Key != incidents.RenewalPeriodKey(id, *sub.CurrentPeriodEndsAt)) {
 			return stale, nil
 		}
 		if discarded && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {

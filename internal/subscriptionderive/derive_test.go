@@ -549,7 +549,7 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 			ID: fixedUUID(81), AttemptedAt: declinedAt, Kind: "charge",
 			Outcome: "declined", FailureCode: "202", PeriodStartsAt: &feb1,
 		}}
-		in.Actions = []ActionFact{{CanceledAt: &discardedAt, DiscardedRenewalDueAt: feb1}}
+		in.Actions = []ActionFact{{RenewalHandoffAt: discardedAt, RenewalHandoffDueAt: feb1}}
 
 		stalled := Derive(in)
 		require.Equal(t, models.StatusPastDue, stalled.Status)
@@ -565,7 +565,7 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 		verified := Derive(in)
 		require.Equal(t, models.StatusPastDue, verified.Status)
 		require.NotNil(t, verified.Dunning)
-		require.True(t, verified.Dunning.DiscardedRetryResolved)
+		require.True(t, verified.Dunning.RetryHandoffResolved)
 	})
 
 	t.Run("checkout_zero_dollar_credit_renewal_upgrade_and_scheduled_change", func(t *testing.T) {

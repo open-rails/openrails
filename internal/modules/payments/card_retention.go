@@ -137,6 +137,34 @@ func earlierRetentionDue(existing *time.Time, candidate time.Time) *time.Time {
 	return &e
 }
 
+// CardRetentionFacts combines the card's local facts with its NMI dependency.
+type CardRetentionFacts struct {
+	gen.LoadCardRetentionFactsRow
+	HasNMIScheduleDependency bool
+}
+
+// LoadCardRetentionFacts adds the shared removal dependency to a batch of
+// retention candidates.
+func LoadCardRetentionFacts(ctx context.Context, q *gen.Queries, mid uuid.UUID, ids []uuid.UUID, now time.Time) ([]CardRetentionFacts, error) {
+	rows, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid, Ids: ids})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	dependents, err := q.ListNMIScheduleDependentMethods(ctx, gen.ListNMIScheduleDependentMethodsParams{MerchantID: mid, Ids: ids, Now: now})
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[uuid.UUID]bool, len(dependents))
+	for _, id := range dependents {
+		held[id] = true
+	}
+	facts := make([]CardRetentionFacts, 0, len(rows))
+	for _, row := range rows {
+		facts = append(facts, CardRetentionFacts{LoadCardRetentionFactsRow: row, HasNMIScheduleDependency: held[row.ID]})
+	}
+	return facts, nil
+}
+
 // CardRetentionAction is the lazy evaluator's disposition for one due card.
 type CardRetentionAction string
 
@@ -169,7 +197,7 @@ type CardRetentionDecision struct {
 // facts at now. It is pure and side-effect free; both the hourly
 // CardRetentionWorker and the read-only `openrails card-retention preview` CLI
 // execute this exact function.
-func EvaluateCardRetention(f gen.LoadCardRetentionFactsRow, now time.Time) CardRetentionDecision {
+func EvaluateCardRetention(f CardRetentionFacts, now time.Time) CardRetentionDecision {
 	now = now.UTC()
 	out := CardRetentionDecision{PaymentMethodID: f.ID}
 
@@ -265,7 +293,7 @@ func EvaluateCardRetention(f gen.LoadCardRetentionFactsRow, now time.Time) CardR
 	return out
 }
 
-func cardRetentionBlocker(f gen.LoadCardRetentionFactsRow) string {
+func cardRetentionBlocker(f CardRetentionFacts) string {
 	switch {
 	case f.HasLiveSubscription:
 		return "live_subscription"
@@ -287,8 +315,8 @@ func cardRetentionBlocker(f gen.LoadCardRetentionFactsRow) string {
 		return "shared_vault_no_billing_id"
 	case (f.Custodian == models.CustodianBasisTheory || f.Custodian == models.CustodianPlatform) && (f.CustodianAliases > 0 || f.NetworkTokenID != nil || f.ChargeVia != "pan_proxy"):
 		return "custodian_handle_shared_or_network_token"
-	case f.HasUnlinkedNmiSchedule:
-		return "unlinked_nmi_schedule"
+	case f.HasNMIScheduleDependency:
+		return "nmi_schedule_dependency"
 	default:
 		return ""
 	}
@@ -436,11 +464,7 @@ func PreviewCardRetention(ctx context.Context, d *db.DB, merchantID billing.Merc
 				break
 			}
 			afterID = ids[len(ids)-1]
-			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
-				MerchantID: merchantID.UUID(),
-				Ids:        ids,
-				Now:        now,
-			})
+			facts, err := LoadCardRetentionFacts(ctx, q, merchantID.UUID(), ids, now)
 			if err != nil {
 				return fmt.Errorf("load retention facts: %w", err)
 			}

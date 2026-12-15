@@ -687,7 +687,7 @@ func TestCardRetention(t *testing.T) {
 		cases := []parityCase{
 			{name: "control"},
 			{name: "live_subscription", blocker: "live_subscription"},
-			{name: "unlinked_nmi_schedule", blocker: "unlinked_nmi_schedule"},
+			{name: "unlinked_nmi_schedule", blocker: "nmi_schedule_dependency"},
 			{name: "unresolved_provider_stop", blocker: "unresolved_provider_stop"},
 			{name: "unresolved_action_naming_card", blocker: "pending_operation"},
 			{name: "in_flight_subscription_action", blocker: "pending_operation"},
@@ -872,13 +872,9 @@ func TestCardRetention(t *testing.T) {
 			for i, tc := range cases {
 				ids[i] = tc.cardID
 			}
-			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
-				MerchantID: mid.UUID(),
-				Ids:        ids,
-				Now:        evalAt,
-			})
+			facts, err := payments.LoadCardRetentionFacts(ctx, q, mid.UUID(), ids, evalAt)
 			require.NoError(t, err)
-			byID := make(map[uuid.UUID]gen.LoadCardRetentionFactsRow, len(facts))
+			byID := make(map[uuid.UUID]payments.CardRetentionFacts, len(facts))
 			for _, f := range facts {
 				byID[f.ID] = f
 			}

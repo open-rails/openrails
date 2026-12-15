@@ -17,9 +17,11 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
@@ -399,13 +401,16 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, string(reconcile.ObservationSourceAction), source)
 
 		rt := internalengine.Graph(a.engine).Runtime
-		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
-			return reconcile.MirrorProviderSchedule(ctx, rt.DB.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), reconcile.ProviderNMI, reconcile.RemoteSubscription{
-				RailSubscriptionID: schedule,
-				CustomerID:         oldVault,
-				Status:             reconcile.SubscriptionStatusActive,
-			}, observedAt.Add(-time.Minute), reconcile.ObservationSourceProbe, nil)
-		}))
+		mirror := func(vault string, at time.Time, source reconcile.ProviderObservationSource) {
+			t.Helper()
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				return reconcile.MirrorProviderSchedule(ctx, rt.DB.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), reconcile.ProviderNMI, reconcile.RemoteSubscription{
+					RailSubscriptionID: schedule, CustomerID: vault, Status: reconcile.SubscriptionStatusActive,
+				}, at, source, nil)
+			}))
+		}
+		mirror(oldVault, observedAt.Add(-time.Minute), reconcile.ObservationSourceProbe)
+		mirror(oldVault, observedAt, reconcile.ObservationSourceRoster)
 		recorded, source, _ = readMirror()
 		require.Equal(t, newVault, recorded)
 		require.Equal(t, string(reconcile.ObservationSourceAction), source)
@@ -436,6 +441,18 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, thirdVault, recorded)
 		require.Equal(t, string(reconcile.ObservationSourceAction), source)
 		require.Equal(t, updatesBefore+1, len(j.core.ScheduleUpdates(schedule)))
+		var actionObservation bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(a.world, "provider_schedule_observations")+
+			" WHERE merchant_id = $1 AND psp_id = $2 AND rail_subscription_id = $3 AND remote_customer_ref = $4 AND observation_source = 'action')",
+			mid.UUID(), sub.PSPID.UUID(), schedule, thirdVault).Scan(&actionObservation))
+		require.True(t, actionObservation, "the confirmed vault distinguishes a later external move from an unchanged read")
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			row, err := intents.NewStore(rt.DB).Get(ctx, swapID)
+			if err == nil {
+				require.Empty(t, row.Payload, "payload pruning leaves the confirmed vault evidence usable")
+			}
+			return err
+		}))
 
 		// Both readers retain the vault NMI confirmed, even if a prior mirror
 		// observation still names the previous default.
@@ -445,23 +462,61 @@ func TestDefaultCard(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 			q := rt.DB.Gen(ctx)
-			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}, Now: a.clock.Now()})
+			ids := []uuid.UUID{current.ID.UUID(), third.ID.UUID()}
+			facts, err := payments.LoadCardRetentionFacts(ctx, q, mid.UUID(), ids, a.clock.Now())
 			if err != nil {
 				return err
 			}
 			require.Len(t, facts, 2)
+			dependent, err := q.ListNMIScheduleDependentMethods(ctx, gen.ListNMIScheduleDependentMethodsParams{MerchantID: mid.UUID(), Ids: ids, Now: a.clock.Now()})
+			if err != nil {
+				return err
+			}
+			require.ElementsMatch(t, ids, dependent)
 			for _, card := range facts {
-				n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{
-					MerchantID: mid.UUID(), PaymentMethodID: card.ID, Now: a.clock.Now(),
-				})
-				if err != nil {
-					return err
-				}
-				require.EqualValues(t, 1, n, "card %s", card.ID)
-				require.True(t, card.HasUnlinkedNmiSchedule, "card %s", card.ID)
+				require.True(t, card.HasNMIScheduleDependency, "card %s", card.ID)
 			}
 			return nil
 		}))
+
+		a.clock.Advance(time.Minute)
+		mirror("", a.clock.Now(), reconcile.ObservationSourceRoster)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			dependent, err := rt.DB.Gen(ctx).ListNMIScheduleDependentMethods(ctx, gen.ListNMIScheduleDependentMethodsParams{
+				MerchantID: mid.UUID(), Ids: []uuid.UUID{third.ID.UUID()}, Now: a.clock.Now(),
+			})
+			require.Equal(t, []uuid.UUID{third.ID.UUID()}, dependent, "a newer observation without a vault cannot displace the confirmed vault")
+			return err
+		}))
+		a.clock.Advance(time.Minute)
+		j.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Vault = newVault })
+		mirror(newVault, a.clock.Now(), reconcile.ObservationSourceProbe)
+		checkDependencies := func(want []uuid.UUID) {
+			t.Helper()
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				dependent, err := rt.DB.Gen(ctx).ListNMIScheduleDependentMethods(ctx, gen.ListNMIScheduleDependentMethodsParams{
+					MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}, Now: a.clock.Now(),
+				})
+				require.ElementsMatch(t, want, dependent)
+				return err
+			}))
+		}
+		checkDependencies([]uuid.UUID{current.ID.UUID()})
+
+		setWritePosture(t, a.world, "readonly", mid)
+		canceled, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "customer request"})
+		require.NoError(t, err)
+		require.True(t, canceled.CancelAtPeriodEnd)
+		require.True(t, j.core.ScheduleLive(schedule))
+		checkDependencies([]uuid.UUID{current.ID.UUID()})
+
+		a.clock.Advance(time.Minute)
+		j.core.DeleteSchedule(schedule)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			return reconcile.MarkProviderScheduleCanceled(ctx, rt.DB.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), models.RailNMI, schedule,
+				"canceled", nil, nil, a.clock.Now(), reconcile.ObservationSourceAction)
+		}))
+		checkDependencies(nil)
 	})
 
 	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {

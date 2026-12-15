@@ -952,9 +952,10 @@ export function createMutations(
         mutationKey: [...keys.duplicateResolutions(), "convert-to-refund"],
         mutationFn: ({
           id,
+          idempotencyKey,
           ...body
-        }: { id: string } & ConvertDuplicateResolutionToRefundParams) =>
-          convertDuplicateResolutionToRefund(id, body),
+        }: { id: string; idempotencyKey: string } & ConvertDuplicateResolutionToRefundParams) =>
+          convertDuplicateResolutionToRefund(id, body, idempotencyKey),
         onSuccess: () =>
           Promise.all([
             incidentsChanged(queryClient, keys)(),

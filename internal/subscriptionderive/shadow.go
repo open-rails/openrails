@@ -1496,8 +1496,8 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			NextAttemptAt:  nextAt,
 			CompletedAt:    cloneTimePtr(r.ExecutedAt),
 
-			CanceledAt:            cloneTimePtr(r.CanceledAt),
-			DiscardedRenewalDueAt: r.DiscardedRenewalDueAt,
+			RenewalHandoffAt:    r.RenewalHandoffAt,
+			RenewalHandoffDueAt: r.RenewalHandoffDueAt,
 		})
 	}
 	return out

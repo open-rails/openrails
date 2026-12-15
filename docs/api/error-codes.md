@@ -130,7 +130,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `platform_vault_mixed_class` | 409 | `invalid_request_error` | PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class. |
 | `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault. |
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
-| `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
+| `price_change_target_archived` | 422 | `invalid_request_error` | The target price or product is archived. |
 | `price_key_cadence_conflict` | 409 | `invalid_request_error` | The product's default price key is held by a price on another cadence. |
 | `price_migration_in_progress` | 409 | `invalid_request_error` | A live price migration already moves these prices' subscribers; cancel it first. |
 | `price_not_sellable` | 400 | `invalid_request_error` | None of the price's methods can sell it. |

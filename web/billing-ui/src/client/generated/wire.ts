@@ -1570,6 +1570,7 @@ export type DuplicateResolution = {
   credit_amount: string
   remaining_credit: string
   refunded_amount: string
+  pending_refund_amount: string
   refundable_180d_amount: string
   refundable_180d_count: number
   status: "credited" | "partially_refunded" | "refunded"

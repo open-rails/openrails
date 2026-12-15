@@ -115,6 +115,105 @@ products:
 `
 
 func TestCatalogSource(t *testing.T) {
+	t.Run("OR-J05-S44/a-readded-ccbill-offer-restores-its-existing-price", func(t *testing.T) {
+		w := bootImportWorld(t, "ccbill")
+		catalogFromFile(t, w.world)
+		ctx, api := t.Context(), w.alphaRemote
+		const product = `schema_version: 1
+products:
+  membership:
+    display_name: Membership
+`
+		document := catalogFile(t, product+`    provider_prices:
+      ccbill-monthly: {psp: ccbill, flex_id: "681cb38f-afb9-4665-931f-2b896072178a", recurring_billing_option_id: "0000000020", amount: 20 USD, billing_interval: 30 days}
+`)
+		_, err := api.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		original := priceByKey(t, api, "membership", "ccbill-monthly")
+		require.False(t, original.Archived)
+		_, err = api.Catalog().Apply(ctx, catalogFile(t, product))
+		require.NoError(t, err)
+		require.True(t, priceByKey(t, api, "membership", "ccbill-monthly").Archived)
+
+		receipt, err := api.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Equal(t, []string{"price ccbill-monthly of membership"}, changed(receipt))
+		require.Equal(t, []string{"archived"}, receipt.Changes[0].Fields)
+		restored := priceByKey(t, api, "membership", "ccbill-monthly")
+		require.Equal(t, original.ID, restored.ID)
+		require.False(t, restored.Archived)
+		exported, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
+		require.NoError(t, err)
+		require.Contains(t, exported.Products["membership"].ProviderPrices, "ccbill-monthly")
+	})
+
+	t.Run("OR-J05-S45/shipping-settings-round-trip-and-a-shipping-edit-is-logged", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx, api := t.Context(), a.alphaRemote
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		const source = `schema_version: 1
+products:
+  book:
+    display_name: Book
+    shipping_profile: books
+    shipping_spec: {weight_grams: 450, requires_signature: true}
+    prices:
+      copy: {kind: fixed, fixed: {amount: 25 USD}}
+`
+		_, err := api.Catalog().Apply(ctx, catalogFile(t, source))
+		require.NoError(t, err)
+		book := productByKey(t, api, "book")
+		require.Equal(t, ptr("books"), book.ShippingProfile)
+		require.Equal(t, &catalog.ShippingSpec{WeightGrams: ptr(450), RequiresSignature: true}, book.ShippingSpec)
+		exported, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
+		require.NoError(t, err)
+		require.Equal(t, catalog.Value("books"), exported.Products["book"].ShippingProfile)
+		require.Equal(t, catalog.Value(*book.ShippingSpec), exported.Products["book"].ShippingSpec)
+		unchanged, err := api.Catalog().Apply(ctx, exported)
+		require.NoError(t, err)
+		require.Empty(t, unchanged.Changes)
+		require.Equal(t, book.Revision, productByKey(t, api, "book").Revision)
+
+		a.clock.Advance(time.Hour)
+		edited, err := api.Catalog().Apply(ctx, catalogFile(t, strings.Replace(source, "weight_grams: 450", "weight_grams: 500", 1)))
+		require.NoError(t, err)
+		require.Equal(t, []string{"product book"}, changed(edited))
+		require.Equal(t, []string{"shipping_spec"}, edited.Changes[0].Fields)
+		require.Greater(t, edited.AppliedRevision, unchanged.AppliedRevision)
+		require.Equal(t, ptr(500), productByKey(t, api, "book").ShippingSpec.WeightGrams)
+		history := objectHistory(t, api, billing.LogObjectProduct, book.Key)
+		require.Len(t, history, 2)
+		require.Contains(t, changeOf(t, history[0]).Fields, "shipping_spec")
+	})
+
+	t.Run("OR-J05-S46/a-recurring-price-can-only-return-to-a-unique-product", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx, api := t.Context(), a.alphaRemote
+		product, err := invoke[*billing.Product](ctx, api, "CreateProduct", billing.CreateProductParams{Key: "access", DisplayName: "Access", Ownership: catalog.OwnershipUnique})
+		require.NoError(t, err)
+		params := billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}}
+		price, err := invoke[*billing.Price](ctx, api, "CreatePrice", params)
+		require.NoError(t, err)
+		archived, err := invoke[*billing.Price](ctx, api, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &price.Revision})
+		require.NoError(t, err)
+		product = ptr(productByKey(t, api, "access"))
+		consumable, err := invoke[*billing.Product](ctx, api, "UpdateProduct", product.ID, billing.UpdateProductParams{Ownership: catalog.Value(catalog.OwnershipConsumable), ExpectedRevision: &product.Revision})
+		require.NoError(t, err)
+		restore := billing.UpdatePriceParams{Archived: catalog.Value(false), ExpectedRevision: &archived.Revision}
+		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", price.ID, restore)
+		requireCode(t, err, billing.CodeInvalidParam)
+		_, err = invoke[*billing.Price](ctx, api, "CreatePrice", params)
+		requireCode(t, err, billing.CodeInvalidParam)
+		require.True(t, priceByKey(t, api, "access", "monthly").Archived)
+
+		_, err = invoke[*billing.Product](ctx, api, "UpdateProduct", product.ID, billing.UpdateProductParams{Ownership: catalog.Value(catalog.OwnershipUnique), ExpectedRevision: &consumable.Revision})
+		require.NoError(t, err)
+		restored, err := invoke[*billing.Price](ctx, api, "UpdatePrice", price.ID, restore)
+		require.NoError(t, err)
+		require.Equal(t, price.ID, restored.ID)
+		require.False(t, restored.Archived)
+	})
+
 	t.Run("OR-J05-S24/a-reapplied-file-changes-nothing", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		ctx := t.Context()

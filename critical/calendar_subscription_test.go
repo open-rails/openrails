@@ -230,6 +230,7 @@ products:
 		require.NoError(t, err)
 
 		fleet := quietFleet(t, a.world)
+		noticesTold(t, fleet)
 		renews := func(n int) {
 			t.Helper()
 			a.clock.advanceTo(quarter(n))

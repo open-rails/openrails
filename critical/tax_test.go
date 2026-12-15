@@ -528,6 +528,96 @@ func TestTax(t *testing.T) {
 		require.Equal(t, decUSD(10_000_000), finalInv.TaxLines[0].TaxAmount)
 	})
 
+	t.Run("OR-J08-S156/included-tax-is-not-part-of-the-pack-funding", func(t *testing.T) {
+		calc := &mockExternalTaxCalculator{calcFn: func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+			pos := req.Lines[0].Position
+			return billing.TaxCalculationResult{
+				CalculationID: "pack-inclusive", TaxAmount: "0", TaxInclusiveAmount: "20",
+				Lines: []billing.TaxCalculatedLine{{
+					LinePosition: &pos, DisplayName: "DE VAT", Jurisdiction: "DE", TaxType: billing.TaxTypeVAT,
+					RatePPM: 200_000, Inclusive: true, TaxableAmount: "100", TaxAmount: "20", TaxabilityReason: billing.TaxabilityStandard,
+				}},
+			}, nil
+		}}
+		a, rail := newPaymentWorld(t, func(w *world) {
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
+		})
+		price := taxedPackPrice(t, a, "EUR", "120", "100")
+		lines := []billing.LineParams{{PriceID: price}}
+		address := &billing.TaxAddress{Country: "DE"}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines, TaxAddress: address})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.Preview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Equal(t, catalog.Decimal("120"), preview.Total)
+		require.Equal(t, catalog.Decimal("0"), preview.TaxAmount)
+		require.Equal(t, catalog.Decimal("20"), preview.TaxInclusiveAmount)
+
+		body := billing.CreateMyCheckoutSessionParams{
+			Lines: lines, TaxAddress: address, ExpectedTotal: ptr(catalog.Decimal("120")), Payment: ptr(newCard(rail)),
+		}
+		key := map[string]string{"Idempotency-Key": "inclusive-pack"}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, body, key)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
+		require.NotNil(t, paid.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *paid.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.NotNil(t, paid.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *paid.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, catalog.Decimal("120"), payment.Amount)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, body, key)
+		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
+		require.Equal(t, paid.InvoiceID, readCheckout(t, raw).InvoiceID)
+		require.EqualValues(t, 12_000, lastCharge(t, rail, 1))
+		grant := onlyTaxedPackGrant(t, a, "EUR")
+		require.Equal(t, catalog.Decimal("100"), grant.PaidAmount)
+		require.Equal(t, catalog.Decimal("100"), grant.RemainingAmount)
+		booksAudited(t, a.world)
+	})
+
+	t.Run("OR-J08-S157/partial-pack-refunds-withdraw-only-the-funding-refunded", func(t *testing.T) {
+		a, rail := newPaymentWorld(t, func(w *world) {
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = &mockExternalTaxCalculator{ratePPM: 200_000}
+		})
+		armDestructive(t, a, true)
+		price := taxedPackPrice(t, a, "USD", "10", "10")
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price}}, TaxAddress: &billing.TaxAddress{Country: "US", State: "NY"},
+			ExpectedTotal: ptr(decUSD(12_000_000)), Payment: ptr(newCard(rail)),
+		}, map[string]string{"Idempotency-Key": "exclusive-pack"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		paid := readCheckout(t, raw)
+		require.NotNil(t, paid.Payment.PaymentID)
+		require.EqualValues(t, 1_200, lastCharge(t, rail, 1))
+		require.Equal(t, decUSD(10_000_000), onlyTaxedPackGrant(t, a, "USD").PaidAmount)
+
+		refund := func(key string) billing.PaymentID {
+			t.Helper()
+			r, err := a.alpha.Payments().Refund(t.Context(), *paid.Payment.PaymentID, billing.RefundPaymentParams{
+				Amount: decUSD(6_000_000), Reason: "partial pack refund",
+			}, openrails.WithIdempotencyKey(key))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, r.Status)
+			require.NotNil(t, r.TaxReversedAmount)
+			require.Equal(t, decUSD(1_000_000), *r.TaxReversedAmount)
+			return r.ID
+		}
+		first := refund("pack-half-one")
+		require.Equal(t, decUSD(5_000_000), onlyTaxedPackGrant(t, a, "USD").RemainingAmount)
+		second := refund("pack-half-two")
+		require.NotEqual(t, first, second)
+		require.Equal(t, first, refund("pack-half-one"))
+		require.Equal(t, second, refund("pack-half-two"))
+		require.Equal(t, decUSD(0), onlyTaxedPackGrant(t, a, "USD").RemainingAmount)
+		booksAudited(t, a.world)
+	})
+
 	t.Run("OR-J08-S133/renewal-tax-calculation-on-engine-subscription", func(t *testing.T) {
 		// Owner decision (2026-12-06): built-in manual tax rates were retired;
 		// preserve NY 8.875% renewal tax invariant via external TaxCalculator.
@@ -1569,4 +1659,29 @@ func (v fixedSOLValuator) QuoteUSD(_ context.Context, symbol string) (tax.Valuat
 		ConfidenceBPS: 5,
 		PublishedAt:   &at,
 	}, nil
+}
+
+func taxedPackPrice(t *testing.T, a *authorityWorld, currency catalog.Currency, priceAmount, face string) billing.PriceID {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "taxed-pack", DisplayName: "Taxed pack", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: currency, Amount: ptr(catalog.Decimal(face)), ExpiresAfterDays: ptr(30)},
+	})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: product.ID, Key: "pack", Currency: currency, Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: catalog.Decimal(priceAmount)},
+	})
+	require.NoError(t, err)
+	return price.ID
+}
+
+func onlyTaxedPackGrant(t *testing.T, a *authorityWorld, currency catalog.Currency) billing.CreditGrant {
+	t.Helper()
+	grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
+		CustomerID: customerOf(a.alice), Currency: currency,
+	})
+	require.NoError(t, err)
+	require.Len(t, grants.Items, 1)
+	return grants.Items[0]
 }

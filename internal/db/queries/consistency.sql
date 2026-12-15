@@ -288,7 +288,7 @@ ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.started_at, m.id;
 -- A duplicate subscription's charges from since, when the subscription it
 -- duplicates had begun: what its customer paid twice, newest first. Returned
 -- is what its refunds and chargebacks already gave back, settled or pending.
-SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id,
+SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id, pay.invoice_id,
        LEAST(pay.amount, GREATEST(COALESCE((SELECT -sum(r.amount) FROM billing.payments r
                  WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
                    AND (r.status = 'succeeded' OR (r.status = 'pending' AND r.reversal_kind = 'refund'))
