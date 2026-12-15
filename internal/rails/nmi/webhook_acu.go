@@ -234,23 +234,30 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 		return fmt.Errorf("nmi card update: read vault: %w", err)
 	}
 	logger := u.Log.With("vault_id", args.Vault, "notice", args.Notice)
-	if !found {
-		logger.WarnContext(ctx, "NMI account updater named a vault NMI no longer has")
-		evidence, _ := json.Marshal(map[string]any{"vault_id": args.Vault, "psp_id": args.PSPID, "notice": args.Notice})
-		action := fmt.Sprintf("NMI's account updater named vault %s, which NMI answers missing under this PSP's current key; check the PSP credentials, then ask the customer to add a new card", args.Vault)
-		items := make([]incidents.Item, 0, len(methods))
-		for _, m := range methods {
-			items = append(items, incidents.Item{Key: m.ID.String(), Body: evidence})
-		}
-		return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := incidents.Raise(ctx, u.DB.NewWithPgxTx(tx).Gen(ctx), incidents.Incident{Merchant: args.MerchantID, Type: incidents.CardMissing, PSP: &args.PSPID, Subject: UpdaterVaultMissing, Action: action, Evidence: evidence}, items...)
-			return err
-		})
-	}
 	now := u.Clock.Now()
 	return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := u.DB.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		var missing []incidents.Item
 		for _, m := range methods {
+			current, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: args.MerchantID, ID: m.ID})
+			if db.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			matches, err := checkUpdaterSnapshot(m, current)
+			if err != nil {
+				return err
+			}
+			if !matches {
+				continue
+			}
+			if !found {
+				missing = append(missing, incidents.Item{Key: m.ID.String()})
+				continue
+			}
 			card, err := NMIVaultCard(customer, models.DerefStr(m.RailMethodRef))
 			if err != nil {
 				logger.WarnContext(ctx, "NMI account updater: the vault no longer holds this card as stored", logx.Err(err), "payment_method_id", m.ID)
@@ -261,6 +268,29 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 				return err
 			}
 		}
+		if len(missing) != 0 {
+			logger.WarnContext(ctx, "NMI account updater named a vault NMI no longer has")
+			evidence, _ := json.Marshal(map[string]any{"vault_id": args.Vault, "psp_id": args.PSPID, "notice": args.Notice})
+			for i := range missing {
+				missing[i].Body = evidence
+			}
+			action := fmt.Sprintf("NMI's account updater named vault %s, which NMI answers missing under this PSP's current key; check the PSP credentials, then ask the customer to add a new card", args.Vault)
+			_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: args.MerchantID, Type: incidents.CardMissing, PSP: &args.PSPID, Subject: UpdaterVaultMissing, Action: action, Evidence: evidence}, missing...)
+			return err
+		}
 		return nil
 	})
+}
+
+func checkUpdaterSnapshot(before, current gen.BillingPaymentMethod) (bool, error) {
+	if current.ErasureOperationID != nil || current.ErasedAt != nil ||
+		derefUUID(before.PspID) != derefUUID(current.PspID) ||
+		models.DerefStr(before.RailCustomerRef) != models.DerefStr(current.RailCustomerRef) ||
+		models.DerefStr(before.RailMethodRef) != models.DerefStr(current.RailMethodRef) {
+		return false, nil
+	}
+	if before.Version != current.Version {
+		return false, fmt.Errorf("nmi card update: card %s changed during the vault read", before.ID)
+	}
+	return true, nil
 }

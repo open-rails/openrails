@@ -346,37 +346,6 @@ func (q *Queries) MarkProviderScheduleCanceled(ctx context.Context, arg MarkProv
 	return err
 }
 
-const recordVerifiedNMIScheduleVault = `-- name: RecordVerifiedNMIScheduleVault :exec
-INSERT INTO billing.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status,
-    remote_customer_ref, observed_at, observation_source)
-VALUES ($1::uuid, $2::uuid, 'nmi', $3::text,
-    'active', $4::text, $5::timestamptz, 'action')
-ON CONFLICT (merchant_id, psp_id, rail_subscription_key) DO UPDATE
-SET remote_customer_ref = EXCLUDED.remote_customer_ref, observed_at = EXCLUDED.observed_at,
-    observation_source = EXCLUDED.observation_source, updated_at = now()
-WHERE billing.provider_schedules.observed_at <= EXCLUDED.observed_at
-`
-
-type RecordVerifiedNMIScheduleVaultParams struct {
-	MerchantID         uuid.UUID
-	PspID              uuid.UUID
-	RailSubscriptionID string
-	Vault              string
-	ObservedAt         time.Time
-}
-
-// A confirmed swap proves the vault even when the read supplies no cadence.
-func (q *Queries) RecordVerifiedNMIScheduleVault(ctx context.Context, arg RecordVerifiedNMIScheduleVaultParams) error {
-	_, err := q.db.Exec(ctx, recordVerifiedNMIScheduleVault,
-		arg.MerchantID,
-		arg.PspID,
-		arg.RailSubscriptionID,
-		arg.Vault,
-		arg.ObservedAt,
-	)
-	return err
-}
-
 const upsertProviderSchedule = `-- name: UpsertProviderSchedule :exec
 
 INSERT INTO billing.provider_schedules (
@@ -473,6 +442,12 @@ DO UPDATE SET
     last_roster_seen_at = COALESCE(EXCLUDED.last_roster_seen_at, billing.provider_schedules.last_roster_seen_at),
     updated_at = now()
 WHERE billing.provider_schedules.observed_at <= EXCLUDED.observed_at
+  AND NOT (
+      billing.provider_schedules.rail = 'nmi'
+      AND billing.provider_schedules.observation_source = 'action'
+      AND EXCLUDED.observation_source = 'roster'
+      AND billing.provider_schedules.observed_at = EXCLUDED.observed_at
+  )
 `
 
 type UpsertProviderScheduleParams struct {
@@ -505,6 +480,7 @@ type UpsertProviderScheduleParams struct {
 // Stripe, CCBill). Local merchant actions never mutate this table directly;
 // only PSP rosters, probes, webhooks, history reads, and confirmed
 // provider_cancel actions write here.
+// A roster started at the swap's read-back time can still carry the old vault.
 func (q *Queries) UpsertProviderSchedule(ctx context.Context, arg UpsertProviderScheduleParams) error {
 	_, err := q.db.Exec(ctx, upsertProviderSchedule,
 		arg.MerchantID,

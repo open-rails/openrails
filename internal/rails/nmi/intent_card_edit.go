@@ -54,6 +54,9 @@ func (h *CardEditHandler) Execute(ctx context.Context, in gen.BillingAction) int
 	update := cardVaultUpdate(p.Vault, p.BillingID, p.Edit)
 	customer, found, err := client.GetCustomer(ctx, p.Vault)
 	if err != nil {
+		if classifyNMIWriteError(err, nmiWriteCredentialsRejected) == nmiWriteCredentialsRejected {
+			return nmiAuthDenialOutcome(in, "NMI card edit read", err)
+		}
 		return intents.Retryable("NMI card could not be read before the edit")
 	}
 	if !found {
@@ -74,7 +77,12 @@ func (h *CardEditHandler) Execute(ctx context.Context, in gen.BillingAction) int
 	}
 	if err := client.UpdateCustomerVault(ctx, update); err != nil {
 		switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteNotFound|nmiWriteRefused) {
-		case nmiWriteNotFound, nmiWriteRefused, nmiWriteReadOnly, nmiWriteDisarmed, nmiWriteCredentialsRejected, nmiWriteNotDispatched:
+		case nmiWriteCredentialsRejected:
+			if err := store.TakeBackProgress(ctx, in, intents.NMICardEditSent); err != nil {
+				return intents.Ambiguous("NMI card edit refusal could not be recorded")
+			}
+			return nmiAuthDenialOutcome(in, "NMI card edit", err)
+		case nmiWriteNotFound, nmiWriteRefused, nmiWriteReadOnly, nmiWriteDisarmed, nmiWriteNotDispatched:
 			return h.refuse(ctx, in, "NMI refused the card edit")
 		default:
 			return intents.Ambiguous("NMI did not confirm the card edit")

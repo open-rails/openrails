@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -820,6 +819,82 @@ func TestMerchantCardRemoval(t *testing.T) {
 		refusedKeepingVault(t, c, importedCardID(t, c, vault), m)
 	})
 
+	t.Run("OR-J12-S250/the-billed-nmi-vault-stays-protected-when-the-linked-card-moves", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := importScheduledCard(t, c)
+		settleBookReadJobs(t, c.readAll(t, m))
+		linked := importedCardID(t, c, m.vault)
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND payment_method_id = $3", m.schedule, linked))
+		require.Equal(t, 1, c.count(t, "provider_schedules", "rail_subscription_id = $2 AND remote_customer_ref = $3", m.schedule, m.vault))
+
+		newVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"})
+		spare := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "2222", Exp: "1235"})
+		bob := customerOf(c.a.bob)
+		book := c.post(t, billing.DeclaredBilling{
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "vault-" + m.vault, Customer: m.customer, Rail: billing.RailNMI, RailCustomerRef: newVault, RailMethodRef: c.p.core.Vault(newVault).BillingID},
+				{SourceID: "old-vault", Customer: bob, Rail: billing.RailNMI, RailCustomerRef: m.vault, RailMethodRef: c.p.core.Vault(m.vault).BillingID},
+				{SourceID: "spare", Customer: bob, Rail: billing.RailNMI, RailCustomerRef: spare, RailMethodRef: c.p.core.Vault(spare).BillingID},
+			},
+		})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		require.Equal(t, linked, importedCardID(t, c, newVault))
+		require.Equal(t, m.vault, c.p.core.Schedule(m.schedule).Vault)
+		old := importedCardID(t, c, m.vault)
+		other := importedCardID(t, c, spare)
+		ownerPath := func(id uuid.UUID) string { return "/v1/me/payment-methods/" + billing.PaymentMethodID(id).String() }
+
+		for _, request := range []struct{ path, token string }{
+			{ownerPath(old), c.a.bobToken},
+			{"/v1/customers/" + bob.String() + "/payment-methods/" + billing.PaymentMethodID(old).String(), c.a.alphaKey.Secret},
+		} {
+			status, raw := c.a.request(t, http.MethodDelete, request.path, request.token, nil)
+			require.Equal(t, http.StatusConflict, status, string(raw))
+		}
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/customers/", nil))
+
+		rt := internalengine.Graph(c.a.engine).Runtime
+		mid := c.a.alpha.MerchantID()
+		armRetentionMerchant(t, c.a, ops.ProviderWritesFull, true)
+		require.NoError(t, rt.DB.RunInMerchantScope(t.Context(), mid, "close-billed-card", func(ctx context.Context) error {
+			return rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := payments.ApplyCardLifecycle(ctx, rt.DB.NewWithPgxTx(tx).Gen(ctx), payments.CardEvent{
+					MerchantID: mid.UUID(), PaymentMethodID: old, Source: payments.SourceNMIACU, Advice: payments.AdviceClosed, At: c.a.clock.Now(),
+				})
+				return err
+			})
+		}))
+		c.a.clock.Advance(46 * claimDay)
+		preview, err := payments.PreviewCardRetention(t.Context(), rt.DB, mid, c.a.clock.Now())
+		require.NoError(t, err)
+		require.Equal(t, 1, preview.TotalBlocked)
+		require.Zero(t, preview.TotalDue)
+		stats, err := rt.CardRetentionWorker(c.a.clock).Pass(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, stats.Blocked)
+		require.Zero(t, stats.AdmissionRefusals)
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/customers/", nil))
+		require.NotNil(t, c.p.core.Vault(m.vault))
+
+		// An unused vault is eligible. If NMI starts billing it after
+		// admission, dispatch must observe the new dependency.
+		armRetentionMerchant(t, c.a, ops.ProviderWritesReadOnly, false)
+		status, raw := c.a.request(t, http.MethodDelete, ownerPath(other), c.a.bobToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.Vault, s.Paused = spare, true })
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			return reconcile.MirrorProviderSchedule(ctx, rt.DB.Gen(ctx), mid.UUID(), psp, reconcile.ProviderNMI, reconcile.RemoteSubscription{
+				RailSubscriptionID: m.schedule, CustomerID: spare, Status: reconcile.SubscriptionStatusActive, Paused: true,
+			}, c.a.clock.Now(), reconcile.ObservationSourceProbe, nil)
+		}))
+		armRetentionMerchant(t, c.a, ops.ProviderWritesFull, true)
+		runToEnd(t, c.a.world, removal.Reference.UUID(), intents.StatusSuperseded)
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/customers/", nil))
+		require.NotNil(t, c.p.core.Vault(spare))
+	})
+
 	t.Run("OR-J12-S237/a-card-no-schedule-bills-is-removed-beside-one-on-another-vault", func(t *testing.T) {
 		c := newClaimWorld(t)
 		billed := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "--"})
@@ -874,10 +949,10 @@ func TestMerchantCardRemoval(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 				}
-				facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, Now: at})
+				facts, err := payments.LoadCardRetentionFacts(ctx, q, mid.UUID(), []uuid.UUID{id}, at)
 				require.NoError(t, err)
 				require.Len(t, facts, 1)
-				require.Equal(t, held, facts[0].HasUnlinkedNmiSchedule)
+				require.Equal(t, held, facts[0].HasNMIScheduleDependency)
 				return nil
 			}))
 		}
@@ -942,7 +1017,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		passAt := c.a.clock.Now().UTC()
 		preview, err := payments.PreviewCardRetention(t.Context(), rt.DB, mid, c.a.clock.Now())
 		require.NoError(t, err)
-		require.Equal(t, 1, preview.BlockedByReason["unlinked_nmi_schedule"])
+		require.Equal(t, 1, preview.BlockedByReason["nmi_schedule_dependency"])
 		require.Zero(t, preview.TotalDue)
 
 		st, err := rt.CardRetentionWorker(c.a.clock).Pass(t.Context())
