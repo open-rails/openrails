@@ -675,6 +675,54 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 			})
 		}
 	})
+	t.Run("OR-J14-S207/nmi-processor-errors-reach-the-incident-and-keep-the-renewal-held", func(t *testing.T) {
+		for _, code := range []int{400, 420} {
+			t.Run(fmt.Sprint(code), func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				p.core.SetDecline("4242", fmt.Sprint(code))
+				p.core.Intercept(nmiSaleRequest, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+					response := serve()
+					require.NoError(t, response.Body.Close())
+					response.Body = io.NopCloser(strings.NewReader(fmt.Sprintf("response=3&response_code=%d&responsetext=private+processor+text", code)))
+					return response, nil
+				})
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				require.Len(t, p.core.Attempts(), 2, "enrollment and one renewal")
+
+				rt := internalengine.Graph(a.engine).Runtime
+				a.clock.Advance(6 * time.Minute)
+				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					runner := rt.IntentRunner()
+					var err error
+					row, err = runner.VerifyByID(ctx, row.ID)
+					if err != nil {
+						return err
+					}
+					_, err = runner.Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Only a failed sale is visible"})
+					require.ErrorIs(t, err, intents.ErrResolutionRejected)
+					return nil
+				}))
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, "")
+				require.Len(t, unsettled, 1)
+				require.Equal(t, float64(code), unsettled[0].Evidence["nmi_submission_response_code"])
+				require.Equal(t, float64(code), unsettled[0].Evidence["nmi_order_response_code"])
+				items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", unsettled[0].ID, billing.IncidentItemListParams{})
+				require.NoError(t, err)
+				require.Len(t, items.Items, 1)
+				require.Equal(t, row.ID.String(), items.Items[0].Key)
+				require.Equal(t, float64(code), items.Items[0].Body["nmi_submission_response_code"])
+				require.Equal(t, float64(code), items.Items[0].Body["nmi_order_response_code"])
+				require.NotContains(t, string(row.ResultEvidence), "private processor text")
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				require.NoError(t, err)
+				require.Nil(t, current.Dunning)
+				require.Len(t, p.core.Attempts(), 2, "verification and resolution send nothing")
+				p.money(t, 1, 1000)
+			})
+		}
+	})
 	t.Run("OR-J14-S10/operator-qualifies-the-exact-renewal-receipt", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		p.core.HideSales(1)

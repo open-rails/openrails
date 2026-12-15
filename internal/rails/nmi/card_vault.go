@@ -164,11 +164,7 @@ func (r *Rail) ReadVerificationEvidence(ctx context.Context, target rails.PSPTar
 	}, nil
 }
 
-func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, customerRef, methodRef string, expMonth, expYear int, details *billing.BillingDetails, _ string) error {
-	client, err := r.nmiClientForTarget(ctx, target)
-	if err != nil {
-		return fmt.Errorf("%w: %v", rails.ErrAccountNotArmed, err)
-	}
+func cardVaultUpdate(customerRef, methodRef string, edit billing.UpdatePaymentMethodParams) nmiint.UpdateCustomerVaultData {
 	trimStr := func(s *string) string {
 		if s == nil {
 			return ""
@@ -179,10 +175,10 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, cust
 		CustomerVaultID: customerRef,
 		BillingID:       methodRef,
 	}
-	if expMonth > 0 {
-		update.CardExp = fmt.Sprintf("%02d%02d", expMonth, expYear%100)
+	if edit.ExpMonth != nil && edit.ExpYear != nil {
+		update.CardExp = fmt.Sprintf("%02d%02d", *edit.ExpMonth, *edit.ExpYear%100)
 	}
-	if details != nil {
+	if details := edit.BillingDetails; details != nil {
 		update.FirstName, update.LastName = cardguard.CardholderNameParts(trimStr(details.Name), "", "")
 		update.Email, update.Phone = trimStr(details.Email), trimStr(details.Phone)
 		if a := details.Address; a != nil {
@@ -190,5 +186,5 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, cust
 			update.State, update.Zip, update.Country = trimStr(a.State), trimStr(a.PostalCode), trimStr(a.Country)
 		}
 	}
-	return client.UpdateCustomerVault(ctx, update)
+	return update
 }

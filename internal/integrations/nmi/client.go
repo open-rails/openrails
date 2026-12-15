@@ -315,9 +315,16 @@ func newSaleError(rawResponse string, output url.Values, sale bool) error {
 		if sale && strings.TrimSpace(output.Get("response")) == "3" && IsSaleRefusalCode(responseCode) {
 			return errors.Join(ErrSaleRefused, ambiguous(rejection))
 		}
+		if sale && unverifiedProcessorResponse(responseCode) {
+			return ambiguous(&rails.UnverifiedNMISaleResponse{Code: responseCode})
+		}
 		return unknown
 	}
 	return rejection
+}
+
+func unverifiedProcessorResponse(code int) bool {
+	return code == 400 || code == 420
 }
 
 // ErrDuplicateTransaction marks NMI's duplicate-check refusal (response=3,

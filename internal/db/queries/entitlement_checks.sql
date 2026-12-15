@@ -41,6 +41,17 @@ CROSS JOIN LATERAL (
                   AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
             ) book ON true
             CROSS JOIN LATERAL (
+                SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+                       AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+                       AND EXISTS (
+                           SELECT 1 FROM billing.subscription_changes sc
+                           WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                             AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                             AND sc.from_current_period_ends_at = s.current_period_ends_at
+                             AND sc.occurred_at >= s.current_period_ends_at
+                       ) AS was_past_due
+            ) closed_case
+            CROSS JOIN LATERAL (
                 SELECT
                     CASE WHEN book.as_of IS NOT NULL
                               AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
@@ -52,7 +63,9 @@ CROSS JOIN LATERAL (
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, sqlc.arg(at_time)::timestamptz
                          ) END AS w_start,
                     billing.derive_sub_item_window_end(
-                        s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                        CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                        s.collection_policy, s.cancel_at_period_end,
+                        CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                         s.end_reason, s.ended_at, s.provider_read_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.calendar_anchor_at, si.is_primary,
@@ -89,14 +102,37 @@ CROSS JOIN LATERAL (
                             ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
                             LIMIT 1
                         ), false),
-                        sqlc.arg(suspend_during_dunning)::boolean,
+                        (s.collection_policy <> 'engine' AND sqlc.arg(suspend_during_dunning)::boolean),
                         sqlc.arg(suspend_when_held)::boolean,
                         sqlc.arg(at_time)::timestamptz
                     ) AS w_end
             ) raw
             CROSS JOIN LATERAL (
+                -- Engine grace is split at recorded policy changes.
                 SELECT raw.w_start,
-                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+                       LEAST(raw.w_end, s.grace_cutoff_at,
+                             CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                        AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END) AS w_end
+                WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+                UNION ALL
+                SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+                       LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
+                WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+                  AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
+                  AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
             ) d
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = c.customer_id AND si.product_id = p.id
               AND si.removed_at IS NULL
@@ -226,6 +262,17 @@ CROSS JOIN LATERAL (
                   AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
             ) book ON true
             CROSS JOIN LATERAL (
+                SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+                       AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+                       AND EXISTS (
+                           SELECT 1 FROM billing.subscription_changes sc
+                           WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                             AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                             AND sc.from_current_period_ends_at = s.current_period_ends_at
+                             AND sc.occurred_at >= s.current_period_ends_at
+                       ) AS was_past_due
+            ) closed_case
+            CROSS JOIN LATERAL (
                 SELECT
                     CASE WHEN book.as_of IS NOT NULL
                               AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
@@ -237,7 +284,9 @@ CROSS JOIN LATERAL (
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, sqlc.arg(at_time)::timestamptz
                          ) END AS w_start,
                     billing.derive_sub_item_window_end(
-                        s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                        CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                        s.collection_policy, s.cancel_at_period_end,
+                        CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                         s.end_reason, s.ended_at, s.provider_read_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.calendar_anchor_at, si.is_primary,
@@ -274,14 +323,37 @@ CROSS JOIN LATERAL (
                             ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
                             LIMIT 1
                         ), false),
-                        sqlc.arg(suspend_during_dunning)::boolean,
+                        (s.collection_policy <> 'engine' AND sqlc.arg(suspend_during_dunning)::boolean),
                         sqlc.arg(suspend_when_held)::boolean,
                         sqlc.arg(at_time)::timestamptz
                     ) AS w_end
             ) raw
             CROSS JOIN LATERAL (
+                -- Engine grace is split at recorded policy changes.
                 SELECT raw.w_start,
-                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+                       LEAST(raw.w_end, s.grace_cutoff_at,
+                             CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                        AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END) AS w_end
+                WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+                UNION ALL
+                SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+                       LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
+                WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+                  AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
+                  AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
             ) d
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = sqlc.arg(customer_id)::uuid AND si.product_id = p.id
               AND si.removed_at IS NULL
@@ -400,6 +472,17 @@ WITH owned AS MATERIALIZED (
               AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
         ) book ON true
         CROSS JOIN LATERAL (
+            SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+                   AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+                   AND EXISTS (
+                       SELECT 1 FROM billing.subscription_changes sc
+                       WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                         AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                         AND sc.from_current_period_ends_at = s.current_period_ends_at
+                         AND sc.occurred_at >= s.current_period_ends_at
+                   ) AS was_past_due
+        ) closed_case
+        CROSS JOIN LATERAL (
             SELECT
                 CASE WHEN book.as_of IS NOT NULL
                               AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
@@ -411,7 +494,9 @@ WITH owned AS MATERIALIZED (
                     pr.billing_interval_months, pr.billing_interval_hours, book.as_of, sqlc.arg(at_time)::timestamptz
                      ) END AS w_start,
                 billing.derive_sub_item_window_end(
-                    s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                    CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                    s.collection_policy, s.cancel_at_period_end,
+                    CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                     s.end_reason, s.ended_at, s.provider_read_at,
                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                     s.calendar_anchor_at, si.is_primary,
@@ -448,14 +533,37 @@ WITH owned AS MATERIALIZED (
                         ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
                         LIMIT 1
                     ), false),
-                    sqlc.arg(suspend_during_dunning)::boolean,
+                    (s.collection_policy <> 'engine' AND sqlc.arg(suspend_during_dunning)::boolean),
                     sqlc.arg(suspend_when_held)::boolean,
                     sqlc.arg(at_time)::timestamptz
                 ) AS w_end
         ) raw
         CROSS JOIN LATERAL (
+            -- Engine grace is split at recorded policy changes.
             SELECT raw.w_start,
-                   CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+                   LEAST(raw.w_end, s.grace_cutoff_at,
+                         CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                    AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END) AS w_end
+            WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+            UNION ALL
+            SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+                   LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
+            FROM (
+                SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                FROM (
+                    SELECT id, occurred_at AS starts_at,
+                           COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                    FROM billing.merchant_config_changes
+                    WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                      AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                    UNION ALL
+                    -- Use the caller's policy before the first recorded document.
+                    SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                ) policy
+            ) span
+            WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+              AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
+              AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
         ) d
         WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid AND si.customer_id = ANY (sqlc.arg(customer_ids)::uuid[])
           AND si.customer_id >= sqlc.arg(after_customer)::uuid
@@ -614,6 +722,17 @@ CROSS JOIN LATERAL (
                   AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
             ) book ON true
             CROSS JOIN LATERAL (
+                SELECT s.collection_policy = 'engine' AND s.status = 'ended'
+                       AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
+                       AND EXISTS (
+                           SELECT 1 FROM billing.subscription_changes sc
+                           WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id AND sc.kind = 'status'
+                             AND sc.from_status = 'past_due' AND sc.to_status = 'ended'
+                             AND sc.from_current_period_ends_at = s.current_period_ends_at
+                             AND sc.occurred_at >= s.current_period_ends_at
+                       ) AS was_past_due
+            ) closed_case
+            CROSS JOIN LATERAL (
                 SELECT
                     CASE WHEN book.as_of IS NOT NULL
                               AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
@@ -625,7 +744,9 @@ CROSS JOIN LATERAL (
                         pr.billing_interval_months, pr.billing_interval_hours, book.as_of, sqlc.arg(at_time)::timestamptz
                          ) END AS w_start,
                     billing.derive_sub_item_window_end(
-                        s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                        CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                        s.collection_policy, s.cancel_at_period_end,
+                        CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
                         s.end_reason, s.ended_at, s.provider_read_at,
                         si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                         s.calendar_anchor_at, si.is_primary,
@@ -662,15 +783,38 @@ CROSS JOIN LATERAL (
                             ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
                             LIMIT 1
                         ), false),
-                        sqlc.arg(suspend_during_dunning)::boolean,
+                        (s.collection_policy <> 'engine' AND sqlc.arg(suspend_during_dunning)::boolean),
                         sqlc.arg(suspend_when_held)::boolean,
                         sqlc.arg(at_time)::timestamptz
                     ) AS w_end
                 OFFSET 0
             ) raw
             CROSS JOIN LATERAL (
+                -- Engine grace is split at recorded policy changes.
                 SELECT raw.w_start,
-                       CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+                       LEAST(raw.w_end, s.grace_cutoff_at,
+                             CASE WHEN s.collection_policy = 'engine' AND s.status = 'past_due'
+                                        AND raw.w_end = 'infinity'::timestamptz THEN s.current_period_ends_at END) AS w_end
+                WHERE raw.w_end IS NOT NULL AND NOT closed_case.was_past_due
+                UNION ALL
+                SELECT GREATEST(raw.w_start, s.current_period_ends_at, span.starts_at),
+                       LEAST(raw.w_end, s.grace_cutoff_at, s.canceled_at, s.ended_at, span.ends_at)
+                FROM (
+                    SELECT starts_at, lead(starts_at) OVER (ORDER BY starts_at, id) AS ends_at, suspend
+                    FROM (
+                        SELECT id, occurred_at AS starts_at,
+                               COALESCE(changes->'fields'->'dunning_policy'->'after'->>'access_during_dunning' = 'suspend', false) AS suspend
+                        FROM billing.merchant_config_changes
+                        WHERE merchant_id = s.merchant_id AND object_type = 'merchant' AND object_id = s.merchant_id::text
+                          AND (action IN ('create', 'delete') OR changes->'fields' ? 'dunning_policy')
+                        UNION ALL
+                        -- Use the caller's policy before the first recorded document.
+                        SELECT NULL::uuid, '-infinity'::timestamptz, sqlc.arg(suspend_during_dunning)::boolean
+                    ) policy
+                ) span
+                WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
+                  AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
+                  AND (span.ends_at IS NULL OR span.ends_at > sqlc.arg(at_time)::timestamptz)
             ) d
             WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid AND si.product_id = p.id AND si.customer_id = candidate.customer_id
               AND si.removed_at IS NULL

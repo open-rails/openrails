@@ -86,6 +86,13 @@ func Sentinel(msg string, target error) error {
 	return wrappedSentinel{msg: msg, target: target}
 }
 
+// UnverifiedNMISaleResponse carries NMI's numeric answer to an ambiguous sale.
+type UnverifiedNMISaleResponse struct{ Code int }
+
+func (e *UnverifiedNMISaleResponse) Error() string {
+	return fmt.Sprintf("NMI outcome requires verification (response code %d)", e.Code)
+}
+
 // CardRefusal is a sanitized, structured refusal returned by a rail adapter or
 // integration client. Core packages match it with errors.As without importing
 // provider packages.

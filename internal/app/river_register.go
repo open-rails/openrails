@@ -428,6 +428,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	registry := intents.NewRegistry(
 		nmirail.NewNMIRecurringConfirmationHandler(r.DB, nmiClients, clock),
 		cancels,
+		&nmirail.CardEditHandler{DB: r.DB, Resolver: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Clock: clock},
 		nmirail.NewNMIPaymentSourceUpdateHandler(r.DB, nmiClients, clock), // payment-method swap
 		nmirail.NewNMISchedulePauseHandler(r.DB, nmiClients, clock),
 		nmirail.NewNMIScheduleTakeoverHandler(r.DB, nmiClients, clock),

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -22,9 +23,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/disputes"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -592,4 +596,92 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
 	})
+}
+
+func TestCCBillHistoryChargebackCase(t *testing.T) {
+	t.Run("OR-J56-S12/a-ccbill-notice-links-the-exact-datalink-reversal-once", func(t *testing.T) {
+		ccbillHistoryChargebackCase(t, false)
+	})
+	t.Run("OR-J56-S13/datalink-books-and-links-a-chargeback-with-a-known-case", func(t *testing.T) {
+		ccbillHistoryChargebackCase(t, true)
+	})
+}
+
+func ccbillHistoryChargebackCase(t *testing.T, known bool) {
+	t.Helper()
+	a := ccbillWebhookWorld(t)
+	price := ccbillMemberPrice(t, a.alpha)
+	customer := customerOf(a.alice)
+	const subscription = "0334455667788990011"
+	const transaction = "0812233445566778803"
+	now := a.clock.Now().UTC().Truncate(time.Second)
+	at := now.Add(-time.Hour)
+	importLegacyCCBill(t, a, now)(legacyCCBillMember(customer, price, subscription, transaction, now.Add(5*ccbillDay)))
+	charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Len(t, charges.Items, 1)
+	charge := charges.Items[0]
+	require.NotNil(t, charge.PSPID)
+
+	rt := internalengine.Graph(a.engine).Runtime
+	mid := a.alpha.MerchantID()
+	ctx := merchant.WithID(t.Context(), mid)
+	readHistory := func() {
+		t.Helper()
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			return ccbillrail.ApplyHistory(ctx, rt.DB, mid.UUID(), charge.PSPID.UUID(), []ccbill.DataLinkExportRow{
+				{TransactionType: ccbill.DataLinkTxnChargeback, Fields: []string{"CHARGEBACK", "999999", "0000", subscription, at.Format(time.DateTime), "4.00"}},
+			}, now)
+		}))
+	}
+	reversal := func() billing.Payment {
+		t.Helper()
+		payment, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+		require.NoError(t, err)
+		require.Len(t, payment.Refunds, 1)
+		require.Equal(t, billing.PaymentChargeback, payment.Refunds[0].Kind)
+		return payment.Refunds[0]
+	}
+	cases := func() []billing.Dispute {
+		t.Helper()
+		page, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{CustomerID: customer})
+		require.NoError(t, err)
+		return page.Items
+	}
+
+	if known {
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			original, err := rt.DB.Gen(ctx).GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: charge.ID.UUID()})
+			if err != nil {
+				return err
+			}
+			_, err = disputes.New(rt.DB, clockwork.NewFakeClockAt(now)).Record(ctx, rt.DB, disputes.Report{
+				PSPID: charge.PSPID.UUID(), Rail: models.RailCCBill, ProviderRef: ccbill.TransactionID(transaction), Payment: &original,
+				Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported, DisputedAt: at, Amount: 4_000_000, Currency: "USD",
+			})
+			return err
+		}))
+	}
+	readHistory()
+	receipt := reversal()
+	beforeNotice := cases()
+	if known {
+		require.Len(t, beforeNotice, 1)
+		require.Equal(t, &receipt.ID, beforeNotice[0].ReversalPaymentID, "the export books and links the known case together")
+	} else {
+		require.Empty(t, beforeNotice, "the export has no case transaction ID")
+	}
+	for range 2 {
+		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{
+			"subscriptionId": subscription, "transactionId": transaction, "timestamp": at.Format(time.DateTime),
+			"amount": "4.00", "currencyCode": "840", "reason": "Fraudulent transaction", "cardType": "VISA",
+		})
+		require.Equal(t, http.StatusOK, status, body)
+		readHistory()
+	}
+	require.Equal(t, receipt.ID, reversal().ID)
+	disputes := cases()
+	require.Len(t, disputes, 1)
+	require.Equal(t, &charge.ID, disputes[0].PaymentID)
+	require.Equal(t, &receipt.ID, disputes[0].ReversalPaymentID)
 }

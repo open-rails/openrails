@@ -159,6 +159,10 @@ var operationShapes = func() map[string]shape {
 		// A server card entry's vault and billing ids, and a card update's.
 		"nmi_card_vault.result_evidence":    open("vault_id:vault billing_id:vault"),
 		"nmi_payment_source_update.payload": open("new_vault_id:vault old_vault_id:vault"),
+		"nmi_card_edit.payload": keys("vault:vault billing_id:vault method_ref:vault").
+			with(map[string]shape{"edit": keys("exp_month exp_year reusable").with(map[string]shape{
+				"billing_details": keys("name email phone").with(map[string]shape{"address": taxAddress}),
+			})}),
 
 		"method_delete.nmi.payload":         keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault vault_environment erased_by erasure_reason"),
 		"method_delete.nmi.result_evidence": keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),

@@ -186,6 +186,34 @@ func (q *Queries) CustodianMethodDeletionState(ctx context.Context, arg Custodia
 	return i, err
 }
 
+const liveNMICardEdit = `-- name: LiveNMICardEdit :one
+SELECT id FROM billing.actions
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+  AND intent_type = 'nmi_card_edit' AND payload->>'vault' = $3::text
+  AND ($4::text = '' OR payload->>'billing_id' = $4::text)
+  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+LIMIT 1
+`
+
+type LiveNMICardEditParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Vault      string
+	MethodRef  string
+}
+
+func (q *Queries) LiveNMICardEdit(ctx context.Context, arg LiveNMICardEditParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, liveNMICardEdit,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Vault,
+		arg.MethodRef,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockCustodianDeletionAccount = `-- name: LockCustodianDeletionAccount :one
 SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid AND id = $2::uuid

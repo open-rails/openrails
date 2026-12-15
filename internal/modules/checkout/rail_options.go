@@ -90,6 +90,9 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 	case models.RailCCBill:
 		// A subscription sold on the price's own FlexForm, its link signed
 		// with the target subaccount's salt.
+		if _, err := moneyutil.NativeToRailMinorExact(price.Currency, price.Amount); err != nil {
+			return models.PSPRoutingSkipModeUnsupported
+		}
 		if providerConfig.CCBill == nil {
 			return models.PSPRoutingSkipCredentialsMissing
 		}

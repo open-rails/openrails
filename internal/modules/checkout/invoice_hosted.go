@@ -154,12 +154,12 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	if models.Rail(option.Rail) == models.RailCCBill {
-		return InvoiceCharge{}, s.payCCBill(ctx, in, target, *option, attemptID, returnURL)
-	}
 	minor, err := moneyutil.NativeToRailMinorExact(target.currency, target.total)
 	if err != nil {
 		return InvoiceCharge{}, invoices.ErrOptionMissing
+	}
+	if models.Rail(option.Rail) == models.RailCCBill {
+		return InvoiceCharge{}, s.payCCBill(ctx, in, target, *option, attemptID, returnURL)
 	}
 	raw, err := json.Marshal(map[string]any{"return_url": returnURL})
 	if err != nil {

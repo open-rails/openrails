@@ -46,11 +46,7 @@ func SameCustodianDeletionTarget(row gen.BillingPaymentMethod, pm *models.Paymen
 		models.DerefStr(row.RailMethodRef) == pm.RailMethodRef && models.DerefStr(row.RailCustomerRef) == pm.RailCustomerRef
 }
 
-func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64, autonomous bool) error {
-	return CheckDeletionMethodUnused(ctx, q, mid, id, accepted, autonomous)
-}
-
-func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64, autonomous bool) error {
+func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64, autonomous bool, now time.Time) error {
 	paid, err := q.ListSubscriptionsPaidByMethods(ctx, gen.ListSubscriptionsPaidByMethodsParams{MerchantID: mid, PaymentMethodIds: []uuid.UUID{id}})
 	if err != nil {
 		return err
@@ -63,7 +59,7 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 			return payments.ErrPaymentMethodInUse
 		}
 	}
-	n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id, Now: now})
 	if err != nil {
 		return err
 	}

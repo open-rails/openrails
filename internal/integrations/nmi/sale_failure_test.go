@@ -2,14 +2,55 @@ package nmi
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/open-rails/openrails/internal/rails"
 )
+
+func TestUnverifiedRecurringOrderResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, description, vault, amount, condition string
+		code                                        int
+		want                                        int
+	}{
+		{"exact-400", "attempt", "vault", "1.00", "failed", 400, 400},
+		{"exact-420", "attempt", "vault", "1.00", "failed", 420, 420},
+		{"older-attempt", "older", "vault", "1.00", "failed", 420, 0},
+		{"other-vault", "attempt", "other", "1.00", "failed", 420, 0},
+		{"different-amount", "attempt", "vault", "1.01", "failed", 420, 0},
+		{"pending", "attempt", "vault", "1.00", "pending", 420, 0},
+		{"duplicate-code", "attempt", "vault", "1.00", "failed", 430, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := xml.Marshal(TransactionReport{Transactions: []QueryTransaction{{
+				TransactionID: "txn", OrderID: "order", OrderDescription: tc.description, CustomerVaultID: tc.vault, Currency: "USD", Condition: tc.condition,
+				Actions: []QueryAction{{ActionType: "sale", Success: "0", Amount: tc.amount, ResponseCode: fmt.Sprint(tc.code)}},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &NMIClient{SecurityKey: "key", QueryURL: "https://example.test/query.php", Log: slog.Default(),
+				httpClient: &http.Client{Transport: roundTrip(func(_ *http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(report)))}, nil
+				})}}
+			got, err := client.ReadRecurringOrderAttempts(t.Context(), SaleParams{
+				OrderID: "order", OrderDescription: "attempt", CustomerVaultID: "vault", BillingID: "bill", Currency: "USD", Amount: 100,
+			})
+			if err != nil || got.Transactions != 1 || got.Declined || got.UnverifiedResponseCode != tc.want {
+				t.Fatalf("order evidence: %+v, %v", got, err)
+			}
+		})
+	}
+}
 
 func TestSaleRefusalClassification(t *testing.T) {
 	for _, code := range []int{300, 400, 410, 411, 420, 421, 430, 440, 441, 460, 461, 999} {
@@ -38,6 +79,12 @@ func TestSaleRefusalClassification(t *testing.T) {
 				if !errors.As(err, &detail) || detail.ResponseCode != code || detail.LocalizationID == "" || detail.CustomerVaultID != "vault" {
 					t.Fatalf("refusal details: %+v", detail)
 				}
+			}
+			var unverified *rails.UnverifiedNMISaleResponse
+			diagnostic := code == 400 || code == 420
+			if errors.As(err, &unverified) != diagnostic ||
+				diagnostic && (unverified.Code != code || strings.Contains(err.Error(), "Refused")) {
+				t.Fatalf("unverified response evidence: %v", err)
 			}
 		})
 	}

@@ -292,7 +292,15 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		return h.Verify(ctx, in)
 	}
 	if err != nil {
-		return intents.Ambiguous("engine submission requires exact receipt recovery: " + err.Error())
+		reason := "engine submission requires exact receipt recovery: " + err.Error()
+		var response *rails.UnverifiedNMISaleResponse
+		if errors.As(err, &response) {
+			return intents.AmbiguousWithEvidence(reason, map[string]any{nmiSubmissionResponseCode: response.Code})
+		}
+		if errors.As(err, &rejected) && (rejected.ResponseCode == 400 || rejected.ResponseCode == 420) {
+			return intents.AmbiguousWithEvidence(reason, map[string]any{nmiSubmissionResponseCode: rejected.ResponseCode})
+		}
+		return intents.Ambiguous(reason)
 	}
 	if refusal != nil {
 		reference := result.TransactionID
@@ -564,7 +572,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 		return h.Verify(ctx, in)
 	}
 	if attempts.Transactions > 0 {
-		return h.unresolved(ctx, in, p, "the invoice holds transactions that are not one approved or declined sale")
+		return h.unresolvedWithOrderCode(ctx, in, p, "the invoice holds transactions that are not one approved or declined sale", attempts.UnverifiedResponseCode)
 	}
 	return h.lostSubmission(ctx, in, p)
 }

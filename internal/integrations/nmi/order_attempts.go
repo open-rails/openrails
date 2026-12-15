@@ -122,6 +122,13 @@ func (c *NMIClient) readOrderAttempts(ctx context.Context, orderReference string
 	txn := mine[0]
 	action, code, declined := txn.definitiveSaleDecline()
 	if !declined {
+		if unverifiedProcessorResponse(code) && accepted != nil && txn.OrderDescription == accepted.OrderDescription &&
+			strings.EqualFold(strings.TrimSpace(txn.Condition), "failed") &&
+			txn.Vault() == accepted.CustomerVaultID && strings.EqualFold(txn.Currency, accepted.Currency) {
+			if amount, err := moneyutil.DecimalToRailMinor(txn.Currency, action.Amount); err == nil && amount == accepted.Amount {
+				out.UnverifiedResponseCode = code
+			}
+		}
 		return out, nil
 	}
 	if accepted != nil {

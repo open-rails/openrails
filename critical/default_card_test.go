@@ -445,14 +445,14 @@ func TestDefaultCard(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 			q := rt.DB.Gen(ctx)
-			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}})
+			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{MerchantID: mid.UUID(), Ids: []uuid.UUID{current.ID.UUID(), third.ID.UUID()}, Now: a.clock.Now()})
 			if err != nil {
 				return err
 			}
 			require.Len(t, facts, 2)
 			for _, card := range facts {
 				n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{
-					MerchantID: mid.UUID(), PaymentMethodID: card.ID,
+					MerchantID: mid.UUID(), PaymentMethodID: card.ID, Now: a.clock.Now(),
 				})
 				if err != nil {
 					return err

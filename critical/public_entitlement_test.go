@@ -966,6 +966,75 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 	})
+	t.Run("OR-J27-S33/late-remittance-uses-the-access-policy-in-force-when-it-was-received", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, atMicrosecond)
+		addon, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "member-extra", DisplayName: "Member extra", Ownership: catalog.OwnershipConsumable,
+			Entitlements: []string{"extra:owned"}, RequiredEntitlements: []string{"membership:paid"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: addon.ID, Key: "member-extra", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
+		})
+		require.NoError(t, err)
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}},
+		}, openrails.WithIdempotencyKey("historical-member-extra"))
+		require.NoError(t, err)
+
+		enableLifecycleMaintenance(t, a)
+		fleet := quietFleet(t, a.world)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		dunnedOnce(t, a, sub.ID)
+		switchedAt := due.Add(2 * time.Hour)
+		keptAt := switchedAt.Add(-time.Microsecond)
+		a.clock.advanceTo(keptAt)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		a.clock.advanceTo(switchedAt)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) {
+			m.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+		})
+		followed(t, fleet)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		a.clock.advanceTo(due.Add(24 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 2 && current.Dunning.NextRetryAt != nil
+		}, 20*time.Second, 20*time.Millisecond, "the first retry declined and the final retry is scheduled")
+		a.clock.advanceTo(due.Add(48 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		ended := subscriptionState(t, a, sub.ID, "ended")
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
+		// Today's policy is keep again. The suspended part of the old case
+		// must still refuse a purchase, and only the kept part adds tenure.
+		a.clock.Advance(time.Hour)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) {
+			m.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessKeep}
+		})
+		followed(t, fleet)
+		tenure, err := invoke[*billing.AccessTenure](t.Context(), a.alpha, "GetAccessTenure", sub.CustomerID, billing.GetAccessTenureParams{
+			Entitlements: []string{"membership:paid"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(switchedAt.Sub(*sub.CurrentPeriodStartsAt)/time.Second), tenure.Seconds["membership:paid"])
+
+		remit := func(at time.Time, transaction string) error {
+			_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{
+				InvoiceID: invoice.ID, Amount: decUSD(5_000_000), TransactionID: transaction, PaidAt: &at,
+			})
+			return err
+		}
+		requireCode(t, remit(switchedAt, "remittance-while-suspended"), billing.CodeEntitlementRequired)
+		require.NoError(t, remit(keptAt, "remittance-while-kept-before-exhaustion"))
+		paid, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+	})
 	t.Run("OR-J27-S32/holder-pages-and-catalog-counts-agree-with-individual-checks", func(t *testing.T) {
 		a, _, sub := boughtSeats(t, 3)
 		const key = "team:member"

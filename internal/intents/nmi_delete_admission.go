@@ -84,7 +84,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		autonomous := terms.ErasedBy == string(payments.ErasureByRetention)
-		if err := deletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0, autonomous); err != nil {
+		if err := CheckDeletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0, autonomous, p.NextAttemptAt); err != nil {
 			return err
 		}
 		aliases, err := q.CountNativeVaultAliases(ctx, gen.CountNativeVaultAliasesParams{MerchantID: p.MerchantID, PspID: p.PspID, CustomerRef: terms.RailCustomerRef, ExcludeID: method.ID})
@@ -94,6 +94,15 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		terms.BillingEntryOnly = aliases > 0
 		if terms.BillingEntryOnly && terms.RailMethodRef == "" {
 			return payments.ErrPaymentMethodDeleteUnsafe
+		}
+		billingID := ""
+		if terms.BillingEntryOnly {
+			billingID = terms.RailMethodRef
+		}
+		if _, err := q.LiveNMICardEdit(ctx, gen.LiveNMICardEditParams{MerchantID: p.MerchantID, PspID: p.PspID, Vault: terms.RailCustomerRef, MethodRef: billingID}); err == nil {
+			return payments.ErrPaymentMethodDeleteProcessing
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
 		if terms.VaultEnvironment == "" && method.VaultEnvironment != nil {
 			terms.VaultEnvironment = *method.VaultEnvironment

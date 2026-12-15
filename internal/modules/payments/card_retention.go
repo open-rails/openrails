@@ -439,6 +439,7 @@ func PreviewCardRetention(ctx context.Context, d *db.DB, merchantID billing.Merc
 			facts, err := q.LoadCardRetentionFacts(ctx, gen.LoadCardRetentionFactsParams{
 				MerchantID: merchantID.UUID(),
 				Ids:        ids,
+				Now:        now,
 			})
 			if err != nil {
 				return fmt.Errorf("load retention facts: %w", err)

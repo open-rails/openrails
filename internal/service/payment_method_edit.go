@@ -16,10 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -59,6 +57,9 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 		expMonth, expYear = *edit.ExpMonth, *edit.ExpYear
 	}
 	if expMonth > 0 || edit.BillingDetails != nil {
+		if method.Custodian == models.CustodianNMI {
+			return s.editNMICard(ctx, method, edit)
+		}
 		if err := s.pushCardEdit(ctx, method, expMonth, expYear, edit.BillingDetails); err != nil {
 			return err
 		}
@@ -76,74 +77,21 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 			return ErrPaymentMethodNotUsable
 		}
 
-		billingUpdated := false
-		if edit.BillingDetails != nil {
-			current, err := models.BillingDetailsFromColumn(locked.BillingDetails)
-			if err != nil {
-				return err
-			}
-			raw, err := models.BillingDetailsColumn(models.MergeBillingDetails(current, edit.BillingDetails))
-			if err != nil {
-				return err
-			}
-			n, err := q.SetPaymentMethodBillingDetails(ctx, gen.SetPaymentMethodBillingDetailsParams{MerchantID: mid.UUID(), ID: methodID, BillingDetails: raw, UpdatedAt: now})
-			if err != nil {
-				return err
-			}
-			billingUpdated = n > 0
-		}
-		cardChanged := false
-		if expMonth > 0 {
-			life, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
-				Source: payments.SourceCustomerEdit, Card: payments.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
-			if err != nil {
-				return err
-			}
-			cardChanged = life.Change != ""
-		}
-		if billingUpdated && !cardChanged {
-			if err := hostevents.RecordPaymentMethod(ctx, q, mid.UUID(), billing.HostEventPaymentMethodUpdated, billing.PaymentMethodHostEvent{
-				PaymentMethodID: billing.PaymentMethodID(locked.ID),
-				CustomerID:      billing.CustomerID(locked.CustomerID),
-				Rail:            billing.Rail(locked.Rail),
-				Status:          locked.Status,
-				CardBrand:       models.DerefStr(locked.CardBrand),
-				CardLast4:       models.DerefStr(locked.CardLast4),
-				CardExpMonth:    locked.CardExpMonth,
-				CardExpYear:     locked.CardExpYear,
-				Change:          "billing_details",
-			}, now, "payment_method.updated:"+locked.ID.String()+":billing:"+uuidutil.NewV7().String()); err != nil {
-				return err
-			}
-		}
-		if edit.Reusable != nil {
-			if !*edit.Reusable {
-				return payments.RevokeMandateReuse(ctx, q, mid.UUID(), methodID, now)
-			}
-			psp, err := reusePSP(ctx, payments.CustodyOf(d), locked)
-			if err != nil {
-				return err
-			}
-			return payments.ReuseMandate(ctx, q, mid.UUID(), customerID, methodID, psp, locked.Rail, now)
-		}
-		return nil
+		return rt.SubscriptionLifecycleService.ApplyPaymentMethodEdit(ctx, d, locked, edit, now)
 	})
-	if err != nil {
-		return err
+	if errors.Is(err, payments.ErrNoRoute) {
+		return ErrPaymentMethodEditUnsupported
 	}
-	return nil
+	return err
 }
 
 // pushCardEdit sets the expiry and billing details at the card's holder: the
-// NMI vault entry, or the Stripe payment method. A custodian's card takes
+// Stripe payment method. A neutral custodian's card takes
 // billing details here only.
 func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMethod, expMonth, expYear int, details *billing.BillingDetails) error {
 	switch {
-	case method.Custodian == models.CustodianNMI, method.Custodian == models.CustodianStripe:
-		rail := models.RailNMI
-		if method.Custodian == models.CustodianStripe {
-			rail = models.RailStripe
-		}
+	case method.Custodian == models.CustodianStripe:
+		rail := models.RailStripe
 		editor, ok := rails.As[rails.CardEditAdapter](s.rt.Rails, rail)
 		if !ok {
 			return payments.ErrPaymentMethodProviderUnavailable
@@ -402,14 +350,4 @@ func methodPSPTarget(method gen.BillingPaymentMethod, rail models.Rail) rails.PS
 		target.ID = *method.PspID
 	}
 	return target
-}
-
-// reusePSP is the account a card's reuse consent belongs to: the one routing
-// picks for it (payments.RoutePSP).
-func reusePSP(ctx context.Context, custody *merchants.Service, method gen.BillingPaymentMethod) (uuid.UUID, error) {
-	psp, err := payments.RoutePSP(ctx, custody, method)
-	if errors.Is(err, payments.ErrNoRoute) {
-		return uuid.Nil, ErrPaymentMethodEditUnsupported
-	}
-	return psp, err
 }
