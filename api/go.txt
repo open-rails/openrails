@@ -2876,6 +2876,7 @@ pkg openrails/billing, type DuplicateResolution struct, DuplicateSubscriptionID 
 pkg openrails/billing, type DuplicateResolution struct, ID DuplicateResolutionID `json:"id"`
 pkg openrails/billing, type DuplicateResolution struct, IncidentID *IncidentID `json:"incident_id"`
 pkg openrails/billing, type DuplicateResolution struct, KeptSubscriptionID SubscriptionID `json:"kept_subscription_id"`
+pkg openrails/billing, type DuplicateResolution struct, PendingRefundAmount catalog.Decimal `json:"pending_refund_amount"`
 pkg openrails/billing, type DuplicateResolution struct, Refundable180dAmount catalog.Decimal `json:"refundable_180d_amount"`
 pkg openrails/billing, type DuplicateResolution struct, Refundable180dCount int `json:"refundable_180d_count"`
 pkg openrails/billing, type DuplicateResolution struct, RefundedAmount catalog.Decimal `json:"refunded_amount"`

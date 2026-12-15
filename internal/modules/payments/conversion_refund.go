@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
@@ -41,18 +40,5 @@ func ReturnConversionCredit(ctx context.Context, q *gen.Queries, merchantID uuid
 	}
 	amount := -reservation.Amount
 	key := ledger.DuplicateRefundReturnKeyPrefix + res.ID.String() + ":" + reservation.ID.String()
-	if err := book.RestoreDuplicateRefund(ctx, original, amount, key); err != nil {
-		return fmt.Errorf("return duplicate refund credit: %w", err)
-	}
-	status, refundedAt := billing.DuplicateResolutionPartiallyRefunded, res.RefundedAt
-	if res.RefundedAmount == amount {
-		status, refundedAt = billing.DuplicateResolutionCredited, nil
-	}
-	if _, err := q.ReturnDuplicateResolutionRefund(ctx, gen.ReturnDuplicateResolutionRefundParams{
-		MerchantID: merchantID, ID: res.ID, Delta: amount,
-		Status: string(status), RefundedAt: refundedAt, Now: now,
-	}); err != nil {
-		return fmt.Errorf("update duplicate resolution refund: %w", err)
-	}
-	return nil
+	return book.RestoreDuplicateRefund(ctx, original, amount, key)
 }
