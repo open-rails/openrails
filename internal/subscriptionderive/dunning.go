@@ -39,21 +39,20 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	if dunning == nil {
 		return nil
 	}
-	var discardedAt time.Time
+	var handoffAt time.Time
 	for _, action := range ci.actions {
-		if action.DiscardedRenewalDueAt.Equal(dunning.Due) {
-			discardedAt = laterOf(discardedAt, *action.CanceledAt)
+		if action.RenewalHandoffDueAt.Equal(dunning.Due) {
+			handoffAt = laterOf(handoffAt, action.RenewalHandoffAt)
 		}
 	}
-	if discardedAt.IsZero() {
+	if handoffAt.IsZero() {
 		return dunning
 	}
-	if a := dunning.TriggerAttempt; a != nil && !a.Unrecorded && a.AttemptedAt.After(discardedAt) {
-		dunning.DiscardedRetryResolved = true
+	if a := dunning.TriggerAttempt; a != nil && !a.Unrecorded && a.AttemptedAt.After(handoffAt) {
+		dunning.RetryHandoffResolved = true
 		return dunning
 	}
-	// History can re-derive an old retry or the expiry of its wait. Neither
-	// can run once the unpaid period's retry was discarded.
+	// The old decline must not restore work after the retry's staff handoff.
 	dunning.Open = true
 	dunning.NextAttemptAt, dunning.EndsAt, dunning.TerminalAt = nil, nil, nil
 	dunning.Wait, dunning.TerminalOutcome, dunning.TerminalCertainty = collection.WaitNone, 0, ""

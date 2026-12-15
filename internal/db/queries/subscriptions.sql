@@ -647,7 +647,8 @@ FROM (
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type = 'subscription_collection'
                 AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                     OR (p.status = 'discarded' AND p.origin = 'system'
+                     OR (p.origin = 'system' AND (p.status = 'discarded'
+                         OR (p.status = 'failed_terminal' AND p.result_evidence->>'not_executed_code' = 'renewal_elapsed'))
                          AND (p.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at)))
     UNION ALL
     SELECT i.merchant_id
@@ -746,7 +747,8 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection'
                            AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-                                OR (p.status = 'discarded' AND p.origin = 'system'
+                                OR (p.origin = 'system' AND (p.status = 'discarded'
+                                    OR (p.status = 'failed_terminal' AND p.result_evidence->>'not_executed_code' = 'renewal_elapsed'))
                                     AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
      OR (c.dunning_wait IS NOT NULL AND sub.status = 'past_due'

@@ -848,16 +848,21 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	return nil
 }
 
-func clearDiscardedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscription, due time.Time, before models.SubscriptionStatus, dunning *subscriptionderive.DerivedDunningCase) error {
+func clearRenewalHandoffs(ctx context.Context, q *gen.Queries, sub *models.Subscription, due time.Time, before models.SubscriptionStatus, dunning *subscriptionderive.DerivedDunningCase) error {
 	if due.IsZero() {
 		return nil
 	}
-	if sub.Status == models.StatusEnded || sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(due) ||
-		before == models.StatusPastDue && sub.Status == models.StatusActive ||
-		dunning != nil && dunning.DiscardedRetryResolved {
-		key := incidents.DiscardedRenewalKey(sub.ID, due)
+	settled := sub.Status == models.StatusEnded || sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.Equal(due) ||
+		before == models.StatusPastDue && sub.Status == models.StatusActive
+	key := incidents.RenewalPeriodKey(sub.ID, due)
+	if settled || dunning != nil && dunning.RetryHandoffResolved {
 		if _, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, incidents.RenewalDiscarded, key); err != nil {
 			return fmt.Errorf("clear discarded renewal %s: %w", key, err)
+		}
+		if sub.CollectionPolicy == models.CollectionPolicyEngine {
+			if _, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, incidents.RenewalExpired, key); err != nil {
+				return fmt.Errorf("clear expired renewal %s: %w", key, err)
+			}
 		}
 	}
 	return nil
@@ -873,7 +878,7 @@ func (s *SubscriptionLifecycleService) syncDerivedIncidents(
 	q := txdb.Gen(ctx)
 
 	if before.CurrentPeriodEndsAt != nil {
-		if err := clearDiscardedRenewal(ctx, q, after, *before.CurrentPeriodEndsAt, before.Status, derived.Dunning); err != nil {
+		if err := clearRenewalHandoffs(ctx, q, after, *before.CurrentPeriodEndsAt, before.Status, derived.Dunning); err != nil {
 			return err
 		}
 	}
@@ -1220,7 +1225,7 @@ func reprojectEngineWithPending(
 		}
 	}
 
-	if err := clearDiscardedRenewal(ctx, txdb.Gen(ctx), sub, sub.LoadedPeriodEnd(), sub.LoadedStatus(), res.Derived.Dunning); err != nil {
+	if err := clearRenewalHandoffs(ctx, txdb.Gen(ctx), sub, sub.LoadedPeriodEnd(), sub.LoadedStatus(), res.Derived.Dunning); err != nil {
 		return subscriptionderive.DerivedSubscription{}, uuid.Nil, err
 	}
 

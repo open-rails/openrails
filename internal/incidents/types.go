@@ -346,6 +346,8 @@ const (
 	RenewalMissed      = "missed"
 	// RenewalDiscarded names a renewal charge or retry discarded by an operator.
 	RenewalDiscarded = "discarded"
+	// RenewalExpired names a scheduled renewal retry that expired before submission.
+	RenewalExpired = "expired"
 
 	OperationStuck               = "stuck"
 	OperationAbandoned           = "abandoned"
