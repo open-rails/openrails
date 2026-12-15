@@ -1336,7 +1336,7 @@ test("console-widget-editor-reads-plain-names-and-picks-a-product-by-name", asyn
   await where.click()
   await page.getByRole("option", { name: "Cash movement", exact: true }).click()
   await expect(
-    dialog.getByRole("button", { name: "dispute won", exact: true })
+    dialog.getByRole("button", { name: "dispute reversal", exact: true })
   ).toBeVisible()
   await where.click()
   await page.getByRole("option", { name: "Product", exact: true }).click()
