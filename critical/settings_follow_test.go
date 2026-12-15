@@ -207,11 +207,12 @@ func TestSettingsFollow(t *testing.T) {
 		})
 		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
-		a.clock.advanceTo(bill.Add(time.Second))
+		a.clock.advanceTo(bill.Add(time.Hour + time.Second))
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
 		eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
+		sameInstant(t, bill, invoices[0].Usage.PeriodEndsAt, "the invoice closes the period at the original bill date")
 		require.Equal(t, decUSD(11_000_000), invoices[0].Total, "one period: the second unit is priced past the first band")
 
 		// A unit dated before the bill, arriving after it, is priced in the
