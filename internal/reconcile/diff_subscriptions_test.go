@@ -41,6 +41,22 @@ func TestCompareStatusesStillBillingCanceledSeverity(t *testing.T) {
 	require.Len(t, ccbillFindings, 1)
 	require.Equal(t, FindingOrphanedSchedule, ccbillFindings[0].Type)
 	require.Equal(t, SeverityCritical, ccbillFindings[0].Severity)
+
+	// A failed rebill cancel can truncate the projected period to the end.
+	paidThrough := now.Add(24 * time.Hour)
+	subCCBill.EndedAt = &endedAt
+	subCCBill.CurrentPeriodEndsAt = &endedAt
+	subCCBill.EndReason = string(models.EndReasonDunningExhausted)
+	subCCBill.PaidPeriodEndsAt = &paidThrough
+	ccbillFindings = compareStatuses(ProviderCCBill, snap, &subCCBill, remote, now, diffOptions{})
+	require.Len(t, ccbillFindings, 1)
+	require.Equal(t, SeverityCritical, ccbillFindings[0].Severity)
+
+	subCCBill.PaidPeriodEndsAt = &endedAt
+	subCCBill.CurrentPeriodEndsAt = &paidThrough // The projected boundary alone does not establish payment.
+	ccbillFindings = compareStatuses(ProviderCCBill, snap, &subCCBill, remote, now, diffOptions{})
+	require.Len(t, ccbillFindings, 1)
+	require.Equal(t, SeverityHigh, ccbillFindings[0].Severity)
 }
 
 func TestMakePS1DerivesPeriodStartWhenLastBilledAtNil(t *testing.T) {

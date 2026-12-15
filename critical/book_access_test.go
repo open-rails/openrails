@@ -353,6 +353,8 @@ func TestBookAccess(t *testing.T) {
 		c.p.core.AddScheduleSale(m.schedule, started.Add(7*claimDay))
 		declined := c.p.core.AddScheduleSale(m.schedule, started.Add(14*claimDay))
 		c.p.core.EditSale(declined.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+		// The issuer also declines any off-schedule recovery attempts.
+		c.p.core.SetDecline("4242", "202")
 
 		decl := c.subscription(m, "sub-lapsed-read", nil)
 		decl.StartedAt = &started
@@ -363,24 +365,25 @@ func TestBookAccess(t *testing.T) {
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "the book shows that access lapsed")
 
 		fleet := quietFleet(t, c.a.world)
-		reads := func(previous *time.Time) {
+		reads := func() {
+			at := c.a.clock.Now()
 			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
-				read := c.stored(t, m).Read
-				return read != nil && (previous == nil || read.After(*previous)) &&
-					c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
+				return c.count(t, "subscriptions", "id = $2 AND provider_read_at = $3", sub.UUID(), at) == 1 &&
+					c.count(t, "psp_reads", "subscription_id = $2 AND reasons <> '{unverified}'", sub.UUID()) == 0
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles the lapsed subscription")
+			settleBookReadJobs(t, fleet)
+			settleOperations(t, fleet)
 		}
 		readAgain := func() {
-			previous := c.stored(t, m).Read
 			_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
 				PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub},
 			})
 			require.NoError(t, err)
-			reads(previous)
+			reads()
 		}
 
-		reads(nil)
+		reads()
 		require.Equal(t, "past_due", c.stored(t, m).Status)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "the first read preserves the lapse")
 
@@ -393,20 +396,20 @@ func TestBookAccess(t *testing.T) {
 		})
 		require.Zero(t, whole(t, only(t, members)["members"]), "the lapse also excludes the customer from membership metrics")
 
-		c.a.clock.advanceTo(next.Add(2 * time.Hour))
 		declined = c.p.core.AddScheduleSale(m.schedule, next)
 		c.p.core.EditSale(declined.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = next.Add(7 * claimDay) })
 		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.advanceTo(next.Add(2 * time.Hour))
 		readAgain()
 		require.Equal(t, "past_due", c.stored(t, m).Status)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a declined rebill preserves the lapse")
 
 		following := next.Add(7 * claimDay)
-		c.a.clock.advanceTo(following.Add(2 * time.Hour))
 		c.p.core.AddScheduleSale(m.schedule, following)
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = next.Add(14 * claimDay) })
 		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.advanceTo(following.Add(2 * time.Hour))
 		readAgain()
 		require.Equal(t, "active", c.stored(t, m).Status)
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a paid rebill restores access")
@@ -712,13 +715,16 @@ func TestBookAccess(t *testing.T) {
 		c.p.core.AddScheduleSale(m.schedule, started.Add(7*claimDay))
 		decl := c.p.core.AddScheduleSale(m.schedule, started.Add(14*claimDay))
 		c.p.core.EditSale(decl.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+		c.p.core.SetDecline("4242", "202")
 
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-suspend-pd", nil)}})
 		require.Equal(t, []string{"sub-suspend-pd"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "book grace holds before read")
 
-		c.readAll(t, m)
+		fleet := c.readAll(t, m)
+		settleBookReadJobs(t, fleet)
+		settleOperations(t, fleet)
 		require.Equal(t, "past_due", c.stored(t, m).Status)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "suspend dunning ends grace once verified past_due")
 		require.Empty(t, graceGrantsFor(t, c.a.world, m.customer, sub))
@@ -753,12 +759,15 @@ func TestBookAccess(t *testing.T) {
 		cKeep.p.core.AddScheduleSale(mk.schedule, startKeep.Add(7*claimDay))
 		declKeep := cKeep.p.core.AddScheduleSale(mk.schedule, startKeep.Add(14*claimDay))
 		cKeep.p.core.EditSale(declKeep.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+		cKeep.p.core.SetDecline("4242", "202")
 
 		resKeep := cKeep.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{cKeep.subscription(mk, "sub-keep-pd", nil)}})
 		require.Equal(t, []string{"sub-keep-pd"}, resKeep.Imported, "%v", resKeep.Reasons)
 		subKeep := onlySubscription(t, cKeep.a.alpha, mk.customer).ID.UUID()
 
-		cKeep.readAll(t, mk)
+		fleetKeep := cKeep.readAll(t, mk)
+		settleBookReadJobs(t, fleetKeep)
+		settleOperations(t, fleetKeep)
 		require.Equal(t, "past_due", cKeep.stored(t, mk).Status)
 		require.True(t, entitled(t, cKeep.a.alpha, mk.customer, "nmi:member"), "keep dunning retains access while past_due")
 		keepGrace := graceGrantsFor(t, cKeep.a.world, mk.customer, subKeep)
