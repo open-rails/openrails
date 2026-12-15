@@ -456,7 +456,7 @@ func TestResumedCollection(t *testing.T) {
 		n := newResumedEnds(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{
-				Tiers: []billing.DunningTier{{RetryAfterHours: []int{24}}},
+				Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {RetryAfterHours: []int{24}}},
 			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})

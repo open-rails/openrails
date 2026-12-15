@@ -217,13 +217,6 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		}
 	}
 	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
-	if errors.Is(err, invoices.ErrTotalChanged) && session != nil {
-		view, viewErr := s.checkoutView(ctx, session, &actor)
-		if viewErr != nil {
-			return nil, false, false, viewErr
-		}
-		return nil, false, false, &checkout.TotalChangedError{Session: view}
-	}
 	if err != nil {
 		return nil, false, false, err
 	}

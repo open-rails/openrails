@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/network"
@@ -313,10 +314,20 @@ func TestCheckout(t *testing.T) {
 		expired := readCheckout(t, raw)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 
-		eventually(t, func() bool {
-			funds, err = invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
-			return err == nil && funds.Balance == decUSD(3_000_000)
-		}, 20*time.Second, 50*time.Millisecond)
+		funds, err = invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(0), funds.Balance, "expiration alone does not prove the challenge can no longer charge")
+		operations := actionCollectionsOf(t, a.world, "checkout_session_id", session.ID.UUID())
+		require.Len(t, operations, 1)
+		runToEnd(t, a.world, operations[0].ID, intents.StatusFailedTerminal)
+		cancels := p.core.Mutations("/v1/payment_intents/")
+		require.Len(t, cancels, 1)
+		require.Equal(t, "abandoned", cancels[0].Form.Get("cancellation_reason"))
+		require.Empty(t, p.effects(t))
+
+		funds, err = invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", aliceID, billing.GetCreditBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, decUSD(3_000_000), funds.Balance)
 		require.Equal(t, decUSD(3_000_000), funds.AvailableAmount)
 
 		grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{
@@ -541,14 +552,17 @@ func TestCheckout(t *testing.T) {
 			Payment:       &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})},
 		}, map[string]string{"Idempotency-Key": "s152-create-and-pay-stale"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		var staleCreate struct {
-			Error billing.ErrorDetails `json:"error"`
-		}
-		require.NoError(t, json.Unmarshal(raw, &staleCreate), string(raw))
-		require.Equal(t, billing.CodeTotalChanged, staleCreate.Error.Code)
-		require.NotNil(t, staleCreate.Error.CheckoutSession)
-		require.Equal(t, billing.CheckoutSessionOpen, staleCreate.Error.CheckoutSession.Status)
-		require.Equal(t, decUSD(5_000_000), staleCreate.Error.CheckoutSession.AmountDue)
+		require.Equal(t, billing.CodeTotalChanged, wireErrorCode(t, raw))
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alphaRemote, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: aliceID})
+		require.NoError(t, err)
+		require.Len(t, sessions.Items, 2, "a stale create-and-pay leaves only the previously opened sessions")
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: once.ID}},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.Preview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Equal(t, decUSD(5_000_000), preview.AmountDue)
 		require.Len(t, journal.core.Sales(), 1)
 
 		checkRequote := func(expected catalog.Decimal, key string, credited, due catalog.Decimal) {
@@ -767,6 +781,7 @@ func TestCheckout(t *testing.T) {
 
 	t.Run("OR-J08-S153/shared-checkout-paid-from-credit-needs-no-vault-or-card", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
+			w.posture = "full"
 			w.cfg.Network.Enabled = true
 			m := cfgMerchant(w.cfg, "alpha")
 			m.CustomerAccountMode = billing.CustomerAccountModeShared
@@ -861,6 +876,7 @@ func TestCheckout(t *testing.T) {
 
 	t.Run("OR-J08-S151/a-late-checkout-charge-returns-credit-when-its-cash-refund-settles", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		fleet := quietFleet(t, a.world)
 		provider.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		customer := customerOf(a.alice)

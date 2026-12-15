@@ -211,7 +211,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	}
 	var id uuid.UUID
 	var found bool
-	var totalChanged bool
 	var expiredAttempt *uuid.UUID
 	for attempt := range 2 {
 		attemptCtx := ctx
@@ -225,7 +224,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 		if taxPre != nil {
 			attemptCtx = tax.WithPrecomputed(attemptCtx, taxPre)
 		}
-		id, found, totalChanged, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
+		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
 		if errors.Is(err, errRaced) || errors.Is(err, discounts.ErrCustomerDiscountRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) {
 			if attempt == 1 && (errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, discounts.ErrCustomerDiscountRaced)) {
 				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
@@ -239,9 +238,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	}
 	s.abandonAttempt(ctx, expiredAttempt)
 	session, err := s.Get(ctx, billing.CheckoutSessionID(id), in.CustomerID)
-	if err == nil && totalChanged {
-		err = invoices.ErrTotalChanged
-	}
 	return session, found, err
 }
 
@@ -356,7 +352,7 @@ func (s *Service) precomputeExternalPricing(ctx context.Context, merchantID uuid
 	return shipPre, taxPre, nil
 }
 
-func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found, totalChanged bool, expiredAttempt *uuid.UUID, err error) {
+func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.deps.db.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
@@ -543,10 +539,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
 			}
 			if want != quote.AmountDue() {
-				if in.CheckPayment == nil || quote.Total == 0 || invoices.InMerchantUnit(quote.Currency) {
-					return invoices.ErrTotalChanged
-				}
-				totalChanged = true
+				return invoices.ErrTotalChanged
 			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
@@ -555,7 +548,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		// a finite 100%-off discount or prepaid fiat credit covers 100% of the
 		// first period. A one-off using fiat credit is also paid after opening.
 		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && !quote.HasRecurring() && (quote.Total == 0 || unit)
-		if in.CheckPayment != nil && !totalChanged {
+		if in.CheckPayment != nil {
 			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
 			}
@@ -715,7 +708,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		return attach(row, false)
 	})
-	return id, found, totalChanged, expiredAttempt, err
+	return id, found, expiredAttempt, err
 }
 
 func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote) error {
