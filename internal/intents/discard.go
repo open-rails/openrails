@@ -220,7 +220,7 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids, renewals []
 			}
 			for _, row := range stalled {
 				due := row.DueAt.UTC()
-				key := incidents.DiscardedRenewalKey(row.SubscriptionID, due)
+				key := incidents.RenewalPeriodKey(row.SubscriptionID, due)
 				evidence, _ := json.Marshal(map[string]string{
 					"subscription_id":     row.SubscriptionID.String(),
 					"collection_policy":   row.CollectionPolicy,

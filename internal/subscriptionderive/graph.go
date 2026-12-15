@@ -879,7 +879,7 @@ func dunningCaseEq(a, b *DerivedDunningCase) bool {
 		a.AdviceReason == b.AdviceReason &&
 		reflect.DeepEqual(a.WakeFactID, b.WakeFactID) &&
 		a.UnknownCycle == b.UnknownCycle &&
-		a.DiscardedRetryResolved == b.DiscardedRetryResolved
+		a.RetryHandoffResolved == b.RetryHandoffResolved
 }
 
 func attemptPtrEq(a, b *AttemptFact) bool {

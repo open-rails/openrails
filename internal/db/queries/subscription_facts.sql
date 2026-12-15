@@ -331,14 +331,16 @@ SELECT
     next_attempt_at,
     executed_at,
     created_at,
-    updated_at,
-    canceled_at,
-    COALESCE((CASE WHEN status = 'discarded' AND origin = 'system' THEN
+    COALESCE(CASE WHEN status = 'discarded' THEN canceled_at
+         WHEN status = 'failed_terminal' AND result_evidence->>'not_executed_code' = 'renewal_elapsed' THEN updated_at
+    END, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_at,
+    COALESCE((CASE WHEN origin = 'system' AND (status = 'discarded'
+        OR (status = 'failed_terminal' AND result_evidence->>'not_executed_code' = 'renewal_elapsed')) THEN
         CASE intent_type
             WHEN 'subscription_collection' THEN payload->>'previous_period_end'
             WHEN 'manual_rebill' THEN payload->'renewal'->>'period_start'
         END
-    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS discarded_renewal_due_at
+    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_due_at
 FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
