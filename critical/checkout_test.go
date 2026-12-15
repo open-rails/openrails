@@ -313,8 +313,6 @@ func TestCheckout(t *testing.T) {
 		require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["revenue_adjustments"])
 	})
 
-	// Buying a credit pack never draws existing prepaid credit; the full price is
-	// charged by card and funded as a paid purchase grant.
 	t.Run("OR-J08-S145/voiding-a-renewal-returns-credit-live-at-the-business-time", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, behindWall(14*24*time.Hour, "compare the renewal cancellation against the store's clock"))
 		due := *sub.CurrentPeriodEndsAt
@@ -324,7 +322,7 @@ func TestCheckout(t *testing.T) {
 			SourceID: "renewal-credit", ExpiresAt: &expiry,
 		}})
 		require.NoError(t, err)
-		p.core.SetDecline("4242", "insufficient_funds")
+		p.core.SetDecline("4242", "202")
 		a.clock.advanceTo(due)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -351,11 +349,14 @@ func TestCheckout(t *testing.T) {
 				continue
 			}
 			require.Equal(t, decUSD(3_000_000), g.RemainingAmount)
+			require.Equal(t, issued[0].FundingSource, g.FundingSource)
 			require.NotNil(t, g.ExpiresAt)
 			sameInstant(t, expiry, *g.ExpiresAt)
 		}
 	})
 
+	// Buying a credit pack never draws existing prepaid credit; the full price is
+	// charged by card and funded as a paid purchase grant.
 	t.Run("OR-J08-S144/credit-never-pays-for-a-credit-pack", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{

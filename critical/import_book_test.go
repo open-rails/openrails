@@ -1447,12 +1447,12 @@ func TestImportBook(t *testing.T) {
 
 		tw.clock.Advance(time.Hour)
 		providerDate := tw.clock.Now().Truncate(time.Second)
-		tw.stripe.EndSubscription(schedule, "")
+		remote := tw.stripe.EndSubscription(schedule, "")
 		for range 2 {
-			_, err := invoke[*billing.ProviderReadRequest](t.Context(), tw.alpha, "CreateProviderRead",
-				billing.CreateProviderReadParams{PSP: onlyPSP(t, tw.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
-			require.NoError(t, err)
-			settle(t, tw.fleet, "openrails.psp_reads")
+			before := lastJob(t, tw.fleet, kindConverge)
+			tw.send(t, "customer.subscription.deleted", remote)
+			completedOnce(t, tw.fleet, kindConverge)
+			require.Greater(t, lastJob(t, tw.fleet, kindConverge), before)
 			ended, err := tw.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionEnded, ended.Status)
