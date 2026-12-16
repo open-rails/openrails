@@ -168,7 +168,40 @@ func canonicalizeInput(in Input) canonicalInput {
 		return compareUUID(a.ID, b.ID)
 	})
 
+	ci.facts = dedupeByNonNilID(ci.facts, func(v Fact) uuid.UUID { return v.ID })
+	ci.observations = dedupeByNonNilID(ci.observations, func(v ObservationFact) uuid.UUID { return v.ID })
+	ci.invoices = dedupeByNonNilID(ci.invoices, func(v InvoiceFact) uuid.UUID { return v.ID })
+	ci.payments = dedupeByNonNilID(ci.payments, func(v PaymentFact) uuid.UUID { return v.ID })
+	ci.attempts = dedupeByNonNilID(ci.attempts, func(v AttemptFact) uuid.UUID { return v.ID })
+	ci.disputes = dedupeByNonNilID(ci.disputes, func(v DisputeFact) uuid.UUID { return v.ID })
+	ci.importBooks = dedupeByNonNilID(ci.importBooks, func(v ImportBookFact) uuid.UUID { return v.ID })
+	ci.actions = dedupeByNonNilID(ci.actions, func(v ActionFact) uuid.UUID { return v.ID })
+
 	return ci
+}
+
+// dedupeByNonNilID removes duplicate entries carrying the same non-nil UUID
+// after canonical sorting, preserving all uuid.Nil entries.
+func dedupeByNonNilID[T any](items []T, idOf func(T) uuid.UUID) []T {
+	if len(items) <= 1 {
+		return items
+	}
+	var seen map[uuid.UUID]struct{}
+	out := items[:0]
+	for _, item := range items {
+		id := idOf(item)
+		if id != uuid.Nil {
+			if seen == nil {
+				seen = make(map[uuid.UUID]struct{}, len(items))
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func factCausalPriority(t FactType) int {
@@ -356,10 +389,19 @@ func resolveStage1(ci canonicalInput) stage1State {
 	}
 
 	var pMeta *pendingMeta
+	var hasOpening bool
 
 	for _, f := range ci.facts {
 		switch f.Type {
 		case FactOpeningAgreement:
+			hasOpening = true
+			st.hasImport = false
+			st.importStatus = ""
+			st.importPeriodEnd = nil
+			st.importCancelAt = nil
+			st.importEndedAt = nil
+			st.importReason = nil
+			st.importCAPE = false
 			if p := f.Opening; p != nil {
 				if p.CollectionPolicy != "" {
 					st.collectionPolicy = p.CollectionPolicy
@@ -687,8 +729,8 @@ func resolveStage1(ci canonicalInput) stage1State {
 		}
 	}
 
-	// Capture latest import book baseline if no FactImportDeclared supplied one.
-	if len(ci.importBooks) > 0 {
+	// Capture latest import book baseline if no FactImportDeclared or opening agreement supplied one.
+	if !st.hasImport && !hasOpening && len(ci.importBooks) > 0 {
 		ib := ci.importBooks[len(ci.importBooks)-1]
 		st.hasImport = true
 		if st.importStatus == "" {
