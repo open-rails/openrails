@@ -23,9 +23,8 @@ const Recheck = 30 * time.Second
 // loadTimeout bounds a load.
 const loadTimeout = 30 * time.Second
 
-// sourceWait bounds how long a write waits on the source, for each read or
-// write it makes and for the reload after it. Past it the caller is answered
-// ErrUnavailable; a load already begun still lands.
+// sourceWait bounds each read, write and readback. An acknowledged merchant
+// edit can return its saved revision while its reload continues.
 const sourceWait = 10 * time.Second
 
 // UnavailableRetryAfter is when a caller answered ErrUnavailable may try
@@ -481,17 +480,18 @@ func (c *Cache) refresh(id billing.MerchantID, e *entry) {
 	}()
 }
 
-// write runs one document write, then reloads the merchant and announces it.
-func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() error) (Set, error) {
-	if err := c.held(); err != nil {
-		return Set{}, err
-	}
-	if err := put(); err != nil {
-		return Set{}, err
-	}
+// readAfterWrite reloads the merchant and announces the committed edit.
+func (c *Cache) readAfterWrite(ctx context.Context, id billing.MerchantID, next any, revision int64) (Set, error) {
 	set, err := c.Reload(ctx, id)
 	if err != nil {
-		return set, err
+		doc, merchantEdit := next.(Merchant)
+		if !merchantEdit {
+			return set, err
+		}
+		c.Log.WarnContext(ctx, "merchant config: edit saved; reloading in the background", logx.Err(err), "merchant_id", id.String(), "revision", revision)
+		c.Invalidate(id)
+		// Return a receipt for the committed document. Only a load can publish it to the cache.
+		set = Set{HasMerchant: true, Merchant: Doc[Merchant]{Value: doc, Revision: revision}}
 	}
 	c.mu.Lock()
 	announce := c.announce

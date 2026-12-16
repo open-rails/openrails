@@ -25,6 +25,59 @@ func (s *countingSource) Load(ctx context.Context, id billing.MerchantID) (Set, 
 	return s.FileSource.Load(ctx, id)
 }
 
+type failedReadbackSource struct {
+	*FileSource
+	failNextLoad atomic.Bool
+}
+
+func (s *failedReadbackSource) Writable() bool { return true }
+
+func (s *failedReadbackSource) PutMerchant(_ context.Context, id billing.MerchantID, doc Merchant, cas int64) (Doc[Merchant], error) {
+	written := Doc[Merchant]{Value: doc, Revision: cas + 1}
+	s.Put(id, Set{HasMerchant: true, Merchant: written})
+	s.failNextLoad.Store(true)
+	return written, nil
+}
+
+func (s *failedReadbackSource) Load(ctx context.Context, id billing.MerchantID) (Set, error) {
+	if s.failNextLoad.Swap(false) {
+		return Set{}, errors.New("temporary source read failure")
+	}
+	return s.FileSource.Load(ctx, id)
+}
+
+func TestAcknowledgedWriteWithFailedReadback(t *testing.T) {
+	id := billing.MerchantID(uuid.New())
+	source := &failedReadbackSource{FileSource: NewFileSource()}
+	source.Put(id, Set{HasMerchant: true, Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "Before"}, Revision: 6}})
+	c := NewCache(slog.New(slog.DiscardHandler), source)
+	t.Cleanup(c.Close)
+	c.fingerprintKey = make([]byte, 32)
+	refreshed := make(chan struct{}, 1)
+	c.SetSync(func(_ context.Context, _ billing.MerchantID, _, loaded Set) (Set, error) {
+		if loaded.Merchant.Revision == 7 {
+			refreshed <- struct{}{}
+		}
+		return loaded, nil
+	})
+	if _, err := c.Get(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	set, err := c.PutMerchant(t.Context(), id, Merchant{DisplayName: "After"}, 6)
+	if err != nil {
+		t.Fatalf("acknowledged write: %v", err)
+	}
+	if !set.HasMerchant || set.Merchant.Revision != 7 || set.Merchant.Value.DisplayName != "After" {
+		t.Fatalf("write response has merchant %+v", set.Merchant)
+	}
+	select {
+	case <-refreshed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background refresh did not load the committed revision")
+	}
+}
+
 // Close returns with no reload running, so a walk of the cache after it
 // races nothing while edits are still being announced.
 func TestCloseWaitsForReloads(t *testing.T) {
