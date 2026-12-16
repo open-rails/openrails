@@ -30,7 +30,8 @@ type MerchantConfiguration struct {
 	// refund ("" default) or record.
 	FraudWarningRefund billing.FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 
-	// DunningPolicy replaces the built-in dunning schedule. Nil ⇒
+	// DunningPolicy configures access and customer-retry policy around
+	// OpenRails's automatic smart dunning schedule. Nil ⇒
 	// collection.DefaultPolicy.
 	DunningPolicy *billing.DunningPolicy `json:"dunning_policy,omitempty"`
 

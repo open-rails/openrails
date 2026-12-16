@@ -158,7 +158,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 		if tiers == 0 {
 			tiers = len(collection.DefaultPolicy.Tiers)
 		}
-		return fmt.Sprintf("tiers=%d strategy=%s", tiers, v.EffectiveStrategy())
+		return fmt.Sprintf("tiers=%d", tiers)
 	})
 	d.inRetryTimezone = causalgraph.AddInput[string](g, "retry_timezone", func(a, b string) bool { return a == b }, func(v string) string {
 		if v == "" {

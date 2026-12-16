@@ -468,12 +468,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
-		var retryTZ string
-		if policy.IsSmart() {
-			retryTZ, err = ResolveCustomerTimezone(ctx, db.Gen(ctx), subscription.MerchantID, subscription.CustomerID, subscription.PaymentMethodID, merchantTZ)
-			if err != nil {
-				return err
-			}
+		retryTZ, err := ResolveCustomerTimezone(ctx, db.Gen(ctx), subscription.MerchantID, subscription.CustomerID, subscription.PaymentMethodID, merchantTZ)
+		if err != nil {
+			return err
 		}
 		// The provider's whole answer, classified, as the usage engine reads
 		// it; its decline code alone when the caller has no more.

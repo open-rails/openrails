@@ -20,6 +20,9 @@ const (
 	// maxScheduledWindowBytes matches the database CHECK on
 	// billing.invoices.dunning_scheduled_window.
 	maxScheduledWindowBytes = 128
+	// maxRenewalDunningWindow caps how long after a failed renewal OpenRails
+	// will continue scheduling smart retries (15 days on monthly+ cycles).
+	maxRenewalDunningWindow = 15 * 24 * time.Hour
 )
 
 // jitterMinutes returns a deterministic offset in [0, spanMinutes) derived
@@ -144,6 +147,11 @@ func smartLatestAllowed(policy Policy, c Case, a Answer, cycleHours int, decline
 	var deadline time.Time
 	if c.Renewal && !c.PeriodEnd.IsZero() {
 		deadline = c.PeriodEnd.UTC().Add(-slack)
+		if start := c.Start(); !start.IsZero() {
+			if capEnd := start.Add(maxRenewalDunningWindow); capEnd.Before(deadline) {
+				deadline = capEnd
+			}
+		}
 		if a.ProviderRetries {
 			nmiCutoff := c.PeriodEnd.UTC().Add(-NMIDunningCutoffBeforeNextBill).Add(-time.Minute)
 			if nmiCutoff.Before(deadline) {
@@ -167,8 +175,36 @@ func smartLatestAllowed(policy Policy, c Case, a Answer, cycleHours int, decline
 	return latest
 }
 
-// nextPaydayMorning finds the earliest payday morning (1st, 15th, or Friday in
-// loc) at 07:00 + jitter(0..179m) local that is not before after.
+// isPaydayDate reports whether local's calendar day is a weekday payroll or
+// clearing date: Fridays, weekday 1st/15th/25th, Monday clearing after a
+// weekend 1st/15th/25th, or the last business day (Mon-Fri) of the month.
+func isPaydayDate(local time.Time) bool {
+	wd := local.Weekday()
+	if wd == time.Saturday || wd == time.Sunday {
+		return false
+	}
+	if wd == time.Friday {
+		return true
+	}
+	day := local.Day()
+	if day == 1 || day == 15 || day == 25 {
+		return true
+	}
+	if wd == time.Monday {
+		sun := local.AddDate(0, 0, -1).Day()
+		sat := local.AddDate(0, 0, -2).Day()
+		if sun == 1 || sun == 15 || sun == 25 || sat == 1 || sat == 15 || sat == 25 {
+			return true
+		}
+	}
+	// Last business day of the month (Mon-Thu: tomorrow is next month; Fri
+	// already returned true above).
+	return local.AddDate(0, 0, 1).Month() != local.Month()
+}
+
+// nextPaydayMorning finds the earliest weekday payday morning (1st, 15th, 25th,
+// last business day, Friday, or Monday clearing after a weekend 1st/15th/25th
+// in loc) at 07:00 + jitter(0..179m) local that is not before after.
 func nextPaydayMorning(after time.Time, loc *time.Location, seed uuid.UUID, attempt int) time.Time {
 	if loc == nil {
 		loc = time.UTC
@@ -179,8 +215,7 @@ func nextPaydayMorning(after time.Time, loc *time.Location, seed uuid.UUID, atte
 	for offset := range 32 {
 		day := time.Date(y, m, d+offset, 7, 0, 0, 0, loc)
 		cand := day.Add(jitter)
-		local := cand.In(loc)
-		if local.Day() != 1 && local.Day() != 15 && local.Weekday() != time.Friday {
+		if !isPaydayDate(cand.In(loc)) {
 			continue
 		}
 		if cand.Before(after) {
@@ -253,7 +288,8 @@ func nextBusinessWeekdayMorning(declinedAt, minWait, latestAllowed time.Time, lo
 }
 
 // latestMorningInRange finds the latest local morning window (startHour +
-// jitter(0..179m)) that falls within [minWait, latestAllowed].
+// jitter(0..179m)) that falls within [minWait, latestAllowed], preferring a
+// weekday morning whenever one fits in range.
 func latestMorningInRange(minWait, latestAllowed time.Time, loc *time.Location, startHour int, seed uuid.UUID, attempt int) (time.Time, bool) {
 	if latestAllowed.Before(minWait) {
 		return time.Time{}, false
@@ -264,15 +300,39 @@ func latestMorningInRange(minWait, latestAllowed time.Time, loc *time.Location, 
 	jitter := jitterMinutes(seed, attempt, smartMorningSpanMinutes)
 	endLocal := latestAllowed.In(loc)
 	y, m, d := endLocal.Date()
+	var fallback time.Time
 	for offset := 0; offset >= -14; offset-- {
 		cand := time.Date(y, m, d+offset, startHour, 0, 0, 0, loc).Add(jitter)
 		if cand.After(latestAllowed) {
 			continue
 		}
 		if cand.Before(minWait) {
+			// If minWait itself falls inside this day's local morning window
+			// [startHour, startHour+3), clamping to minWait stays inside the
+			// morning window instead of spilling to latestAllowed.
+			windowStart := time.Date(y, m, d+offset, startHour, 0, 0, 0, loc)
+			windowEnd := windowStart.Add(smartMorningSpanMinutes * time.Minute)
+			if !minWait.Before(windowStart) && minWait.Before(windowEnd) {
+				wd := minWait.In(loc).Weekday()
+				if wd != time.Saturday && wd != time.Sunday {
+					return minWait.UTC(), true
+				}
+				if fallback.IsZero() {
+					fallback = minWait.UTC()
+				}
+			}
 			break
 		}
-		return cand.UTC(), true
+		wd := cand.In(loc).Weekday()
+		if wd != time.Saturday && wd != time.Sunday {
+			return cand.UTC(), true
+		}
+		if fallback.IsZero() {
+			fallback = cand.UTC()
+		}
+	}
+	if !fallback.IsZero() {
+		return fallback, true
 	}
 	return time.Time{}, false
 }
@@ -295,42 +355,4 @@ func formatScheduledWindow(at time.Time, loc *time.Location, zoneName, label str
 		s = s[:maxScheduledWindowBytes]
 	}
 	return s
-}
-
-// ReplanNextAttempt recalculates the scheduled retry time and metadata for an
-// open case whose merchant dunning policy changed (tiers or retry strategy).
-func ReplanNextAttempt(policy Policy, c Case, timezone string, lastReason billing.DeclineReason, providerRetries bool) (Case, bool) {
-	if c.Wait != WaitNone || c.NextAttemptAt == nil || c.DeclinedAt == nil || c.Declines <= 0 {
-		return c, false
-	}
-	cycle := c.CycleHours()
-	declinedAt := c.DeclinedAt.UTC()
-	fixedNext, ok, err := policy.NextAttemptAt(cycle, c.Declines, declinedAt)
-	if err != nil || !ok {
-		return c, false
-	}
-	loc, zoneName := LoadTimezone(timezone)
-	next := fixedNext
-	reason := billing.DunningRetryReasonFixedSchedule
-	label := "fixed"
-	if policy.IsSmart() {
-		seed := c.InvoiceID
-		ans := Answer{
-			Decline:         declineResultForReason(lastReason),
-			At:              declinedAt,
-			ProviderRetries: providerRetries,
-			Timezone:        zoneName,
-			JitterSeed:      seed,
-		}
-		next, reason, label = smartNextAttempt(policy, c, ans, cycle, declinedAt, fixedNext, loc, seed)
-	}
-	if c.AdvisedAt != nil && c.AdvisedAt.After(next) {
-		next = c.AdvisedAt.UTC()
-		reason = billing.DunningRetryReasonNetworkAdvice
-		label = "network_advice"
-	}
-	c.NextAttemptAt = &next
-	c.RetryReason = reason
-	c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, label)
-	return c, true
 }

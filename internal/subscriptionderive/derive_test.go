@@ -2287,7 +2287,9 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.NotNil(t, gotDay3.Dunning.ResumedAt)
 		require.True(t, gotDay3.Dunning.ResumedAt.Equal(day3))
 		require.NotNil(t, gotDay3.Dunning.NextAttemptAt)
-		require.True(t, gotDay3.Dunning.NextAttemptAt.Equal(day4))
+		require.False(t, gotDay3.Dunning.NextAttemptAt.Before(day4), "smart retry must wait at least 24h")
+		require.True(t, gotDay3.Dunning.NextAttemptAt.Before(nextBill.Add(-collection.NMIDunningCutoffBeforeNextBill)), "smart retry must stay before NMI 72h cutoff")
+		require.Equal(t, billing.DunningRetryReasonPaydayWindow, gotDay3.Dunning.RetryReason)
 
 		// Day 4 and Day 5 declines exhaust on Day 5.
 		in.Attempts = append(in.Attempts,
@@ -4386,9 +4388,7 @@ func TestDerivationFixesBatch(t *testing.T) {
 func TestDerive_SmartRetryTimingParity(t *testing.T) {
 	t.Parallel()
 
-	smartPolicy, err := collection.PolicyOf(&billing.DunningPolicy{
-		RetryStrategy: billing.DunningRetryStrategySmart,
-	})
+	smartPolicy, err := collection.PolicyOf(nil)
 	require.NoError(t, err)
 
 	start := time.Date(2026, 8, 1, 18, 0, 0, 0, time.UTC)

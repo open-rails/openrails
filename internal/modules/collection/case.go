@@ -208,14 +208,6 @@ func (c Case) End(policy Policy) (time.Time, error) {
 	return c.PeriodEnd, nil
 }
 
-// Spent reports a case whose charged declines already spend policy's
-// budget for its cycle: a lowered policy ends it at its next scheduled
-// step, uncharged.
-func (c Case) Spent(policy Policy) (bool, error) {
-	most, err := policy.MaxFailures(c.CycleHours())
-	return err == nil && c.Declines >= most, err
-}
-
 // Close clears what the case scheduled; its counts stay as evidence.
 func (c *Case) Close() {
 	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt, c.ResumedAt = nil, nil, WaitNone, nil, nil
@@ -332,22 +324,17 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		seed = c.InvoiceID
 	}
 	advice, deferred := c.AdvisedAt, c.Wait == WaitAdvice
-	// A try-again answer gets the quick ladder first; it charges nothing.
+	// A try-again answer gets the automatic issuer-outage backoff ladder first;
+	// it charges nothing against the retry budget.
 	if !a.Terminal && !a.Customer && a.Decline.Transient {
 		if next, ok := policy.NextTransientAttempt(c.TransientDeclines, at); ok {
 			c.TransientDeclines++
-			reason := billing.DunningRetryReasonTransientLadder
-			label := "transient"
-			if policy.IsSmart() {
-				next = next.Add(jitterMinutes(seed, c.TransientDeclines, smartTransientJitterMinutes))
-				reason = billing.DunningRetryReasonIssuerOutageBackoff
-				label = "issuer_outage"
-			}
+			next = next.Add(jitterMinutes(seed, c.TransientDeclines, smartTransientJitterMinutes))
 			switch {
 			case advice == nil || !advice.After(next):
 				c.NextAttemptAt = &next
-				c.RetryReason = reason
-				c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, label)
+				c.RetryReason = billing.DunningRetryReasonIssuerOutageBackoff
+				c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, "issuer_outage")
 			case deferred:
 				c.NextAttemptAt = nil
 				c.RetryReason, c.ScheduledWindow = "", ""
@@ -390,13 +377,7 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 			return Decision{}, err
 		}
 		if ok {
-			if policy.IsSmart() {
-				next, reason, windowLabel = smartNextAttempt(policy, c, a, cycle, at, fixedNext, loc, seed)
-			} else {
-				next = fixedNext
-				reason = billing.DunningRetryReasonFixedSchedule
-				windowLabel = "fixed"
-			}
+			next, reason, windowLabel = smartNextAttempt(policy, c, a, cycle, at, fixedNext, loc, seed)
 		}
 	}
 	earliest := at.Add(a.RetryAfter)

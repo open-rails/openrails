@@ -386,18 +386,8 @@ payment_failover:
     error_rate_percent: 0
     # CooldownSeconds is the initial open duration in seconds before a single half-open probe is dispatched (default 60).
     cooldown_seconds: 0
-# DunningPolicy replaces the built-in dunning schedule.
+# DunningPolicy configures access and customer-retry policy around OpenRails's automatic smart dunning schedule.
 dunning_policy:
-  # RetryStrategy selects how declined charges are timed within the tier retry budget: DunningRetryStrategyFixed (default when unset: exact offsets from Tiers) or DunningRetryStrategySmart (deterministic decline-aware windows for payday, daily-limit reset, issuer-outage backoff, and local morning banking hours).
-  retry_strategy: ""
-  # Tiers are the retry schedules by billing cycle length.
-  tiers:
-      # MaxCycleHours bounds the cycles this tier schedules; 0 is every longer one.
-    - max_cycle_hours: 0
-      # RetryAfterHours are the retries after a declined renewal, in hours from the first attempt.
-      retry_after_hours: []
-  # TransientRetryMinutes are the quick retries after a transient decline, in minutes.
-  transient_retry_minutes: []
   # CustomerRetries is how many declined attempts of the customer's own (retry-now, or paying the renewal invoice) one renewal takes on one card before only another card is charged.
   customer_retries: 0
   # AccessDuringDunning is DunningAccessKeep (default: members keep access until a confirmed outcome ends it) or DunningAccessSuspend (access ends with the paid period while a declined renewal is retried).

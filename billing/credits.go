@@ -425,8 +425,8 @@ type MerchantSettings struct {
 	// PaymentFailover configures multi-PSP cascading failover and per-PSP
 	// circuit breaking for neutral-vaulted cards.
 	PaymentFailover *PaymentFailoverSettings `json:"payment_failover,omitempty" yaml:"payment_failover,omitempty"`
-	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
-	// stored policy; the built-in one applies until a merchant declares one.
+	// DunningPolicy configures access and customer-retry policy around
+	// OpenRails's automatic smart dunning schedule. Nil keeps the defaults.
 	DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`
 	// ResumedAttemptsPerDay caps the attempts the merchant's resumed dunning
 	// cases (renewals missed while OpenRails was not collecting) make together

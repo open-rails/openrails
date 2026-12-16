@@ -1,28 +1,26 @@
 package billing
 
-// DunningPolicy is a merchant's retry schedule for declined renewals. A
-// dunning case runs under the policy in force at its first decline; an edit
-// applies to the next case. Tiers (default: the built-in schedule) are
-// ordered by billing cycle: the first tier whose MaxCycleHours exceeds a
-// subscription's cycle applies, and the last tier (MaxCycleHours 0) takes
-// every longer cycle. RetryAfterHours are measured from the first decline.
-// TransientRetryMinutes (default: the built-in ladder, 5 and 30 minutes; an
-// empty list is none) is the quick ladder for processor try-again answers,
-// which does not count as dunning failures.
+// DunningPolicy controls merchant-level dunning behavior around OpenRails's
+// automatic smart retry schedule. Retry timing and attempt counts are managed
+// automatically by OpenRails using deterministic, decline-aware heuristics:
+// cycles under 4 days do not retry; 4 to 27 days take 2 retries; 28 days and
+// longer take 4 retries (5 failures total), with transient issuer/processor
+// try-again answers taking an automatic exponential backoff ladder (1h, 4h,
+// 12h plus jitter) that does not spend dunning failures. Soft declines snap
+// automatically to weekday payday mornings (1st, 15th, 25th, last business day
+// of the month, Fridays, or Monday clearing after a weekend payday,
+// 07:00-09:59 local), daily-limit resets, or weekday business-hours mornings
+// (08:00-10:59 local), capped at 15 days after the failed renewal and within
+// the cycle window and card-network retry caps.
 //
 // It governs renewals OpenRails collects: engine memberships on Stripe and
 // NMI, Solana pulls and NMI schedules; provider-owned Stripe and CCBill
-// subscriptions use the provider's dunning. Usage invoices retry on its tiers
-// too, under the policy in force at each decline. The built-in tiers end inside one
-// cycle: under 4 days no retry; 4 to 27 days +1 and +2 days; 28 days and
-// longer +2, +4, +6 and +9 days, the fifth failure terminal. A failure older
-// than its last offset plus min(24h, cycle/2) is never charged: it parks
-// unverified with access kept. An unknown cycle gets no schedule
-// (life.cadence.unknown). Per tier, scheduled, transient and customer retries
-// total at most 15 (Visa's 30-day limit), and the attempts inside any 24
-// hours at most 10 (Mastercard's); a policy past either is invalid_param.
+// subscriptions use the provider's dunning. Usage invoices retry under the
+// same built-in smart schedule. A failure older than its cycle window is never
+// charged: it parks unverified with access kept. An unknown cycle gets no
+// schedule (life.cadence.unknown).
 //
-// Soft declines and processor errors retry on schedule. Bad card data and
+// Soft declines and processor errors retry automatically. Bad card data and
 // codes the networks forbid retrying wait for a new card (awaiting_method,
 // one payment_method_update_required notice), as do Stripe advice
 // do_not_try_again or confirm_card_data, Mastercard advice 01, 03 or 21, and
@@ -40,22 +38,11 @@ package billing
 // period is read from NMI (life.rebill.missed); OpenRails charges the period
 // itself only when NMI holds no transaction and moved on (provider_skipped).
 type DunningPolicy struct {
-	// RetryStrategy selects how declined charges are timed within the tier
-	// retry budget: DunningRetryStrategyFixed (default when unset: exact
-	// offsets from Tiers) or DunningRetryStrategySmart (deterministic
-	// decline-aware windows for payday, daily-limit reset, issuer-outage
-	// backoff, and local morning banking hours).
-	RetryStrategy DunningRetryStrategy `json:"retry_strategy,omitempty"`
-	// Tiers are the retry schedules by billing cycle length.
-	Tiers []DunningTier `json:"tiers"`
-	// TransientRetryMinutes are the quick retries after a transient decline, in minutes.
-	TransientRetryMinutes *[]int `json:"transient_retry_minutes,omitempty"`
 	// CustomerRetries is how many declined attempts of the customer's own
 	// (retry-now, or paying the renewal invoice) one renewal takes on one card
 	// before only another card is charged. Nil is 3; 0 refuses any retry of a
-	// card the renewal declined; at most 9. A policy whose scheduled,
-	// transient and customer retries together could pass the card networks'
-	// reattempt limits is refused.
+	// card the renewal declined; at most 5 so automatic, transient, and
+	// customer retries stay inside card-network reattempt limits.
 	CustomerRetries *int `json:"customer_retries,omitempty"`
 	// AccessDuringDunning is DunningAccessKeep (default: members keep access
 	// until a confirmed outcome ends it) or DunningAccessSuspend (access ends
@@ -72,51 +59,26 @@ type DunningPolicy struct {
 	AccessWhileRenewalHeld DunningAccess `json:"access_while_renewal_held,omitempty"`
 }
 
-// DunningRetryStrategy selects how declined charges are timed within the
-// dunning policy's retry budget.
-type DunningRetryStrategy string
-
-const (
-	// DunningRetryStrategyFixed schedules retries at the exact offsets declared
-	// in Tiers (and TransientRetryMinutes for transient answers). This is the
-	// default when unset.
-	DunningRetryStrategyFixed DunningRetryStrategy = "fixed"
-	// DunningRetryStrategySmart schedules retries deterministically using
-	// decline-specific timing windows (payday mornings, daily-limit resets,
-	// issuer-outage exponential backoff, and customer local morning banking
-	// windows) within the declared tier budget and card-network retry caps.
-	DunningRetryStrategySmart DunningRetryStrategy = "smart"
-)
-
-// DunningRetryStrategies is every DunningRetryStrategy.
-func DunningRetryStrategies() []DunningRetryStrategy {
-	return []DunningRetryStrategy{DunningRetryStrategyFixed, DunningRetryStrategySmart}
-}
-
 // DunningRetryReason explains why the current dunning retry was scheduled at
 // its planned timestamp.
 type DunningRetryReason string
 
 const (
-	DunningRetryReasonFixedSchedule       DunningRetryReason = "fixed_schedule"
 	DunningRetryReasonPaydayWindow        DunningRetryReason = "payday_window"
 	DunningRetryReasonIssuerOutageBackoff DunningRetryReason = "issuer_outage_backoff"
 	DunningRetryReasonDailyLimitReset     DunningRetryReason = "daily_limit_reset"
 	DunningRetryReasonBusinessHoursShift  DunningRetryReason = "business_hours_shift"
 	DunningRetryReasonNetworkAdvice       DunningRetryReason = "network_advice"
-	DunningRetryReasonTransientLadder     DunningRetryReason = "transient_ladder"
 )
 
 // DunningRetryReasons is every DunningRetryReason.
 func DunningRetryReasons() []DunningRetryReason {
 	return []DunningRetryReason{
-		DunningRetryReasonFixedSchedule,
 		DunningRetryReasonPaydayWindow,
 		DunningRetryReasonIssuerOutageBackoff,
 		DunningRetryReasonDailyLimitReset,
 		DunningRetryReasonBusinessHoursShift,
 		DunningRetryReasonNetworkAdvice,
-		DunningRetryReasonTransientLadder,
 	}
 }
 
@@ -127,11 +89,3 @@ const (
 	DunningAccessKeep    DunningAccess = "keep"
 	DunningAccessSuspend DunningAccess = "suspend"
 )
-
-// DunningTier is the retry schedule for cycles shorter than MaxCycleHours.
-type DunningTier struct {
-	// MaxCycleHours bounds the cycles this tier schedules; 0 is every longer one.
-	MaxCycleHours int `json:"max_cycle_hours,omitempty"`
-	// RetryAfterHours are the retries after a declined renewal, in hours from the first attempt.
-	RetryAfterHours []int `json:"retry_after_hours,omitempty"`
-}

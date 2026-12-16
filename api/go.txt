@@ -665,13 +665,9 @@ pkg openrails/billing, const DunningAge4To7Days DunningAgeBucket = "4_7d"
 pkg openrails/billing, const DunningAge8To14Days DunningAgeBucket = "8_14d"
 pkg openrails/billing, const DunningRetryReasonBusinessHoursShift DunningRetryReason = "business_hours_shift"
 pkg openrails/billing, const DunningRetryReasonDailyLimitReset DunningRetryReason = "daily_limit_reset"
-pkg openrails/billing, const DunningRetryReasonFixedSchedule DunningRetryReason = "fixed_schedule"
 pkg openrails/billing, const DunningRetryReasonIssuerOutageBackoff DunningRetryReason = "issuer_outage_backoff"
 pkg openrails/billing, const DunningRetryReasonNetworkAdvice DunningRetryReason = "network_advice"
 pkg openrails/billing, const DunningRetryReasonPaydayWindow DunningRetryReason = "payday_window"
-pkg openrails/billing, const DunningRetryReasonTransientLadder DunningRetryReason = "transient_ladder"
-pkg openrails/billing, const DunningRetryStrategyFixed DunningRetryStrategy = "fixed"
-pkg openrails/billing, const DunningRetryStrategySmart DunningRetryStrategy = "smart"
 pkg openrails/billing, const DunningStateAwaitingMethod DunningState = "awaiting_method"
 pkg openrails/billing, const DunningStateIssuerDeferred DunningState = "issuer_deferred"
 pkg openrails/billing, const DunningStateResumedBacklog DunningState = "resumed_backlog"
@@ -1225,7 +1221,6 @@ pkg openrails/billing, func DefaultConfig() Config
 pkg openrails/billing, func DefaultPSPImportRules() []PSPImportRule
 pkg openrails/billing, func DunningAgeBuckets() []DunningAgeBucket
 pkg openrails/billing, func DunningRetryReasons() []DunningRetryReason
-pkg openrails/billing, func DunningRetryStrategies() []DunningRetryStrategy
 pkg openrails/billing, func DunningStates() []DunningState
 pkg openrails/billing, func EndReasons() []EndReason
 pkg openrails/billing, func ErrorCodeFrom(error) (ErrorCode, bool)
@@ -3081,11 +3076,7 @@ pkg openrails/billing, type DunningPolicy struct
 pkg openrails/billing, type DunningPolicy struct, AccessDuringDunning DunningAccess `json:"access_during_dunning,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, AccessWhileRenewalHeld DunningAccess `json:"access_while_renewal_held,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, CustomerRetries *int `json:"customer_retries,omitempty"`
-pkg openrails/billing, type DunningPolicy struct, RetryStrategy DunningRetryStrategy `json:"retry_strategy,omitempty"`
-pkg openrails/billing, type DunningPolicy struct, Tiers []DunningTier `json:"tiers"`
-pkg openrails/billing, type DunningPolicy struct, TransientRetryMinutes *[]int `json:"transient_retry_minutes,omitempty"`
 pkg openrails/billing, type DunningRetryReason string
-pkg openrails/billing, type DunningRetryStrategy string
 pkg openrails/billing, type DunningState string
 pkg openrails/billing, type DunningSummary struct
 pkg openrails/billing, type DunningSummary struct, Aging []DunningAgingBucket `json:"aging"`
@@ -3094,9 +3085,6 @@ pkg openrails/billing, type DunningSummary struct, NonRecoverable30d DunningBuck
 pkg openrails/billing, type DunningSummary struct, Recoverable DunningBucket `json:"recoverable"`
 pkg openrails/billing, type DunningSummary struct, ResumedBacklog DunningBucket `json:"resumed_backlog"`
 pkg openrails/billing, type DunningSummary struct, WaitingOnNewCard DunningBucket `json:"waiting_on_new_card"`
-pkg openrails/billing, type DunningTier struct
-pkg openrails/billing, type DunningTier struct, MaxCycleHours int `json:"max_cycle_hours,omitempty"`
-pkg openrails/billing, type DunningTier struct, RetryAfterHours []int `json:"retry_after_hours,omitempty"`
 pkg openrails/billing, type DuplicateResolution struct
 pkg openrails/billing, type DuplicateResolution struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type DuplicateResolution struct, CreditAmount catalog.Decimal `json:"credit_amount"`

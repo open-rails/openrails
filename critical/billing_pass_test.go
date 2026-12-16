@@ -216,13 +216,10 @@ func grantExpired(t *testing.T, client *openrails.Client, id billing.CreditGrant
 	return parseDec(t, g.ExpiredAmount, decScale(t, client, string(g.Currency)))
 }
 
-// suspendHeld declares the built-in schedule with held renewals suspended at
-// their allowance.
+// suspendHeld declares held renewals suspended at their allowance.
 func suspendHeld(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{Tiers: []billing.DunningTier{
-		{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{24, 48}}, {RetryAfterHours: []int{48, 96, 144, 216}},
-	}, AccessWhileRenewalHeld: billing.DunningAccessSuspend}
+	m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessWhileRenewalHeld: billing.DunningAccessSuspend}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 

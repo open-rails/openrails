@@ -764,17 +764,14 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		// One engine with renewals: the transient ladder, network advice and
 		// retries spaced from the decline, under the current policy.
 		c, _ := collection.CaseOf(row)
-		var retryTZ string
-		if policy.IsSmart() {
-			pmID := p.PaymentMethodID
-			var pmPtr *uuid.UUID
-			if pmID != uuid.Nil {
-				pmPtr = &pmID
-			}
-			retryTZ, err = subscriptions.ResolveCustomerTimezone(ctx, q, intent.MerchantID, p.CustomerID, pmPtr, merchantTZ)
-			if err != nil {
-				return err
-			}
+		pmID := p.PaymentMethodID
+		var pmPtr *uuid.UUID
+		if pmID != uuid.Nil {
+			pmPtr = &pmID
+		}
+		retryTZ, err := subscriptions.ResolveCustomerTimezone(ctx, q, intent.MerchantID, p.CustomerID, pmPtr, merchantTZ)
+		if err != nil {
+			return err
 		}
 		action, err = collection.Decline(policy, c, collection.Answer{Decline: classified, At: now, RetryAfter: classified.RetryAfter,
 			Customer: p.Initiator == charge.InitiatorCustomer, Timezone: retryTZ, JitterSeed: c.InvoiceID})

@@ -68,18 +68,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
   AND period_starts_at = sqlc.arg(due_at)::timestamptz AND status = 'open' AND dunning_declines IS NOT NULL
   AND num_nonnulls(next_collection_attempt_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, dunning_retry_reason, dunning_scheduled_window) > 0;
 
--- name: ListDunningReplans :many
--- A merchant's open dunning cases a policy edit re-plans: a retry scheduled
--- after a charged decline, and a renewal's wait (its card wait re-ended, its
--- member's access re-granted). Locked, on the due and wait indexes: as many
--- as cases are open.
-SELECT * FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
-  AND ((next_collection_attempt_at IS NOT NULL AND payment_status <> 'processing' AND dunning_declines > 0 AND dunning_declined_at IS NOT NULL)
-       OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
-ORDER BY id
-FOR UPDATE;
-
 -- name: ListHeldRenewalCustomers :many
 -- Customers with active, undeleted engine-collected subscriptions whose access
 -- reads access_while_renewal_held. On subscriptions_status_idx: as many as

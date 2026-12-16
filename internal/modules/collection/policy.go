@@ -4,19 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/decline"
 )
 
-// Policy is a merchant's dunning schedule as data. Tiers are ordered by cycle;
-// the first tier whose MaxCycle exceeds a billing cycle applies, and the last
-// (MaxCycle zero) takes every longer cycle. Offsets are measured from the first
-// decline. Transient is the quick ladder for processor try-again answers.
+// Policy is the effective dunning policy: OpenRails's built-in smart retry
+// schedule combined with merchant access and customer-retry preferences. Tiers
+// are ordered by cycle; the first tier whose MaxCycle exceeds a billing cycle
+// applies, and the last (MaxCycle zero) takes every longer cycle. Transient is
+// the exponential backoff ladder for transient issuer/processor answers.
 type Policy struct {
-	// Strategy selects fixed offsets (empty or fixed) or deterministic smart
-	// timing windows (smart).
-	Strategy  billing.DunningRetryStrategy
 	Tiers     []Tier
 	Transient []time.Duration
 	// CustomerRetries is how many declined attempts of the customer's own one
@@ -30,21 +25,6 @@ type Policy struct {
 	// unresolved keeps access under either policy. By default
 	// access lasts until the renewal is attempted.
 	SuspendWhenHeld bool
-}
-
-// IsSmart reports whether p uses deterministic smart retry timing.
-func (p Policy) IsSmart() bool { return p.Strategy == billing.DunningRetryStrategySmart }
-
-// EffectiveStrategy returns p.Strategy, defaulting empty to fixed.
-func (p Policy) EffectiveStrategy() billing.DunningRetryStrategy {
-	if p.Strategy == "" {
-		return billing.DunningRetryStrategyFixed
-	}
-	return p.Strategy
-}
-
-func declineResultForReason(reason billing.DeclineReason) decline.Result {
-	return decline.Result{Reason: reason}
 }
 
 // Tier is the schedule for billing cycles shorter than MaxCycle.
@@ -97,35 +77,27 @@ func WithinNMIDunningCutoff(now, nextBillingAt time.Time) bool {
 const (
 	// DefaultCustomerRetries applies when a policy names none.
 	DefaultCustomerRetries = 3
-	// MaxCustomerRetries is the most any policy may allow: what the 24-hour
-	// limit leaves beside the renewal's first attempt.
-	MaxCustomerRetries = networkAttempts24h - 1
+	// MaxCustomerRetries is the most any policy may allow while keeping the
+	// built-in automatic and transient retries inside card-network 24-hour and
+	// 30-day reattempt limits (2 busiest-day weekly + 3 transient + 5 customer = 10/24h).
+	MaxCustomerRetries = 5
 )
 
-// DefaultPolicy is the built-in schedule: no retries below 4 days, +1d/+2d
-// below 28 days, +2d/+4d/+6d/+9d from 28 days.
+// DefaultPolicy is the built-in automatic smart dunning schedule: no retries
+// below 4 days, 2 retries below 28 days, 4 retries (5 failures total) from 28
+// days, with the 1h/4h/12h transient outage backoff ladder.
 var DefaultPolicy = Policy{
 	Tiers: []Tier{
 		{MaxCycle: MinRetryCycleHours * time.Hour},
 		{MaxCycle: MonthlyCycleHours * time.Hour, Offsets: offsetsWeekly},
 		{Offsets: offsetsMonthly},
 	},
-	Transient:       TransientLadder,
+	Transient:       SmartTransientLadder,
 	CustomerRetries: DefaultCustomerRetries,
 }
 
-// Validate refuses a policy that could dun a period into the next one: every
-// tier's window (last offset + slack) must end inside the shortest cycle it
-// covers, offsets must increase, and the ladder stays short and bounded. It
-// also refuses one whose attempts on a card for one renewal (the first, every
-// scheduled and transient retry, and the customer's own) could pass the card
-// networks' limits.
+// Validate checks internal schedule invariants and card-network reattempt caps.
 func (p Policy) Validate() error {
-	switch p.Strategy {
-	case "", billing.DunningRetryStrategyFixed, billing.DunningRetryStrategySmart:
-	default:
-		return fmt.Errorf("retry_strategy must be %q or %q", billing.DunningRetryStrategyFixed, billing.DunningRetryStrategySmart)
-	}
 	if len(p.Tiers) == 0 {
 		return errors.New("dunning policy needs at least one tier")
 	}

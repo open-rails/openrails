@@ -590,50 +590,48 @@ func LoadBatchInputs(
 		locationByCustomer map[uuid.UUID]gen.ListCustomerLocationHintsRow
 		pmDetailsByID      map[uuid.UUID][]byte
 	)
-	if merchantPolicy.IsSmart() {
-		custIDSet := make(map[uuid.UUID]struct{}, len(subs))
-		pmIDSet := make(map[uuid.UUID]struct{})
-		for i := range subs {
-			if subs[i].CustomerID != uuid.Nil {
-				custIDSet[subs[i].CustomerID] = struct{}{}
-			}
-			if subs[i].PaymentMethodID != nil && *subs[i].PaymentMethodID != uuid.Nil {
-				pmIDSet[*subs[i].PaymentMethodID] = struct{}{}
-			}
+	custIDSet := make(map[uuid.UUID]struct{}, len(subs))
+	pmIDSet := make(map[uuid.UUID]struct{})
+	for i := range subs {
+		if subs[i].CustomerID != uuid.Nil {
+			custIDSet[subs[i].CustomerID] = struct{}{}
 		}
-		if len(custIDSet) > 0 {
-			custIDs := make([]uuid.UUID, 0, len(custIDSet))
-			for id := range custIDSet {
-				custIDs = append(custIDs, id)
-			}
-			hints, herr := q.ListCustomerLocationHints(ctx, gen.ListCustomerLocationHintsParams{
-				MerchantID:  merchantID,
-				CustomerIds: custIDs,
-			})
-			if herr != nil {
-				return nil, fmt.Errorf("subscription derive: list customer location hints: %w", herr)
-			}
-			locationByCustomer = make(map[uuid.UUID]gen.ListCustomerLocationHintsRow, len(hints))
-			for i := range hints {
-				locationByCustomer[hints[i].CustomerID] = hints[i]
-			}
+		if subs[i].PaymentMethodID != nil && *subs[i].PaymentMethodID != uuid.Nil {
+			pmIDSet[*subs[i].PaymentMethodID] = struct{}{}
 		}
-		if len(pmIDSet) > 0 {
-			pmIDs := make([]uuid.UUID, 0, len(pmIDSet))
-			for id := range pmIDSet {
-				pmIDs = append(pmIDs, id)
-			}
-			pms, perr := q.ListPaymentMethodBillingDetailsByIDs(ctx, gen.ListPaymentMethodBillingDetailsByIDsParams{
-				MerchantID: merchantID,
-				Ids:        pmIDs,
-			})
-			if perr != nil {
-				return nil, fmt.Errorf("subscription derive: list payment method billing details: %w", perr)
-			}
-			pmDetailsByID = make(map[uuid.UUID][]byte, len(pms))
-			for i := range pms {
-				pmDetailsByID[pms[i].ID] = pms[i].BillingDetails
-			}
+	}
+	if len(custIDSet) > 0 {
+		custIDs := make([]uuid.UUID, 0, len(custIDSet))
+		for id := range custIDSet {
+			custIDs = append(custIDs, id)
+		}
+		hints, herr := q.ListCustomerLocationHints(ctx, gen.ListCustomerLocationHintsParams{
+			MerchantID:  merchantID,
+			CustomerIds: custIDs,
+		})
+		if herr != nil {
+			return nil, fmt.Errorf("subscription derive: list customer location hints: %w", herr)
+		}
+		locationByCustomer = make(map[uuid.UUID]gen.ListCustomerLocationHintsRow, len(hints))
+		for i := range hints {
+			locationByCustomer[hints[i].CustomerID] = hints[i]
+		}
+	}
+	if len(pmIDSet) > 0 {
+		pmIDs := make([]uuid.UUID, 0, len(pmIDSet))
+		for id := range pmIDSet {
+			pmIDs = append(pmIDs, id)
+		}
+		pms, perr := q.ListPaymentMethodBillingDetailsByIDs(ctx, gen.ListPaymentMethodBillingDetailsByIDsParams{
+			MerchantID: merchantID,
+			Ids:        pmIDs,
+		})
+		if perr != nil {
+			return nil, fmt.Errorf("subscription derive: list payment method billing details: %w", perr)
+		}
+		pmDetailsByID = make(map[uuid.UUID][]byte, len(pms))
+		for i := range pms {
+			pmDetailsByID[pms[i].ID] = pms[i].BillingDetails
 		}
 	}
 
@@ -698,9 +696,7 @@ func LoadBatchInputs(
 			actsBySub[s.ID],
 			impsBySub[s.ID],
 		)
-		if merchantPolicy.IsSmart() {
-			inputs[i].RetryTimezone = resolveSubRetryTimezone(s, locationByCustomer, pmDetailsByID, mc.AccountingTimezone)
-		}
+		inputs[i].RetryTimezone = resolveSubRetryTimezone(s, locationByCustomer, pmDetailsByID, mc.AccountingTimezone)
 	}
 	return inputs, nil
 }

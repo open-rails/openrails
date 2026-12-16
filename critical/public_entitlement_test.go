@@ -989,7 +989,7 @@ func TestPublicEntitlements(t *testing.T) {
 		p.core.SetDecline("4242", "insufficient_funds")
 		a.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		dunnedOnce(t, a, sub.ID)
+		first := dunnedOnce(t, a, sub.ID)
 		switchedAt := due.Add(2 * time.Hour)
 		keptAt := switchedAt.Add(-time.Microsecond)
 		a.clock.advanceTo(keptAt)
@@ -1000,13 +1000,15 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		followed(t, fleet)
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
-		a.clock.advanceTo(due.Add(24 * time.Hour))
+		a.clock.advanceTo(*first.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		var second *billing.Subscription
 		eventually(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 2 && current.Dunning.NextRetryAt != nil
+			var err error
+			second, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && second.Dunning != nil && second.Dunning.Attempts == 2 && second.Dunning.NextRetryAt != nil
 		}, 20*time.Second, 20*time.Millisecond, "the first retry declined and the final retry is scheduled")
-		a.clock.advanceTo(due.Add(48 * time.Hour))
+		a.clock.advanceTo(*second.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)

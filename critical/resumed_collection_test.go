@@ -458,27 +458,30 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S228/keep-grace-ends-when-the-final-retry-declines-even-with-the-stop-disarmed", func(t *testing.T) {
-		n := newResumedEnds(t, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{
-				Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {RetryAfterHours: []int{24}}},
-			}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		n := newResumedEnds(t)
 		n.pause(t, 4, "202")
 		fleet := quietFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, n.a, n.sub.ID, "past_due")
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		// Run through all retries before the final one (2 retries on a weekly
+		// cycle: attempt 1 -> retry 1, attempt 2 -> final retry 2).
 		var final *time.Time
-		eventually(t, func() bool {
-			current, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
-			if err != nil || current.Dunning == nil || current.Dunning.Attempts != 1 {
-				return false
+		expectedCharges := 0
+		for attempt := 1; attempt <= 2; attempt++ {
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			expectedCharges++
+			eventually(t, func() bool {
+				current, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
+				if err != nil || current.Dunning == nil || current.Dunning.Attempts != attempt {
+					return false
+				}
+				final = current.Dunning.NextRetryAt
+				return final != nil
+			}, 20*time.Second, 20*time.Millisecond, "decline %d schedules next retry", attempt)
+			if attempt < 2 {
+				n.a.clock.advanceTo(final.Add(time.Minute))
 			}
-			final = current.Dunning.NextRetryAt
-			return final != nil
-		}, 20*time.Second, 20*time.Millisecond, "first own decline schedules the final retry")
+		}
 		armDestructive(t, n.a, false)
 		n.a.clock.advanceTo(final.Add(time.Minute))
 		hold := n.p.core.Hold(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/transact.php") }, nmimock.HoldRequest)
@@ -497,7 +500,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Nil(t, ended.Dunning)
 		require.NotNil(t, ended.EndReason)
 		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
-		require.Len(t, n.p.charges(), 2, "the final retry actually ran")
+		require.Len(t, n.p.charges(), expectedCharges+1, "the final retry actually ran")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "confirmed exhaustion ends grace")
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending queues the provider stop")
 		n.a.clock.Advance(8 * 24 * time.Hour)

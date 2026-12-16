@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -355,11 +354,6 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 				return nil
 			}
 			return stopCollectionForAgreement(ctx, s.deps.db.NewWithPgxTx(tx), invoice, now)
-		case usageChargePolicySpent:
-			if readOnly {
-				return nil
-			}
-			return endSpentCollection(ctx, s.deps.db.NewWithPgxTx(tx), invoice, now)
 		case usageChargeNoCard:
 			if readOnly {
 				return nil
@@ -464,9 +458,6 @@ const (
 	usageChargeAgreementStop
 	// usageChargeNoCard waits: no card can pay it.
 	usageChargeNoCard
-	// usageChargePolicySpent ends the case: the current policy allows no
-	// more retries.
-	usageChargePolicySpent
 	// usageChargeObserved books a payment the provider already took.
 	usageChargeObserved
 )
@@ -500,17 +491,6 @@ func (s *Collector) usageCharge(ctx context.Context, q *gen.Queries, merchantID,
 	}
 	if !eligible {
 		return usageCharge{}, nil
-	}
-	// A scheduled retry on a case the merchant's current, lowered policy
-	// already spends ends it, uncharged.
-	if c, ok := collection.CaseOf(invoice); ok && !opts.manual && c.Declines > 0 {
-		policy, err := subscriptions.DunningPolicy(ctx, s.deps.db)
-		if err != nil {
-			return usageCharge{}, err
-		}
-		if spent, err := c.Spent(policy); err == nil && spent {
-			return usageCharge{kind: usageChargePolicySpent}, nil
-		}
 	}
 	method, err := s.collectionMethodFor(ctx, q, merchantID, customerID, invoice.Currency, opts)
 	if errors.Is(err, payments.ErrAgreementRequired) && !opts.manual {
@@ -775,28 +755,6 @@ func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.Billi
 	// No attempt or decline names this stop: once stopped, the invoice is not
 	// stopped again until a card resumes it.
 	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, payments.AgreementRequiredCode, now)
-}
-
-// endSpentCollection ends a case the merchant's lowered policy spends, at its
-// due retry, and tells the customer collection stopped, as a spent schedule
-// after a decline is: a usage invoice is uncollectible, a merchant invoice
-// stays open, charged no more.
-func endSpentCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error {
-	c, _ := collection.CaseOf(invoice)
-	if invoice.Origin == string(billing.InvoiceOriginUsage) {
-		ended, err := usage.MarkUncollectible(ctx, d, invoice, now)
-		if err != nil || !ended {
-			return err
-		}
-	} else {
-		spent := c
-		spent.Close()
-		if _, err := d.Gen(ctx).SaveDunningCase(ctx, spent.Save(invoice.MerchantID, now)); err != nil {
-			return err
-		}
-	}
-	spent := collection.Decision{Outcome: collection.Exhausted, Action: decline.Retry, Case: c}
-	return queueCollectionOutcome(ctx, d, uuidutil.ChildV7(invoice.ID, fmt.Sprintf("policy_spent:%d", c.Declines)), invoice, spent, "schedule_exhausted", now)
 }
 
 // collectionInstrument freezes a collection's card and the mandate it cites:

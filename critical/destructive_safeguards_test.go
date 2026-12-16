@@ -30,10 +30,10 @@ import (
 
 func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S39/a-spent-solana-schedule-waits-past-due-while-the-switch-is-off", func(t *testing.T) {
-		// This policy retries no weekly renewal: the first refused pull spends it.
 		// Solana subscriptions are engine-owned with no external schedule delete:
-		// local ending applies immediately even while destructive_armed=false.
-		s := newSolanaWorld(t, true, solanaFixtureOptions{dunning: &billing.DunningPolicy{Tiers: []billing.DunningTier{{}}}})
+		// exhausting the weekly schedule ends locally immediately even while
+		// destructive_armed=false.
+		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
 		// The wallet can no longer pay the renewal.
@@ -41,9 +41,20 @@ func TestDestructiveSafeguards(t *testing.T) {
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 		s.clock.advanceTo(due.Add(pullMargin))
-		sends := s.wire.sends()
-		wakeOperations(t, fleet)
-		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
+		for attempt := 1; attempt <= 3; attempt++ {
+			sends := s.wire.sends()
+			wakeOperations(t, fleet)
+			eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "attempt %d is sent and refused", attempt)
+			if attempt < 3 {
+				var cur *billing.Subscription
+				eventually(t, func() bool {
+					var err error
+					cur, err = s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+					return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == attempt && cur.Dunning.NextRetryAt != nil
+				}, 20*time.Second, 20*time.Millisecond, "attempt %d schedules next smart retry", attempt)
+				s.clock.advanceTo(cur.Dunning.NextRetryAt.Add(pullMargin))
+			}
+		}
 		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionEnded

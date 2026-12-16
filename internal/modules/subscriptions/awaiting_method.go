@@ -31,10 +31,6 @@ const (
 	EndAdviceDeferred
 	// EndHeldOutcome: a held terminal outcome is due for a fresh check.
 	EndHeldOutcome
-	// EndPolicySpent: a retry came due on a case whose charged declines
-	// already spend the merchant's current, lowered policy; it ends then,
-	// uncharged.
-	EndPolicySpent
 )
 
 // waitEnded reports locked's case waiting for wait with its end come.
@@ -62,17 +58,6 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 	case EndHeldOutcome:
 		ok, err := waitEnded(ctx, d, locked, collection.WaitHeld, now)
 		return ok, "", err
-	case EndPolicySpent:
-		c, ok, err := LockCase(ctx, d, locked)
-		if err != nil || !ok || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
-			return false, "", err
-		}
-		policy, err := DunningPolicy(ctx, d)
-		if err != nil {
-			return false, "", err
-		}
-		spent, err := c.Spent(policy)
-		return spent, "", err
 	}
 	return false, "", nil
 }

@@ -1673,9 +1673,6 @@ export type DunningPlanCase = {
 }
 
 export type DunningPolicy = {
-  retry_strategy?: "fixed" | "smart"
-  tiers: DunningTier[]
-  transient_retry_minutes?: number[]
   customer_retries?: number
   access_during_dunning?: "keep" | "suspend"
   access_while_renewal_held?: "keep" | "suspend"
@@ -1688,11 +1685,6 @@ export type DunningSummary = {
   waiting_on_new_card: DunningBucket
   aging: DunningAgingBucket[]
   non_recoverable_30d: DunningBucket
-}
-
-export type DunningTier = {
-  max_cycle_hours?: number
-  retry_after_hours?: number[]
 }
 
 export type DuplicateResolution = {
@@ -2162,7 +2154,7 @@ export type InvoiceUsage = {
   amount_due: string
   collection_method: "charge_automatically" | "send_invoice"
   next_collection_attempt_at: string | null
-  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "fixed_schedule" | "issuer_outage_backoff" | "network_advice" | "payday_window" | "transient_ladder"
+  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "issuer_outage_backoff" | "network_advice" | "payday_window"
   scheduled_window?: string
   po_number: string | null
   memo: string | null
@@ -4096,7 +4088,7 @@ export type SubscriptionDunning = {
   amount: string | null
   currency: string | null
   resumed: boolean
-  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "fixed_schedule" | "issuer_outage_backoff" | "network_advice" | "payday_window" | "transient_ladder"
+  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "issuer_outage_backoff" | "network_advice" | "payday_window"
   scheduled_window?: string
 }
 

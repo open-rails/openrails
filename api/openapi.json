@@ -31520,25 +31520,6 @@
       "DunningPolicy": {
         "type": "object",
         "properties": {
-          "retry_strategy": {
-            "type": "string",
-            "enum": [
-              "fixed",
-              "smart"
-            ]
-          },
-          "tiers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DunningTier"
-            }
-          },
-          "transient_retry_minutes": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          },
           "customer_retries": {
             "type": "integer"
           },
@@ -31556,10 +31537,7 @@
               "suspend"
             ]
           }
-        },
-        "required": [
-          "tiers"
-        ]
+        }
       },
       "DunningSummary": {
         "type": "object",
@@ -31594,20 +31572,6 @@
           "aging",
           "non_recoverable_30d"
         ]
-      },
-      "DunningTier": {
-        "type": "object",
-        "properties": {
-          "max_cycle_hours": {
-            "type": "integer"
-          },
-          "retry_after_hours": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          }
-        }
       },
       "DuplicateResolution": {
         "type": "object",
@@ -34270,11 +34234,9 @@
             "enum": [
               "business_hours_shift",
               "daily_limit_reset",
-              "fixed_schedule",
               "issuer_outage_backoff",
               "network_advice",
-              "payday_window",
-              "transient_ladder"
+              "payday_window"
             ]
           },
           "scheduled_window": {
@@ -43984,11 +43946,9 @@
             "enum": [
               "business_hours_shift",
               "daily_limit_reset",
-              "fixed_schedule",
               "issuer_outage_backoff",
               "network_advice",
-              "payday_window",
-              "transient_ladder"
+              "payday_window"
             ]
           },
           "scheduled_window": {

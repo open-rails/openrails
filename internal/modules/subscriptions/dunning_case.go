@@ -2,16 +2,13 @@ package subscriptions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -260,83 +257,6 @@ func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time 
 		return sub.CurrentPeriodEndsAt.UTC()
 	}
 	return time.Time{}
-}
-
-// ReplanDunningPolicy re-plans a merchant's open dunning cases after its
-// policy changed from before (nil: unknown, everything re-derived) to after:
-// every decision reads the current policy, so the steps it derived move with
-// it. When the schedule changed, a retry scheduled after a charged decline is
-// spaced from that decline by the new interval, never before standing advice;
-// one the new policy no longer allows keeps its time, and the due pass ends
-// the case then (EndPolicySpent); a renewal's wait for a card ends the new
-// window after its start. Access during dunning is derived on read from the
-// current policy, so no per-customer rewrite is needed.
-func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, before *collection.Policy, after collection.Policy, now time.Time) error {
-	policy := after
-	schedule := before == nil || !reflect.DeepEqual(before.Tiers, after.Tiers) || before.EffectiveStrategy() != after.EffectiveStrategy()
-	if !schedule {
-		return nil
-	}
-	var merchantTZ string
-	if policy.IsSmart() {
-		if _, tz, err := DunningPolicyAndTimezone(ctx, d); err == nil {
-			merchantTZ = tz
-		}
-	}
-	rows, err := d.Gen(ctx).ListDunningReplans(ctx, merchantID)
-	if err != nil {
-		return fmt.Errorf("list open dunning cases: %w", err)
-	}
-	for _, inv := range rows {
-		c, ok := collection.CaseOf(inv)
-		if !ok {
-			continue
-		}
-		switch {
-		case c.Wait == collection.WaitNone && c.NextAttemptAt != nil && c.DeclinedAt != nil:
-			var tz string
-			if policy.IsSmart() {
-				tz, err = ResolveCustomerTimezone(ctx, d.Gen(ctx), merchantID, inv.CustomerID, inv.PaymentMethodID, merchantTZ)
-				if err != nil {
-					return err
-				}
-			}
-			updated, replanned := collection.ReplanNextAttempt(policy, c, tz, inferReplanDeclineReason(c, inv), inv.CollectionOwner == string(models.CollectionPolicyNMISchedule))
-			if !replanned {
-				continue
-			}
-			c = updated
-		case c.Wait == collection.WaitPaymentMethod && c.Renewal:
-			window, err := policy.Window(c.CycleHours())
-			if err != nil {
-				continue
-			}
-			end := c.Start().Add(window)
-			c.EndsAt = &end
-		default:
-			continue
-		}
-		if err := SaveCase(ctx, d, merchantID, c, now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func inferReplanDeclineReason(c collection.Case, inv gen.BillingInvoice) billing.DeclineReason {
-	switch c.RetryReason {
-	case billing.DunningRetryReasonPaydayWindow:
-		return billing.DeclineInsufficientFunds
-	case billing.DunningRetryReasonDailyLimitReset:
-		return billing.DeclineOverLimit
-	}
-	if len(inv.LastPaymentError) > 0 {
-		var pf billing.PaymentFailure
-		if json.Unmarshal(inv.LastPaymentError, &pf) == nil && pf.Reason != "" {
-			return pf.Reason
-		}
-	}
-	return billing.DeclineGeneric
 }
 
 // ReapplyHeldRenewalAccess is a no-op because held-renewal access is derived

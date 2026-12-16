@@ -11,48 +11,30 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 )
 
-func TestPolicyOfSmartStrategyAndValidation(t *testing.T) {
+func TestPolicyOfAutomaticSmartDefaultsAndValidation(t *testing.T) {
 	t.Parallel()
 
-	// Default / fixed preserves existing transient ladder (5m, 30m).
-	fixed, err := PolicyOf(&billing.DunningPolicy{})
-	require.NoError(t, err)
-	require.False(t, fixed.IsSmart())
-	require.Equal(t, billing.DunningRetryStrategyFixed, fixed.EffectiveStrategy())
-	require.Equal(t, TransientLadder, fixed.Transient)
+	// Nil and empty policies both use the built-in smart schedule and SmartTransientLadder (1h, 4h, 12h).
+	for _, declared := range []*billing.DunningPolicy{nil, {}} {
+		p, err := PolicyOf(declared)
+		require.NoError(t, err)
+		require.Equal(t, DefaultPolicy.Tiers, p.Tiers)
+		require.Equal(t, SmartTransientLadder, p.Transient)
+		require.Equal(t, DefaultCustomerRetries, p.CustomerRetries)
+	}
 
-	// Smart defaults to SmartTransientLadder (1h, 4h, 12h) when TransientRetryMinutes is nil.
-	smart, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	// Customer retries are capped at MaxCustomerRetries (5) to preserve card-network 24h and 30d limits.
+	validMax := MaxCustomerRetries
+	pMax, err := PolicyOf(&billing.DunningPolicy{CustomerRetries: &validMax})
 	require.NoError(t, err)
-	require.True(t, smart.IsSmart())
-	require.Equal(t, SmartTransientLadder, smart.Transient)
+	require.Equal(t, MaxCustomerRetries, pMax.CustomerRetries)
 
-	// Explicit transient overrides work up to 12h (720m), and > 720m is refused.
-	custom := []int{60, 240, 720}
-	smartCustom, err := PolicyOf(&billing.DunningPolicy{
-		RetryStrategy:         billing.DunningRetryStrategySmart,
-		TransientRetryMinutes: &custom,
-	})
-	require.NoError(t, err)
-	require.Equal(t, []time.Duration{time.Hour, 4 * time.Hour, 12 * time.Hour}, smartCustom.Transient)
-
-	tooLong := []int{721}
-	_, err = PolicyOf(&billing.DunningPolicy{
-		RetryStrategy:         billing.DunningRetryStrategySmart,
-		TransientRetryMinutes: &tooLong,
-	})
+	tooMany := MaxCustomerRetries + 1
+	_, err = PolicyOf(&billing.DunningPolicy{CustomerRetries: &tooMany})
 	require.Error(t, err)
 
-	// Invalid strategy is refused.
-	_, err = PolicyOf(&billing.DunningPolicy{RetryStrategy: "adaptive"})
-	require.Error(t, err)
-
-	// Visa 30d cap (> 15 total reattempts) and Mastercard 24h cap (> 10) still enforced.
-	custMax := 9
-	_, err = PolicyOf(&billing.DunningPolicy{
-		RetryStrategy:   billing.DunningRetryStrategySmart,
-		CustomerRetries: &custMax, // 3 transient + 9 customer + 4 monthly = 16 > 15
-	})
+	negative := -1
+	_, err = PolicyOf(&billing.DunningPolicy{CustomerRetries: &negative})
 	require.Error(t, err)
 }
 
@@ -78,7 +60,7 @@ func TestJitterMinutesDeterminismAndSpread(t *testing.T) {
 func TestSmartDeclinePaydayAndFullCycleSequence(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	loc, err := time.LoadLocation("America/New_York")
@@ -117,13 +99,15 @@ func TestSmartDeclinePaydayAndFullCycleSequence(t *testing.T) {
 		require.LessOrEqual(t, len(d.Case.ScheduledWindow), maxScheduledWindowBytes)
 
 		next := *d.Case.NextAttemptAt
-		// Strictly > 24h after prior attempt (preserves Mastercard 24h cap) and well before periodEnd.
+		// Strictly > 24h after prior attempt (preserves Mastercard 24h cap) and
+		// capped within the 15-day monthly dunning ceiling.
 		require.True(t, next.Sub(at) > 24*time.Hour, "retry %d gap %v must exceed 24h", i, next.Sub(at))
+		require.False(t, next.After(due.Add(maxRenewalDunningWindow)), "retry %d at %v must not exceed 15-day ceiling %v", i, next, due.Add(maxRenewalDunningWindow))
 		require.True(t, next.Before(periodEnd), "retry %d must precede period end", i)
 
 		local := next.In(loc)
-		isPayday := local.Day() == 1 || local.Day() == 15 || local.Weekday() == time.Friday
-		require.True(t, isPayday, "retry %d landed on %s (want 1st, 15th, or Friday)", i, local.Format(time.RFC1123))
+		require.NotEqual(t, time.Saturday, local.Weekday(), "retry %d must not land on Saturday", i)
+		require.NotEqual(t, time.Sunday, local.Weekday(), "retry %d must not land on Sunday", i)
 		require.GreaterOrEqual(t, local.Hour(), 7, "retry %d hour %d < 7", i, local.Hour())
 		require.Less(t, local.Hour(), 10, "retry %d hour %d >= 10", i, local.Hour())
 
@@ -150,7 +134,7 @@ func TestSmartDeclinePaydayAndFullCycleSequence(t *testing.T) {
 func TestSmartDeclineOverLimitDailyResetThenPayday(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	loc, err := time.LoadLocation("America/Los_Angeles")
@@ -199,13 +183,13 @@ func TestSmartDeclineOverLimitDailyResetThenPayday(t *testing.T) {
 	require.Equal(t, Retry, d2.Outcome)
 	require.Equal(t, billing.DunningRetryReasonPaydayWindow, d2.Case.RetryReason)
 	local2 := d2.Case.NextAttemptAt.In(loc)
-	require.True(t, local2.Day() == 1 || local2.Day() == 15 || local2.Weekday() == time.Friday)
+	require.True(t, isPaydayDate(local2), "retry 2 landed on %s (want weekday payday)", local2.Format(time.RFC1123))
 }
 
 func TestSmartDeclineBusinessHoursShift(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	loc, err := time.LoadLocation("Europe/London")
@@ -244,7 +228,7 @@ func TestSmartDeclineBusinessHoursShift(t *testing.T) {
 func TestSmartDeclineTransientIssuerOutageBackoff(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	due := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
@@ -299,7 +283,7 @@ func TestSmartDeclineTransientIssuerOutageBackoff(t *testing.T) {
 func TestSmartDeclineHardDeclinesAndNetworkAdviceFloor(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	due := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
@@ -363,7 +347,7 @@ func TestSmartDeclineHardDeclinesAndNetworkAdviceFloor(t *testing.T) {
 func TestSmartDeclineNMICutoffAndDSTSafety(t *testing.T) {
 	t.Parallel()
 
-	policy, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
 	// NMI 72h cutoff: 6-day remaining window on a 7-day weekly cycle -> must stay before PeriodEnd - 72h.
@@ -417,36 +401,58 @@ func TestSmartDeclineNMICutoffAndDSTSafety(t *testing.T) {
 	require.Less(t, localDST.Hour(), 11)
 }
 
-func TestReplanNextAttemptStrategySwitch(t *testing.T) {
+func TestSmartGlobalPaydaysWeekendShiftAnd15DayCap(t *testing.T) {
 	t.Parallel()
 
-	due := time.Date(2026, 9, 1, 14, 0, 0, 0, time.UTC)
-	invID := uuid.MustParse("01960000-0000-7000-8000-000000000bbb")
-	fixedNext := due.Add(48 * time.Hour)
-	c := Case{
-		InvoiceID:     invID,
-		Due:           due,
-		PeriodStart:   due,
-		PeriodEnd:     due.Add(30 * 24 * time.Hour),
-		Renewal:       true,
-		Method:        MethodChargeAutomatically,
-		Declines:      1,
-		DeclinedAt:    &due,
-		NextAttemptAt: &fixedNext,
-		RetryReason:   billing.DunningRetryReasonFixedSchedule,
-	}
-
-	smart, err := PolicyOf(&billing.DunningPolicy{RetryStrategy: billing.DunningRetryStrategySmart})
+	policy, err := PolicyOf(nil)
 	require.NoError(t, err)
 
-	replanned, ok := ReplanNextAttempt(smart, c, "America/New_York", billing.DeclineInsufficientFunds, false)
-	require.True(t, ok)
-	require.Equal(t, billing.DunningRetryReasonPaydayWindow, replanned.RetryReason)
-	require.Contains(t, replanned.ScheduledWindow, "(payday)")
-	require.False(t, replanned.NextAttemptAt.Equal(fixedNext))
+	jst, err := time.LoadLocation("Asia/Tokyo")
+	require.NoError(t, err)
 
-	backToFixed, ok := ReplanNextAttempt(DefaultPolicy, replanned, "", billing.DeclineInsufficientFunds, false)
-	require.True(t, ok)
-	require.Equal(t, billing.DunningRetryReasonFixedSchedule, backToFixed.RetryReason)
-	require.True(t, backToFixed.NextAttemptAt.Equal(fixedNext))
+	// Monday 2026-10-19 10:00 JST:
+	// - Oct 25 2026 is Sunday -> clears Monday Oct 26 (after Friday Oct 23)
+	// - Oct 31 2026 is Saturday -> last business day is Friday Oct 30
+	// - Nov 1 2026 is Sunday -> clears Monday Nov 2
+	// All 4 retries must land on weekdays inside 15 days (by Nov 3 10:00 JST).
+	due := time.Date(2026, 10, 19, 10, 0, 0, 0, jst).UTC()
+	invID := uuid.MustParse("01960000-0000-7000-8000-000000000ccc")
+	c := Case{
+		InvoiceID:   invID,
+		Due:         due,
+		PeriodStart: due,
+		PeriodEnd:   due.Add(30 * 24 * time.Hour),
+		Renewal:     true,
+		Method:      MethodChargeAutomatically,
+	}
+	nsf := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "insufficient_funds"})
+
+	wantDays := []string{"2026-10-23", "2026-10-26", "2026-10-30", "2026-11-02"}
+	at := due
+	for i, wantDate := range wantDays {
+		d, err := Decline(policy, c, Answer{
+			Decline:    nsf,
+			At:         at,
+			Timezone:   "Asia/Tokyo",
+			JitterSeed: invID,
+		})
+		require.NoError(t, err)
+		require.Equal(t, Retry, d.Outcome)
+		next := *d.Case.NextAttemptAt
+		require.False(t, next.After(due.Add(maxRenewalDunningWindow)), "retry %d must not pass 15-day cap", i+1)
+		local := next.In(jst)
+		require.Equal(t, wantDate, local.Format(time.DateOnly), "retry %d date mismatch", i+1)
+		require.True(t, isPaydayDate(local))
+		c = d.Case
+		at = next
+	}
+
+	// Verify 25th on a weekday (2026-11-25 Wednesday) and last business day on
+	// a non-Friday (2026-09-30 Wednesday) are recognized as paydays, while
+	// weekends (2026-10-25 Sunday, 2026-10-31 Saturday) are not.
+	require.True(t, isPaydayDate(time.Date(2026, 11, 25, 8, 0, 0, 0, jst)))
+	require.True(t, isPaydayDate(time.Date(2026, 9, 30, 8, 0, 0, 0, jst)))
+	require.False(t, isPaydayDate(time.Date(2026, 10, 25, 8, 0, 0, 0, jst)))
+	require.False(t, isPaydayDate(time.Date(2026, 10, 31, 8, 0, 0, 0, jst)))
+	require.True(t, isPaydayDate(time.Date(2026, 10, 26, 8, 0, 0, 0, jst)))
 }

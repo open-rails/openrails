@@ -14,26 +14,34 @@ import (
 // RemovedMerchantKeys are keys a merchant document no longer takes, with
 // what replaced them: a document naming one is refused loudly.
 var RemovedMerchantKeys = map[string]string{
-	"card_vault":                            "each card PSP names where its new cards go (psps.<key>.card_vault)",
-	"charge_psps":                           "a PSP takes new payments unless its takes_new_payments is false",
-	"rail_merchant_accounts":                "renamed psps",
-	"provider_accounts":                     "renamed psps",
-	"billing_policies":                      billingPolicyRemoved,
-	"billing_policy_bindings":               billingPolicyRemoved,
-	"billing_policy":                        billingPolicyRemoved,
-	"arrears_grace_days":                    "each usage_billing.currencies entry names its delinquency_grace_days",
-	"delegated_invoker_wasted_spend_limits": failedUsageRemoved,
-	"trust_tiers":                           trustTiersRemoved,
-	"currencies":                            "renamed pricing_units",
-	"custodians":                            "renamed card_vaults",
-	"psps.*.custodian":                      "renamed card_vault",
-	"rebills_held":                          "rebills_held was retired; set provider writes to limited (openrails merchant writes limited) to hold automated renewals and retries while allowing customer checkouts and cancellations, or full to run them",
-	"psps.*.card_entry":                     "removed: direct card pass-through is configured at the deployment level via pci_compliance: saq_d (no per-PSP toggle)",
-	"psps.*.client_subacc":                  "removed: CCBill PSPs are now one per client_accnum; configure subaccounts and default_subaccount instead",
-	"psps.*.datalink_account_level":         "removed: CCBill DataLink now always uses an account-level (All subaccounts) user",
-	"psps.*.webhook_overlap_expires_at":     "removed: webhook secret rotation now stores per-secret expiries in retiring_webhook_secrets (or webhook_secret_ring in Vault)",
-	"tax_rates":                             "built-in manual tax rates were retired; configure an external tax provider via tax.mode: external and tax_providers",
+	"card_vault":                             "each card PSP names where its new cards go (psps.<key>.card_vault)",
+	"charge_psps":                            "a PSP takes new payments unless its takes_new_payments is false",
+	"rail_merchant_accounts":                 "renamed psps",
+	"provider_accounts":                      "renamed psps",
+	"billing_policies":                       billingPolicyRemoved,
+	"billing_policy_bindings":                billingPolicyRemoved,
+	"billing_policy":                         billingPolicyRemoved,
+	"arrears_grace_days":                     "each usage_billing.currencies entry names its delinquency_grace_days",
+	"delegated_invoker_wasted_spend_limits":  failedUsageRemoved,
+	"trust_tiers":                            trustTiersRemoved,
+	"currencies":                             "renamed pricing_units",
+	"custodians":                             "renamed card_vaults",
+	"psps.*.custodian":                       "renamed card_vault",
+	"rebills_held":                           "rebills_held was retired; set provider writes to limited (openrails merchant writes limited) to hold automated renewals and retries while allowing customer checkouts and cancellations, or full to run them",
+	"psps.*.card_entry":                      "removed: direct card pass-through is configured at the deployment level via pci_compliance: saq_d (no per-PSP toggle)",
+	"psps.*.client_subacc":                   "removed: CCBill PSPs are now one per client_accnum; configure subaccounts and default_subaccount instead",
+	"psps.*.datalink_account_level":          "removed: CCBill DataLink now always uses an account-level (All subaccounts) user",
+	"psps.*.webhook_overlap_expires_at":      "removed: webhook secret rotation now stores per-secret expiries in retiring_webhook_secrets (or webhook_secret_ring in Vault)",
+	"tax_rates":                              "built-in manual tax rates were retired; configure an external tax provider via tax.mode: external and tax_providers",
+	"dunning_policy.retry_strategy":          dunningScheduleRemoved,
+	"dunning_policy.tiers":                   dunningScheduleRemoved,
+	"dunning_policy.transient_retry_minutes": dunningScheduleRemoved,
 }
+
+// dunningScheduleRemoved is why custom dunning schedule keys refuse a
+// document: OpenRails schedules smart retries automatically without merchant
+// schedule configuration.
+const dunningScheduleRemoved = "dunning retry scheduling is automatic; OpenRails picks smart retry dates automatically without merchant schedule configuration"
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
 // document: OpenRails neither bills failed usage nor cuts off an invoker.
