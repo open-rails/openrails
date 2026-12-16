@@ -155,12 +155,9 @@ func classifyProxyResponse(httpStatus int, destStatusHeader string, body []byte)
 	}
 	switch {
 	case httpStatus == http.StatusRequestTimeout || httpStatus >= 500:
-		// Destination timeout (fixed 25s) or BT-side failure that may have
-		// happened after forwarding.
 		return nil, ambiguous(fmt.Errorf("proxy returned %d with no destination status", httpStatus))
 	default:
-		// 4xx (or unexpected 2xx) without a destination status: BT answered
-		// cleanly without forwarding.
+		// A typed proxy refusal proves the request stopped at Basis Theory.
 		var envelope struct {
 			ProxyError struct {
 				Status int                 `json:"status"`
@@ -182,6 +179,6 @@ func classifyProxyResponse(httpStatus int, destStatusHeader string, body []byte)
 				Raw:    body,
 			}
 		}
-		return nil, &ProxyError{Status: httpStatus, Raw: body}
+		return nil, ambiguous(fmt.Errorf("proxy returned %d without destination status or a proxy refusal", httpStatus))
 	}
 }
