@@ -924,6 +924,26 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 	return i, err
 }
 
+const getCheckoutActionDrawRoot = `-- name: GetCheckoutActionDrawRoot :one
+SELECT COALESCE(failover_group_id, id)::uuid AS draw_root
+FROM billing.actions
+WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type GetCheckoutActionDrawRootParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+	ActionID          uuid.UUID
+}
+
+func (q *Queries) GetCheckoutActionDrawRoot(ctx context.Context, arg GetCheckoutActionDrawRootParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getCheckoutActionDrawRoot, arg.MerchantID, arg.CheckoutSessionID, arg.ActionID)
+	var draw_root uuid.UUID
+	err := row.Scan(&draw_root)
+	return draw_root, err
+}
+
 const getCheckoutDraft = `-- name: GetCheckoutDraft :one
 
 SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, credited_amount FROM billing.checkout_sessions

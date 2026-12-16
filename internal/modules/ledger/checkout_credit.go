@@ -42,6 +42,11 @@ func (b *Book) ReturnCheckoutCredit(ctx context.Context, row gen.BillingCheckout
 }
 
 func (b *Book) checkoutDrawAttempt(ctx context.Context, row gen.BillingCheckoutSession, attempt uuid.UUID) (uuid.UUID, error) {
+	if row.CollectionActionID != nil && *row.CollectionActionID == attempt {
+		return b.q.GetCheckoutActionDrawRoot(ctx, gen.GetCheckoutActionDrawRootParams{
+			MerchantID: b.merchant, CheckoutSessionID: row.ID, ActionID: attempt,
+		})
+	}
 	if row.CollectionID != nil && *row.CollectionID == attempt {
 		collection, err := b.q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: b.merchant, ID: attempt})
 		if err != nil {
