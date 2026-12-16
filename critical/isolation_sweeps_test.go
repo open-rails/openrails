@@ -64,13 +64,13 @@ var collectionKinds = map[string]string{
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
 	"tax-providers": "tax_provider", "shipping-providers": "shipping_provider", "shipping-rates": "ShippingRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
 	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
-	"duplicate-resolutions": "DuplicateResolutionID",
+	"duplicate-resolutions": "DuplicateResolutionID", "price-overrides": "CustomerPriceOverrideID", "commits": "CommitID",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
 var filterKinds = map[string]string{
 	"transaction_id": "transaction", "source_id": "grant-source", "keys": "product-key", "product_key": "product-key",
-	"key": "price-key", "price_key": "price-key",
+	"key": "price-key", "price_key": "price-key", "meter_key": "meter",
 }
 
 var billingPkg = reflect.TypeFor[billing.InvoiceID]().PkgPath()
@@ -83,7 +83,7 @@ var idTypes = func() map[string]reflect.Type {
 		billing.CreditGrantID{}, billing.CreditNoteID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{},
 		billing.ShippingRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{},
-		billing.DuplicateResolutionID{}} {
+		billing.DuplicateResolutionID{}, billing.CustomerPriceOverrideID{}, billing.CommitID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -173,11 +173,18 @@ func filters(t *testing.T, route httproutes.Route, owner, stranger party) [][2]u
 
 // body is route's request with each id field p holds a kind of set to its
 // first value, and whether it set any; nil for a route without a body.
-func (p party) body(route httproutes.Route) (any, bool) {
+func (p party) body(route httproutes.Route, now time.Time) (any, bool) {
 	if route.Request == nil {
 		return nil, false
 	}
 	v := reflect.New(reflect.TypeOf(route.Request)).Elem()
+	// These writes need valid terms to reach their customer lookup.
+	switch route.Request.(type) {
+	case billing.CreateCustomerPriceOverrideParams:
+		v.Set(reflect.ValueOf(isolationOverrideParams(now)))
+	case billing.CreateCommitParams:
+		v.Set(reflect.ValueOf(isolationCommitParams(now)))
+	}
 	set := p.set(v, 0)
 	return v.Interface(), set
 }
@@ -359,6 +366,7 @@ func (s *isolationSweep) named(p party) []string {
 func (s *isolationSweep) run(t *testing.T) {
 	t.Helper()
 	mounted := mountedKeys(t, s.a)
+	now := s.a.clock.Now()
 	var reads, writes []httproutes.Route
 	for _, route := range httproutes.Catalog() {
 		if _, ok := s.as(route); !ok || !mounted[route.Key()] {
@@ -378,8 +386,8 @@ func (s *isolationSweep) run(t *testing.T) {
 			continue
 		}
 		strangerPaths, _ := s.stranger.paths(t, route)
-		ownerBody, ownerSet := s.owner.body(route)
-		strangerBody, _ := s.stranger.body(route)
+		ownerBody, ownerSet := s.owner.body(route, now)
+		strangerBody, _ := s.stranger.body(route, now)
 		if len(wildcardKinds(t, route)) > 0 || ownerSet {
 			for i := range ownerPaths {
 				s.compare(t, route, credential, ownerPaths[i], strangerPaths[i%len(strangerPaths)], ownerBody, strangerBody)
@@ -490,6 +498,40 @@ func buyerLimitsOff(w *world) {
 	w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}}
 }
 
+func isolationOverrideParams(now time.Time) billing.CreateCustomerPriceOverrideParams {
+	return billing.CreateCustomerPriceOverrideParams{
+		MeterKey: isolationMeter, Currency: "USD", EffectiveFrom: now,
+		Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(1_000_000), DivideBy: 1}},
+	}
+}
+
+const isolationMeter = "isolation-meter"
+
+func isolationCommitParams(now time.Time) billing.CreateCommitParams {
+	starts := now.Add(time.Hour)
+	return billing.CreateCommitParams{
+		Kind: billing.CommitKindPrepaid, Currency: "USD", TotalAmount: decUSD(10_000_000),
+		StartsAt: starts, EndsAt: starts.AddDate(0, 0, 30),
+	}
+}
+
+func seedIsolationPricing(t *testing.T, a *authorityWorld, customer billing.CustomerID, p party) {
+	t.Helper()
+	ctx, now := t.Context(), a.clock.Now()
+	_, err := invoke[*billing.Meter](ctx, a.alpha, "SetMeter", isolationMeter, billing.SetMeterParams{
+		EventType: isolationMeter, ValueProperty: "units", Aggregation: catalog.AggregationSum,
+	})
+	require.NoError(t, err)
+	override, err := a.alpha.Customers().CreatePriceOverride(ctx, customer, isolationOverrideParams(now))
+	require.NoError(t, err)
+	p.add("CustomerPriceOverrideID", override.ID.String())
+	params := isolationCommitParams(now)
+	params.CustomerID = customer
+	commit, err := a.alpha.Commits().Create(ctx, params, openrails.WithIdempotencyKey("isolation-commit"))
+	require.NoError(t, err)
+	p.add("CommitID", commit.ID.String())
+}
+
 // alphaEstate is alpha's real objects of every kind a route names: alice's
 // Stripe membership with its invoice, payment, attempt, card and agreement,
 // an inquiry against it, an open invoice and checkout, catalog objects,
@@ -587,8 +629,9 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("UsageBackfillID", bf.ID.String())
 	p.add("GateSessionID", stream.String())
 	p.add("ReservationID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
-	p.add("meter", "translation-votes", "compute")
+	p.add("meter", "translation-votes", "compute", isolationMeter)
 	p.add("allowance", "votes")
+	seedIsolationPricing(t, a, alice, p)
 	_, err = a.alpha.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: decCredits(3600)})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
@@ -703,6 +746,7 @@ func TestIsolationSweeps(t *testing.T) {
 		mine.add("PaymentID", listIDs(t, a, a.aliceToken, "/v1/me/payments")...)
 		mine.add("AddressID", aliceAddr.ID.String())
 		mine.add("transaction", p.effects(t)[0].ID)
+		seedIsolationPricing(t, a, alice, mine)
 		require.Len(t, mine["InvoiceID"], 2, "the membership's paid invoice and an open one")
 		require.Len(t, mine["CheckoutSessionID"], 3, "the membership's completed checkout, an open one and her draft")
 		for _, kind := range []string{"PaymentMethodID", "MandateID", "PaymentID", "AddressID"} {

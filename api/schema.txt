@@ -12,6 +12,7 @@ migration 0008_scoped_credit_grants.up.sql sha256:90d7e6666d08e557e372f1e98679ab
 migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b911928328d70d089daa303c0f2698e98a8615404c672182ca41
 migration 0010_commits.up.sql sha256:8a66f49b20bc072aa1ff23dc8d5f0957d8d64e8ed11a59261423002818b6fcbf
 migration 0011_backfill_diffs_and_hybrid_invoices.up.sql sha256:18069c2f5097f8d8225842498a5b096d76f8006fb9b409806ca09889ece2184f
+migration 0012_drop_global_invoice_cycle_uniqueness.up.sql sha256:b6c7d0bef1dbf88a6a1f9ec54cac9c0145554435f16d94bae22e26d9485dfa24
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1695,7 +1696,6 @@ table billing.invoice_lines
   constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR (((price_id IS NOT NULL) <> (customer_price_override_id IS NOT NULL)) AND (period_starts_at IS NOT NULL))) AND ((customer_price_override_id IS NULL) OR (metered_quantity IS NOT NULL)) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   constraint invoice_lines_usage_session_id_fkey FOREIGN KEY (merchant_id, usage_session_id) REFERENCES billing.usage_sessions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
-  index CREATE UNIQUE INDEX invoice_lines_consolidated_sub_period_key ON billing.invoice_lines USING btree (merchant_id, subscription_id, subscription_item_id, price_id, service_starts_at) WHERE ((subscription_id IS NOT NULL) AND (subscription_item_id IS NOT NULL) AND (price_id IS NOT NULL) AND (service_starts_at IS NOT NULL) AND ((billing_interval_hours IS NOT NULL) OR (billing_interval_months IS NOT NULL)))
   index CREATE INDEX invoice_lines_customer_price_override_id_idx ON billing.invoice_lines USING btree (merchant_id, customer_price_override_id) WHERE (customer_price_override_id IS NOT NULL)
   index CREATE INDEX invoice_lines_customer_product_sub_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, product_id, service_ends_at) INCLUDE (invoice_id, subscription_id, subscription_item_id, service_starts_at, service_ended_at, quantity, access_duration_hours, provider_access_default, billing_interval_months, billing_interval_hours, amount) WHERE ((product_id IS NOT NULL) AND (source IS NULL))
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
