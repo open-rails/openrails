@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -170,7 +171,7 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != p.CustomerID || !payments.Chargeable(method) || normalizeRail(method.Rail) != p.Rail {
+		if method.CustomerID != p.CustomerID || !payments.Chargeable(method) || (!p.Instrument.Proxied() && normalizeRail(method.Rail) != p.Rail) {
 			return payments.ErrInstrumentChanged
 		}
 		if err := p.Instrument.Matches(method); err != nil {
@@ -181,7 +182,7 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		} else if err != nil {
 			return err
 		}
-		if p.Initiator == charge.InitiatorMerchant {
+		if p.Initiator == charge.InitiatorMerchant && !(in.FailoverHop > 0 && p.Instrument.Proxied()) {
 			if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(txdb), method, false); err != nil {
 				if errors.Is(err, payments.ErrAgreementRequired) {
 					return fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
@@ -274,6 +275,7 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 		return h.finalizeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
 	if err != nil {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe engine submission requires receipt recovery")
 	}
 	if result.PaymentIntentID == "" {

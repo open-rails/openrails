@@ -962,8 +962,8 @@ func blockedRenewalMove(ctx context.Context, d *db.DB, sub *models.Subscription,
 // Prepared renewals name the local obligation. Native calls must still match
 // their immutable remote binding; an engine call must carry its prior boundary.
 func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembershipParams) (*models.Subscription, error) {
-	if desc, ok := custodians.DescriptorOf(params.PaymentCustodian); params.PaymentPSPID != uuid.Nil && (params.Prepared == nil || params.PreviousPeriodEnd == nil || !ok || !desc.PortableAcrossPSPs || params.ProviderBill != nil) {
-		return nil, errors.New("payment account requires an accepted platform renewal")
+	if desc, ok := custodians.DescriptorOf(params.PaymentCustodian); (params.PaymentPSPID != uuid.Nil || params.PaymentRail != "") && (params.Prepared == nil || params.PreviousPeriodEnd == nil || !ok || desc.Bound || params.ProviderBill != nil) {
+		return nil, errors.New("payment account requires an accepted neutral-vault renewal")
 	}
 	repo := NewSubscriptionRepo(d)
 	if params.Prepared == nil {
@@ -993,7 +993,11 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 	if err != nil {
 		return nil, err
 	}
-	if sub.Rail != params.Rail || sub.PspID != params.Prepared.PSPID || sub.RailSubscriptionID != params.RailSubscriptionID {
+	railMismatch := sub.Rail != params.Rail
+	if params.PaymentRail != "" && params.PaymentPSPID != uuid.Nil {
+		railMismatch = false
+	}
+	if railMismatch || sub.PspID != params.Prepared.PSPID || sub.RailSubscriptionID != params.RailSubscriptionID {
 		return nil, errors.New("accepted renewal provider binding changed")
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
@@ -1017,12 +1021,21 @@ func renewalPaymentCustodian(params *RenewMembershipParams) string {
 }
 
 // renewalPaymentPSPID preserves native account binding while an accepted
-// platform renewal records the account that actually took the payment.
+// platform/neutral-vault renewal records the account that actually took the payment.
 func renewalPaymentPSPID(params *RenewMembershipParams, sub *models.Subscription) uuid.UUID {
 	if params.PaymentPSPID != uuid.Nil {
 		return params.PaymentPSPID
 	}
 	return sub.PspID
+}
+
+// renewalPaymentRail returns the rail that settled the payment, defaulting to
+// params.Rail when no cross-rail neutral-vault override is set.
+func renewalPaymentRail(params *RenewMembershipParams) models.Rail {
+	if params.PaymentRail != "" {
+		return params.PaymentRail
+	}
+	return params.Rail
 }
 
 // applySubscriptionRenewalDiscount loads any active repeating/forever discount

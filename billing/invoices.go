@@ -263,11 +263,18 @@ type InvoiceUsage struct {
 	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 	// NextCollectionAttemptAt is when the customer's collection card is
 	// charged next; null when none is scheduled.
-	NextCollectionAttemptAt *time.Time       `json:"next_collection_attempt_at"`
-	PONumber                *string          `json:"po_number"`
-	Memo                    *string          `json:"memo"`
-	Tax                     map[string]any   `json:"tax"`
-	BillingContacts         []InvoiceContact `json:"billing_contacts"`
+	NextCollectionAttemptAt *time.Time `json:"next_collection_attempt_at"`
+	// RetryReason explains why NextCollectionAttemptAt was scheduled at its
+	// planned time; omitted when no retry is scheduled.
+	RetryReason *DunningRetryReason `json:"retry_reason,omitempty"`
+	// ScheduledWindow is a human-readable summary of the local window chosen
+	// for NextCollectionAttemptAt (carrying no PII); omitted when none is
+	// scheduled.
+	ScheduledWindow *string          `json:"scheduled_window,omitempty"`
+	PONumber        *string          `json:"po_number"`
+	Memo            *string          `json:"memo"`
+	Tax             map[string]any   `json:"tax"`
+	BillingContacts []InvoiceContact `json:"billing_contacts"`
 	// Delinquent: the invoice is overdue and its customer's grace has run out,
 	// so their new usage in its currency is refused.
 	Delinquent bool `json:"delinquent"`

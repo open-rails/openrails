@@ -100,11 +100,12 @@ type shadowPSPFreshness struct {
 // across batches (dunning policy, merchant controls, PSP freshness watermarks,
 // and an in-memory price cadence cache).
 type MerchantContext struct {
-	MerchantID   uuid.UUID
-	Policy       collection.Policy
-	Controls     MerchantControls
-	pspFreshness map[uuid.UUID]shadowPSPFreshness
-	PriceCache   map[uuid.UUID]PriceCadence
+	MerchantID         uuid.UUID
+	Policy             collection.Policy
+	AccountingTimezone string
+	Controls           MerchantControls
+	pspFreshness       map[uuid.UUID]shadowPSPFreshness
+	PriceCache         map[uuid.UUID]PriceCadence
 }
 
 // LoadMerchantContext loads merchant controls and PSP freshness watermarks
@@ -154,7 +155,17 @@ func LoadDunningPolicy(ctx context.Context, d *db.DB) collection.Policy {
 	if d == nil {
 		return collection.DefaultPolicy
 	}
-	return shadowLoadDunningPolicy(ctx, d)
+	policy, _ := shadowLoadMerchantConfig(ctx, d)
+	return policy
+}
+
+// ApplyMerchantConfig loads the merchant's dunning policy and accounting
+// timezone onto mc in one config read.
+func (mc *MerchantContext) ApplyMerchantConfig(ctx context.Context, d *db.DB) {
+	if mc == nil || d == nil {
+		return
+	}
+	mc.Policy, mc.AccountingTimezone = shadowLoadMerchantConfig(ctx, d)
 }
 
 // CheckMerchantParity keyset-paginates billing.subscriptions for merchantID
@@ -189,7 +200,7 @@ func CheckMerchantParity(ctx context.Context, d *db.DB, merchantID uuid.UUID, no
 		if err != nil {
 			return err
 		}
-		mc.Policy = LoadDunningPolicy(ctx, d)
+		mc.ApplyMerchantConfig(ctx, d)
 
 		var afterID *uuid.UUID
 		for {
@@ -284,7 +295,7 @@ func ExplainSubscription(ctx context.Context, d *db.DB, merchantID, subID uuid.U
 		if err != nil {
 			return err
 		}
-		mc.Policy = LoadDunningPolicy(ctx, d)
+		mc.ApplyMerchantConfig(ctx, d)
 		inputs, err := LoadBatchInputs(ctx, q, merchantID, []gen.BillingSubscription{sub}, now, mc)
 		if err != nil {
 			return err
@@ -298,16 +309,16 @@ func ExplainSubscription(ctx context.Context, d *db.DB, merchantID, subID uuid.U
 	return derived, exp, nil
 }
 
-func shadowLoadDunningPolicy(ctx context.Context, d *db.DB) collection.Policy {
+func shadowLoadMerchantConfig(ctx context.Context, d *db.DB) (collection.Policy, string) {
 	cfg, _, err := merchantconfig.NewStore(d).Get(ctx)
 	if err != nil {
-		return collection.DefaultPolicy
+		return collection.DefaultPolicy, ""
 	}
 	policy, err := collection.PolicyOf(cfg.DunningPolicy)
 	if err != nil || len(policy.Tiers) == 0 {
-		return collection.DefaultPolicy
+		return collection.DefaultPolicy, cfg.AccountingTimezone
 	}
-	return policy
+	return policy, cfg.AccountingTimezone
 }
 
 func shadowLoadMerchantControls(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (MerchantControls, error) {
@@ -575,6 +586,57 @@ func LoadBatchInputs(
 		}
 	}
 
+	var (
+		locationByCustomer map[uuid.UUID]gen.ListCustomerLocationHintsRow
+		pmDetailsByID      map[uuid.UUID][]byte
+	)
+	if merchantPolicy.IsSmart() {
+		custIDSet := make(map[uuid.UUID]struct{}, len(subs))
+		pmIDSet := make(map[uuid.UUID]struct{})
+		for i := range subs {
+			if subs[i].CustomerID != uuid.Nil {
+				custIDSet[subs[i].CustomerID] = struct{}{}
+			}
+			if subs[i].PaymentMethodID != nil && *subs[i].PaymentMethodID != uuid.Nil {
+				pmIDSet[*subs[i].PaymentMethodID] = struct{}{}
+			}
+		}
+		if len(custIDSet) > 0 {
+			custIDs := make([]uuid.UUID, 0, len(custIDSet))
+			for id := range custIDSet {
+				custIDs = append(custIDs, id)
+			}
+			hints, herr := q.ListCustomerLocationHints(ctx, gen.ListCustomerLocationHintsParams{
+				MerchantID:  merchantID,
+				CustomerIds: custIDs,
+			})
+			if herr != nil {
+				return nil, fmt.Errorf("subscription derive: list customer location hints: %w", herr)
+			}
+			locationByCustomer = make(map[uuid.UUID]gen.ListCustomerLocationHintsRow, len(hints))
+			for i := range hints {
+				locationByCustomer[hints[i].CustomerID] = hints[i]
+			}
+		}
+		if len(pmIDSet) > 0 {
+			pmIDs := make([]uuid.UUID, 0, len(pmIDSet))
+			for id := range pmIDSet {
+				pmIDs = append(pmIDs, id)
+			}
+			pms, perr := q.ListPaymentMethodBillingDetailsByIDs(ctx, gen.ListPaymentMethodBillingDetailsByIDsParams{
+				MerchantID: merchantID,
+				Ids:        pmIDs,
+			})
+			if perr != nil {
+				return nil, fmt.Errorf("subscription derive: list payment method billing details: %w", perr)
+			}
+			pmDetailsByID = make(map[uuid.UUID][]byte, len(pms))
+			for i := range pms {
+				pmDetailsByID[pms[i].ID] = pms[i].BillingDetails
+			}
+		}
+	}
+
 	inputs := make([]Input, len(subs))
 	for i := range subs {
 		s := subs[i]
@@ -636,8 +698,42 @@ func LoadBatchInputs(
 			actsBySub[s.ID],
 			impsBySub[s.ID],
 		)
+		if merchantPolicy.IsSmart() {
+			inputs[i].RetryTimezone = resolveSubRetryTimezone(s, locationByCustomer, pmDetailsByID, mc.AccountingTimezone)
+		}
 	}
 	return inputs, nil
+}
+
+func resolveSubRetryTimezone(
+	sub gen.BillingSubscription,
+	locationByCustomer map[uuid.UUID]gen.ListCustomerLocationHintsRow,
+	pmDetailsByID map[uuid.UUID][]byte,
+	merchantTimezone string,
+) string {
+	var inputs []collection.LocationInput
+	if sub.PaymentMethodID != nil && *sub.PaymentMethodID != uuid.Nil {
+		if raw := pmDetailsByID[*sub.PaymentMethodID]; len(raw) > 0 {
+			if loc, ok := collection.LocationInputFromBillingDetails(raw); ok {
+				inputs = append(inputs, loc)
+			}
+		}
+	}
+	if hint, ok := locationByCustomer[sub.CustomerID]; ok {
+		if sub.PaymentMethodID == nil || hint.DefaultPaymentMethodID == nil || *hint.DefaultPaymentMethodID != *sub.PaymentMethodID {
+			if loc, ok := collection.LocationInputFromBillingDetails(hint.DefaultPmBillingDetails); ok {
+				inputs = append(inputs, loc)
+			}
+		}
+		if loc, ok := collection.LocationInputFromAddressJSON(hint.CustomerTaxAddress); ok {
+			inputs = append(inputs, loc)
+		}
+		if loc, ok := collection.LocationInputFromAddressJSON(hint.CustomerDefaultAddress); ok {
+			inputs = append(inputs, loc)
+		}
+	}
+	_, zone := collection.ResolveLocation(inputs, merchantTimezone)
+	return zone
 }
 
 func shadowBuildInput(
@@ -1349,24 +1445,26 @@ func shadowDecodeInvoices(rows []gen.ListSubscriptionInvoicesForDerivationRow, r
 			eff = r.DueAt.UTC()
 		}
 		out = append(out, InvoiceFact{
-			ID:                 r.ID,
-			EffectiveAt:        eff,
-			Status:             r.Status,
-			Origin:             r.Origin,
-			SourceKind:         shadowStrVal(r.SourceKind),
-			BillKind:           shadowStrVal(r.SubscriptionBillKind),
-			PeriodStartsAt:     cloneTimePtr(r.PeriodStartsAt),
-			PeriodEndsAt:       cloneTimePtr(r.PeriodEndsAt),
-			DueAt:              cloneTimePtr(r.DueAt),
-			PaidAt:             cloneTimePtr(r.CompletedAt),
-			AmountCents:        r.Total,
-			PrepaidCreditCents: r.CreditedAmount,
-			Currency:           r.Currency,
-			Reversed:           reversedInvoices[r.ID],
-			CollectionMethod:   r.CollectionMethod,
-			DunningWait:        shadowStrVal(r.DunningWait),
-			DunningResumedAt:   cloneTimePtr(r.DunningResumedAt),
-			NextAttemptAt:      cloneTimePtr(r.NextCollectionAttemptAt),
+			ID:                     r.ID,
+			EffectiveAt:            eff,
+			Status:                 r.Status,
+			Origin:                 r.Origin,
+			SourceKind:             shadowStrVal(r.SourceKind),
+			BillKind:               shadowStrVal(r.SubscriptionBillKind),
+			PeriodStartsAt:         cloneTimePtr(r.PeriodStartsAt),
+			PeriodEndsAt:           cloneTimePtr(r.PeriodEndsAt),
+			DueAt:                  cloneTimePtr(r.DueAt),
+			PaidAt:                 cloneTimePtr(r.CompletedAt),
+			AmountCents:            r.Total,
+			PrepaidCreditCents:     r.CreditedAmount,
+			Currency:               r.Currency,
+			Reversed:               reversedInvoices[r.ID],
+			CollectionMethod:       r.CollectionMethod,
+			DunningWait:            shadowStrVal(r.DunningWait),
+			DunningResumedAt:       cloneTimePtr(r.DunningResumedAt),
+			DunningRetryReason:     billing.DunningRetryReason(shadowStrVal(r.DunningRetryReason)),
+			DunningScheduledWindow: shadowStrVal(r.DunningScheduledWindow),
+			NextAttemptAt:          cloneTimePtr(r.NextCollectionAttemptAt),
 		})
 	}
 	return out

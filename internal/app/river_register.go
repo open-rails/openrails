@@ -429,6 +429,12 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	)
 	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, nmiClients, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
+	invColHandler := checkout.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock)
+	invColHandler.Breaker = r.Collector.Breaker()
+	invColHandler.PSPDisarmed = r.PSPPostureDisarmed
+	subColHandler := checkout.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock)
+	subColHandler.Breaker = r.Collector.Breaker()
+	subColHandler.PSPDisarmed = r.PSPPostureDisarmed
 	registry := intents.NewRegistry(
 		nmirail.NewNMIRecurringConfirmationHandler(r.DB, nmiClients, clock),
 		cancels,
@@ -442,8 +448,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
-		checkout.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock),
-		checkout.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock),
+		invColHandler,
+		subColHandler,
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.

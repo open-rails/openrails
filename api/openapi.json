@@ -16545,6 +16545,13 @@
             }
           },
           {
+            "name": "failover_group_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "from",
             "in": "query",
             "schema": {
@@ -31513,6 +31520,13 @@
       "DunningPolicy": {
         "type": "object",
         "properties": {
+          "retry_strategy": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "smart"
+            ]
+          },
           "tiers": {
             "type": "array",
             "items": {
@@ -34251,6 +34265,21 @@
               }
             ]
           },
+          "retry_reason": {
+            "type": "string",
+            "enum": [
+              "business_hours_shift",
+              "daily_limit_reset",
+              "fixed_schedule",
+              "issuer_outage_backoff",
+              "network_advice",
+              "payday_window",
+              "transient_ladder"
+            ]
+          },
+          "scheduled_window": {
+            "type": "string"
+          },
           "po_number": {
             "oneOf": [
               {
@@ -35080,6 +35109,9 @@
             "items": {
               "$ref": "#/components/schemas/PSPRoutingRule"
             }
+          },
+          "payment_failover": {
+            "$ref": "#/components/schemas/PaymentFailoverSettings"
           },
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"
@@ -36517,6 +36549,26 @@
           "canceled",
           "unconfirmed"
         ]
+      },
+      "PSPCircuitBreakerSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "window_seconds": {
+            "type": "integer"
+          },
+          "min_samples": {
+            "type": "integer"
+          },
+          "error_rate_percent": {
+            "type": "integer"
+          },
+          "cooldown_seconds": {
+            "type": "integer"
+          }
+        }
       },
       "PSPCredential": {
         "type": "object",
@@ -38026,6 +38078,37 @@
           },
           "sent_initial_transaction_id": {
             "type": "string"
+          },
+          "failover_group_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt_index": {
+            "type": "integer"
+          },
+          "failover_from_attempt_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome_certainty": {
+            "type": "string",
+            "enum": [
+              "definitive",
+              "pre_dispatch_refused",
+              "unknown"
+            ]
           }
         },
         "required": [
@@ -38064,7 +38147,11 @@
           "payment_method_id",
           "payment_id",
           "mandate_id",
-          "sent_initial_transaction_id"
+          "sent_initial_transaction_id",
+          "failover_group_id",
+          "attempt_index",
+          "failover_from_attempt_id",
+          "outcome_certainty"
         ]
       },
       "PaymentConfig": {
@@ -38095,6 +38182,103 @@
           "billing_fields",
           "solana"
         ]
+      },
+      "PaymentFailoverRule": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/PSPRoutingMatch"
+          },
+          "failover_psp_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "failover_psp_keys"
+        ]
+      },
+      "PaymentFailoverSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "max_hops": {
+            "type": "integer"
+          },
+          "failover_psp_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentFailoverRule"
+            }
+          },
+          "cascade_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "authentication_required",
+                "blocked_by_psp",
+                "brand_not_accepted",
+                "call_issuer",
+                "card_not_supported",
+                "communication_error",
+                "currency_not_supported",
+                "do_not_honor",
+                "duplicate_transaction",
+                "expired_card",
+                "fraudulent",
+                "gateway_rejected",
+                "generic_decline",
+                "incorrect_address",
+                "incorrect_cvc",
+                "incorrect_number",
+                "incorrect_zip",
+                "insufficient_funds",
+                "invalid_account",
+                "invalid_expiry",
+                "invalid_pin",
+                "invalid_request",
+                "issuer_unavailable",
+                "lost_card",
+                "merchant_config",
+                "no_such_issuer",
+                "over_limit",
+                "payment_page_expired",
+                "pickup_card",
+                "processing_error",
+                "restricted_card",
+                "retry_later",
+                "security_violation",
+                "stolen_card",
+                "stop_recurring",
+                "suspected_fraud",
+                "transaction_not_allowed",
+                "try_again_later",
+                "unknown",
+                "update_cardholder_data"
+              ]
+            }
+          },
+          "cascade_insufficient_funds": {
+            "type": "boolean"
+          },
+          "allow_mit": {
+            "type": "boolean"
+          },
+          "circuit_breaker": {
+            "$ref": "#/components/schemas/PSPCircuitBreakerSettings"
+          }
+        }
       },
       "PaymentFailure": {
         "type": "object",
@@ -43794,6 +43978,21 @@
           },
           "resumed": {
             "type": "boolean"
+          },
+          "retry_reason": {
+            "type": "string",
+            "enum": [
+              "business_hours_shift",
+              "daily_limit_reset",
+              "fixed_schedule",
+              "issuer_outage_backoff",
+              "network_advice",
+              "payday_window",
+              "transient_ladder"
+            ]
+          },
+          "scheduled_window": {
+            "type": "string"
           }
         },
         "required": [
@@ -45337,6 +45536,9 @@
             "items": {
               "$ref": "#/components/schemas/PSPRoutingRule"
             }
+          },
+          "payment_failover": {
+            "$ref": "#/components/schemas/PaymentFailoverSettings"
           },
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"

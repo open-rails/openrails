@@ -455,7 +455,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return errors.New("engine failure cadence contradicts its accepted agreement")
 			}
 		}
-		policy, err := DunningPolicy(ctx, db)
+		policy, merchantTZ, err := DunningPolicyAndTimezone(ctx, db)
 		if err != nil {
 			return err
 		}
@@ -468,6 +468,13 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
+		var retryTZ string
+		if policy.IsSmart() {
+			retryTZ, err = ResolveCustomerTimezone(ctx, db.Gen(ctx), subscription.MerchantID, subscription.CustomerID, subscription.PaymentMethodID, merchantTZ)
+			if err != nil {
+				return err
+			}
+		}
 		// The provider's whole answer, classified, as the usage engine reads
 		// it; its decline code alone when the caller has no more.
 		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
@@ -476,7 +483,8 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
 			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
-			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})
+			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC(),
+			Timezone: retryTZ, JitterSeed: c.InvoiceID})
 		if err != nil {
 			// An unknown cycle fails closed: nothing is retried or ended on a
 			// guessed cadence; the caller raises the operator finding.

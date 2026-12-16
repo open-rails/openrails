@@ -224,7 +224,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		if err != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: load merchant context: %w", err)
 		}
-		mc.Policy = subscriptionderive.LoadDunningPolicy(ctx, txdb)
+		mc.ApplyMerchantConfig(ctx, txdb)
 	}
 	if opts.IgnorePSPStale || providerReadCovers(ctx, before.PspID, now) {
 		mc.SetPSPNotStale(before.PspID)
@@ -746,6 +746,8 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 				Wait:              derived.Dunning.Wait,
 				EndsAt:            derived.Dunning.EndsAt,
 				ResumedAt:         derived.Dunning.ResumedAt,
+				RetryReason:       derived.Dunning.RetryReason,
+				ScheduledWindow:   derived.Dunning.ScheduledWindow,
 			}
 		}
 		held := derived.TerminalHold != nil && derived.TerminalHold.Held
@@ -1021,6 +1023,8 @@ func dunningCaseDiffers(c collection.Case, d subscriptionderive.DerivedDunningCa
 		c.TransientDeclines != d.TransientDeclines ||
 		c.Wait != d.Wait ||
 		curMethod != method ||
+		c.RetryReason != d.RetryReason ||
+		c.ScheduledWindow != d.ScheduledWindow ||
 		!sameTimePtrMicro(c.DeclinedAt, d.DeclinedAt) ||
 		!sameTimePtrMicro(c.AdvisedAt, d.AdvisedAt) ||
 		!sameTimePtrMicro(c.NextAttemptAt, d.NextAttemptAt) ||
@@ -1042,6 +1046,8 @@ func applyDerivedDunningToCase(c *collection.Case, d subscriptionderive.DerivedD
 	c.Wait = d.Wait
 	c.EndsAt = cloneTimePtrUTC(d.EndsAt)
 	c.ResumedAt = cloneTimePtrUTC(d.ResumedAt)
+	c.RetryReason = d.RetryReason
+	c.ScheduledWindow = d.ScheduledWindow
 }
 
 func sameTimePtrMicro(a, b *time.Time) bool {

@@ -208,6 +208,13 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.PSPRouting = routing
 	}
+	if in.PaymentFailover != nil {
+		failover, err := NormalizePaymentFailover(in.PaymentFailover)
+		if err != nil {
+			return Settings{}, err
+		}
+		cfg.PaymentFailover = failover
+	}
 	cfg.Tax = billing.TaxSettings{
 		Mode:            billing.TaxModeNone,
 		DefaultBehavior: billing.TaxBehaviorExclusive,

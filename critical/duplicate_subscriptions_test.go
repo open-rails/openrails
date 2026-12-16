@@ -210,7 +210,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, float64(1), local["refundable_count"])
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["totals"], "totals still show full historical billed amount")
 		require.Equal(t, map[string]any{"USD": "10000000"}, local["refundable_totals"], "only the single most recent charge within 31d is refundable")
-		require.Equal(t, "cancel_and_refund", local["recommended_action"], "a duplicate subscription is canceled and refunded")
+		require.Equal(t, "credit_and_takeover", local["recommended_action"], "convertible same-currency duplicate recommends credit_and_takeover by default")
 		actions := local["actions"].(map[string]any)
 		cancelRefund := actions["cancel_and_refund"].(map[string]any)
 		require.Equal(t, w.dupSub.String(), cancelRefund["subscription_id"])

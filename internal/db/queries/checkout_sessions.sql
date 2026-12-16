@@ -114,6 +114,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
         AND pc.status = 'requires_action'
   );
 
+-- name: AdvanceCheckoutActionCollection :execrows
+-- Re-points a processing checkout session atomically from a terminal prior
+-- failover hop to the newly admitted next-hop action.
+UPDATE billing.checkout_sessions
+SET collection_action_id = sqlc.arg(operation_id)::uuid,
+    psp_id = sqlc.arg(psp_id)::uuid,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open'
+  AND payment_status = 'processing'
+  AND collection_action_id = sqlc.arg(prev_operation_id)::uuid;
+
 -- name: SetCheckoutPaymentPending :execrows
 UPDATE billing.checkout_sessions
 SET payment_status = sqlc.arg(payment_status)::text, updated_at = sqlc.arg(now)::timestamptz

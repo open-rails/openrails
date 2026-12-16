@@ -16,6 +16,13 @@ func PolicyOf(declared *billing.DunningPolicy) (Policy, error) {
 		return DefaultPolicy, nil
 	}
 	p := Policy{CustomerRetries: DefaultCustomerRetries}
+	switch declared.RetryStrategy {
+	case "", billing.DunningRetryStrategyFixed:
+	case billing.DunningRetryStrategySmart:
+		p.Strategy = billing.DunningRetryStrategySmart
+	default:
+		return Policy{}, fmt.Errorf("dunning_policy: retry_strategy must be %q or %q", billing.DunningRetryStrategyFixed, billing.DunningRetryStrategySmart)
+	}
 	if declared.CustomerRetries != nil {
 		p.CustomerRetries = *declared.CustomerRetries
 	}
@@ -36,11 +43,15 @@ func PolicyOf(declared *billing.DunningPolicy) (Policy, error) {
 		p.Tiers = DefaultPolicy.Tiers
 	}
 	if declared.TransientRetryMinutes == nil {
-		p.Transient = TransientLadder
+		if p.IsSmart() {
+			p.Transient = SmartTransientLadder
+		} else {
+			p.Transient = TransientLadder
+		}
 	} else {
 		for _, m := range *declared.TransientRetryMinutes {
-			if m < 1 || m > 120 {
-				return Policy{}, fmt.Errorf("dunning_policy: transient retries run between 1 minute and 2 hours after the attempt")
+			if m < 1 || m > 720 {
+				return Policy{}, fmt.Errorf("dunning_policy: transient retries run between 1 minute and 12 hours after the attempt")
 			}
 			p.Transient = append(p.Transient, time.Duration(m)*time.Minute)
 		}

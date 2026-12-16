@@ -240,6 +240,9 @@ pkg openrails/billing, const AccessUpdate AccessLevel = "update"
 pkg openrails/billing, const AccountingAccrual AccountingBasis = "accrual"
 pkg openrails/billing, const AccountingCash AccountingBasis = "cash"
 pkg openrails/billing, const AttemptApproved AttemptOutcome = "approved"
+pkg openrails/billing, const AttemptCertaintyDefinitive AttemptCertainty = "definitive"
+pkg openrails/billing, const AttemptCertaintyPreDispatchRefused AttemptCertainty = "pre_dispatch_refused"
+pkg openrails/billing, const AttemptCertaintyUnknown AttemptCertainty = "unknown"
 pkg openrails/billing, const AttemptDeclined AttemptOutcome = "declined"
 pkg openrails/billing, const AttemptError AttemptOutcome = "error"
 pkg openrails/billing, const AttemptRefused AttemptOutcome = "refused"
@@ -660,6 +663,15 @@ pkg openrails/billing, const DunningAge0To3Days DunningAgeBucket = "0_3d"
 pkg openrails/billing, const DunningAge15Plus DunningAgeBucket = "15d_plus"
 pkg openrails/billing, const DunningAge4To7Days DunningAgeBucket = "4_7d"
 pkg openrails/billing, const DunningAge8To14Days DunningAgeBucket = "8_14d"
+pkg openrails/billing, const DunningRetryReasonBusinessHoursShift DunningRetryReason = "business_hours_shift"
+pkg openrails/billing, const DunningRetryReasonDailyLimitReset DunningRetryReason = "daily_limit_reset"
+pkg openrails/billing, const DunningRetryReasonFixedSchedule DunningRetryReason = "fixed_schedule"
+pkg openrails/billing, const DunningRetryReasonIssuerOutageBackoff DunningRetryReason = "issuer_outage_backoff"
+pkg openrails/billing, const DunningRetryReasonNetworkAdvice DunningRetryReason = "network_advice"
+pkg openrails/billing, const DunningRetryReasonPaydayWindow DunningRetryReason = "payday_window"
+pkg openrails/billing, const DunningRetryReasonTransientLadder DunningRetryReason = "transient_ladder"
+pkg openrails/billing, const DunningRetryStrategyFixed DunningRetryStrategy = "fixed"
+pkg openrails/billing, const DunningRetryStrategySmart DunningRetryStrategy = "smart"
 pkg openrails/billing, const DunningStateAwaitingMethod DunningState = "awaiting_method"
 pkg openrails/billing, const DunningStateIssuerDeferred DunningState = "issuer_deferred"
 pkg openrails/billing, const DunningStateResumedBacklog DunningState = "resumed_backlog"
@@ -1201,6 +1213,7 @@ pkg openrails/billing, const UsageCorrectionAmend UsageCorrectionAction = "amend
 pkg openrails/billing, const UsageCorrectionVoid UsageCorrectionAction = "void"
 pkg openrails/billing, const UsageSessionRunning UsageSessionStatus = "running"
 pkg openrails/billing, const UsageSessionStopped UsageSessionStatus = "stopped"
+pkg openrails/billing, func AttemptCertainties() []AttemptCertainty
 pkg openrails/billing, func AttemptOutcomes() []AttemptOutcome
 pkg openrails/billing, func BuyerPrices([]Price) []Price
 pkg openrails/billing, func CustomerNotificationActionRequested(string) bool
@@ -1211,6 +1224,8 @@ pkg openrails/billing, func DeclineReasons() []DeclineReason
 pkg openrails/billing, func DefaultConfig() Config
 pkg openrails/billing, func DefaultPSPImportRules() []PSPImportRule
 pkg openrails/billing, func DunningAgeBuckets() []DunningAgeBucket
+pkg openrails/billing, func DunningRetryReasons() []DunningRetryReason
+pkg openrails/billing, func DunningRetryStrategies() []DunningRetryStrategy
 pkg openrails/billing, func DunningStates() []DunningState
 pkg openrails/billing, func EndReasons() []EndReason
 pkg openrails/billing, func ErrorCodeFrom(error) (ErrorCode, bool)
@@ -1685,6 +1700,7 @@ pkg openrails/billing, type ApprovePendingActionsResult struct, Approved []Provi
 pkg openrails/billing, type ApprovePendingActionsResult struct, Skipped []PendingActionSkip `json:"skipped"`
 pkg openrails/billing, type ArmBookParams struct
 pkg openrails/billing, type ArmBookParams struct, By string `json:"by"`
+pkg openrails/billing, type AttemptCertainty string
 pkg openrails/billing, type AttemptOutcome string
 pkg openrails/billing, type Attribution struct
 pkg openrails/billing, type Attribution struct, Affiliate *string `json:"affiliate"`
@@ -3065,8 +3081,11 @@ pkg openrails/billing, type DunningPolicy struct
 pkg openrails/billing, type DunningPolicy struct, AccessDuringDunning DunningAccess `json:"access_during_dunning,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, AccessWhileRenewalHeld DunningAccess `json:"access_while_renewal_held,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, CustomerRetries *int `json:"customer_retries,omitempty"`
+pkg openrails/billing, type DunningPolicy struct, RetryStrategy DunningRetryStrategy `json:"retry_strategy,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, Tiers []DunningTier `json:"tiers"`
 pkg openrails/billing, type DunningPolicy struct, TransientRetryMinutes *[]int `json:"transient_retry_minutes,omitempty"`
+pkg openrails/billing, type DunningRetryReason string
+pkg openrails/billing, type DunningRetryStrategy string
 pkg openrails/billing, type DunningState string
 pkg openrails/billing, type DunningSummary struct
 pkg openrails/billing, type DunningSummary struct, Aging []DunningAgingBucket `json:"aging"`
@@ -3622,6 +3641,8 @@ pkg openrails/billing, type InvoiceUsage struct, NextCollectionAttemptAt *time.T
 pkg openrails/billing, type InvoiceUsage struct, PONumber *string `json:"po_number"`
 pkg openrails/billing, type InvoiceUsage struct, PeriodEndsAt time.Time `json:"period_ends_at"`
 pkg openrails/billing, type InvoiceUsage struct, PeriodStartsAt time.Time `json:"period_starts_at"`
+pkg openrails/billing, type InvoiceUsage struct, RetryReason *DunningRetryReason `json:"retry_reason,omitempty"`
+pkg openrails/billing, type InvoiceUsage struct, ScheduledWindow *string `json:"scheduled_window,omitempty"`
 pkg openrails/billing, type InvoiceUsage struct, Tax map[string]any `json:"tax"`
 pkg openrails/billing, type Limit struct
 pkg openrails/billing, type Limit struct, Amount catalog.AllowanceAmount `json:"amount"`
@@ -3811,6 +3832,7 @@ pkg openrails/billing, type MerchantSettings struct, DunningPolicy *DunningPolic
 pkg openrails/billing, type MerchantSettings struct, FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Limits map[string]Limit `json:"limits,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
+pkg openrails/billing, type MerchantSettings struct, PaymentFailover *PaymentFailoverSettings `json:"payment_failover,omitempty" yaml:"payment_failover,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, PricingUnits []PricingUnit `json:"pricing_units,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Profile *MerchantProfile `json:"profile,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, ProviderRefundAccess *ProviderRefundAccess `json:"provider_refund_access,omitempty"`
@@ -4107,6 +4129,12 @@ pkg openrails/billing, type PSPCatchUp struct, From time.Time `json:"from"`
 pkg openrails/billing, type PSPCatchUp struct, Renewed int64 `json:"renewed"`
 pkg openrails/billing, type PSPCatchUp struct, Through time.Time `json:"through"`
 pkg openrails/billing, type PSPCatchUp struct, Unconfirmed int64 `json:"unconfirmed"`
+pkg openrails/billing, type PSPCircuitBreakerSettings struct
+pkg openrails/billing, type PSPCircuitBreakerSettings struct, CooldownSeconds int `json:"cooldown_seconds,omitempty" yaml:"cooldown_seconds,omitempty"`
+pkg openrails/billing, type PSPCircuitBreakerSettings struct, Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+pkg openrails/billing, type PSPCircuitBreakerSettings struct, ErrorRatePercent int `json:"error_rate_percent,omitempty" yaml:"error_rate_percent,omitempty"`
+pkg openrails/billing, type PSPCircuitBreakerSettings struct, MinSamples int `json:"min_samples,omitempty" yaml:"min_samples,omitempty"`
+pkg openrails/billing, type PSPCircuitBreakerSettings struct, WindowSeconds int `json:"window_seconds,omitempty" yaml:"window_seconds,omitempty"`
 pkg openrails/billing, type PSPConfig struct
 pkg openrails/billing, type PSPConfig struct, AccountID string `yaml:"account_id,omitempty"`
 pkg openrails/billing, type PSPConfig struct, Archived bool `yaml:"archived,omitempty"`
@@ -4311,6 +4339,7 @@ pkg openrails/billing, type PaymentAttempt struct, AVSResult string `json:"avs_r
 pkg openrails/billing, type PaymentAttempt struct, Action string `json:"action"`
 pkg openrails/billing, type PaymentAttempt struct, AdviceCode string `json:"advice_code"`
 pkg openrails/billing, type PaymentAttempt struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type PaymentAttempt struct, AttemptIndex int `json:"attempt_index"`
 pkg openrails/billing, type PaymentAttempt struct, AttemptedAt time.Time `json:"attempted_at"`
 pkg openrails/billing, type PaymentAttempt struct, CVVResult string `json:"cvv_result"`
 pkg openrails/billing, type PaymentAttempt struct, Card *CardDetails `json:"card"`
@@ -4320,6 +4349,8 @@ pkg openrails/billing, type PaymentAttempt struct, Currency catalog.Currency `js
 pkg openrails/billing, type PaymentAttempt struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type PaymentAttempt struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type PaymentAttempt struct, DeclineCause DeclineCause `json:"decline_cause"`
+pkg openrails/billing, type PaymentAttempt struct, FailoverFromAttemptID *PaymentAttemptID `json:"failover_from_attempt_id"`
+pkg openrails/billing, type PaymentAttempt struct, FailoverGroupID *uuid.UUID `json:"failover_group_id"`
 pkg openrails/billing, type PaymentAttempt struct, ID PaymentAttemptID `json:"id"`
 pkg openrails/billing, type PaymentAttempt struct, InvoiceID *InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type PaymentAttempt struct, IssuerCode string `json:"issuer_code"`
@@ -4329,6 +4360,7 @@ pkg openrails/billing, type PaymentAttempt struct, MandateID *MandateID `json:"m
 pkg openrails/billing, type PaymentAttempt struct, NetworkAdviceCode string `json:"network_advice_code"`
 pkg openrails/billing, type PaymentAttempt struct, ObservedVia string `json:"observed_via"`
 pkg openrails/billing, type PaymentAttempt struct, Outcome AttemptOutcome `json:"outcome"`
+pkg openrails/billing, type PaymentAttempt struct, OutcomeCertainty AttemptCertainty `json:"outcome_certainty"`
 pkg openrails/billing, type PaymentAttempt struct, Owner string `json:"owner"`
 pkg openrails/billing, type PaymentAttempt struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type PaymentAttempt struct, PaymentID *PaymentID `json:"payment_id"`
@@ -4350,6 +4382,7 @@ pkg openrails/billing, type PaymentAttemptListParams struct, CVVResult []string 
 pkg openrails/billing, type PaymentAttemptListParams struct, CardEntry []string `form:"card_entry,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, CustomerID CustomerID `form:"customer_id"`
 pkg openrails/billing, type PaymentAttemptListParams struct, DeclineCause []DeclineCause `form:"decline_cause,comma"`
+pkg openrails/billing, type PaymentAttemptListParams struct, FailoverGroupID *uuid.UUID `form:"failover_group_id"`
 pkg openrails/billing, type PaymentAttemptListParams struct, From time.Time `form:"from"`
 pkg openrails/billing, type PaymentAttemptListParams struct, IDs []PaymentAttemptID `form:"ids,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, InvoiceID InvoiceID `form:"invoice_id"`
@@ -4382,6 +4415,18 @@ pkg openrails/billing, type PaymentFailedEvent struct, InvoiceID *InvoiceID `jso
 pkg openrails/billing, type PaymentFailedEvent struct, PaymentAttemptID PaymentAttemptID `json:"payment_attempt_id"`
 pkg openrails/billing, type PaymentFailedEvent struct, Reason DeclineReason `json:"reason,omitempty"`
 pkg openrails/billing, type PaymentFailedEvent struct, SubscriptionID *SubscriptionID `json:"subscription_id,omitempty"`
+pkg openrails/billing, type PaymentFailoverRule struct
+pkg openrails/billing, type PaymentFailoverRule struct, FailoverPSPKeys []string `json:"failover_psp_keys" yaml:"failover_psp_keys"`
+pkg openrails/billing, type PaymentFailoverRule struct, Match PSPRoutingMatch `json:"match,omitempty" yaml:"match,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct
+pkg openrails/billing, type PaymentFailoverSettings struct, AllowMIT bool `json:"allow_mit,omitempty" yaml:"allow_mit,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, CascadeInsufficientFunds bool `json:"cascade_insufficient_funds,omitempty" yaml:"cascade_insufficient_funds,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, CascadeReasons []DeclineReason `json:"cascade_reasons,omitempty" yaml:"cascade_reasons,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, CircuitBreaker *PSPCircuitBreakerSettings `json:"circuit_breaker,omitempty" yaml:"circuit_breaker,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, FailoverPSPKeys []string `json:"failover_psp_keys,omitempty" yaml:"failover_psp_keys,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, MaxHops *int `json:"max_hops,omitempty" yaml:"max_hops,omitempty"`
+pkg openrails/billing, type PaymentFailoverSettings struct, Rules []PaymentFailoverRule `json:"rules,omitempty" yaml:"rules,omitempty"`
 pkg openrails/billing, type PaymentFailure struct
 pkg openrails/billing, type PaymentFailure struct, Field CardField `json:"field,omitempty"`
 pkg openrails/billing, type PaymentFailure struct, Message string `json:"message"`
@@ -5494,6 +5539,8 @@ pkg openrails/billing, type SubscriptionDunning struct, PauseReason string `json
 pkg openrails/billing, type SubscriptionDunning struct, Paused bool `json:"paused"`
 pkg openrails/billing, type SubscriptionDunning struct, Resumed bool `json:"resumed"`
 pkg openrails/billing, type SubscriptionDunning struct, RetriesLeft *int `json:"retries_left"`
+pkg openrails/billing, type SubscriptionDunning struct, RetryReason *DunningRetryReason `json:"retry_reason,omitempty"`
+pkg openrails/billing, type SubscriptionDunning struct, ScheduledWindow *string `json:"scheduled_window,omitempty"`
 pkg openrails/billing, type SubscriptionDunning struct, WaitingForNewCard bool `json:"waiting_for_new_card"`
 pkg openrails/billing, type SubscriptionExplanation struct
 pkg openrails/billing, type SubscriptionExplanation struct, DerivedStatus SubscriptionStatus `json:"derived_status"`

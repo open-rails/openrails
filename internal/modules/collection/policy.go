@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/decline"
 )
 
 // Policy is a merchant's dunning schedule as data. Tiers are ordered by cycle;
@@ -11,6 +14,9 @@ import (
 // (MaxCycle zero) takes every longer cycle. Offsets are measured from the first
 // decline. Transient is the quick ladder for processor try-again answers.
 type Policy struct {
+	// Strategy selects fixed offsets (empty or fixed) or deterministic smart
+	// timing windows (smart).
+	Strategy  billing.DunningRetryStrategy
 	Tiers     []Tier
 	Transient []time.Duration
 	// CustomerRetries is how many declined attempts of the customer's own one
@@ -24,6 +30,21 @@ type Policy struct {
 	// unresolved keeps access under either policy. By default
 	// access lasts until the renewal is attempted.
 	SuspendWhenHeld bool
+}
+
+// IsSmart reports whether p uses deterministic smart retry timing.
+func (p Policy) IsSmart() bool { return p.Strategy == billing.DunningRetryStrategySmart }
+
+// EffectiveStrategy returns p.Strategy, defaulting empty to fixed.
+func (p Policy) EffectiveStrategy() billing.DunningRetryStrategy {
+	if p.Strategy == "" {
+		return billing.DunningRetryStrategyFixed
+	}
+	return p.Strategy
+}
+
+func declineResultForReason(reason billing.DeclineReason) decline.Result {
+	return decline.Result{Reason: reason}
 }
 
 // Tier is the schedule for billing cycles shorter than MaxCycle.
@@ -100,6 +121,11 @@ var DefaultPolicy = Policy{
 // scheduled and transient retry, and the customer's own) could pass the card
 // networks' limits.
 func (p Policy) Validate() error {
+	switch p.Strategy {
+	case "", billing.DunningRetryStrategyFixed, billing.DunningRetryStrategySmart:
+	default:
+		return fmt.Errorf("retry_strategy must be %q or %q", billing.DunningRetryStrategyFixed, billing.DunningRetryStrategySmart)
+	}
 	if len(p.Tiers) == 0 {
 		return errors.New("dunning policy needs at least one tier")
 	}
@@ -133,8 +159,8 @@ func (p Policy) Validate() error {
 		return errors.New("at most 3 transient retries")
 	}
 	for _, d := range p.Transient {
-		if d < time.Minute || d > 2*time.Hour {
-			return errors.New("transient retries run between 1 minute and 2 hours after the attempt")
+		if d < time.Minute || d > 12*time.Hour {
+			return errors.New("transient retries run between 1 minute and 12 hours after the attempt")
 		}
 	}
 	if p.CustomerRetries < 0 || p.CustomerRetries > MaxCustomerRetries {

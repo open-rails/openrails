@@ -558,6 +558,12 @@ type SubscriptionDunning struct {
 	// Resumed marks a renewal missed while OpenRails was not collecting: its
 	// attempts draw on the merchant's resumed_attempts_per_day.
 	Resumed bool `json:"resumed"`
+	// RetryReason explains why NextRetryAt was scheduled at its planned time;
+	// omitted when no retry is scheduled.
+	RetryReason *DunningRetryReason `json:"retry_reason,omitempty"`
+	// ScheduledWindow is a human-readable summary of the local window chosen
+	// for NextRetryAt (carrying no PII); omitted when none is scheduled.
+	ScheduledWindow *string `json:"scheduled_window,omitempty"`
 }
 
 // SubscriptionAccess is how a customer currently holds paid access: Kind

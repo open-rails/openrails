@@ -385,6 +385,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
         AND pc.status = 'requires_action'
   );
 
+-- name: AdvanceInvoiceActionCollection :execrows
+-- Re-points a processing invoice atomically from a terminal prior failover hop
+-- to the newly admitted next-hop action.
+UPDATE billing.invoices
+SET collection_action_id = sqlc.arg(operation_id)::uuid,
+    psp_id = sqlc.arg(psp_id)::uuid,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open'
+  AND payment_status = 'processing'
+  AND collection_action_id = sqlc.arg(prev_operation_id)::uuid;
+
 -- name: SetInvoicePending :execrows
 -- The live collection awaits the customer (the invoice stays open) or the
 -- provider (the payment is processing). Requires the invoice to still be in a

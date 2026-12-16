@@ -23,6 +23,7 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -54,6 +55,7 @@ type Deps struct {
 	Merchants           func() *merchants.Service
 	Posture             intents.ModeView
 	PSPDisarmed         func(uuid.UUID) bool
+	Breaker             *psphealth.Breaker
 
 	CardFailures          *abuse.FailureLedger
 	DestructiveAdmissions *destructive.Admissions
@@ -95,6 +97,7 @@ type checkoutDeps struct {
 	merchantsFn         func() *merchants.Service
 	posture             intents.ModeView
 	pspDisarmed         func(uuid.UUID) bool
+	breaker             *psphealth.Breaker
 
 	cardFailures          *abuse.FailureLedger
 	destructiveAdmissions *destructive.Admissions
@@ -129,9 +132,14 @@ func newCheckoutDeps(deps Deps) *checkoutDeps {
 	if logger == nil && database != nil {
 		logger = database.Log
 	}
+	clock := timeutil.FirstClock(deps.Clock)
+	breaker := deps.Breaker
+	if breaker == nil {
+		breaker = psphealth.NewBreaker(psphealth.WithClock(clock))
+	}
 	return &checkoutDeps{
 		db:                    database,
-		clock:                 timeutil.FirstClock(deps.Clock),
+		clock:                 clock,
 		config:                deps.Config,
 		configFn:              deps.ConfigFn,
 		log:                   logger,
@@ -150,6 +158,7 @@ func newCheckoutDeps(deps Deps) *checkoutDeps {
 		merchantsFn:           deps.Merchants,
 		posture:               deps.Posture,
 		pspDisarmed:           deps.PSPDisarmed,
+		breaker:               breaker,
 		cardFailures:          deps.CardFailures,
 		destructiveAdmissions: deps.DestructiveAdmissions,
 		checkoutOrigin:        deps.CheckoutOrigin,
@@ -244,6 +253,15 @@ func (s *Collector) Clock() clockwork.Clock {
 		return timeutil.FirstClock(nil)
 	}
 	return s.deps.clock
+}
+
+// Breaker returns the shared per-PSP health circuit breaker used across
+// checkout sales, renewals, and invoice collections.
+func (s *Collector) Breaker() *psphealth.Breaker {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.breaker
 }
 
 func (s *Collector) now() time.Time { return s.Clock().Now() }

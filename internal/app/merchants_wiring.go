@@ -237,6 +237,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	if err == nil {
 		err = merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys())
 	}
+	if err == nil {
+		err = merchantconfig.CheckPaymentFailoverPSPs(settings.Config.PaymentFailover, set.DeclaredPSPKeys())
+	}
 	if err == nil && settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !r.NetworkEnabled() {
 		err = fmt.Errorf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared)
 	}

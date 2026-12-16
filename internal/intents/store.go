@@ -91,6 +91,12 @@ type EnqueueParams struct {
 	// DefaultLease from NextAttemptAt, so its River wake defers to the producer
 	// and runs the operation only when the producer died before claiming it.
 	Inline bool
+	// FailoverGroupID links hop 0 and any cascaded backup hops into one chain.
+	FailoverGroupID *uuid.UUID
+	// FailoverHop is the zero-based hop ordinal (0 = primary, 1..2 = backup).
+	FailoverHop int16
+	// FailoverFromActionID references the terminal prior hop for FailoverHop > 0.
+	FailoverFromActionID *uuid.UUID
 }
 
 // Enqueue records the intent (idempotent) and returns the canonical row for
@@ -130,7 +136,11 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			}
 			p.PspID = target
 		}
-		p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
+		if p.FailoverHop > 0 && p.FailoverGroupID != nil {
+			p.operationID = FailoverHopOperationID(*p.FailoverGroupID, p.FailoverHop)
+		} else {
+			p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
+		}
 	}
 	isNMITierChange := p.IntentType == TypeTierChange && p.Provider == string(models.RailNMI)
 	if !isNMITierChange && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
@@ -256,7 +266,11 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			if payload.Attempt != ordinal {
 				return errors.New("engine admission changed its accepted attempt ordinal")
 			}
-			p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
+			if p.FailoverHop > 0 && p.FailoverGroupID != nil {
+				p.operationID = FailoverHopOperationID(*p.FailoverGroupID, p.FailoverHop)
+			} else {
+				p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
+			}
 		}
 		// A price migration push writing the schedule finishes first.
 		if pushing, err := d.Gen(ctx).SubscriptionSchedulePushInFlight(ctx, gen.SubscriptionSchedulePushInFlightParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, BeforeID: uuid.Max}); err != nil {
@@ -500,33 +514,36 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		}
 		var err error
 		row, err = q.EnqueueAction(ctx, gen.EnqueueActionParams{
-			ID:                  &id,
-			DestructiveActionID: p.DestructiveActionID,
-			MerchantID:          p.MerchantID,
-			Rail:                p.Provider,
-			IntentType:          p.IntentType,
-			SubscriptionID:      p.SubscriptionID,
-			PaymentID:           p.PaymentID,
-			PriceID:             p.PriceID,
-			PaymentMethodID:     p.PaymentMethodID,
-			CustomerID:          p.CustomerID,
-			InvoiceID:           p.InvoiceID,
-			Amount:              p.Amount,
-			Currency:            textOrNil(p.Currency),
-			Payload:             payload,
-			IdempotencyKey:      p.IdempotencyKey,
-			NextAttemptAt:       p.NextAttemptAt.UTC(),
-			Origin:              string(p.Origin),
-			OriginReason:        originReason,
-			Actor:               actorPtr,
-			LastFailureReason:   blockedReason,
-			Subject:             subject,
-			Credential:          credential,
-			ExpiresAt:           p.ExpiresAt,
-			PspID:               uuidPtrOrNil(p.PspID),
-			CardVaultID:         uuidPtrOrNil(p.CustodianID),
-			BlockedBy:           blockedBy,
-			HoldSeconds:         held,
+			ID:                   &id,
+			DestructiveActionID:  p.DestructiveActionID,
+			MerchantID:           p.MerchantID,
+			Rail:                 p.Provider,
+			IntentType:           p.IntentType,
+			SubscriptionID:       p.SubscriptionID,
+			PaymentID:            p.PaymentID,
+			PriceID:              p.PriceID,
+			PaymentMethodID:      p.PaymentMethodID,
+			CustomerID:           p.CustomerID,
+			InvoiceID:            p.InvoiceID,
+			Amount:               p.Amount,
+			Currency:             textOrNil(p.Currency),
+			Payload:              payload,
+			IdempotencyKey:       p.IdempotencyKey,
+			NextAttemptAt:        p.NextAttemptAt.UTC(),
+			Origin:               string(p.Origin),
+			OriginReason:         originReason,
+			Actor:                actorPtr,
+			LastFailureReason:    blockedReason,
+			Subject:              subject,
+			Credential:           credential,
+			ExpiresAt:            p.ExpiresAt,
+			PspID:                uuidPtrOrNil(p.PspID),
+			CardVaultID:          uuidPtrOrNil(p.CustodianID),
+			BlockedBy:            blockedBy,
+			HoldSeconds:          held,
+			FailoverGroupID:      p.FailoverGroupID,
+			FailoverHop:          p.FailoverHop,
+			FailoverFromActionID: p.FailoverFromActionID,
 		})
 		if err != nil {
 			return err

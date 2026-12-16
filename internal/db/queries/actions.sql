@@ -18,7 +18,8 @@ INSERT INTO billing.actions (
     payment_method_id, customer_id, invoice_id, amount, currency,
     payload, idempotency_key, status, next_attempt_at, origin, origin_reason,
     actor, last_failure_reason, subject, credential, expires_at, psp_id, card_vault_id, destructive_action_id,
-    blocked_by, lease_expires_at, created_at
+    blocked_by, lease_expires_at, created_at,
+    failover_group_id, failover_hop, failover_from_action_id
 ) VALUES (
     COALESCE(sqlc.narg(id)::uuid, uuidv7()), sqlc.arg(merchant_id), sqlc.arg(rail), sqlc.arg(intent_type),
     sqlc.narg(subscription_id), sqlc.narg(payment_id), sqlc.narg(price_id),
@@ -29,7 +30,8 @@ INSERT INTO billing.actions (
     sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(last_failure_reason), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
     sqlc.narg(psp_id)::uuid, sqlc.narg(card_vault_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
     sqlc.narg(blocked_by)::uuid,
-    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp()
+    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp(),
+    sqlc.narg(failover_group_id)::uuid, sqlc.arg(failover_hop)::smallint, sqlc.narg(failover_from_action_id)::uuid
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
@@ -1294,3 +1296,22 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND intent_type = 'nmi_schedule_takeover'
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
 LIMIT 1;
+
+-- name: GetLatestActionByFailoverGroup :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND failover_group_id = sqlc.arg(failover_group_id)::uuid
+ORDER BY failover_hop DESC
+LIMIT 1;
+
+-- name: ListActionsByFailoverGroup :many
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND failover_group_id = sqlc.arg(failover_group_id)::uuid
+ORDER BY failover_hop ASC;
+
+-- name: LockActionForFailover :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+FOR UPDATE;

@@ -94,12 +94,13 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 		if err != nil {
 			return err
 		}
+		payRail := renewalPaymentRail(params)
 		payment := &gen.BillingPayment{
 			ID: uuidutil.NewV7(), CustomerID: subscription.CustomerID, SubscriptionID: &subscription.ID,
-			Rail: payments.RailPtr(params.Rail), PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
+			Rail: payments.RailPtr(payRail), PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
 			Amount: amount, Currency: currency, Metadata: rawMeta, OccurredAt: now, CreatedAt: now,
 		}
-		if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
+		if tt := payments.DefaultTokenType(string(payRail), renewalPaymentCustodian(params)); tt != "" {
 			payment.TokenType = &tt
 		}
 		recorded, err := renewalBill(ctx, db, params, subscription, payment, now)
@@ -108,7 +109,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 			return fmt.Errorf("failed to persist confirmed charge: %w", err)
 		}
 		if !created {
-			existing, err := payments.NewPaymentService(db, s.Clock()).GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
+			existing, err := payments.NewPaymentService(db, s.Clock()).GetByPSPTransactionID(ctx, payRail, params.TransactionID)
 			if err != nil {
 				return err
 			}
@@ -341,11 +342,12 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if err != nil {
 				return err
 			}
+			payRail := renewalPaymentRail(params)
 			payment := &gen.BillingPayment{
 				ID:             uuidutil.NewV7(),
 				CustomerID:     subscription.CustomerID,
 				SubscriptionID: &subscription.ID,
-				Rail:           payments.RailPtr(params.Rail),
+				Rail:           payments.RailPtr(payRail),
 				PspID:          new(renewalPaymentPSPID(params, subscription)),
 				TransactionID:  params.TransactionID,
 				Amount:         amount,
@@ -354,7 +356,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				OccurredAt:     purchasedAt,
 				CreatedAt:      now,
 			}
-			if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
+			if tt := payments.DefaultTokenType(string(payRail), renewalPaymentCustodian(params)); tt != "" {
 				payment.TokenType = &tt
 			}
 			recorded, err := renewalBill(ctx, db, params, subscription, payment, now)
@@ -363,7 +365,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				return fmt.Errorf("failed to persist renewal payment marker: %w", err)
 			}
 			if !created {
-				existingPayment, loadErr := paymentService.GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
+				existingPayment, loadErr := paymentService.GetByPSPTransactionID(ctx, payRail, params.TransactionID)
 				if loadErr != nil {
 					return fmt.Errorf("failed to load duplicate renewal payment marker: %w", loadErr)
 				}

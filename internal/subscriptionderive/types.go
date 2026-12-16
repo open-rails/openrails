@@ -309,28 +309,30 @@ type ObservationFact struct {
 
 // InvoiceFact is a subscription invoice fact.
 type InvoiceFact struct {
-	ID                 uuid.UUID
-	EffectiveAt        time.Time
-	Status             string
-	Origin             string
-	SourceKind         string
-	BillKind           string
-	PeriodStartsAt     *time.Time
-	PeriodEndsAt       *time.Time
-	DueAt              *time.Time
-	PaidAt             *time.Time
-	AmountCents        int64
-	PrepaidCreditCents int64
-	Currency           string
-	Reversed           bool
-	KeepCanceled       bool
-	CollectionMethod   string
-	DunningWait        string
-	DunningResumedAt   *time.Time
-	NextAttemptAt      *time.Time
-	PriceID            uuid.UUID
-	ProductID          uuid.UUID
-	Quantity           *int
+	ID                     uuid.UUID
+	EffectiveAt            time.Time
+	Status                 string
+	Origin                 string
+	SourceKind             string
+	BillKind               string
+	PeriodStartsAt         *time.Time
+	PeriodEndsAt           *time.Time
+	DueAt                  *time.Time
+	PaidAt                 *time.Time
+	AmountCents            int64
+	PrepaidCreditCents     int64
+	Currency               string
+	Reversed               bool
+	KeepCanceled           bool
+	CollectionMethod       string
+	DunningWait            string
+	DunningResumedAt       *time.Time
+	DunningRetryReason     billing.DunningRetryReason
+	DunningScheduledWindow string
+	NextAttemptAt          *time.Time
+	PriceID                uuid.UUID
+	ProductID              uuid.UUID
+	Quantity               *int
 }
 
 // PaymentFact is a settled or failed payment record.
@@ -455,6 +457,7 @@ type Input struct {
 	CreatedAt          time.Time
 	Now                time.Time
 	Policy             collection.Policy
+	RetryTimezone      string
 	PriceCadence       PriceCadence
 	PriceCadences      map[uuid.UUID]PriceCadence
 	Controls           MerchantControls
@@ -497,6 +500,8 @@ type DerivedDunningCase struct {
 	Wait               collection.Wait
 	EndsAt             *time.Time
 	ResumedAt          *time.Time
+	RetryReason        billing.DunningRetryReason
+	ScheduledWindow    string
 	State              *models.DunningState
 	TerminalOutcome    collection.Outcome
 	TerminalAt         *time.Time

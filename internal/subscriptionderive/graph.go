@@ -67,6 +67,7 @@ type subscriptionDAG struct {
 	inImportBook    *causalgraph.InputNode[[]ImportBookFact]
 	inActions       *causalgraph.InputNode[[]ActionFact]
 	inPolicy        *causalgraph.InputNode[collection.Policy]
+	inRetryTimezone *causalgraph.InputNode[string]
 	inEvidenceFloor *causalgraph.InputNode[time.Time]
 	inHistoryCursor *causalgraph.InputNode[*time.Time]
 	inControls      *causalgraph.InputNode[controlsInput]
@@ -157,7 +158,13 @@ func buildSubscriptionDAG() *subscriptionDAG {
 		if tiers == 0 {
 			tiers = len(collection.DefaultPolicy.Tiers)
 		}
-		return fmt.Sprintf("tiers=%d", tiers)
+		return fmt.Sprintf("tiers=%d strategy=%s", tiers, v.EffectiveStrategy())
+	})
+	d.inRetryTimezone = causalgraph.AddInput[string](g, "retry_timezone", func(a, b string) bool { return a == b }, func(v string) string {
+		if v == "" {
+			return "UTC"
+		}
+		return v
 	})
 	d.inEvidenceFloor = causalgraph.AddInput[time.Time](g, "evidence_floor", equalTime, func(v time.Time) string {
 		return fmtDate(v)
@@ -339,6 +346,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 			d.nodeCycleLedger,
 			d.nodeCanonical,
 			d.inPolicy,
+			d.inRetryTimezone,
 			d.inEvidenceFloor,
 			d.inHistoryCursor,
 			d.inNow,
@@ -360,6 +368,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 			s2 := causalgraph.Read(ctx, d.nodeCycleLedger)
 			can := causalgraph.Read(ctx, d.nodeCanonical)
 			policy := causalgraph.Read(ctx, d.inPolicy)
+			retryTimezone := causalgraph.Read(ctx, d.inRetryTimezone)
 			evidenceFloor := causalgraph.Read(ctx, d.inEvidenceFloor)
 			if len(policy.Tiers) == 0 {
 				policy = collection.DefaultPolicy
@@ -379,6 +388,7 @@ func buildSubscriptionDAG() *subscriptionDAG {
 					CreatedAt:          id.CreatedAt,
 					Now:                now,
 					Policy:             policy,
+					RetryTimezone:      retryTimezone,
 					Controls: MerchantControls{
 						EvidenceFloor: evidenceFloor,
 						HistoryCursor: cloneTimePtr(historyCursor),
@@ -559,6 +569,7 @@ func NewSession(in Input) *SubscriptionSession {
 	causalgraph.Set(s.sess, dag.inImportBook, slices.Clone(in.ImportBooks))
 	causalgraph.Set(s.sess, dag.inActions, slices.Clone(in.Actions))
 	causalgraph.Set(s.sess, dag.inPolicy, in.Policy)
+	causalgraph.Set(s.sess, dag.inRetryTimezone, in.RetryTimezone)
 	causalgraph.Set(s.sess, dag.inEvidenceFloor, in.Controls.EvidenceFloor)
 	causalgraph.Set(s.sess, dag.inHistoryCursor, cloneTimePtr(in.Controls.HistoryCursor))
 	causalgraph.Set(s.sess, dag.inControls, controlsInput{
@@ -857,6 +868,8 @@ func dunningCaseEq(a, b *DerivedDunningCase) bool {
 		a.Wait == b.Wait &&
 		equalTimePtr(a.EndsAt, b.EndsAt) &&
 		equalTimePtr(a.ResumedAt, b.ResumedAt) &&
+		a.RetryReason == b.RetryReason &&
+		a.ScheduledWindow == b.ScheduledWindow &&
 		reflect.DeepEqual(a.State, b.State) &&
 		a.TerminalOutcome == b.TerminalOutcome &&
 		equalTimePtr(a.TerminalAt, b.TerminalAt) &&

@@ -56,6 +56,7 @@ func resolveStage3(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	dunning.Open = true
 	dunning.NextAttemptAt, dunning.EndsAt, dunning.TerminalAt = nil, nil, nil
 	dunning.Wait, dunning.TerminalOutcome, dunning.TerminalCertainty = collection.WaitNone, 0, ""
+	dunning.RetryReason, dunning.ScheduledWindow = "", ""
 	c := dunningToCollectionCase(*dunning)
 	dunning.State = collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
 	return dunning
@@ -79,7 +80,9 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 
 	periodEnd := resolveDunningPeriodEnd(ci, st, due)
 	method := resolveOpenInvoiceMethod(ci, due)
+	invoiceID := resolveDunningInvoiceID(ci, due)
 	c := collection.Case{
+		InvoiceID:   invoiceID,
 		Due:         due,
 		PeriodStart: due,
 		PeriodEnd:   periodEnd,
@@ -273,6 +276,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				// Resumed collection opens a fresh case on Due so earlier declines
 				// during a pause do not consume this case's retry budget.
 				c = collection.Case{
+					InvoiceID:     invoiceID,
 					Due:           due,
 					PeriodStart:   due,
 					PeriodEnd:     periodEnd,
@@ -313,6 +317,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				c.Wait = collection.WaitPaymentMethod
 				c.NextAttemptAt = nil
 				c.AdvisedAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 					end := c.Start().Add(w)
 					c.EndsAt = &end
@@ -323,6 +328,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 				c.Wait = collection.WaitPaymentMethod
 				c.NextAttemptAt = nil
 				c.AdvisedAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 					end := c.Start().Add(w)
 					c.EndsAt = &end
@@ -344,6 +350,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			c.Wait = collection.WaitNone
 			c.EndsAt = nil
 			c.NextAttemptAt = &at
+			c.RetryReason, c.ScheduledWindow = "", ""
 			if most, err := ci.policy.MaxFailures(c.CycleHours()); err == nil && c.Declines >= most {
 				c.Declines = most - 1
 			}
@@ -360,6 +367,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			if out.Open && out.TerminalOutcome == 0 {
 				waitEnd := ev.fact.PassOver.NextBillingAt.Add(PeriodGrace)
 				c.NextAttemptAt, c.AdvisedAt = nil, nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}
@@ -377,6 +385,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 		c.Wait = collection.WaitPaymentMethod
 		c.NextAttemptAt = nil
 		c.AdvisedAt = nil
+		c.RetryReason, c.ScheduledWindow = "", ""
 		if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 			end := c.Start().Add(w)
 			c.EndsAt = &end
@@ -433,6 +442,7 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 			if next.After(due) && collection.WithinNMIDunningCutoff(ci.now, next) {
 				waitEnd := next.Add(PeriodGrace)
 				c.NextAttemptAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}
@@ -448,6 +458,8 @@ func replayDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedD
 	out.Wait = c.Wait
 	out.EndsAt = cloneTimePtr(c.EndsAt)
 	out.ResumedAt = cloneTimePtr(c.ResumedAt)
+	out.RetryReason = c.RetryReason
+	out.ScheduledWindow = c.ScheduledWindow
 	out.State = collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
 
 	return out
@@ -654,6 +666,31 @@ func resolveOpenInvoiceMethod(ci canonicalInput, due time.Time) string {
 	return collection.MethodChargeAutomatically
 }
 
+// resolveDunningInvoiceID resolves the renewal invoice ID for due so smart
+// retry jitter uses the exact same seed as live collection.Decline.
+func resolveDunningInvoiceID(ci canonicalInput, due time.Time) uuid.UUID {
+	for _, inv := range ci.invoices {
+		if inv.Status == "open" && inv.Origin == "subscription" && inv.BillKind == "renewal" &&
+			inv.PeriodStartsAt != nil && inv.PeriodStartsAt.UTC().Equal(due.UTC()) {
+			return inv.ID
+		}
+	}
+	for _, inv := range ci.invoices {
+		if inv.Origin == "subscription" && inv.BillKind == "renewal" &&
+			inv.PeriodStartsAt != nil && withinOneDay(*inv.PeriodStartsAt, due) {
+			return inv.ID
+		}
+	}
+	for i := len(ci.attempts) - 1; i >= 0; i-- {
+		a := ci.attempts[i]
+		if a.InvoiceID != nil && *a.InvoiceID != uuid.Nil &&
+			(a.PeriodStartsAt == nil || withinOneDay(*a.PeriodStartsAt, due)) {
+			return *a.InvoiceID
+		}
+	}
+	return uuid.Nil
+}
+
 func laterOf(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
@@ -707,6 +744,10 @@ func applyDunningAttempt(
 	if retryAfter == 0 {
 		retryAfter = classified.RetryAfter
 	}
+	seed := c.InvoiceID
+	if seed == uuid.Nil && a.InvoiceID != nil {
+		seed = *a.InvoiceID
+	}
 	ans := collection.Answer{
 		Decline:           classified,
 		Action:            a.ActionOverride,
@@ -716,6 +757,8 @@ func applyDunningAttempt(
 		Terminal:          a.Terminal,
 		ProviderRetries:   st.collectionPolicy == models.CollectionPolicyNMISchedule,
 		ProviderGraceEnds: laterOf(due, evAt).Add(PeriodGrace),
+		Timezone:          ci.in.RetryTimezone,
+		JitterSeed:        seed,
 	}
 
 	dec, err := collection.Decline(ci.policy, *c, ans)
@@ -979,11 +1022,13 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 
 	periodEnd := resolveDunningPeriodEnd(ci, st, due)
 	method := resolveOpenInvoiceMethod(ci, due)
+	invoiceID := resolveDunningInvoiceID(ci, due)
 	nextAt := resumedAt
 	if res.deferredTo != nil && res.deferredTo.After(nextAt) {
 		nextAt = *res.deferredTo
 	}
 	c := collection.Case{
+		InvoiceID:     invoiceID,
 		Due:           due,
 		PeriodStart:   due,
 		PeriodEnd:     periodEnd,
@@ -1046,6 +1091,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 				c.Wait = collection.WaitPaymentMethod
 				c.NextAttemptAt = nil
 				c.AdvisedAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				if w, err := ci.policy.Window(c.CycleHours()); err == nil {
 					end := c.Start().Add(w)
 					c.EndsAt = &end
@@ -1059,6 +1105,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			c.Wait = collection.WaitNone
 			c.EndsAt = nil
 			c.NextAttemptAt = &at
+			c.RetryReason, c.ScheduledWindow = "", ""
 			if most, err := ci.policy.MaxFailures(c.CycleHours()); err == nil && c.Declines >= most {
 				c.Declines = most - 1
 			}
@@ -1074,6 +1121,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			if out.Open && out.TerminalOutcome == 0 {
 				waitEnd := ev.fact.PassOver.NextBillingAt.Add(PeriodGrace)
 				c.NextAttemptAt, c.AdvisedAt = nil, nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}
@@ -1093,6 +1141,7 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 			if next.After(due) && collection.WithinNMIDunningCutoff(ci.now, next) {
 				waitEnd := next.Add(PeriodGrace)
 				c.NextAttemptAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 				c.Wait = collection.WaitProvider
 				c.EndsAt = &waitEnd
 			}
@@ -1108,6 +1157,8 @@ func resolveResumedNMICase(ci canonicalInput, st stage1State, s2 stage2Result, r
 	out.Wait = c.Wait
 	out.EndsAt = cloneTimePtr(c.EndsAt)
 	out.ResumedAt = cloneTimePtr(c.ResumedAt)
+	out.RetryReason = c.RetryReason
+	out.ScheduledWindow = c.ScheduledWindow
 	out.State = collection.DeriveDunningStatePtr(models.StatusPastDue, st.collectionPolicy, c, true)
 
 	return out

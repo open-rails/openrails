@@ -351,6 +351,22 @@ func (r CollectedReceipt) NetworkTransactionID() string {
 	return ""
 }
 
+// WithNetworkTransactionID returns a copy of r carrying ntid when the receipt
+// does not already hold one (for example, NMI returns network_transaction_id on
+// the Direct Post reply but omits it from the Query API XML readback).
+func (r CollectedReceipt) WithNetworkTransactionID(ntid string) CollectedReceipt {
+	ntid = strings.TrimSpace(ntid)
+	if ntid == "" || r.NetworkTransactionID() != "" {
+		return r
+	}
+	if r.data.NMI != nil {
+		nmiCopy := *r.data.NMI
+		nmiCopy.NetworkTransactionID = ntid
+		r.data.NMI = &nmiCopy
+	}
+	return r
+}
+
 func LoadCollectedReceipt(in gen.BillingAction) (CollectedReceipt, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {

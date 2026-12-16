@@ -714,6 +714,26 @@ func driftDuplicateFinding(
 		return ConvergeFinding{}, fmt.Errorf("con: drift duplicate %s blast radius: %w", dup.ID, err)
 	}
 
+	overlapCharges, err := q.DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{
+		MerchantID:     merchantID,
+		SubscriptionID: dup.ID,
+		Since:          kept.StartedAt.UTC(),
+	})
+	if err != nil {
+		return ConvergeFinding{}, fmt.Errorf("con: drift duplicate %s overlap charges: %w", dup.ID, err)
+	}
+	ccbillOne := false
+	if dup.Rail == string(models.RailCCBill) && strings.TrimSpace(dup.RailSubscriptionID) != "" {
+		n, err := q.CountSubscriptionCharges(ctx, gen.CountSubscriptionChargesParams{
+			MerchantID:     merchantID,
+			SubscriptionID: dup.ID,
+		})
+		if err != nil {
+			return ConvergeFinding{}, fmt.Errorf("con: drift duplicate %s charge count: %w", dup.ID, err)
+		}
+		ccbillOne = n == 1
+	}
+
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
 	var latestRefundableID billing.PaymentID
 	if blast.LatestTargeted != nil {
@@ -735,6 +755,21 @@ func driftDuplicateFinding(
 		latestCurrency = blast.Charges[0].Currency
 		latestChargedAt = blast.Charges[0].OccurredAt
 	}
+
+	keptCurrency := moneyutil.NormalizeCurrency(kept.Currency)
+	if keptCurrency == "" {
+		keptCurrency = moneyutil.NormalizeCurrency(kept.LatestCurrency)
+	}
+	dupCurrency := moneyutil.NormalizeCurrency(dup.Currency)
+	if dupCurrency == "" {
+		dupCurrency = moneyutil.NormalizeCurrency(latestCurrency)
+	}
+	if dupCurrency == "" && len(overlapCharges) > 0 {
+		dupCurrency = moneyutil.NormalizeCurrency(overlapCharges[0].Currency)
+	}
+	overlap := computeDuplicateOverlapBreakdown(overlapCharges, keptCurrency, ccbillOne, now)
+	blastEv := blast.EvidenceMap()
+	overlap.applyToBlastEvidence(blastEv)
 
 	var dupLocalAmount *int64
 	if dup.Amount > 0 {
@@ -765,17 +800,36 @@ func driftDuplicateFinding(
 			Amount:         dupLocalAmount,
 			Currency:       dup.Currency,
 		}.EvidenceMap(),
-		"blast_radius":      blast.EvidenceMap(),
+		"blast_radius":      blastEv,
 		"charge_count":      blast.ChargeCount,
 		"totals":            amounts(blast.Totals),
 		"refund_scope":      "latest",
 		"refundable_count":  blast.RefundableCount,
 		"refundable_totals": amounts(blast.RefundableTotals),
 	}
-	recommend.DuplicateSubscriptionOffers(
+	offers := recommend.DuplicateSubscriptionOffers(
 		dupID, keptID, billing.PSPID(dup.PspID), dup.RailSubscriptionID,
 		latestRefundableID, recommendedAction,
-	).Apply(ev)
+	)
+	if !kept.IsCanceled && overlap.netTotal > 0 {
+		keptSub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
+			MerchantID: merchantID,
+			ID:         kept.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return ConvergeFinding{}, fmt.Errorf("con: drift duplicate kept subscription %s: %w", kept.ID, err)
+		}
+		if err == nil && !keptSub.CancelAtPeriodEnd && canOfferCreditAndTakeover(
+			keptSub.Status, keptSub.CollectionPolicy, keptSub.Rail, models.DerefStr(keptSub.RailSubscriptionID),
+			keptCurrency, dupCurrency, overlap.netTotal,
+		) {
+			offers = offers.WithCreditAndTakeover(
+				dupID, keptID, billing.PSPID(dup.PspID), dup.RailSubscriptionID,
+				keptCurrency, overlap.netTotal,
+			)
+		}
+	}
+	offers.Apply(ev)
 	if psEv := dup.Provider.EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}
@@ -796,7 +850,10 @@ func driftDuplicateFinding(
 		ev["ended_at"] = kept.EndedAt.UTC().Format(time.RFC3339)
 	}
 
-	action := driftDuplicateAction(dup, kept, dupID, keptID, latestAmount, latestCurrency, latestChargedAt, blast.RefundableCount)
+	action := driftDuplicateAction(
+		dup, kept, dupID, keptID, latestAmount, latestCurrency, latestChargedAt,
+		blast.RefundableCount, offers.RecommendedAction == recommend.ActionCreditAndTakeover, overlap.netTotal, keptCurrency,
+	)
 	psp := dup.PspID
 	return ConvergeFinding{
 		Kind:              KindStillBillingDuplicate,
@@ -816,7 +873,7 @@ func driftDuplicateAction(
 	dup, kept driftScheduleCandidate,
 	dupID, keptID billing.SubscriptionID,
 	latestAmount int64, latestCurrency string, latestChargedAt time.Time,
-	refundableCount int,
+	refundableCount int, creditAndTakeover bool, creditAmount int64, creditCurrency string,
 ) string {
 	dupPrice := ""
 	if dup.Amount > 0 && dup.Currency != "" {
@@ -833,6 +890,10 @@ func driftDuplicateAction(
 	keptAction := fmt.Sprintf("keeping %s%s (started %s)", keptID, keptPrice, kept.StartedAt.UTC().Format(time.DateOnly))
 	if kept.IsCanceled {
 		keptAction = fmt.Sprintf("reviving and keeping older/lower-priced %s%s (canceled/%s, started %s)", keptID, keptPrice, nonEmptyOr(kept.EndReason, "unknown"), kept.StartedAt.UTC().Format(time.DateOnly))
+	}
+	if creditAndTakeover && creditAmount > 0 && creditCurrency != "" {
+		return fmt.Sprintf("Customer is actively double-billed for %q: duplicate %s schedule %s (%s%s)%s overlaps with %s. Approve credit_and_takeover to stop duplicate billing, move %s to OpenRails billing if needed, issue %s in same-currency prepaid credit for the full overlap, and email the customer so they can request a card refund if preferred. Alternatively, approve cancel_and_refund, cancel_provider_schedule, or dismiss this record.",
+			dup.ProductKey, dup.Rail, nonEmptyOr(dup.RailSubscriptionID, dupID.String()), dupID, dupPrice, chargeClause, keptAction, keptID, moneyutil.FormatAmount(creditAmount, creditCurrency))
 	}
 	if refundableCount > 0 {
 		refundClause := fmt.Sprintf("cancel duplicate schedule %s at the provider and refund its most recent charge (%s)", nonEmptyOr(dup.RailSubscriptionID, dupID.String()), moneyutil.FormatAmount(latestAmount, latestCurrency))

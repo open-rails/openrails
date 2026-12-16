@@ -27,6 +27,7 @@ import {
 } from "./model"
 import {
   extractFactsFromBody,
+  formatBlastCreditAmount,
   formatBlastRefundAmount,
   formatStoredAmountWithCode,
   hasDriftComparison,
@@ -37,11 +38,15 @@ import {
 function itemActionDisplayLabel(
   action: string,
   incidentType: string,
-  refundAmount: string | null
+  refundAmount: string | null,
+  creditAmount: string | null
 ): string {
   const base = actionLabel(action, incidentType)
   if (action === "cancel_and_refund" && refundAmount) {
     return `${base} (${refundAmount})`
+  }
+  if (action === "credit_and_takeover" && creditAmount) {
+    return `${base} (${creditAmount})`
   }
   return base
 }
@@ -198,6 +203,7 @@ export function IncidentItems({
           const itemFacts = extractFactsFromBody(sanitizedBody)
           const driftCard = hasDriftComparison(incident.type, itemFacts)
           const refundAmount = formatBlastRefundAmount(itemFacts)
+          const creditAmount = formatBlastCreditAmount(itemFacts)
           const selectable =
             showSelect && !item.cleared_at && actions.length > 0
           const matchPspActions = orderActionsWithRecommended(
@@ -222,7 +228,8 @@ export function IncidentItems({
             const displayLabel = itemActionDisplayLabel(
               action,
               incident.type,
-              refundAmount
+              refundAmount,
+              creditAmount
             )
             const baseVariant =
               recommendedAction && !isRecommended && symmetricDriftBar

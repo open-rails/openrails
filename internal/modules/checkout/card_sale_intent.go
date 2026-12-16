@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -255,10 +256,12 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
 	if callErr != nil {
 		if errors.Is(callErr, rails.ErrCredentialsRejected) && !rails.RequiresVerification(callErr) {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
 			return h.saleCredentialsRefused(ctx, in, p)
 		}
 		duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
 		if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && rails.RequiresVerification(callErr) {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(callErr))
 			return intents.Ambiguous("sale outcome requires provider verification")
 		}
 		var refusal *rails.CardRefusal
@@ -271,9 +274,11 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			reason = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged"
 		} else if errors.As(callErr, &refusal) {
 			evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code, "avs_response": refusal.AVS, "cvv_response": refusal.CVV, "decline_transaction_id": refusal.TransactionID}
+			attachCardRefusalAdvice(evidence, refusal)
 			reason = "sale declined"
 			if errors.Is(callErr, rails.ErrSaleRefused) {
 				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
+				attachCardRefusalAdvice(evidence, refusal)
 				reason = "provider refused the sale request"
 				if !p.NewCard && checkoutRail.VaultGone(ctx, target, refusal, p.Instrument.RailCustomerRef) {
 					raw, _ := json.Marshal(map[string]any{"operation_id": in.ID, "payment_method_id": p.PaymentMethodID, "psp_id": in.PspID})
@@ -385,6 +390,7 @@ func (h *CardSaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen
 // reached the gateway, declined there, or charged.
 func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, result charge.Result, refusal *rails.CardRefusal, err error) intents.Outcome {
 	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
 		return h.saleCredentialsRefused(ctx, in, p)
 	}
 	var evidence map[string]any
@@ -401,8 +407,10 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 		fallthrough
 	case err == nil && refusal != nil:
 		evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code, "avs_response": refusal.AVS, "cvv_response": refusal.CVV, "decline_transaction_id": refusal.TransactionID}
+		attachCardRefusalAdvice(evidence, refusal)
 		if errors.Is(err, rails.ErrSaleRefused) {
 			evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
+			attachCardRefusalAdvice(evidence, refusal)
 			reason = "provider refused the sale request"
 		}
 		p, decodeErr := payments.DecodeNMISalePayload(in)
@@ -415,11 +423,17 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 			}
 		}
 	case err != nil:
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("sale outcome requires provider verification")
 	case result.TransactionID == "" || result.Declined:
 		return intents.Ambiguous("sale response has no transaction candidate")
 	default:
-		return h.collect(ctx, in, result.TransactionID)
+		if ntid := strings.TrimSpace(result.NetworkTransactionID); ntid != "" {
+			if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, map[string]any{"network_transaction_id": ntid}); err != nil {
+				h.Log.WarnContext(ctx, "sale: could not retain direct-post network_transaction_id", logx.Err(err), "operation_id", in.ID)
+			}
+		}
+		return h.collectWithNTID(ctx, in, result.TransactionID, result.NetworkTransactionID)
 	}
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
 		return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
@@ -626,10 +640,18 @@ func raiseSaleUnconfirmed(ctx context.Context, q *gen.Queries, in gen.BillingAct
 
 // collect reads a sale without an approval that qualifies on its own.
 func (h *CardSaleIntentHandler) collect(ctx context.Context, in gen.BillingAction, reference string) intents.Outcome {
+	return h.collectWithNTID(ctx, in, reference, intents.EvidenceString(in, "network_transaction_id"))
+}
+
+func (h *CardSaleIntentHandler) collectWithNTID(ctx context.Context, in gen.BillingAction, reference, ntid string) intents.Outcome {
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Collector.deps.railsRegistry, reference)
 	if err != nil || !found {
 		return h.absentSale(ctx, in, err)
 	}
+	if ntid == "" {
+		ntid = intents.EvidenceString(in, "network_transaction_id")
+	}
+	receipt = receipt.WithNetworkTransactionID(ntid)
 	receipt, err = intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt)
 	if err != nil {
 		return intents.Ambiguous("cannot retain sale receipt: " + err.Error())
@@ -1029,9 +1051,46 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		}
 	}
 	if answerPending {
+		recordBreakerSuccess(ctx, h.Collector.Breaker(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)))
 		return intents.Ambiguous("sale booked from NMI's approval; its read-back is pending")
 	}
+	h.recordSaleBreakerOutcome(ctx, in, outcome)
 	return outcome
+}
+
+func (h *CardSaleIntentHandler) recordSaleBreakerOutcome(ctx context.Context, in gen.BillingAction, outcome intents.Outcome) {
+	pspID := uuidOf(in.PspID)
+	tok := probeTokenForSale(ctx, pspID)
+	switch outcome.Class {
+	case intents.OutcomeSucceeded:
+		recordBreakerSuccess(ctx, h.Collector.Breaker(), in.MerchantID, pspID, tok)
+	case intents.OutcomeTerminal:
+		ev := outcome.Evidence
+		if ev["declined"] == true || ev["gateway_refused"] == true {
+			verdict := saleDeclineVerdict(in.Rail, ev)
+			recordBreakerVerdict(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, pspID, tok, verdict)
+		} else if ev["request_refused"] == true && ev["duplicate_refused"] != true {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, pspID, tok, false)
+		}
+	}
+}
+
+func attachCardRefusalAdvice(evidence map[string]any, refusal *rails.CardRefusal) {
+	if refusal == nil {
+		return
+	}
+	if refusal.ResponseText != "" {
+		evidence["response_text"] = refusal.ResponseText
+	}
+	if refusal.AdviceCode != "" {
+		evidence["advice_code"] = refusal.AdviceCode
+	}
+	if refusal.NetworkAdviceCode != "" {
+		evidence["network_advice_code"] = refusal.NetworkAdviceCode
+	}
+	if refusal.NetworkDeclineCode != "" {
+		evidence["network_decline_code"] = refusal.NetworkDeclineCode
+	}
 }
 
 // newCardVault is a new NMI card's vault details.
@@ -1082,6 +1141,8 @@ func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p pa
 	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(in.Rail, p)
 	a.Sent = p.Instrument.Mandate
+	a.FailoverGroupID = in.FailoverGroupID
+	a.AttemptIndex = int(in.FailoverHop)
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 

@@ -40,6 +40,12 @@ package billing
 // period is read from NMI (life.rebill.missed); OpenRails charges the period
 // itself only when NMI holds no transaction and moved on (provider_skipped).
 type DunningPolicy struct {
+	// RetryStrategy selects how declined charges are timed within the tier
+	// retry budget: DunningRetryStrategyFixed (default when unset: exact
+	// offsets from Tiers) or DunningRetryStrategySmart (deterministic
+	// decline-aware windows for payday, daily-limit reset, issuer-outage
+	// backoff, and local morning banking hours).
+	RetryStrategy DunningRetryStrategy `json:"retry_strategy,omitempty"`
 	// Tiers are the retry schedules by billing cycle length.
 	Tiers []DunningTier `json:"tiers"`
 	// TransientRetryMinutes are the quick retries after a transient decline, in minutes.
@@ -64,6 +70,54 @@ type DunningPolicy struct {
 	// answer is read. An NMI charge sent but unresolved keeps access
 	// under either policy; proven nonexecution restores this held-renewal rule.
 	AccessWhileRenewalHeld DunningAccess `json:"access_while_renewal_held,omitempty"`
+}
+
+// DunningRetryStrategy selects how declined charges are timed within the
+// dunning policy's retry budget.
+type DunningRetryStrategy string
+
+const (
+	// DunningRetryStrategyFixed schedules retries at the exact offsets declared
+	// in Tiers (and TransientRetryMinutes for transient answers). This is the
+	// default when unset.
+	DunningRetryStrategyFixed DunningRetryStrategy = "fixed"
+	// DunningRetryStrategySmart schedules retries deterministically using
+	// decline-specific timing windows (payday mornings, daily-limit resets,
+	// issuer-outage exponential backoff, and customer local morning banking
+	// windows) within the declared tier budget and card-network retry caps.
+	DunningRetryStrategySmart DunningRetryStrategy = "smart"
+)
+
+// DunningRetryStrategies is every DunningRetryStrategy.
+func DunningRetryStrategies() []DunningRetryStrategy {
+	return []DunningRetryStrategy{DunningRetryStrategyFixed, DunningRetryStrategySmart}
+}
+
+// DunningRetryReason explains why the current dunning retry was scheduled at
+// its planned timestamp.
+type DunningRetryReason string
+
+const (
+	DunningRetryReasonFixedSchedule       DunningRetryReason = "fixed_schedule"
+	DunningRetryReasonPaydayWindow        DunningRetryReason = "payday_window"
+	DunningRetryReasonIssuerOutageBackoff DunningRetryReason = "issuer_outage_backoff"
+	DunningRetryReasonDailyLimitReset     DunningRetryReason = "daily_limit_reset"
+	DunningRetryReasonBusinessHoursShift  DunningRetryReason = "business_hours_shift"
+	DunningRetryReasonNetworkAdvice       DunningRetryReason = "network_advice"
+	DunningRetryReasonTransientLadder     DunningRetryReason = "transient_ladder"
+)
+
+// DunningRetryReasons is every DunningRetryReason.
+func DunningRetryReasons() []DunningRetryReason {
+	return []DunningRetryReason{
+		DunningRetryReasonFixedSchedule,
+		DunningRetryReasonPaydayWindow,
+		DunningRetryReasonIssuerOutageBackoff,
+		DunningRetryReasonDailyLimitReset,
+		DunningRetryReasonBusinessHoursShift,
+		DunningRetryReasonNetworkAdvice,
+		DunningRetryReasonTransientLadder,
+	}
 }
 
 // DunningAccess is whether access holds while a renewal is unpaid.

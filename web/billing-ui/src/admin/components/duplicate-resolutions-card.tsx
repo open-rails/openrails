@@ -33,16 +33,174 @@ import {
 import { Link } from "#orba/router"
 import type { DuplicateResolution } from "#orck/wire"
 
-const STATUS_LABELS: Record<DuplicateResolution["status"], string> = {
+export const DUPLICATE_RESOLUTION_STATUS_LABELS: Record<
+  DuplicateResolution["status"],
+  string
+> = {
   credited: "Credited",
   partially_refunded: "Partially refunded",
   refunded: "Refunded",
 }
 
-const STATUS_TONE: Record<DuplicateResolution["status"], string> = {
+export const DUPLICATE_RESOLUTION_STATUS_TONE: Record<
+  DuplicateResolution["status"],
+  string
+> = {
   credited: "bg-held-surface text-held",
   partially_refunded: "bg-secondary text-secondary-foreground",
   refunded: "bg-active-surface text-active",
+}
+
+export function DuplicateResolutionRowCard({
+  resolution: res,
+  canUpdate,
+  hideCustomer = false,
+  hideIncident = false,
+  onConvert,
+}: {
+  resolution: DuplicateResolution
+  canUpdate: boolean
+  hideCustomer?: boolean
+  hideIncident?: boolean
+  onConvert: (resolution: DuplicateResolution) => void
+}) {
+  const hasRemaining = isPositiveDecimal(res.remaining_credit)
+  const hasEligible = isPositiveDecimal(res.refundable_180d_amount)
+  const canConvert = canUpdate && hasRemaining && hasEligible
+  return (
+    <div
+      data-testid={`duplicate-resolution-${res.id}`}
+      className="grid gap-3 rounded-md border p-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge
+            variant="secondary"
+            className={DUPLICATE_RESOLUTION_STATUS_TONE[res.status] ?? ""}
+          >
+            {DUPLICATE_RESOLUTION_STATUS_LABELS[res.status] ?? res.status}
+          </Badge>
+          <span className="font-mono text-xs text-muted-foreground">
+            {res.id}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            Issued {formatDate(res.created_at)}
+          </span>
+        </div>
+        {canUpdate && (
+          <Button
+            type="button"
+            size="sm"
+            variant={canConvert ? "default" : "outline"}
+            disabled={!canConvert}
+            data-testid="convert-credit-to-refund-button"
+            onClick={() => onConvert(res)}
+          >
+            Convert credit to refund
+          </Button>
+        )}
+      </div>
+
+      <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5">
+        <div>
+          <dt className="text-muted-foreground">Credit issued</dt>
+          <dd className="font-medium tabular-nums">
+            {formatNativeAmount(res.credit_amount, res.currency)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Spendable credit</dt>
+          <dd className="font-medium tabular-nums">
+            {formatNativeAmount(res.remaining_credit, res.currency)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Refundable (180d)</dt>
+          <dd className="font-medium tabular-nums">
+            {formatMoneyCode(res.refundable_180d_amount, res.currency)}
+            {res.refundable_180d_count > 0
+              ? ` (${res.refundable_180d_count} ${res.refundable_180d_count === 1 ? "charge" : "charges"})`
+              : ""}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Cash paid out</dt>
+          <dd className="font-medium tabular-nums">
+            {formatMoneyCode(res.refunded_amount, res.currency)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Refunds pending</dt>
+          <dd className="font-medium tabular-nums">
+            {formatMoneyCode(res.pending_refund_amount, res.currency)}
+          </dd>
+        </div>
+      </dl>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          Kept:{" "}
+          <Link
+            to={`/subscriptions/${encodeURIComponent(res.kept_subscription_id)}`}
+            className="font-mono text-foreground underline underline-offset-2"
+          >
+            {shortId(res.kept_subscription_id, 16)}
+          </Link>
+        </span>
+        <span>
+          Duplicate:{" "}
+          <Link
+            to={`/subscriptions/${encodeURIComponent(res.duplicate_subscription_id)}`}
+            className="font-mono text-foreground underline underline-offset-2"
+          >
+            {shortId(res.duplicate_subscription_id, 16)}
+          </Link>
+        </span>
+        {!hideCustomer && (
+          <span>
+            Customer:{" "}
+            <Link
+              to={`/customers/${encodeURIComponent(res.customer_id)}`}
+              className="font-mono text-foreground underline underline-offset-2"
+            >
+              {shortId(res.customer_id, 16)}
+            </Link>
+          </span>
+        )}
+        {!hideIncident && res.incident_id && (
+          <span>
+            Incident:{" "}
+            <Link
+              to={`/ops/incidents/${encodeURIComponent(res.incident_id)}`}
+              className="font-mono text-foreground underline underline-offset-2"
+            >
+              {shortId(res.incident_id, 16)}
+            </Link>
+          </span>
+        )}
+      </div>
+
+      {!hasRemaining ? (
+        <p className="text-xs text-muted-foreground">
+          No credit is currently available to convert.
+        </p>
+      ) : !hasEligible ? (
+        <p className="text-xs text-muted-foreground">
+          No duplicate charges remain eligible within the 180-day card refund
+          window. The remaining balance stays available as prepaid credit.
+        </p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Up to{" "}
+          <strong className="text-foreground">
+            {formatMoneyCode(res.refundable_180d_amount, res.currency)}
+          </strong>{" "}
+          can be converted from remaining credit to card refunds (newest charges
+          first).
+        </p>
+      )}
+    </div>
+  )
 }
 
 export function DuplicateResolutionsCard({
@@ -90,156 +248,16 @@ export function DuplicateResolutionsCard({
               No duplicate billing resolutions recorded.
             </p>
           ) : (
-            items.map((res) => {
-              const hasRemaining = isPositiveDecimal(res.remaining_credit)
-              const hasEligible = isPositiveDecimal(res.refundable_180d_amount)
-              const canConvert = canUpdate && hasRemaining && hasEligible
-              return (
-                <div
-                  key={res.id}
-                  data-testid={`duplicate-resolution-${res.id}`}
-                  className="grid gap-3 rounded-md border p-3 text-sm"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge
-                        variant="secondary"
-                        className={STATUS_TONE[res.status] ?? ""}
-                      >
-                        {STATUS_LABELS[res.status] ?? res.status}
-                      </Badge>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {res.id}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        Issued {formatDate(res.created_at)}
-                      </span>
-                    </div>
-                    {canUpdate && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={canConvert ? "default" : "outline"}
-                        disabled={!canConvert}
-                        data-testid="convert-credit-to-refund-button"
-                        onClick={() => setSelected(res)}
-                      >
-                        Convert credit to refund
-                      </Button>
-                    )}
-                  </div>
-
-                  <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-5">
-                    <div>
-                      <dt className="text-muted-foreground">Credit issued</dt>
-                      <dd className="font-medium tabular-nums">
-                        {formatNativeAmount(res.credit_amount, res.currency)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">
-                        Spendable credit
-                      </dt>
-                      <dd className="font-medium tabular-nums">
-                        {formatNativeAmount(res.remaining_credit, res.currency)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">
-                        Refundable (180d)
-                      </dt>
-                      <dd className="font-medium tabular-nums">
-                        {formatMoneyCode(
-                          res.refundable_180d_amount,
-                          res.currency
-                        )}
-                        {res.refundable_180d_count > 0
-                          ? ` (${res.refundable_180d_count} ${res.refundable_180d_count === 1 ? "charge" : "charges"})`
-                          : ""}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">
-                        Cash paid out
-                      </dt>
-                      <dd className="font-medium tabular-nums">
-                        {formatMoneyCode(res.refunded_amount, res.currency)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted-foreground">Refunds pending</dt>
-                      <dd className="font-medium tabular-nums">
-                        {formatMoneyCode(res.pending_refund_amount, res.currency)}
-                      </dd>
-                    </div>
-                  </dl>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span>
-                      Kept:{" "}
-                      <Link
-                        to={`/subscriptions/${encodeURIComponent(res.kept_subscription_id)}`}
-                        className="font-mono text-foreground underline underline-offset-2"
-                      >
-                        {shortId(res.kept_subscription_id, 16)}
-                      </Link>
-                    </span>
-                    <span>
-                      Duplicate:{" "}
-                      <Link
-                        to={`/subscriptions/${encodeURIComponent(res.duplicate_subscription_id)}`}
-                        className="font-mono text-foreground underline underline-offset-2"
-                      >
-                        {shortId(res.duplicate_subscription_id, 16)}
-                      </Link>
-                    </span>
-                    {!customerId && (
-                      <span>
-                        Customer:{" "}
-                        <Link
-                          to={`/customers/${encodeURIComponent(res.customer_id)}`}
-                          className="font-mono text-foreground underline underline-offset-2"
-                        >
-                          {shortId(res.customer_id, 16)}
-                        </Link>
-                      </span>
-                    )}
-                    {!incidentId && res.incident_id && (
-                      <span>
-                        Incident:{" "}
-                        <Link
-                          to={`/ops/incidents/${encodeURIComponent(res.incident_id)}`}
-                          className="font-mono text-foreground underline underline-offset-2"
-                        >
-                          {shortId(res.incident_id, 16)}
-                        </Link>
-                      </span>
-                    )}
-                  </div>
-
-                  {!hasRemaining ? (
-                    <p className="text-xs text-muted-foreground">
-                      No credit is currently available to convert.
-                    </p>
-                  ) : !hasEligible ? (
-                    <p className="text-xs text-muted-foreground">
-                      No duplicate charges remain eligible within the 180-day
-                      card refund window. The remaining balance stays available
-                      as prepaid credit.
-                    </p>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Up to{" "}
-                      <strong className="text-foreground">
-                        {formatMoneyCode(res.refundable_180d_amount, res.currency)}
-                      </strong>{" "}
-                      can be converted from remaining credit to card refunds
-                      (newest charges first).
-                    </p>
-                  )}
-                </div>
-              )
-            })
+            items.map((res) => (
+              <DuplicateResolutionRowCard
+                key={res.id}
+                resolution={res}
+                canUpdate={canUpdate}
+                hideCustomer={Boolean(customerId)}
+                hideIncident={Boolean(incidentId)}
+                onConvert={setSelected}
+              />
+            ))
           )}
         </CardContent>
       </Card>
@@ -254,7 +272,7 @@ export function DuplicateResolutionsCard({
   )
 }
 
-function ConvertCreditToRefundDialog({
+export function ConvertCreditToRefundDialog({
   resolution,
   onClose,
 }: {

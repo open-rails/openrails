@@ -17,8 +17,8 @@ func TestDeclineReadsAdviceAndPolicy(t *testing.T) {
 	open := Case{Due: now, PeriodStart: now.Add(-720 * time.Hour), PeriodEnd: now}
 	soft := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "insufficient_funds"})
 	d, err := Decline(policy, open, Answer{Decline: soft, At: now})
-	if err != nil || d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || !d.Case.NextAttemptAt.Equal(now.Add(12*time.Hour)) {
-		t.Fatalf("soft decline: %+v, %v; want a retry 12h on", d, err)
+	if err != nil || d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || !d.Case.NextAttemptAt.Equal(now.Add(12*time.Hour)) || d.Case.RetryReason != "fixed_schedule" || d.Case.ScheduledWindow == "" {
+		t.Fatalf("soft decline: %+v, %v; want a retry 12h on with fixed_schedule metadata", d, err)
 	}
 	for _, advice := range []decline.Evidence{
 		{Rail: "stripe", Code: "insufficient_funds", Advice: "do_not_try_again"},

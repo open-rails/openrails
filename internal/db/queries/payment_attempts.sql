@@ -6,7 +6,8 @@ INSERT INTO billing.payment_attempts (
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
     subscription_id, payment_method_id, payment_id, action_id, step, renewal_due_at,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
-    advice_code, network_advice_code, client_network, checkout_session_id
+    advice_code, network_advice_code, client_network, checkout_session_id,
+    failover_group_id, attempt_index, failover_from_attempt_id, outcome_certainty
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(psp_id)::uuid,
     sqlc.arg(rail)::text, sqlc.arg(kind)::text, sqlc.arg(owner)::text, sqlc.arg(card_entry)::text,
@@ -21,7 +22,9 @@ INSERT INTO billing.payment_attempts (
     sqlc.narg(card_bin)::text, sqlc.narg(issuer_code)::text, sqlc.narg(issuer_text)::text,
     sqlc.narg(mandate_id)::uuid, sqlc.narg(sent_initial_transaction_id)::text,
     sqlc.narg(invoice_id)::uuid, sqlc.narg(advice_code)::text, sqlc.narg(network_advice_code)::text,
-    sqlc.narg(client_network)::text, sqlc.narg(checkout_session_id)::uuid
+    sqlc.narg(client_network)::text, sqlc.narg(checkout_session_id)::uuid,
+    sqlc.narg(failover_group_id)::uuid, sqlc.arg(attempt_index)::smallint, sqlc.narg(failover_from_attempt_id)::uuid,
+    COALESCE(NULLIF(sqlc.narg(outcome_certainty)::text, ''), 'definitive')
 )
 ON CONFLICT DO NOTHING;
 
@@ -70,6 +73,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(payment_id)::uuid IS NULL OR a.payment_id = sqlc.narg(payment_id)::uuid)
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR a.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR a.subscription_id = sqlc.narg(subscription_id)::uuid)
+  AND (sqlc.narg(failover_group_id)::uuid IS NULL OR a.failover_group_id = sqlc.narg(failover_group_id)::uuid)
   AND (sqlc.narg(renewal_due_at)::timestamptz IS NULL OR a.renewal_due_at = sqlc.narg(renewal_due_at)::timestamptz)
   AND (sqlc.narg(transaction_ids)::text[] IS NULL OR a.transaction_id = ANY(sqlc.narg(transaction_ids)::text[]))
   AND (sqlc.narg(since)::timestamptz IS NULL OR a.attempted_at >= sqlc.narg(since)::timestamptz)
@@ -109,3 +113,10 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pa.renewal_due_at = sqlc.arg(due_at)::timestamptz
   AND pa.outcome <> 'approved'
   AND pa.payment_method_id = sqlc.arg(payment_method_id)::uuid;
+
+-- name: GetLatestPaymentAttemptIDByFailoverGroup :one
+SELECT id FROM billing.payment_attempts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND failover_group_id = sqlc.arg(failover_group_id)::uuid
+ORDER BY attempt_index DESC, attempted_at DESC, id DESC
+LIMIT 1;

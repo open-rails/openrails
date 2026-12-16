@@ -329,7 +329,8 @@ func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID b
 // WithCreditAndTakeover adds the credit_and_takeover offer to duplicate
 // subscription offers when the kept subscription is engine-owned or a
 // convertible NMI schedule, both legs share the same currency, and there is a
-// positive overlap overpayment to credit.
+// positive overlap overpayment to credit, and promotes it to the primary
+// recommended action.
 func (o Offers) WithCreditAndTakeover(duplicate, kept billing.SubscriptionID, pspID billing.PSPID, railSubID, currency string, creditAmount int64) Offers {
 	params := CancelDuplicateParams(duplicate, kept)
 	if !pspID.IsZero() {
@@ -344,11 +345,9 @@ func (o Offers) WithCreditAndTakeover(duplicate, kept billing.SubscriptionID, ps
 	if creditAmount > 0 {
 		params["credit_amount"] = strconv.FormatInt(creditAmount, 10)
 	}
-	if o.Actions == nil {
-		o.Actions = map[string]ActionOffer{}
-	}
-	o.Actions[ActionCreditAndTakeover] = params
-	return o
+	out := NewOffers(ActionCreditAndTakeover, o.Actions)
+	out.Actions[ActionCreditAndTakeover] = params
+	return out
 }
 
 // RevokeAccessOffer builds a single-action Offers revoking one product-access

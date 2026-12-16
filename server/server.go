@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/user-intelligence/inbox"
+	"github.com/open-rails/user-intelligence/outbox"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -209,13 +210,15 @@ type Deps struct {
 
 // Server is a standalone OpenRails server.
 type Server struct {
-	cfg         Config
-	engine      *embedded.Engine
-	graph       *app.App
-	pool        *pgxpool.Pool
-	cp          *controlplane.ControlPlane
-	surface     *httpserver.Server
-	directEmail *inbox.DirectEmail
+	cfg               Config
+	engine            *embedded.Engine
+	graph             *app.App
+	pool              *pgxpool.Pool
+	cp                *controlplane.ControlPlane
+	surface           *httpserver.Server
+	directEmail       *inbox.DirectEmail
+	directEmailOutbox *outbox.Outbox
+	directEmailPool   *pgxpool.Pool
 
 	directEmailMu   sync.Mutex
 	directEmailStop context.CancelFunc
@@ -348,6 +351,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if err := s.initDirectEmail(ctx, akDeps.Postgres, deps.Engine.PostgresRead, deps.Email); err != nil {
 		return fail(fmt.Errorf("server: direct email: %w", err))
 	}
+	s.graph.Runtime.AddCustomerErasedHook(s.eraseDirectEmailCustomer)
 	consoleAssets := deps.ConsoleAssets
 	if consoleEnabled && consoleAssets == nil {
 		consoleAssets = console.FS()

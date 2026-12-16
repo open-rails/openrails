@@ -185,7 +185,10 @@ func validateInvoiceSale(in gen.BillingAction, p NMISalePayload, customer uuid.U
 			if p.Recurring {
 				consent = p.ReuseConsent
 			}
-			source = consent != nil && consent.Kind == charge.AgreementCardOnFile && consent.InitialTransactionID != ""
+			// A saved neutral-vault card presented in-person during cascading
+			// failover (FailoverGroupID set) may open a fresh CIT storing
+			// transaction on backup PSP B without a pre-existing mandate there.
+			source = (consent != nil && consent.Kind == charge.AgreementCardOnFile && consent.InitialTransactionID != "") || in.FailoverGroupID != nil
 		}
 		custody = desc.SupportsRail(models.Rail(in.Rail)) && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}

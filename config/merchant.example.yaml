@@ -346,8 +346,50 @@ psp_routing:
       mode: ""
     # Prefer are purchase selectors in preference order: PSP keys ("nmi-primary"), or a rail kind, which resolves to that rail's one armed PSP.
     prefer: []
+# PaymentFailover configures multi-PSP cascading failover and per-PSP circuit breaking for neutral-vaulted cards.
+payment_failover:
+  # Enabled turns cascading failover on for this merchant.
+  enabled: false
+  # MaxHops is the maximum number of backup PSPs tried after the primary PSP (nil defaults to 1; allowed range 0 to 2).
+  max_hops: 0
+  # FailoverPSPKeys lists backup PSP keys in priority order when no Rule matches the purchase.
+  failover_psp_keys: []
+  # Rules overrides FailoverPSPKeys per currency, product, price, or mode; evaluated in declaration order, first match wins.
+  rules:
+      # Match selects the purchases this rule applies to; empty matches all.
+    - match:
+        # Registered currency code, uppercase (matched case-insensitively).
+        currency: ""
+        # product key.
+        product: ""
+        # price key.
+        price: ""
+        # one_off | subscription.
+        mode: ""
+      # FailoverPSPKeys lists backup PSP keys in priority order.
+      failover_psp_keys: []
+  # CascadeReasons restricts which decline reasons trigger cascading.
+  cascade_reasons: []
+  # CascadeInsufficientFunds opts in to cascading insufficient_funds and over_limit declines (off by default).
+  cascade_insufficient_funds: false
+  # AllowMIT enables cascading on off-session merchant-initiated renewals and usage invoice collections when the target PSP satisfies network mandate/MIT rules.
+  allow_mit: false
+  # CircuitBreaker configures per-PSP health tracking that automatically skips degraded PSPs before dispatch and probes them after cooldown.
+  circuit_breaker:
+    # Enabled activates automatic circuit breaking for this merchant's PSPs.
+    enabled: false
+    # WindowSeconds is the sliding error-rate window in seconds (default 60).
+    window_seconds: 0
+    # MinSamples is the minimum outcomes in the window before tripping (default 5).
+    min_samples: 0
+    # ErrorRatePercent is the failure percentage (1-100) at or above which the breaker opens once MinSamples is reached (default 50).
+    error_rate_percent: 0
+    # CooldownSeconds is the initial open duration in seconds before a single half-open probe is dispatched (default 60).
+    cooldown_seconds: 0
 # DunningPolicy replaces the built-in dunning schedule.
 dunning_policy:
+  # RetryStrategy selects how declined charges are timed within the tier retry budget: DunningRetryStrategyFixed (default when unset: exact offsets from Tiers) or DunningRetryStrategySmart (deterministic decline-aware windows for payday, daily-limit reset, issuer-outage backoff, and local morning banking hours).
+  retry_strategy: ""
   # Tiers are the retry schedules by billing cycle length.
   tiers:
       # MaxCycleHours bounds the cycles this tier schedules; 0 is every longer one.

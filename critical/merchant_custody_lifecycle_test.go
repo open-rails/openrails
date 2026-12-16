@@ -337,9 +337,17 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 			Containers []string          `json:"containers"`
 			Metadata   map[string]string `json:"metadata"`
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID == "" || r.Header.Get("BT-IDEMPOTENCY-KEY") == "" {
+		idemKey := r.Header.Get("BT-IDEMPOTENCY-KEY")
+		if json.NewDecoder(r.Body).Decode(&body) != nil || idemKey == "" {
 			w.WriteHeader(400)
 			return
+		}
+		if body.ID == "" {
+			if reply, ok := b.replies["tok:"+idemKey]; ok {
+				_, _ = w.Write(reply)
+				return
+			}
+			body.ID = uuid.NewString()
 		}
 		if saved, ok := b.tokens[body.ID]; ok {
 			_ = json.NewEncoder(w).Encode(saved)
@@ -356,7 +364,9 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 			b.numbers[body.ID] = number
 		}
 		b.conversions++
-		_ = json.NewEncoder(w).Encode(saved)
+		reply, _ := json.Marshal(saved)
+		b.replies["tok:"+idemKey] = reply
+		_, _ = w.Write(reply)
 	case strings.HasPrefix(r.URL.Path, "/tokens/"):
 		id := strings.TrimPrefix(r.URL.Path, "/tokens/")
 		saved, ok := b.tokens[id]

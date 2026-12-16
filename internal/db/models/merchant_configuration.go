@@ -42,6 +42,10 @@ type MerchantConfiguration struct {
 	// first match wins. Empty ⇒ the built-in default order.
 	PSPRouting []PSPRoutingRule `json:"psp_routing,omitempty"`
 
+	// PaymentFailover is the merchant's validated cascading failover and
+	// per-PSP circuit breaker configuration.
+	PaymentFailover *PaymentFailoverConfiguration `json:"payment_failover,omitempty"`
+
 	// BalanceNotices are the customers' default low-balance and amount-due
 	// lines.
 	BalanceNotices BalanceNoticeConfiguration `json:"balance_notices,omitempty"`
@@ -103,6 +107,28 @@ type BalanceNoticeConfiguration struct {
 
 type PSPRoutingRule = billing.PSPRoutingRule
 type PSPRoutingMatch = billing.PSPRoutingMatch
+
+// PaymentFailoverConfiguration is a merchant's validated cascading failover
+// policy with defaults normalized.
+type PaymentFailoverConfiguration struct {
+	Enabled                  bool
+	MaxHops                  int
+	FailoverPSPKeys          []string
+	Rules                    []billing.PaymentFailoverRule
+	CascadeReasons           []billing.DeclineReason
+	CascadeInsufficientFunds bool
+	AllowMIT                 bool
+	CircuitBreaker           PSPCircuitBreakerConfiguration
+}
+
+// PSPCircuitBreakerConfiguration holds validated circuit breaker settings.
+type PSPCircuitBreakerConfiguration struct {
+	Enabled          bool
+	WindowSeconds    int
+	MinSamples       int
+	ErrorRatePercent int
+	CooldownSeconds  int
+}
 
 // MerchantProfileConfiguration is merchant-owned public/communication metadata.
 // It is stored per merchant, not in process-wide runtime config.

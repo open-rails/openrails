@@ -85,6 +85,49 @@ func RoutePSP(ctx context.Context, custody CardCustody, method gen.BillingPaymen
 	return route(ctx, custody, method.MerchantID, method.Rail, method.PspID, method.CardVaultID)
 }
 
+// RoutePSPCandidates returns all live PSPs that can charge method in priority
+// order: the card's bound PSP for native vaults, or all live PSPs reaching its
+// neutral vault (starting with the card's original rail, then other reachable
+// card rails).
+func RoutePSPCandidates(ctx context.Context, custody CardCustody, method gen.BillingPaymentMethod) ([]uuid.UUID, error) {
+	if method.PspID != nil {
+		return []uuid.UUID{*method.PspID}, nil
+	}
+	if custody == nil {
+		return nil, ErrNoRoute
+	}
+	custodian, ok := custodians.Of(method.Custodian)
+	if !ok || custodian.Bound() {
+		return nil, ErrNoRoute
+	}
+	railsOrder := []string{method.Rail}
+	for _, r := range []models.Rail{models.RailNMI, models.RailStripe} {
+		rs := string(r)
+		if rs != method.Rail && custodian.Reaches(r) {
+			railsOrder = append(railsOrder, rs)
+		}
+	}
+	seen := make(map[uuid.UUID]bool)
+	var out []uuid.UUID
+	mid := billing.MerchantID(method.MerchantID)
+	for _, rail := range railsOrder {
+		psps, err := custody.CustodianRoutePSPs(ctx, mid, rail, method.CardVaultID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range psps {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoRoute
+	}
+	return out, nil
+}
+
 // RouteCard is RoutePSP for a card already read.
 func RouteCard(ctx context.Context, custody CardCustody, merchantID uuid.UUID, card *models.PaymentMethod) (uuid.UUID, error) {
 	return route(ctx, custody, merchantID, string(card.Rail), card.PspID, card.CustodianID)

@@ -197,6 +197,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
 		}
+		if err := merchantconfig.CheckPaymentFailoverPSPs(settings.Config.PaymentFailover, set.DeclaredPSPKeys()); err != nil {
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.payment_failover")
+		}
 		if settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !s.rt.NetworkEnabled() {
 			return nil, apperr.Invalidf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared).WithParam("settings.customer_account_mode")
 		}
@@ -351,6 +354,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.PSPRouting != nil {
 		current.PSPRouting = patch.PSPRouting
+	}
+	if patch.PaymentFailover != nil {
+		current.PaymentFailover = patch.PaymentFailover
 	}
 	if patch.DunningPolicy != nil {
 		current.DunningPolicy = patch.DunningPolicy

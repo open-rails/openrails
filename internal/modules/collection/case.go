@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
@@ -47,6 +48,11 @@ type Case struct {
 	EndsAt *time.Time
 	// ResumedAt is a resumed case's window start: its first own attempt.
 	ResumedAt *time.Time
+	// RetryReason explains why NextAttemptAt was scheduled at its planned time.
+	RetryReason billing.DunningRetryReason
+	// ScheduledWindow is a human-readable local scheduling window (<= 128 bytes,
+	// zero PII) for NextAttemptAt.
+	ScheduledWindow string
 }
 
 // The collection methods (invoices.collection_method).
@@ -117,6 +123,12 @@ func CaseOf(inv gen.BillingInvoice) (Case, bool) {
 	if inv.DunningWait != nil {
 		c.Wait = Wait(*inv.DunningWait)
 	}
+	if inv.DunningRetryReason != nil {
+		c.RetryReason = billing.DunningRetryReason(*inv.DunningRetryReason)
+	}
+	if inv.DunningScheduledWindow != nil {
+		c.ScheduledWindow = *inv.DunningScheduledWindow
+	}
 	if inv.DueAt != nil {
 		c.Due = inv.DueAt.UTC()
 	}
@@ -138,6 +150,14 @@ func (c Case) Save(merchantID uuid.UUID, now time.Time) gen.SaveDunningCaseParam
 	if c.Wait != WaitNone {
 		w := string(c.Wait)
 		p.Wait = &w
+	}
+	if c.RetryReason != "" {
+		r := string(c.RetryReason)
+		p.RetryReason = &r
+	}
+	if c.ScheduledWindow != "" {
+		sw := c.ScheduledWindow
+		p.ScheduledWindow = &sw
 	}
 	return p
 }
@@ -199,6 +219,7 @@ func (c Case) Spent(policy Policy) (bool, error) {
 // Close clears what the case scheduled; its counts stay as evidence.
 func (c *Case) Close() {
 	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt, c.ResumedAt = nil, nil, WaitNone, nil, nil
+	c.RetryReason, c.ScheduledWindow = "", ""
 }
 
 // Answer is one failed charge as the dunning decision reads it.
@@ -220,6 +241,12 @@ type Answer struct {
 	// ProviderGraceEnds).
 	ProviderRetries   bool
 	ProviderGraceEnds time.Time
+	// Timezone is the resolved IANA timezone name for smart retry scheduling
+	// (e.g. "America/New_York"). Empty falls back to UTC.
+	Timezone string
+	// JitterSeed seeds deterministic SHA-256 jitter under smart retry
+	// scheduling. Zero defaults to Case.InvoiceID.
+	JitterSeed uuid.UUID
 }
 
 // Outcome is what one decision did to the case.
@@ -280,6 +307,7 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 	switch action {
 	case decline.FixPaymentMethod:
 		c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt = nil, nil, WaitPaymentMethod, nil
+		c.RetryReason, c.ScheduledWindow = "", ""
 		if c.Renewal {
 			window, err := policy.Window(c.CycleHours())
 			if err != nil {
@@ -298,19 +326,36 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 	if err != nil {
 		return Decision{}, err
 	}
+	loc, zoneName := LoadTimezone(a.Timezone)
+	seed := a.JitterSeed
+	if seed == uuid.Nil {
+		seed = c.InvoiceID
+	}
 	advice, deferred := c.AdvisedAt, c.Wait == WaitAdvice
 	// A try-again answer gets the quick ladder first; it charges nothing.
 	if !a.Terminal && !a.Customer && a.Decline.Transient {
 		if next, ok := policy.NextTransientAttempt(c.TransientDeclines, at); ok {
 			c.TransientDeclines++
+			reason := billing.DunningRetryReasonTransientLadder
+			label := "transient"
+			if policy.IsSmart() {
+				next = next.Add(jitterMinutes(seed, c.TransientDeclines, smartTransientJitterMinutes))
+				reason = billing.DunningRetryReasonIssuerOutageBackoff
+				label = "issuer_outage"
+			}
 			switch {
 			case advice == nil || !advice.After(next):
 				c.NextAttemptAt = &next
+				c.RetryReason = reason
+				c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, label)
 			case deferred:
 				c.NextAttemptAt = nil
+				c.RetryReason, c.ScheduledWindow = "", ""
 			default:
 				later := *advice
 				c.NextAttemptAt = &later
+				c.RetryReason = billing.DunningRetryReasonNetworkAdvice
+				c.ScheduledWindow = formatScheduledWindow(later, loc, zoneName, "network_advice")
 			}
 			return Decision{Outcome: Transient, Case: c}, nil
 		}
@@ -325,7 +370,11 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		c.Close()
 		return Decision{Outcome: Exhausted, Case: c, IssuerDeferred: advice != nil && !a.Terminal}, nil
 	}
-	var next time.Time
+	var (
+		next        time.Time
+		reason      billing.DunningRetryReason
+		windowLabel string
+	)
 	ok := true
 	if a.Customer {
 		// The customer's own decline spends nothing; only its advice can
@@ -334,8 +383,21 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 			return Decision{Outcome: Unchanged, Case: c}, nil
 		}
 		next = *c.NextAttemptAt
-	} else if next, ok, err = policy.NextAttemptAt(cycle, c.Declines, at); err != nil {
-		return Decision{}, err
+	} else {
+		var fixedNext time.Time
+		fixedNext, ok, err = policy.NextAttemptAt(cycle, c.Declines, at)
+		if err != nil {
+			return Decision{}, err
+		}
+		if ok {
+			if policy.IsSmart() {
+				next, reason, windowLabel = smartNextAttempt(policy, c, a, cycle, at, fixedNext, loc, seed)
+			} else {
+				next = fixedNext
+				reason = billing.DunningRetryReasonFixedSchedule
+				windowLabel = "fixed"
+			}
+		}
 	}
 	earliest := at.Add(a.RetryAfter)
 	if advice != nil && advice.After(earliest) {
@@ -345,6 +407,7 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		return Decision{Outcome: Unchanged, Case: c}, nil
 	}
 	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt = nil, nil, WaitNone, nil
+	c.RetryReason, c.ScheduledWindow = "", ""
 	if ok && earliest.After(next) {
 		next, c.AdvisedAt = earliest, &earliest
 		if c.Renewal && !next.Before(c.PeriodEnd) {
@@ -352,6 +415,8 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 			c.Wait, c.EndsAt = WaitAdvice, &end
 			return Decision{Outcome: Deferred, Case: c}, nil
 		}
+		reason = billing.DunningRetryReasonNetworkAdvice
+		windowLabel = "network_advice"
 	}
 	if !ok {
 		end := a.ProviderGraceEnds
@@ -362,5 +427,7 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		return Decision{Outcome: WaitsProvider, Case: c}, nil
 	}
 	c.NextAttemptAt = &next
+	c.RetryReason = reason
+	c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, windowLabel)
 	return Decision{Outcome: Retry, Case: c}, nil
 }

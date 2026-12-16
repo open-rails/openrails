@@ -178,6 +178,11 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 			add(fmt.Sprintf("psp_routing[%d].match.currency", i), rule.Match.Currency)
 		}
 	}
+	if in.PaymentFailover != nil {
+		for i, rule := range in.PaymentFailover.Rules {
+			add(fmt.Sprintf("payment_failover.rules[%d].match.currency", i), rule.Match.Currency)
+		}
+	}
 	if in.BalanceNotices != nil {
 		// Low-balance lines are a wallet's, so in a unit; amount-due lines
 		// take money.

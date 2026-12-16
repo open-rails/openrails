@@ -333,6 +333,12 @@ export function areaOf(
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",
     }
+  // Duplicate Resolutions (/ops/duplicate-resolutions) uses admin (customer support) access.
+  if (under("/ops/duplicate-resolutions"))
+    return {
+      name: "customer support",
+      allowed: access.admin === "read" || access.admin === "update",
+    }
   // Provider Outbox (/ops/pending-actions) uses pending_actions access, not merchant_config.
   if (under("/ops/pending-actions"))
     return {

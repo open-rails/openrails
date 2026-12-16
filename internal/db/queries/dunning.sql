@@ -50,6 +50,8 @@ SET collection_method = sqlc.arg(collection_method)::text,
     dunning_wait = sqlc.narg(wait)::text,
     dunning_ends_at = sqlc.narg(ends_at)::timestamptz,
     dunning_resumed_at = sqlc.narg(resumed_at)::timestamptz,
+    dunning_retry_reason = sqlc.narg(retry_reason)::text,
+    dunning_scheduled_window = sqlc.narg(scheduled_window)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND dunning_declines IS NOT NULL;
 
@@ -59,11 +61,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- as evidence.
 UPDATE billing.invoices
 SET next_collection_attempt_at = NULL, dunning_advised_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, dunning_resumed_at = NULL,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND collection_owner IN ('engine', 'nmi_schedule')
   AND period_starts_at = sqlc.arg(due_at)::timestamptz AND status = 'open' AND dunning_declines IS NOT NULL
-  AND num_nonnulls(next_collection_attempt_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) > 0;
+  AND num_nonnulls(next_collection_attempt_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, dunning_retry_reason, dunning_scheduled_window) > 0;
 
 -- name: ListDunningReplans :many
 -- A merchant's open dunning cases a policy edit re-plans: a retry scheduled

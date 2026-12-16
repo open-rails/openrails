@@ -422,6 +422,9 @@ type MerchantSettings struct {
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
+	// PaymentFailover configures multi-PSP cascading failover and per-PSP
+	// circuit breaking for neutral-vaulted cards.
+	PaymentFailover *PaymentFailoverSettings `json:"payment_failover,omitempty" yaml:"payment_failover,omitempty"`
 	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
 	// stored policy; the built-in one applies until a merchant declares one.
 	DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`

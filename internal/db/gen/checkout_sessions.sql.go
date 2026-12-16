@@ -12,6 +12,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const advanceCheckoutActionCollection = `-- name: AdvanceCheckoutActionCollection :execrows
+UPDATE billing.checkout_sessions
+SET collection_action_id = $1::uuid,
+    psp_id = $2::uuid,
+    updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND status = 'open'
+  AND payment_status = 'processing'
+  AND collection_action_id = $6::uuid
+`
+
+type AdvanceCheckoutActionCollectionParams struct {
+	OperationID     uuid.UUID
+	PspID           uuid.UUID
+	Now             time.Time
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	PrevOperationID uuid.UUID
+}
+
+// Re-points a processing checkout session atomically from a terminal prior
+// failover hop to the newly admitted next-hop action.
+func (q *Queries) AdvanceCheckoutActionCollection(ctx context.Context, arg AdvanceCheckoutActionCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceCheckoutActionCollection,
+		arg.OperationID,
+		arg.PspID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.PrevOperationID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const bindCheckoutSessionCustomer = `-- name: BindCheckoutSessionCustomer :one
 UPDATE billing.checkout_sessions
 SET customer_id = $1::uuid,

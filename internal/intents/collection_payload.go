@@ -76,7 +76,8 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingAction) (InvoiceCollection
 	if !descOK || !desc.SupportsRail(models.Rail(p.Rail)) {
 		return p, errors.New("invoice collection custodian does not support its rail")
 	}
-	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || !desc.SupportsCustomerInitiatedCollection || !payments.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, intent.IdempotencyKey)) {
+	baseKey, okKey := BaseFailoverIdempotencyKey(intent.IdempotencyKey, intent.FailoverHop)
+	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || !desc.SupportsCustomerInitiatedCollection || !okKey || !payments.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, baseKey)) {
 		return p, errors.New("customer collection has an unsupported authority or rail")
 	}
 	if err := p.Instrument.Validate(); err != nil {
@@ -104,7 +105,7 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingAction) (InvoiceCollection
 	if _, err := moneyutil.RailMinorToNative(p.Currency, p.AmountMinor); err != nil {
 		return p, err
 	}
-	if p.Rail == "stripe" && (p.ProviderCustomerRef == "" || p.Instrument.RailMethodRef == "") {
+	if p.Rail == "stripe" && (!p.Instrument.Proxied() && p.ProviderCustomerRef == "" || p.Instrument.RailMethodRef == "") {
 		return p, errors.New("Stripe operation has no frozen customer or payment method")
 	}
 	return p, nil

@@ -60,7 +60,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		MerchantID: mid, Kinds: filled(query.Kind), Owners: filled(query.Owner), Outcomes: filled(query.Outcome), DeclineCauses: filled(query.DeclineCause), Reasons: filled(query.Reason),
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
-		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
+		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), FailoverGroupID: query.FailoverGroupID, RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
 		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.From), Until: timeutil.Instant(query.To),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
@@ -325,6 +325,13 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) (billing.PaymentAttempt, e
 		out.MandateID = &id
 	}
 	out.SentInitialTransactionID = normalize.FromPtr(a.SentInitialTransactionID)
+	out.FailoverGroupID = a.FailoverGroupID
+	out.AttemptIndex = int(a.AttemptIndex)
+	if a.FailoverFromAttemptID != nil {
+		id := billing.PaymentAttemptID(*a.FailoverFromAttemptID)
+		out.FailoverFromAttemptID = &id
+	}
+	out.OutcomeCertainty = billing.AttemptCertainty(a.OutcomeCertainty)
 	return out, nil
 }
 

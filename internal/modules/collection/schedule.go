@@ -117,3 +117,7 @@ func CycleHoursBetween(from, to time.Time) int {
 // minutes after the attempt, bounded, and not counted as dunning failures.
 // After it, the answer counts as an ordinary decline on the cycle schedule.
 var TransientLadder = []time.Duration{5 * time.Minute, 30 * time.Minute}
+
+// SmartTransientLadder is the default exponential backoff ladder for transient
+// issuer/processor outages under DunningRetryStrategySmart: 1h, 4h, 12h.
+var SmartTransientLadder = []time.Duration{1 * time.Hour, 4 * time.Hour, 12 * time.Hour}

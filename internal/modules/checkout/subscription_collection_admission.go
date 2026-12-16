@@ -18,13 +18,17 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // ErrEngineCollectionNotDue is a due-pass admission that found, under the
@@ -72,6 +76,8 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 	duplicateSibling := false
 
 	var accepted gen.BillingAction
+	var admittedProbeToken uint64
+	var admittedSkipped []failoverSkippedPSP
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return accepted, replayed, err
@@ -310,6 +316,66 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			if err != nil {
 				return err
 			}
+			targetRail := method.Rail
+			var failoverGroupID *uuid.UUID
+			admittedProbeToken = 0
+			admittedSkipped = nil
+			if method.PspID == nil {
+				fc := loadPaymentFailoverConfig(ctx, d)
+				if fc != nil && fc.Enabled && fc.AllowMIT {
+					gid := uuidutil.NewV7()
+					failoverGroupID = &gid
+					configuration := merchants.Of(s.deps.db)
+					var primaryKey string
+					if configuration != nil {
+						if sc, found, serr := configuration.PSPScopeByID(ctx, mid, instrument.PSPID); serr == nil && found {
+							primaryKey = sc.Key
+							if sc.Rail != "" {
+								targetRail = sc.Rail
+							}
+						}
+					}
+					primaryRes, primarySkip := filterHealthyPSPCandidates(ctx, mid.UUID(), []psphealth.Candidate{
+						{PSPID: instrument.PSPID, Key: primaryKey, Rail: targetRail},
+					}, s.deps.breaker, merchantconfig.BreakerConfigOf(fc), s.deps.pspDisarmed)
+					if len(primaryRes.Healthy) == 1 && !primaryRes.AllOpenFailSafe {
+						admittedProbeToken = primaryRes.Healthy[0].ProbeToken
+					} else {
+						// Primary PSP is degraded (circuit-open/disarmed/held): try pre-dispatch skip to an MIT-eligible backup PSP.
+						if len(primaryRes.Healthy) == 1 && primaryRes.Healthy[0].ProbeToken != 0 && s.deps.breaker != nil {
+							s.deps.breaker.ReleaseProbe(mid.UUID(), primaryRes.Healthy[0].PSPID, primaryRes.Healthy[0].ProbeToken)
+						}
+						ri := RoutingInput{Mode: models.PurchaseSubscription, Price: &models.Price{Currency: terms.Currency}}
+						backups, mitSkipped, berr := resolveMITFailoverCandidates(ctx, d, configuration, s.deps.breaker, s.deps.pspDisarmed, fc, method, instrument.Mandate, charge.AgreementRecurring, ri, map[uuid.UUID]bool{instrument.PSPID: true})
+						if berr == nil && len(backups) > 0 {
+							for i := 1; i < len(backups); i++ {
+								if backups[i].ProbeToken != 0 && s.deps.breaker != nil {
+									s.deps.breaker.ReleaseProbe(mid.UUID(), backups[i].PSPID, backups[i].ProbeToken)
+								}
+							}
+							chosenBackup := backups[0]
+							nextBinding, bindErr := engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, chosenBackup.PSPID, s.deps.hyperSwitchDeploymentURL())
+							if bindErr == nil {
+								primaryPSPID := instrument.PSPID
+								targetRail = chosenBackup.Rail
+								instrument = payments.FreezeInstrument(method, chosenBackup.PSPID)
+								instrument.Mandate = chosenBackup.Mandate
+								if chosenBackup.NetworkTransactionID != "" {
+									instrument.NetworkTransactionID = chosenBackup.NetworkTransactionID
+								}
+								binding = nextBinding
+								admittedProbeToken = chosenBackup.ProbeToken
+								if len(primarySkip) == 0 {
+									primarySkip = []failoverSkippedPSP{{Key: primaryKey, PSPID: primaryPSPID.String(), Rail: method.Rail, Reason: string(psphealth.SkipReasonCircuitOpen)}}
+								}
+								admittedSkipped = append(primarySkip, mitSkipped...)
+							} else if chosenBackup.ProbeToken != 0 && s.deps.breaker != nil {
+								s.deps.breaker.ReleaseProbe(mid.UUID(), chosenBackup.PSPID, chosenBackup.ProbeToken)
+							}
+						}
+					}
+				}
+			}
 			minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, chargeAmount)
 			if err != nil {
 				return err
@@ -336,13 +402,14 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			}
 			amount := chargeAmount
 			accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
-				MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection,
+				MerchantID: mid.UUID(), Provider: targetRail, IntentType: subscriptions.TypeSubscriptionCollection,
 				SubscriptionID: &sub.ID, PriceID: &terms.PriceID,
 				PaymentMethodID: &method.ID, CustomerID: &sub.CustomerID, InvoiceID: invoiceIDPtr,
 				Amount: &amount, Currency: terms.Currency,
 				PspID: instrument.PSPID, CustodianID: engineCustodianID(method),
 				Payload: payload, IdempotencyKey: key, NextAttemptAt: admittedAt,
 				Origin: origin, Actor: actor, OriginReason: "accepted engine renewal", Inline: customer != uuid.Nil,
+				FailoverGroupID: failoverGroupID, FailoverHop: 0,
 			})
 			if err != nil {
 				return err
@@ -363,6 +430,12 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 	}
 	if err == nil && settledZero {
 		return accepted, false, ErrEngineCollectionSettledZero
+	}
+	if err == nil && !replayed && accepted.ID != uuid.Nil {
+		rememberActionProbeToken(accepted.ID, admittedProbeToken)
+		if len(admittedSkipped) > 0 {
+			recordFailoverSkippedEvidence(ctx, s.deps.db, accepted.ID, admittedSkipped)
+		}
 	}
 	return accepted, replayed, err
 }

@@ -50,6 +50,7 @@ import { Link, useSearchParams } from "#orba/router"
 import { useAdminUI } from "#orba/ui-context"
 import type { Incident } from "#orck/wire"
 
+import { CreditTakeoverBlastSummary } from "./action-dialog"
 import { IncidentBadges } from "./badges"
 import {
   actionButtonVariant,
@@ -828,6 +829,7 @@ function BulkIncidentsDialog({
   const provider = actionWritesProvider(action)
   const destructiveProvider =
     action === "cancel_and_refund" ||
+    action === "credit_and_takeover" ||
     action === "refund_charge" ||
     action === "cancel_provider_schedule"
   const { data: controls } = useQuery({
@@ -842,8 +844,17 @@ function BulkIncidentsDialog({
   const bulkBlast = aggregateBlastRadius(incidents.map((inc) => inc.evidence))
   const bulkTotalBilled = formatBigIntTotals(bulkBlast.totalBilledByCurrency)
   const bulkRefund = formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
+  const bulkCredit = formatBigIntTotals(bulkBlast.overlapNetByCurrency)
+  const bulkRefundable180d = formatBigIntTotals(
+    bulkBlast.refundable180dByCurrency
+  )
+  const bulkOlderCreditOnly = formatBigIntTotals(
+    bulkBlast.nonRefundableOlderByCurrency
+  )
   const confirmVariant =
-    actionSide(action) === "match_psp" || action === "grant_access"
+    actionSide(action) === "match_psp" ||
+    action === "credit_and_takeover" ||
+    action === "grant_access"
       ? "default"
       : "destructive"
 
@@ -917,7 +928,14 @@ function BulkIncidentsDialog({
                   <span className="font-medium">{bulkTotalBilled}</span>
                 </p>
               )}
-              {action === "cancel_and_refund" ? (
+              {action === "credit_and_takeover" ? (
+                <CreditTakeoverBlastSummary
+                  creditAmount={bulkCredit}
+                  refundable180d={bulkRefundable180d}
+                  refundable180dCount={bulkBlast.refundable180dCount}
+                  olderCreditOnly={bulkOlderCreditOnly}
+                />
+              ) : action === "cancel_and_refund" ? (
                 <p>
                   <span className="text-muted-foreground">
                     Estimated refund:{" "}
