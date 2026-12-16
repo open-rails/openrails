@@ -2383,6 +2383,61 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 	})
 }
 
+func TestImportBookEndBaselineOrder(t *testing.T) {
+	declared := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	start := declared.Add(-4 * 24 * time.Hour)
+	decided := declared.Add(-2 * 24 * time.Hour)
+	paidThrough := start.Add(7 * 24 * time.Hour)
+	read := declared.Add(time.Hour)
+	user := models.EndReasonUser
+
+	for _, tc := range []struct {
+		name       string
+		openingAt  *time.Time
+		wantCancel time.Time
+		wantReason models.EndReason
+	}{
+		{"active import", nil, decided, user},
+		{"older opening", tPtr(start), decided, user},
+		{"same-time opening", tPtr(declared), decided, user},
+		{"newer opening", tPtr(declared.Add(time.Minute)), read, models.EndReasonProviderEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, read)
+			in.PriceCadence.CycleHours = 7 * 24
+			in.Facts = []Fact{
+				{Type: FactImportDeclared, EffectiveAt: declared, ImportDecl: &ImportDeclaredPayload{Status: models.StatusActive}},
+				{Type: FactProviderReadSettled, EffectiveAt: read, ProviderRead: &ProviderReadPayload{ReadAt: read, StartedAt: tPtr(start)}},
+			}
+			if tc.openingAt != nil {
+				in.Facts = append(in.Facts, Fact{
+					Type: FactOpeningAgreement, EffectiveAt: *tc.openingAt,
+					Opening: &OpeningAgreementPayload{PeriodStart: tPtr(start), PeriodEnd: tPtr(paidThrough)},
+				})
+			}
+			in.ImportBooks = []ImportBookFact{{
+				DeclaredAt: declared, FirstActiveAsOf: tPtr(declared),
+				CanceledAt: tPtr(decided), EndedAt: tPtr(paidThrough), EndReason: &user,
+			}}
+			in.Payments = []PaymentFact{{TransactionID: "tx_1", OccurredAt: start, AmountCents: 1000, Currency: "USD", Succeeded: true}}
+			in.Observations = []ObservationFact{
+				{ObservedAt: declared, Status: ObsStatusActive, NextBillingAt: tPtr(paidThrough), Source: "probe"},
+				{ObservedAt: read, Status: ObsStatusCanceled, Source: "probe"},
+			}
+
+			got := Derive(in)
+			require.NoError(t, ValidateDerivedInvariants(got))
+			require.Equal(t, models.StatusEnded, got.Status)
+			require.NotNil(t, got.CanceledAt)
+			require.True(t, tc.wantCancel.Equal(*got.CanceledAt), "canceled at %s, want %s", *got.CanceledAt, tc.wantCancel)
+			require.NotNil(t, got.EndReason)
+			require.Equal(t, tc.wantReason, *got.EndReason)
+			require.NotNil(t, got.EndedAt)
+			require.True(t, paidThrough.Equal(*got.EndedAt), "ended at %s, want %s", *got.EndedAt, paidThrough)
+		})
+	}
+}
+
 func TestImportedEndedSubscriptionRegressions(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 

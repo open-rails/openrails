@@ -252,7 +252,7 @@ func toRoutes(routes []router.Route) []Route {
 // when the engine lacks what a selected group needs, before anything mounts.
 // A standalone server's engine refuses: mount server.Routes.
 func (e *Engine) Routes(selection Routes) ([]Route, error) {
-	routes, err := e.engine.Routes(selection.Auth, selection.Prefix, selection.RouteGroups)
+	routes, err := e.engine.Routes(selection.Auth, selection.Prefix, selection.RouteGroups, selection.RequireRecentSignInForStaffWrites)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 	if r == nil {
 		return nil, sdktransport.InvalidErr("the host's request is required")
 	}
-	status, body, err := e.engine.CustomerConfig(selection.Auth, selection.Prefix, selection.RouteGroups, r)
+	status, body, err := e.engine.CustomerConfig(selection.Auth, selection.Prefix, selection.RouteGroups, selection.RequireRecentSignInForStaffWrites, r)
 	if err != nil {
 		return nil, err
 	}

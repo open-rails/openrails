@@ -10,7 +10,7 @@ Who signs in to OpenRails, with what, in each deployment mode: embedded (your Go
 | [Your backend](#your-backend) | your app's server | resource-first `/v1/*` staff and programmatic routes |
 | [Staff and operators](#staff-and-operators) | the people who run a merchant's billing, and the operators of the deployment | resource-first `/v1/*` staff routes, from the `/admin` console (standalone, SaaS) or your own pages (embedded) |
 
-Every request acts at the one merchant its credential is bound to, by who issued it; the request never names one, and a valid credential bound to none is `403 merchant_unresolved`. A staff or programmatic route then checks its permission pair: its `merchant:` name in the bound merchant's scope, or its `root:` name in the root scope ([route reference](api/routes.md)). Staff routes never ask for a recent sign-in: their authority is the permission.
+Every request acts at the one merchant its credential is bound to, by who issued it; the request never names one, and a valid credential bound to none is `403 merchant_unresolved`. A staff or programmatic route then checks its permission pair: its `merchant:` name in the bound merchant's scope, or its `root:` name in the root scope ([route reference](api/routes.md)). By default staff routes rely on permissions alone; embedded mounts can opt into recent-sign-in enforcement on mutating staff routes via `Routes.RequireRecentSignInForStaffWrites`.
 
 The standards: OAuth 2.0 (RFC 6749) with PKCE (RFC 7636), resource indicators (RFC 8707), JWT access tokens (RFC 9068), JWT bearer assertions (RFC 7523), token exchange (RFC 8693), DPoP (RFC 9449) and SCIM 2.0 (RFC 7644). AuthKit verifies tokens, maps roles and checks DPoP proofs.
 

@@ -68,6 +68,11 @@ type Routes struct {
 	Prefix string
 	// RouteGroups turns route groups on; each is off by default.
 	RouteGroups RouteGroups
+	// RequireRecentSignInForStaffWrites enforces AuthKit's CheckRecentSignIn
+	// on mutating staff routes (non-GET staff operations other than read-only
+	// query/preview routes). When false (default), staff routes rely on
+	// permission checks alone.
+	RequireRecentSignInForStaffWrites bool
 }
 
 // RouteGroups are Routes.RouteGroups: the route groups beyond the public,
