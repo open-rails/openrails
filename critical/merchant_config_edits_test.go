@@ -534,7 +534,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Contains(t, *notServed("merchant").Action, "psp_routing[0].match empty")
 		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the merchant's previous revision serves")
 	})
-	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
+	t.Run("OR-J06-S152/a-saved-configuration-edit-returns-its-revision-while-reload-is-unavailable", func(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
 		before := merchantConfigState(t, a)
@@ -547,15 +547,23 @@ func TestMerchantConfigEdits(t *testing.T) {
 			}
 			return wrote.Load()
 		})
-		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
-		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		defer gate.release()
+		status, raw, retryAfter, _ := timedEdit(t, a, http.MethodPatch, "/v1/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, retryAfter)
+		var saved billing.MerchantConfigurationState
+		require.NoError(t, json.Unmarshal(raw, &saved))
+		require.Equal(t, int64(before["revision"].(float64))+1, saved.Revision)
 		gate.release()
 
-		require.Equal(t, int64(before["revision"].(float64))+1, vaultVersion(t, a, "merchant"))
+		require.Equal(t, saved.Revision, vaultVersion(t, a, "merchant"))
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
 		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
 		require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
+		eventuallyServed(t, a, func(state map[string]any) bool {
+			return state["revision"] == float64(saved.Revision) && state["billing_period_boundary"] == "calendar_month"
+		}, "the refresh serves the saved configuration after Vault reads resume")
 	})
 
 	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {

@@ -1596,7 +1596,7 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 		evidence[key] = value
 	}
 	intermediate, certainty := willCascadeSale(ctx, in, evidence)
-	if evidence["declined"] == true || evidence["gateway_refused"] == true || (in.FailoverGroupID != nil && evidence["request_refused"] == true && evidence["duplicate_refused"] != true) {
+	if evidence["declined"] == true || (in.FailoverGroupID != nil && (evidence["gateway_refused"] == true || evidence["request_refused"] == true && evidence["duplicate_refused"] != true)) {
 		code := evidenceText(evidence, "localization_id")
 		if code == "" {
 			code = evidenceText(evidence, "decline_code")

@@ -219,7 +219,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 
 		// The retry collects the due period at the price it began under.
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(23 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 

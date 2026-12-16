@@ -523,6 +523,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, true, proof["gateway_refused"])
 		require.NotContains(t, proof, "declined")
 		require.EqualValues(t, 300, proof["response_code"])
+		require.NotEmpty(t, proof["response_text"], "the gateway's refusal evidence is retained for export")
 		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Empty(t, attempts.Items)

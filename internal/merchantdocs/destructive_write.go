@@ -136,8 +136,13 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 		return Set{}, err
 	}
 	current, revision := documentValue(before, name)
+	var writtenRevision int64
 	put := func() error {
-		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return waitOnSource(ctx, write) })
+		return c.recorded(ctx, id, name, before, next, func() (int64, error) {
+			var err error
+			writtenRevision, err = waitOnSource(ctx, write)
+			return writtenRevision, err
+		})
 	}
 	changes, err := configurationChanges(key, name, current, next)
 	if err != nil {
@@ -195,16 +200,14 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 				return c.Reload(ctx, id)
 			}
 		}
-		if revision != cas {
-			return Set{}, ErrRevisionMismatch
+	}
+	if len(changes) > 0 || edit.action != nil {
+		if admissions == nil {
+			return Set{}, errors.New("configuration destructive admission is not wired")
 		}
-		return c.write(ctx, id, put)
-	}
-	if admissions == nil {
-		return Set{}, errors.New("configuration destructive admission is not wired")
-	}
-	if actorErr != nil {
-		return Set{}, actorErr
+		if actorErr != nil {
+			return Set{}, actorErr
+		}
 	}
 	if edit.action != nil && !edit.retryCAS {
 		original, err := configurationRevision(edit.action.Key)
@@ -233,7 +236,13 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 		return Set{}, ErrRevisionMismatch
 	}
 	if len(changes) == 0 {
-		return c.write(ctx, id, put)
+		if err := c.held(); err != nil {
+			return Set{}, err
+		}
+		if err := put(); err != nil {
+			return Set{}, err
+		}
+		return c.readAfterWrite(ctx, id, next, writtenRevision)
 	}
 	if edit.action == nil {
 		command := destructive.Command{MerchantID: id.UUID(), Kind: destructive.ConfigurationChange, Target: name,
@@ -261,7 +270,7 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	putErr := put()
 	set, err := Set{}, putErr
 	if putErr == nil {
-		set, err = c.write(ctx, id, func() error { return nil })
+		set, err = c.readAfterWrite(ctx, id, next, writtenRevision)
 	}
 	if errors.Is(putErr, ErrRevisionMismatch) {
 		// A replaying caller did not own the shared receipt. A CAS miss is
@@ -274,10 +283,12 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	outcome := destructive.OutcomeSucceeded
+	resultRevision := writtenRevision
 	if putErr != nil {
 		outcome = destructive.OutcomeUncertain
+		resultRevision = cas + 1
 	}
-	result := fmt.Sprintf("revision:%d", cas+1)
+	result := fmt.Sprintf("revision:%d", resultRevision)
 	if next == nil {
 		result = "deleted"
 	}

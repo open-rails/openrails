@@ -227,18 +227,18 @@ func TestDunningSchedule(t *testing.T) {
 			return a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, body)
 		}
 		for _, tc := range []struct {
-			name, refusal string
-			dunning       any
+			name, code, refusal string
+			dunning             any
 		}{
-			{"cap", "customer_retries must be between 0 and 5", billing.DunningPolicy{CustomerRetries: ptr(6)}},
-			{"negative", "customer_retries must be between 0 and 5", billing.DunningPolicy{CustomerRetries: ptr(-1)}},
-			{"retired-strategy", "unknown field", map[string]any{"retry_strategy": "fixed"}},
-			{"retired-tiers", "unknown field", map[string]any{"tiers": []map[string]any{{"retry_after_hours": []int{24}}}}},
-			{"retired-transient", "unknown field", map[string]any{"transient_retry_minutes": []int{5, 30}}},
+			{"cap", "invalid_param", "customer_retries must be between 0 and 5", billing.DunningPolicy{CustomerRetries: ptr(6)}},
+			{"negative", "invalid_param", "customer_retries must be between 0 and 5", billing.DunningPolicy{CustomerRetries: ptr(-1)}},
+			{"retired-strategy", "unknown_field", "unknown field retry_strategy", map[string]any{"retry_strategy": "fixed"}},
+			{"retired-tiers", "unknown_field", "unknown field tiers", map[string]any{"tiers": []map[string]any{{"retry_after_hours": []int{24}}}}},
+			{"retired-transient", "unknown_field", "unknown field transient_retry_minutes", map[string]any{"transient_retry_minutes": []int{5, 30}}},
 		} {
 			status, raw := patchRaw(tc.dunning)
 			require.Equal(t, http.StatusBadRequest, status, "%s: %s", tc.name, raw)
-			require.Contains(t, string(raw), `"code":"invalid_param"`, tc.name)
+			require.Contains(t, string(raw), fmt.Sprintf(`"code":%q`, tc.code), tc.name)
 			require.Contains(t, string(raw), tc.refusal, tc.name)
 		}
 		var state billing.MerchantConfigurationState
