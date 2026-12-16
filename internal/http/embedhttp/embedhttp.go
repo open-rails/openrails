@@ -22,6 +22,9 @@ type Options struct {
 	ProviderRoutes *httproutes.ProviderRoutes
 	// Capabilities is what GET /v1/config reports; nil derives it.
 	Capabilities *Capabilities
+	// RequireRecentSignInForStaffWrites enforces CheckRecentSignIn on mutating
+	// staff routes.
+	RequireRecentSignInForStaffWrites bool
 }
 
 // Assembler builds the embedded billing surface from the application runtime.
@@ -75,10 +78,11 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 	}
 	if httproutes.StaffGroups(opts.Groups) || opts.Groups.Programmatic {
 		httproutes.RegisterStaffRoutes(s.Log, router.NewMux(mux, "/v1", s.Runtime), s.Runtime, httproutes.Options{
-			Auth:         s.Auth,
-			AdminLimiter: s.AdminLimiter,
-			Groups:       opts.Groups,
-			Capabilities: &capabilities,
+			Auth:                              s.Auth,
+			AdminLimiter:                      s.AdminLimiter,
+			Groups:                            opts.Groups,
+			Capabilities:                      &capabilities,
+			RequireRecentSignInForStaffWrites: opts.RequireRecentSignInForStaffWrites,
 		})
 	}
 	if providerRoutes.Webhooks {

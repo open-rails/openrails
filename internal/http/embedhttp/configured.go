@@ -35,7 +35,7 @@ func ValidateRoutes(authenticator billingauth.Authenticator, groups billing.Rout
 
 // ConfiguredRoutes is the embedded HTTP surface authenticator and groups
 // select, at the route catalog's paths; the engine mounts it under Prefix.
-func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billingauth.Authenticator, groups billing.RouteGroups) (*router.Table, error) {
+func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billingauth.Authenticator, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool) (*router.Table, error) {
 	if rt == nil || rt.Config == nil {
 		return nil, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
@@ -48,7 +48,11 @@ func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billin
 	if err != nil {
 		return nil, err
 	}
-	table := asm.NewRoutes(Options{Groups: groups, ProviderRoutes: &providers})
+	table := asm.NewRoutes(Options{
+		Groups:                            groups,
+		ProviderRoutes:                    &providers,
+		RequireRecentSignInForStaffWrites: requireRecentSignInForStaffWrites,
+	})
 	extra, err := BuildCustomerRoutes(rt, authenticator)
 	if err != nil {
 		return nil, err

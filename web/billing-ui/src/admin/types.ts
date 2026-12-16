@@ -18,6 +18,9 @@ export interface BillingAdminResource {
   group: string
 }
 
+/** Wraps sensitive admin requests to re-authenticate on 401 step_up_required and retry (e.g. AuthKit's `useStepUpGuard()`). */
+export type BillingAdminGuard = <T>(action: () => Promise<T>) => Promise<T>
+
 /** The host router's current location and navigation operation. */
 export interface BillingAdminNavigation {
   pathname: string
@@ -46,6 +49,8 @@ export interface BillingAdminProps {
   /** The engine's API prefix, including /v1. */
   baseUrl: string
   auth: BillingAdminAuth
+  /** Optional step-up guard (such as AuthKit's `useStepUpGuard()`) invoked around admin requests to handle 401 `step_up_required` and retry. */
+  guard?: BillingAdminGuard
   basePath?: string
   navigation?: BillingAdminNavigation
   /**

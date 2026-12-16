@@ -5104,4 +5104,64 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
       "Subscription ended — stop recurring billing at provider"
     )
   })
+
+  it("invokes guard on 401 step_up_required and replays the admin write with the same Idempotency-Key", async () => {
+    const { createAdminClient } = await ssr.ssrLoadModule(
+      "/src/admin/lib/api/client.ts"
+    )
+    const seenHeaders = []
+    let calls = 0
+    const auth = {
+      authFetch: async (_url, init) => {
+        calls += 1
+        seenHeaders.push(init?.headers)
+        if (calls === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                type: "authentication_error",
+                code: "step_up_required",
+                message: "Confirm your identity to continue.",
+                metadata: {
+                  step_up_methods: ["2fa", "passkey"],
+                  max_age_seconds: 900,
+                },
+              },
+            }),
+            { status: 401, headers: { "Content-Type": "application/json" } }
+          )
+        }
+        return new Response(JSON.stringify({ id: "rf_1", status: "succeeded" }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      },
+    }
+    let caught = null
+    const guard = async (action) => {
+      try {
+        return await action()
+      } catch (err) {
+        caught = err
+        return await action()
+      }
+    }
+    const client = createAdminClient({
+      baseUrl: "https://host.example/billing/v1",
+      auth,
+      guard,
+    })
+    const res = await client.api("/payments/pay_1/refunds", {
+      method: "POST",
+      headers: { "Idempotency-Key": "idem-step-up-1" },
+      body: { amount: "5.00" },
+    })
+    assert.equal(res.id, "rf_1")
+    assert.equal(calls, 2)
+    assert.equal(caught?.status, 401)
+    assert.equal(caught?.code, "step_up_required")
+    assert.deepEqual(caught?.metadata?.step_up_methods, ["2fa", "passkey"])
+    assert.equal(seenHeaders[0]["Idempotency-Key"], "idem-step-up-1")
+    assert.equal(seenHeaders[1]["Idempotency-Key"], "idem-step-up-1")
+  })
 })
