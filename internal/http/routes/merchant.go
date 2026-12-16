@@ -38,7 +38,7 @@ var merchantRoutes = []Route{
 	// What changed in the catalog and the configuration, and who changed it.
 	{Method: GET, Path: "/v1/changes", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListChanges",
 		Doc: "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, " +
-			"meter or limit, to the merchant, messages, PSP and custodian documents and to its operator controls, with who made it " +
+			"meter or limit, to the merchant, messages, PSP, custodian, tax and shipping provider documents and to its operator controls, with who made it " +
 			"and how. A credential " +
 			"reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a " +
 			"time range.",

@@ -33,9 +33,9 @@ type providerConfigOps[Out any] struct {
 	getDescriptor func(kind string) (providerkit.Descriptor, bool)
 	validateEntry func(e providerkit.Entry) error
 	readAll       func(set merchantdocs.Set) (keys []string, docs map[string]providerkit.ProviderDoc)
-	put           func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.Set, error)
+	put           func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.WriteResult, error)
 	rollbackEdit  func(key string, refusedRev int64) any
-	project       func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any) Out
+	project       func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any, status billing.ConfigurationApplicationStatus) Out
 }
 
 func listProviderConfigurations[Out any](s *Service, ctx context.Context, mid billing.MerchantID, ops providerConfigOps[Out]) ([]Out, error) {
@@ -49,7 +49,7 @@ func listProviderConfigurations[Out any](s *Service, ctx context.Context, mid bi
 	keys, docs := ops.readAll(set)
 	out := make([]Out, 0, len(keys))
 	for _, key := range keys {
-		out = append(out, projectProviderDoc(key, docs[key], ops))
+		out = append(out, projectProviderDoc(key, docs[key], ops, ""))
 	}
 	return out, nil
 }
@@ -69,7 +69,7 @@ func loadProviderDocs[Out any](s *Service, ctx context.Context, mid billing.Merc
 	return docs, nil
 }
 
-func projectProviderDoc[Out any](key string, doc providerkit.ProviderDoc, ops providerConfigOps[Out]) Out {
+func projectProviderDoc[Out any](key string, doc providerkit.ProviderDoc, ops providerConfigOps[Out], status billing.ConfigurationApplicationStatus) Out {
 	credentials := map[string]billing.PSPCredential{}
 	if desc, ok := ops.getDescriptor(doc.Kind); ok {
 		for _, slot := range desc.Secrets {
@@ -85,7 +85,7 @@ func projectProviderDoc[Out any](key string, doc providerkit.ProviderDoc, ops pr
 	if settings == nil {
 		settings = map[string]any{}
 	}
-	return ops.project(key, doc, credentials, settings)
+	return ops.project(key, doc, credentials, settings, status)
 }
 
 func setProviderConfiguration[Out any](s *Service, ctx context.Context, mid billing.MerchantID, key string, request setProviderParams, ops providerConfigOps[Out]) (Out, error) {
@@ -198,17 +198,11 @@ func setProviderConfiguration[Out any](s *Service, ctx context.Context, mid bill
 	if err != nil {
 		return zero, err
 	}
-	if why, rejected := written.Rejected[docName]; rejected {
-		if refusedRev := written.RefusedRevisions[docName]; refusedRev > 0 {
-			rollbackRejectedProvider(s, ctx, mid, key, existed, held, next, refusedRev, ops)
-		}
-		return zero, apperr.New(http.StatusConflict, billing.CodeResourceConflict, ops.label+" configuration could not be applied: "+why)
+	if written.Status == billing.ConfigurationRefused {
+		rollbackRejectedProvider(s, ctx, mid, key, existed, held, next, written.Revision, ops)
 	}
-	_, writtenDocs := ops.readAll(written)
-	if doc, ok := writtenDocs[key]; ok {
-		return projectProviderDoc(key, doc, ops), nil
-	}
-	return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, ops.label+" configuration unavailable")
+	next.Revision = written.Revision
+	return projectProviderDoc(key, next, ops, written.Status), nil
 }
 
 // rollbackRejectedProvider performs a best-effort compensating write when

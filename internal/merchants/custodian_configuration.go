@@ -112,18 +112,22 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 		if desc, ok := custodians.DescriptorOf(scope.Kind); ok && desc.Hosted {
 			continue
 		}
-		credentials := map[string]billing.PSPCredential{}
-		if descriptor, ok := custodians.Get(scope.Kind); ok {
-			for _, slot := range descriptor.Secrets {
-				if slot.MerchantWritable {
-					credentials[slot.Name] = billing.PSPCredential{Configured: scope.Secret(slot.Name) != "", Required: slot.Required}
-				}
-			}
-		}
-		out = append(out, billing.CardVault{Key: scope.Key, Kind: billing.CardVaultKind(scope.Kind), Environment: billing.Environment(scope.Environment), AccountID: scope.AccountID, Settings: maps.Clone(scope.Settings), Credentials: credentials, Archived: scope.Archived, Revision: scope.Revision})
+		out = append(out, cardVaultView(scope))
 	}
 	slices.SortFunc(out, func(a, b billing.CardVault) int { return strings.Compare(a.Key, b.Key) })
 	return out, nil
+}
+
+func cardVaultView(scope CustodianScope) billing.CardVault {
+	credentials := map[string]billing.PSPCredential{}
+	if descriptor, ok := custodians.Get(scope.Kind); ok {
+		for _, slot := range descriptor.Secrets {
+			if slot.MerchantWritable {
+				credentials[slot.Name] = billing.PSPCredential{Configured: scope.Secret(slot.Name) != "", Required: slot.Required}
+			}
+		}
+	}
+	return billing.CardVault{Key: scope.Key, Kind: billing.CardVaultKind(scope.Kind), Environment: billing.Environment(scope.Environment), AccountID: scope.AccountID, Settings: maps.Clone(scope.Settings), Credentials: credentials, Archived: scope.Archived, Revision: scope.Revision}
 }
 
 func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.MerchantID, rail, environment, key string) error {
@@ -260,17 +264,10 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	if err != nil {
 		return zero, err
 	}
-	if _, rejected := written.Rejected[merchantdocs.CustodianDoc(key)]; rejected {
-		return zero, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "custodian configuration could not be applied")
-	}
-	items, err := s.CustodianConfigurations(ctx, mid)
-	if err != nil {
-		return zero, err
-	}
-	for _, item := range items {
-		if item.Key == key {
-			return item, nil
-		}
-	}
-	return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "custodian configuration unavailable")
+	out := cardVaultView(CustodianScope{
+		Key: key, Kind: next.Kind, Environment: next.Environment, AccountID: next.AccountID,
+		Settings: next.Settings, Archived: next.Archived, Revision: written.Revision, secrets: next.Secrets,
+	})
+	out.ApplicationStatus = written.Status
+	return out, nil
 }

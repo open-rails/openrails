@@ -14,10 +14,11 @@ type Source interface {
 	Load(ctx context.Context, id billing.MerchantID) (Set, error)
 	// Writable reports whether the Put methods change the configuration.
 	Writable() bool
-	// PutMerchant, PutPSP and PutCustodian write one document when cas is its
+	// Put methods write one document when cas is its
 	// current revision (0: a new document), answering ErrRevisionMismatch
 	// otherwise.
 	PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Doc[Merchant], error)
+	PutMessages(ctx context.Context, id billing.MerchantID, doc billing.MessageSettings, cas int64) (Doc[billing.MessageSettings], error)
 	PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Doc[PSP], error)
 	// DeletePSP removes one PSP document.
 	DeletePSP(ctx context.Context, id billing.MerchantID, key string) error
@@ -64,6 +65,10 @@ func (f *FileSource) Writable() bool { return false }
 
 func (f *FileSource) PutMerchant(context.Context, billing.MerchantID, Merchant, int64) (Doc[Merchant], error) {
 	return Doc[Merchant]{}, ErrReadOnly
+}
+
+func (f *FileSource) PutMessages(context.Context, billing.MerchantID, billing.MessageSettings, int64) (Doc[billing.MessageSettings], error) {
+	return Doc[billing.MessageSettings]{}, ErrReadOnly
 }
 
 func (f *FileSource) PutPSP(context.Context, billing.MerchantID, string, PSP, int64) (Doc[PSP], error) {

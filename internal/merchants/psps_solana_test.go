@@ -145,17 +145,10 @@ func TestRefuseDuplicateDeclaredIdentity(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestIsPSPOwnershipRejection(t *testing.T) {
-	require.True(t, isPSPOwnershipRejection("the account belongs to another merchant's PSP"))
-	require.True(t, isPSPOwnershipRejection("solana account X is already declared as psps/solana2; an account is one PSP"))
-	require.True(t, isPSPOwnershipRejection("another current PSP of this merchant holds the key"))
-	require.False(t, isPSPOwnershipRejection("Solana account network is fixed at testnet; cannot change it to devnet"))
-	require.False(t, isPSPOwnershipRejection("treasury is not a Solana address"))
-}
-
 // memWritableSource is a minimal in-memory writable merchantdocs.Source with
 // real per-document revision CAS for unit tests.
 type memWritableSource struct {
+	merchantdocs.FileSource
 	mu   sync.Mutex
 	sets map[billing.MerchantID]merchantdocs.Set
 }

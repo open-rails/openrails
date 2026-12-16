@@ -40,7 +40,7 @@ type configurationEdit struct {
 	action   *destructive.Action
 	noEffect bool
 	retryCAS bool
-	owner    bool // only the caller that created the receipt may prove its own CAS no-effect
+	owner    bool // only the caller that started the action may release it after a CAS miss
 }
 
 // BeginEdit preserves one logical request through known CAS races. Its terms
@@ -75,6 +75,12 @@ var ErrWriteUncertain = errors.New("configuration write outcome is uncertain; re
 // documentValue is document name as the source holds it, with its
 // revision; one that does not decode has none but its revision.
 func documentValue(set Set, name string) (any, int64) {
+	if name == MessagesDoc {
+		if !set.HasMessages {
+			return nil, set.RefusedRevisions[name]
+		}
+		return set.Messages.Value, set.Messages.Revision
+	}
 	if name == MerchantDoc {
 		if !set.HasMerchant {
 			return nil, set.RefusedRevisions[name]
@@ -118,36 +124,17 @@ func configurationRevision(key string) (int64, error) {
 
 // admittedWrite writes next as document name at revision cas: write is the
 // source write, given a context bounded by sourceWait.
-func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context) (int64, error)) (Set, error) {
+func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context) (int64, error)) (WriteResult, error) {
 	if !c.Writable() {
-		return Set{}, ErrReadOnly
+		return WriteResult{}, ErrReadOnly
 	}
 	if err := c.held(); err != nil {
-		return Set{}, err
+		return WriteResult{}, err
 	}
 	c.mu.Lock()
 	admissions := c.admissions
 	key := append([]byte(nil), c.fingerprintKey...)
 	c.mu.Unlock()
-	// Read the durable source, never an old cached value, before deciding this is
-	// cosmetic, a replay, or a new admission.
-	before, err := waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.source.Load(ctx, id) })
-	if err != nil {
-		return Set{}, err
-	}
-	current, revision := documentValue(before, name)
-	var writtenRevision int64
-	put := func() error {
-		return c.recorded(ctx, id, name, before, next, func() (int64, error) {
-			var err error
-			writtenRevision, err = waitOnSource(ctx, write)
-			return writtenRevision, err
-		})
-	}
-	changes, err := configurationChanges(key, name, current, next)
-	if err != nil {
-		return Set{}, err
-	}
 	edit, _ := ctx.Value(configurationEditKey{}).(*configurationEdit)
 	if edit == nil {
 		terms := next
@@ -156,16 +143,49 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 		}
 		ctx, finish, err := c.BeginEdit(ctx, terms)
 		if err != nil {
-			return Set{}, err
+			return WriteResult{}, err
 		}
 		defer finish()
 		return c.admittedWrite(ctx, id, name, next, cas, write)
+	}
+	// Read the durable source, never an old cached value, before deciding this is
+	// cosmetic, a replay, or a new admission.
+	before, err := waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.source.Load(ctx, id) })
+	if err != nil {
+		return WriteResult{}, err
+	}
+	current, revision := documentValue(before, name)
+	finishWrite := func(outcome destructive.Outcome, result string) {
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := admissions.Finish(finish, id.UUID(), edit.action.ID, outcome, result); err != nil {
+			c.Log.WarnContext(ctx, "configuration edit: recording the write outcome failed", logx.Err(err), "merchant_id", id.String(), "action_id", edit.action.ID)
+		}
+	}
+	var writtenRevision int64
+	var attempted, acknowledged bool
+	put := func() error {
+		err := c.recorded(ctx, id, name, before, next, func() (int64, error) {
+			attempted = true
+			var err error
+			writtenRevision, err = waitOnSource(ctx, write)
+			acknowledged = err == nil
+			return writtenRevision, err
+		})
+		if acknowledged && err != nil {
+			c.Log.WarnContext(ctx, "configuration edit: recording an acknowledged write failed", logx.Err(err))
+		}
+		return err
+	}
+	changes, err := configurationChanges(key, name, current, next)
+	if err != nil {
+		return WriteResult{}, err
 	}
 	actor, actorErr := destructive.ActorFromContext(ctx)
 	origin, _ := ctx.Value(configurationOriginKey{}).(string)
 	if origin != "" {
 		if actorErr == nil {
-			return Set{}, errors.New("verified configuration command cannot become autonomous")
+			return WriteResult{}, errors.New("verified configuration command cannot become autonomous")
 		}
 		actor = destructive.Actor{Issuer: "openrails:automation", ID: origin}
 		actorErr = nil
@@ -173,76 +193,85 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	if admissions != nil && actorErr == nil && edit.action == nil {
 		pending, found, err := admissions.FindPending(ctx, id.UUID(), name, actor, edit.digest)
 		if err != nil {
-			return Set{}, err
+			return WriteResult{}, err
 		}
 		if found {
 			edit.action = &pending
-			edit.owner = false
-			edit.noEffect = false
 		}
 	}
 	// Cosmetic writes and exact no-ops never borrow a destructive reservation.
 	// Look up a prior unresolved request first so readback can finish it.
-	if len(changes) == 0 && edit.action == nil {
+	if len(changes) == 0 && (edit.action == nil || edit.retryCAS) {
 		if revision != cas {
-			return Set{}, ErrRevisionMismatch
+			return WriteResult{}, ErrRevisionMismatch
 		}
 		if current != nil {
 			equal, err := configurationFingerprint(key, current)
 			if err != nil {
-				return Set{}, err
+				return WriteResult{}, err
 			}
 			desired, err := configurationFingerprint(key, next)
 			if err != nil {
-				return Set{}, err
+				return WriteResult{}, err
 			}
 			if equal == desired {
-				return c.Reload(ctx, id)
+				set, err := c.Reload(ctx, id)
+				return writeResult(set, name, revision), err
 			}
 		}
 	}
 	if len(changes) > 0 || edit.action != nil {
 		if admissions == nil {
-			return Set{}, errors.New("configuration destructive admission is not wired")
+			return WriteResult{}, errors.New("configuration destructive admission is not wired")
 		}
 		if actorErr != nil {
-			return Set{}, actorErr
+			return WriteResult{}, actorErr
 		}
 	}
 	if edit.action != nil && !edit.retryCAS {
 		original, err := configurationRevision(edit.action.Key)
 		if err != nil {
-			return Set{}, err
+			return WriteResult{}, err
 		}
-		if revision != original {
-			if len(changes) != 0 {
-				return Set{}, ErrWriteUncertain
-			}
-			set, err := c.Reload(ctx, id)
+		if revision != original || edit.action.State == destructive.StateUncertain {
+			currentDigest, err := configurationFingerprint(key, current)
 			if err != nil {
-				return Set{}, err
+				return WriteResult{}, err
 			}
-			result := fmt.Sprintf("revision:%d", revision)
-			if next == nil && revision == 0 {
-				result = "deleted"
+			nextDigest, err := configurationFingerprint(key, next)
+			if err != nil {
+				return WriteResult{}, err
 			}
-			if err = admissions.Finish(ctx, id.UUID(), edit.action.ID, destructive.OutcomeSucceeded, result); err != nil {
-				return Set{}, err
+			result := configurationResult(next, revision)
+			proven := revision == original+1 || next == nil && revision == 0
+			if edit.action.State == destructive.StateUncertain {
+				proven = edit.action.Result == result+":"+currentDigest && (next != nil || revision == 0)
 			}
-			return set, nil
+			if edit.action.State == destructive.StateReserved || !proven || currentDigest != nextDigest {
+				return WriteResult{}, ErrWriteUncertain
+			}
+			finishWrite(destructive.OutcomeSucceeded, result)
+			return c.readAfterWrite(ctx, id, name, revision), nil
 		}
 	}
 	if revision != cas {
-		return Set{}, ErrRevisionMismatch
+		return WriteResult{}, ErrRevisionMismatch
 	}
-	if len(changes) == 0 {
+	if len(changes) == 0 && (edit.action == nil || edit.retryCAS) {
 		if err := c.held(); err != nil {
-			return Set{}, err
+			return WriteResult{}, err
 		}
-		if err := put(); err != nil {
-			return Set{}, err
+		if err := put(); !acknowledged {
+			if attempted && !errors.Is(err, ErrRevisionMismatch) {
+				err = errors.Join(ErrWriteUncertain, err)
+			}
+			return WriteResult{}, err
 		}
-		return c.readAfterWrite(ctx, id, next, writtenRevision)
+		return c.readAfterWrite(ctx, id, name, writtenRevision), nil
+	}
+	candidate, err := configurationFingerprint(key, next)
+	if err != nil {
+		return WriteResult{}, err
 	}
 	if edit.action == nil {
 		command := destructive.Command{MerchantID: id.UUID(), Kind: destructive.ConfigurationChange, Target: name,
@@ -255,43 +284,47 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 		}
 
 		if err != nil {
-			return Set{}, err
+			return WriteResult{}, err
 		}
 		edit.action = &action
-		edit.owner = !action.Replayed
 	} else if int64(len(changes)) > edit.action.Units {
-		return Set{}, ErrWriteUncertain
+		return WriteResult{}, ErrWriteUncertain
 	}
-	if _, err = admissions.StartPending(ctx, id.UUID(), edit.action.ID); err != nil {
-		return Set{}, err
+	start := admissions.Start
+	if edit.retryCAS {
+		start = admissions.StartPending
 	}
+	action, err := start(ctx, id.UUID(), edit.action.ID)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	if action.Replayed && !edit.retryCAS {
+		// Only the caller that starts the shared action can attempt its CAS.
+		edit.owner = false
+		return WriteResult{}, ErrWriteUncertain
+	}
+	edit.owner = true
 	edit.noEffect = false
 	edit.retryCAS = false
 	putErr := put()
-	set, err := Set{}, putErr
-	if putErr == nil {
-		set, err = c.readAfterWrite(ctx, id, next, writtenRevision)
+	if acknowledged {
+		result := c.readAfterWrite(ctx, id, name, writtenRevision)
+		finishWrite(destructive.OutcomeSucceeded, configurationResult(next, writtenRevision))
+		return result, nil
 	}
-	if errors.Is(putErr, ErrRevisionMismatch) {
-		// A replaying caller did not own the shared receipt. A CAS miss is
-		// proof only that this caller wrote nothing, never that the shared
-		// action had no effect. Readback/finalization belongs to its owner.
-		edit.noEffect = edit.owner
-		edit.retryCAS = edit.owner
-		return Set{}, err
+	if !attempted || errors.Is(putErr, ErrRevisionMismatch) {
+		edit.noEffect = true
+		edit.retryCAS = true
+		return WriteResult{}, putErr
 	}
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	outcome := destructive.OutcomeSucceeded
-	resultRevision := writtenRevision
-	if putErr != nil {
-		outcome = destructive.OutcomeUncertain
-		resultRevision = cas + 1
-	}
-	result := fmt.Sprintf("revision:%d", resultRevision)
+	result := configurationResult(next, cas+1) + ":" + candidate
+	finishWrite(destructive.OutcomeUncertain, result)
+	return WriteResult{}, errors.Join(ErrWriteUncertain, putErr)
+}
+
+func configurationResult(next any, revision int64) string {
 	if next == nil {
-		result = "deleted"
+		return "deleted"
 	}
-	finishErr := admissions.Finish(finish, id.UUID(), edit.action.ID, outcome, result)
-	return set, errors.Join(err, finishErr)
+	return fmt.Sprintf("revision:%d", revision)
 }
