@@ -219,7 +219,7 @@ func TestMRRRisk(t *testing.T) {
 
 		// The retry pays: the case is recovered.
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
@@ -232,8 +232,8 @@ func TestMRRRisk(t *testing.T) {
 		a.clock.advanceTo(*current.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
-		for range 3 {
-			a.clock.Advance(24 * time.Hour)
+		for attempt := 1; attempt <= 2; attempt++ {
+			a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, attempt))
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 		}
 		subscriptionState(t, a, sub.ID, "ended")

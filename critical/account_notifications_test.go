@@ -896,7 +896,7 @@ func TestNoticesFollowState(t *testing.T) {
 
 		// The renewal is paid: the resolution reaches the inbox first.
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 		var resolutions []string

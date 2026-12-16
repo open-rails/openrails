@@ -29,37 +29,32 @@ import (
 )
 
 func TestDestructiveSafeguards(t *testing.T) {
-	t.Run("OR-J34-S39/a-spent-solana-schedule-waits-past-due-while-the-switch-is-off", func(t *testing.T) {
+	t.Run("OR-J34-S39/a-spent-solana-schedule-ends-locally-while-the-switch-is-off", func(t *testing.T) {
 		// Solana subscriptions are engine-owned with no external schedule delete:
 		// exhausting the weekly schedule ends locally immediately even while
 		// destructive_armed=false.
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
+		armDestructive(t, s.authorityWorld, false)
 		due := *sub.CurrentPeriodEndsAt
 		// The wallet can no longer pay the renewal.
 		s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 1)
-		fleet := startFleet(t, s.world)
+		fleet := quietFleet(t, s.world)
 		settleOperations(t, fleet)
+		sends := s.wire.sends()
 		s.clock.advanceTo(due.Add(pullMargin))
 		for attempt := 1; attempt <= 3; attempt++ {
-			sends := s.wire.sends()
 			wakeOperations(t, fleet)
-			eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "attempt %d is sent and refused", attempt)
+			settleOperations(t, fleet)
+			require.Equal(t, sends+attempt, s.wire.sends(), "attempt %d reaches the chain", attempt)
 			if attempt < 3 {
-				var cur *billing.Subscription
-				eventually(t, func() bool {
-					var err error
-					cur, err = s.alpha.Subscriptions().Get(t.Context(), sub.ID)
-					return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == attempt && cur.Dunning.NextRetryAt != nil
-				}, 20*time.Second, 20*time.Millisecond, "attempt %d schedules next smart retry", attempt)
-				s.clock.advanceTo(cur.Dunning.NextRetryAt.Add(pullMargin))
+				next := scheduledRenewalRetry(t, s.authorityWorld, sub.ID, attempt)
+				s.clock.advanceTo(next.Add(pullMargin))
 			}
 		}
-		eventually(t, func() bool {
-			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionEnded
-		}, 20*time.Second, 20*time.Millisecond, "the spent engine-owned Solana schedule ends locally immediately while disarmed")
-		settleOperations(t, fleet)
+		ended := subscriptionState(t, s.authorityWorld, sub.ID, "ended")
+		require.NotNil(t, ended.EndReason)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.False(t, s.entitled(t, sub.CustomerID, "chain:paid"), "local access is revoked")
 		require.Empty(t, incidentsOf(t, s.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})

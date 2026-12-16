@@ -334,7 +334,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Zero(t, recoveryCount(t, a.world, "payments", "invoice_id = $2", renewal), "a decline writes no payment")
 
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 		tries := actionCollectionsOf(t, a.world, "invoice_id", renewal)

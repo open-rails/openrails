@@ -550,6 +550,16 @@ func TestInvoiceDunning(t *testing.T) {
 
 	t.Run("OR-J26-S92/smart-dunning-snaps-soft-declines-to-payday-and-local-morning-windows-and-recovers", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
+		nyLoc, err := time.LoadLocation("America/New_York")
+		require.NoError(t, err)
+		// Put the decline at noon on a Monday or Tuesday the 23rd. The 25th's
+		// local morning fits even the shorter threshold invoice's retry window.
+		local := a.clock.Now().In(nyLoc)
+		declineDay := time.Date(local.Year(), local.Month()+2, 23, 12, 0, 0, 0, nyLoc)
+		for declineDay.Weekday() != time.Monday && declineDay.Weekday() != time.Tuesday {
+			declineDay = declineDay.AddDate(0, 1, 0)
+		}
+		a.clock.advanceTo(declineDay.Add(-30 * 24 * time.Hour))
 		// alice holds a monthly engine membership on NMI with a NYC billing ZIP (10001 -> America/New_York).
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 			Key: "smart-monthly-membership", DisplayName: "Smart monthly membership", Entitlements: []string{"smart:member"},
@@ -573,11 +583,11 @@ func TestInvoiceDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 
 		// Advance to renewal due, trigger usage threshold invoice as well, and decline both with insufficient_funds (NMI 202).
-		a.clock.advanceTo(due)
-		oneUsage(t, a.alpha, usageInput(customer, "smart-payday-usage", 3))
-		a.clock.Advance(time.Second)
 		p.core.SetDecline("4242", "202")
-		fleet := startFleet(t, a.world)
+		a.clock.advanceTo(due)
+		settleUsage(t, a.alpha, streamMintedAt(a.clock.Now()), usageInput(customer, "smart-payday-usage", 3))
+		a.clock.Advance(time.Second)
+		fleet := quietFleet(t, a.world)
 
 		var rid, uid uuid.UUID
 		cases := func(ctx context.Context) (renewal, usageInv invoiceCase, err error) {
@@ -607,8 +617,6 @@ func TestInvoiceDunning(t *testing.T) {
 				renewal.next != nil && usageInv.next != nil
 		}, 20*time.Second, 20*time.Millisecond, "both renewal and usage invoice record smart payday retry")
 
-		nyLoc, err := time.LoadLocation("America/New_York")
-		require.NoError(t, err)
 		for _, c := range []invoiceCase{renewal, usageInv} {
 			require.NotNil(t, c.retryReason)
 			require.Equal(t, string(billing.DunningRetryReasonPaydayWindow), *c.retryReason)
@@ -617,11 +625,10 @@ func TestInvoiceDunning(t *testing.T) {
 			require.Contains(t, *c.scheduledWindow, "(payday)")
 			require.True(t, c.next.Sub(declinedAt) > 24*time.Hour, "smart payday retry must stay >24h after decline")
 
-			local := c.next.In(nyLoc)
-			isPayday := local.Day() == 1 || local.Day() == 15 || local.Weekday() == time.Friday
-			require.True(t, isPayday, "expected payday (1st/15th/Fri), got %s", local.Format(time.RFC1123))
-			require.GreaterOrEqual(t, local.Hour(), 7)
-			require.Less(t, local.Hour(), 10)
+			retry := c.next.In(nyLoc)
+			require.Equal(t, declineDay.AddDate(0, 0, 2).Format(time.DateOnly), retry.Format(time.DateOnly), "the retry lands on the 25th payday")
+			require.GreaterOrEqual(t, retry.Hour(), 7)
+			require.Less(t, retry.Hour(), 10)
 		}
 
 		// Public read models expose retry_reason and scheduled_window on subscription dunning and usage invoice.

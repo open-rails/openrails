@@ -50,6 +50,20 @@ func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionI
 	return result
 }
 
+func scheduledRenewalRetry(t *testing.T, a *authorityWorld, id billing.SubscriptionID, attempts int) time.Time {
+	t.Helper()
+	var next time.Time
+	eventually(t, func() bool {
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
+		if err != nil || sub.Dunning == nil || sub.Dunning.Attempts != attempts || sub.Dunning.NextRetryAt == nil {
+			return false
+		}
+		next = *sub.Dunning.NextRetryAt
+		return next.After(a.clock.Now())
+	}, 20*time.Second, 20*time.Millisecond, "failure %d schedules the next renewal retry", attempts)
+	return next
+}
+
 func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status, dunningState string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription

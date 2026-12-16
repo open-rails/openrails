@@ -414,7 +414,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		dupItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", dupInc[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)
 		require.Len(t, dupItems.Items, 1)
-		require.Equal(t, []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}, dupItems.Items[0].Actions)
+		require.Equal(t, []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule), string(incidents.ActionCreditAndTakeover)}, dupItems.Items[0].Actions)
+		local := dupItems.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, string(incidents.ActionCreditAndTakeover), local["recommended_action"])
 
 		// Delete goneSched at NMI out-of-band: cancel_provider_schedule refuses
 		// with incident_facts_moved and queues nothing.

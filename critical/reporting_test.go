@@ -758,17 +758,15 @@ func rebillNumberRetention(t *testing.T) {
 		a.clock.advanceTo(due2)
 	}
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	eventually(t, func() bool {
-		curA, errA := a.alpha.Subscriptions().Get(t.Context(), subA.ID)
-		curB, errB := a.alpha.Subscriptions().Get(t.Context(), subB.ID)
-		return errA == nil && errB == nil &&
-			curA.Dunning != nil && curA.Dunning.NextRetryAt != nil &&
-			curB.Dunning != nil && curB.Dunning.NextRetryAt != nil
-	}, 20*time.Second, 20*time.Millisecond, "both 2nd renewals decline and schedule dunning retry")
+	retryA := scheduledRenewalRetry(t, a, subA.ID, 1)
+	retryB := scheduledRenewalRetry(t, a, subB.ID, 1)
 
 	p.core.SetDecline("4242", "")
 	p.core.SetDecline("4243", "stolen_card")
-	a.clock.advanceTo(due2.Add(2*day + time.Minute))
+	if retryB.After(retryA) {
+		retryA = retryB
+	}
+	a.clock.advanceTo(retryA)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	due3 := awaitRenewed(subA.ID, due2, "alice 2nd renewal recovers on retry")
 	eventually(t, func() bool {
