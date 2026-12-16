@@ -105,10 +105,9 @@ func ValidateFailoverReasons(list []billing.DeclineReason) error {
 }
 
 // ShouldCascade reports whether a declined payment verdict may cascade to a
-// secondary PSP under policy. Network no-reattempt advice, non-recoverable
-// actions, and hard-blocked reasons always refuse cascading.
+// secondary PSP under policy. Network stops and waits take precedence.
 func ShouldCascade(verdict Result, policy FailoverPolicy) bool {
-	if verdict.NoReattempt || verdict.Action == NonRecoverable || IsHardBlockedForFailover(verdict.Reason) {
+	if verdict.NoReattempt || verdict.Action.StopsCharging() || verdict.RetryAfter > 0 || IsHardBlockedForFailover(verdict.Reason) {
 		return false
 	}
 	if verdict.Reason == billing.DeclineInsufficientFunds || verdict.Reason == billing.DeclineOverLimit {
