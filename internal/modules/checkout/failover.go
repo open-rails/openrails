@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/psphealth"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 type failoverSkippedPSP struct {
@@ -35,10 +37,8 @@ type failoverSkippedPSP struct {
 type saleFailoverCtxKey struct{}
 
 type saleFailoverCtx struct {
-	cfg           *models.PaymentFailoverConfiguration
-	hasMoreHops   bool
-	probeTokens   map[uuid.UUID]uint64
-	skippedPreHop []failoverSkippedPSP
+	request     context.Context
+	probeTokens map[uuid.UUID]uint64
 }
 
 func withSaleFailoverCtx(ctx context.Context, fc saleFailoverCtx) context.Context {
@@ -85,7 +85,6 @@ type citFailoverCandidate struct {
 
 type citFailoverPlan struct {
 	eligible   bool
-	cfg        *models.PaymentFailoverConfiguration
 	candidates []citFailoverCandidate
 	skipped    []failoverSkippedPSP
 }
@@ -247,15 +246,60 @@ func canCascadeSaleEvidence(rail string, evidence map[string]any, policy decline
 	return false, billing.AttemptCertaintyUnknown
 }
 
-// willCascadeSale reports whether the current card_sale failure is an
-// intermediate hop that payCard will immediately cascade to a backup PSP.
-func willCascadeSale(ctx context.Context, in gen.BillingAction, evidence map[string]any) (bool, billing.AttemptCertainty) {
-	fc, ok := saleFailoverCtxFrom(ctx)
-	if !ok || !fc.hasMoreHops || fc.cfg == nil || !fc.cfg.Enabled || in.FailoverGroupID == nil {
-		_, cert := canCascadeSaleEvidence(in.Rail, evidence, decline.FailoverPolicy{})
-		return false, cert
+// admitSaleFailover runs after the refusal is recorded, inside the same
+// transaction. A successor owns the payable as soon as the refusal commits.
+func (h *CardSaleIntentHandler) admitSaleFailover(ctx context.Context, d *db.DB, prev gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, evidence map[string]any, now time.Time) (bool, error) {
+	if len(p.FailoverRoutes) == 0 {
+		return false, nil
 	}
-	return canCascadeSaleEvidence(in.Rail, evidence, merchantconfig.FailoverPolicyOf(fc.cfg))
+	presentation, inline := saleFailoverCtxFrom(ctx)
+	inline = inline && presentation.request.Err() == nil
+	if !inline && (p.NewCard || p.Token != "") {
+		return false, nil
+	}
+	fc := loadPaymentFailoverConfig(ctx, d)
+	if fc == nil || !fc.Enabled || int(prev.FailoverHop) >= fc.MaxHops {
+		return false, nil
+	}
+	if _, err := intents.CheckFailoverFence(prev); err != nil {
+		return false, nil
+	}
+	if cascade, _ := canCascadeSaleEvidence(prev.Rail, evidence, merchantconfig.FailoverPolicyOf(fc)); !cascade {
+		return false, nil
+	}
+	route := p.FailoverRoutes[0]
+	p.FailoverRoutes = p.FailoverRoutes[1:]
+	p.Provider, p.PSP = route.Rail, route.PSP
+	p.PaymentID = uuidutil.NewV7()
+	p.AcceptedAt = now.UTC().Truncate(time.Microsecond)
+	if p.NewCard {
+		p.PaymentMethodID = uuidutil.NewV7()
+		p.Instrument.PSPID = route.PSPID
+	} else if err := h.Collector.bindSavedSale(ctx, d, prev.MerchantID, customer, route.PSPID, &p, true); err != nil {
+		if db.IsNotFound(err) || errors.Is(err, ErrPaymentMethodStale) {
+			return false, nil
+		}
+		return false, err
+	}
+	rootKey, ok := intents.BaseFailoverIdempotencyKey(prev.IdempotencyKey, prev.FailoverHop)
+	if !ok {
+		return false, errors.New("sale failover prior key invalid")
+	}
+	hop := prev.FailoverHop + 1
+	next, err := intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
+		MerchantID: prev.MerchantID, Provider: p.Provider, PspID: route.PSPID, CustodianID: uuidOf(prev.CardVaultID),
+		IntentType: payments.TypeCardSale, OperationID: intents.FailoverHopOperationID(*prev.FailoverGroupID, hop),
+		Payload: p, IdempotencyKey: intents.FailoverHopIdempotencyKey(rootKey, hop), NextAttemptAt: p.AcceptedAt,
+		Origin: intents.Origin(prev.Origin), Actor: models.DerefStr(prev.Actor), OriginReason: "purchase payment failover", Inline: inline,
+		FailoverGroupID: prev.FailoverGroupID, FailoverHop: hop, FailoverFromActionID: &prev.ID,
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := advanceActionPayable(ctx, d.Gen(ctx), prev.MerchantID, p.CheckoutSessionID, p.InvoiceID, prev.ID, next.ID, route.PSPID, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // failoverKeysForInput selects the ordered backup PSP keys from fc: first
@@ -410,7 +454,6 @@ func (s *Collector) resolveCITFailoverPlan(
 	if len(filtered.Healthy) == 0 {
 		return citFailoverPlan{
 			eligible:   true,
-			cfg:        fc,
 			candidates: []citFailoverCandidate{{Option: chosen}},
 			skipped:    skipped,
 		}
@@ -433,7 +476,6 @@ func (s *Collector) resolveCITFailoverPlan(
 	}
 	return citFailoverPlan{
 		eligible:   true,
-		cfg:        fc,
 		candidates: outCands,
 		skipped:    skipped,
 	}
@@ -759,11 +801,11 @@ func triedPSPsInGroup(ctx context.Context, d *db.DB, groupID *uuid.UUID, current
 
 // advanceActionPayable atomically re-points a processing checkout session or
 // invoice from prevOp to nextOp during cascading failover.
-func advanceActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, target payable, prevOp, nextOp, nextPSP uuid.UUID, now time.Time) error {
-	if target.session != nil {
+func advanceActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, sessionID, invoiceID uuid.UUID, prevOp, nextOp, nextPSP uuid.UUID, now time.Time) error {
+	if sessionID != uuid.Nil {
 		n, err := q.AdvanceCheckoutActionCollection(ctx, gen.AdvanceCheckoutActionCollectionParams{
 			MerchantID:      merchantID,
-			ID:              target.id,
+			ID:              sessionID,
 			OperationID:     nextOp,
 			PspID:           nextPSP,
 			PrevOperationID: prevOp,
@@ -776,7 +818,7 @@ func advanceActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.U
 	}
 	n, err := q.AdvanceInvoiceActionCollection(ctx, gen.AdvanceInvoiceActionCollectionParams{
 		MerchantID:      merchantID,
-		ID:              target.id,
+		ID:              invoiceID,
 		OperationID:     nextOp,
 		PspID:           nextPSP,
 		PrevOperationID: prevOp,
@@ -790,10 +832,12 @@ func advanceActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.U
 
 func probeTokenForSale(ctx context.Context, pspID uuid.UUID) uint64 {
 	fc, ok := saleFailoverCtxFrom(ctx)
-	if !ok || fc.probeTokens == nil {
+	if !ok {
 		return 0
 	}
-	return fc.probeTokens[pspID]
+	token := fc.probeTokens[pspID]
+	delete(fc.probeTokens, pspID)
+	return token
 }
 
 // recordSaleSkippedEvidence attaches pre-dispatch skipped PSP metadata onto

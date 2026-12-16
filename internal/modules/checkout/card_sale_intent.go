@@ -849,6 +849,13 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 	ctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = db.WithPSPID(ctx, *in.PspID)
+	if outcome.Class == intents.OutcomeTerminal && len(p.FailoverRoutes) != 0 {
+		route := p.FailoverRoutes[0]
+		target, err := h.Collector.resolveRailTargetForPSP(ctx, route.Rail, route.PSPID)
+		if err != nil || h.Collector.requireArmed(ctx, target) != nil {
+			p.FailoverRoutes = nil
+		}
+	}
 	var saved *models.PaymentMethod
 	var storageErr error
 	if outcome.Class == intents.OutcomeSucceeded && !intents.EvidenceBool(in, "answer_booked") {
@@ -936,8 +943,14 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 					return err
 				}
 			}
-			if err := h.completeCardSale(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
-				return err
+			if success {
+				if err := h.completeCardSale(ctx, d, in, p, customer, receipt, evidence, now, saved); err != nil {
+					return err
+				}
+			} else {
+				for key, value := range outcome.Evidence {
+					evidence[key] = value
+				}
 			}
 		}
 		if record := intents.OperatorResolutionRecord(ctx); record != nil {
@@ -1035,6 +1048,12 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		}
 		if n != 1 {
 			return intents.ErrClaimLost
+		}
+		if !success {
+			current.Status, current.ResultEvidence = status, raw
+			if err := h.completeSaleRefusal(ctx, d, current, p, customer, evidence, now); err != nil {
+				return err
+			}
 		}
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil
