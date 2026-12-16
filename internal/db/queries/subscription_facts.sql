@@ -255,6 +255,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY subscription_id, occurred_at, id;
 
 -- name: ListSubscriptionAttemptsForDerivation :many
+-- A successor action makes its predecessor intermediate, even while the
+-- successor is pending and has not recorded a processor attempt.
 SELECT
     id,
     subscription_id,
@@ -286,9 +288,16 @@ SELECT
     renewal_due_at,
     attempted_at,
     provider_listed_at
-FROM billing.payment_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+FROM billing.payment_attempts a
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND a.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions next
+      WHERE next.merchant_id = a.merchant_id
+        AND next.failover_group_id = a.failover_group_id
+        AND next.failover_hop = a.attempt_index + 1
+        AND next.failover_from_action_id = a.action_id
+  )
 ORDER BY subscription_id, attempted_at, id;
 
 -- name: ListSubscriptionDisputesForDerivation :many

@@ -324,6 +324,10 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		seed = c.InvoiceID
 	}
 	advice, deferred := c.AdvisedAt, c.Wait == WaitAdvice
+	earliest := at.Add(a.RetryAfter)
+	if advice != nil && advice.After(earliest) {
+		earliest = *advice
+	}
 	// A try-again answer gets the automatic issuer-outage backoff ladder first;
 	// it charges nothing against the retry budget.
 	if !a.Terminal && !a.Customer && a.Decline.Transient {
@@ -331,18 +335,20 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 			c.TransientDeclines++
 			next = next.Add(jitterMinutes(seed, c.TransientDeclines, smartTransientJitterMinutes))
 			switch {
-			case advice == nil || !advice.After(next):
+			case !earliest.After(next):
 				c.NextAttemptAt = &next
 				c.RetryReason = billing.DunningRetryReasonIssuerOutageBackoff
 				c.ScheduledWindow = formatScheduledWindow(next, loc, zoneName, "issuer_outage")
-			case deferred:
+			case deferred || (c.Renewal && !earliest.Before(c.PeriodEnd)):
+				end := c.PeriodEnd
+				c.AdvisedAt, c.Wait, c.EndsAt = &earliest, WaitAdvice, &end
 				c.NextAttemptAt = nil
 				c.RetryReason, c.ScheduledWindow = "", ""
+				return Decision{Outcome: Deferred, Case: c}, nil
 			default:
-				later := *advice
-				c.NextAttemptAt = &later
+				c.NextAttemptAt, c.AdvisedAt = &earliest, &earliest
 				c.RetryReason = billing.DunningRetryReasonNetworkAdvice
-				c.ScheduledWindow = formatScheduledWindow(later, loc, zoneName, "network_advice")
+				c.ScheduledWindow = formatScheduledWindow(earliest, loc, zoneName, "network_advice")
 			}
 			return Decision{Outcome: Transient, Case: c}, nil
 		}
@@ -379,10 +385,6 @@ func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, e
 		if ok {
 			next, reason, windowLabel = smartNextAttempt(policy, c, a, cycle, at, fixedNext, loc, seed)
 		}
-	}
-	earliest := at.Add(a.RetryAfter)
-	if advice != nil && advice.After(earliest) {
-		earliest = *advice
 	}
 	if a.Customer && !earliest.After(next) {
 		return Decision{Outcome: Unchanged, Case: c}, nil

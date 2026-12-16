@@ -350,6 +350,8 @@ func TestInvoiceDunning(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+
 			pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
+		// Leave the post-grace read unanswered so access is checked in that state.
+		sms.RequireCredentials("unavailable", "", false)
 		asked := asks()
 		a.clock.advanceTo(grace.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -662,6 +664,34 @@ func TestInvoiceDunning(t *testing.T) {
 			return cerr == nil && r.status == "paid" && u.status == "paid"
 		}, 20*time.Second, 20*time.Millisecond, "both bills settle on the smart payday retry")
 		subscriptionState(t, a, sub.ID, "active")
+
+		t.Run("transient-stripe-refusal-honors-mac-25", func(t *testing.T) {
+			a, p, customer, _ := stripeUsageBillingWorld(t)
+			p.core.SetDecline("4242", "processing_error")
+			p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "25"})
+			oneUsage(t, a.alpha, usageInput(customer, "usage-outage-mac-25", 3))
+			a.clock.Advance(time.Second)
+			declinedAt := a.clock.Now()
+			fleet := quietFleet(t, a.world)
+			runUsageDue(t, fleet)
+			invoice := oneUsageInvoice(t, a, customer)
+			var attempts *billing.ListPage[billing.PaymentAttempt]
+			eventually(t, func() bool {
+				var err error
+				attempts, err = invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{InvoiceID: invoice.ID})
+				return err == nil && len(attempts.Items) > 0
+			}, 20*time.Second, 50*time.Millisecond, "the first usage collection must record the Stripe refusal")
+			require.Len(t, attempts.Items, 1)
+			require.Equal(t, billing.DeclineProcessingError, attempts.Items[0].Reason)
+			require.Equal(t, "25", attempts.Items[0].NetworkAdviceCode)
+			invoice = oneUsageInvoice(t, a, customer)
+			require.NotNil(t, invoice.Usage.NextCollectionAttemptAt)
+			require.GreaterOrEqual(t, invoice.Usage.NextCollectionAttemptAt.Sub(attempts.Items[0].AttemptedAt), 24*time.Hour)
+			a.clock.advanceTo(declinedAt.Add(2 * time.Hour))
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			settleOperations(t, fleet)
+			require.Len(t, p.core.Submitted("/v1/payment_intents"), 1)
+		})
 	})
 
 	t.Run("OR-J26-S93/smart-dunning-uses-exponential-issuer-outage-backoff-while-hard-declines-stop-immediately", func(t *testing.T) {
