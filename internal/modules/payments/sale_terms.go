@@ -28,6 +28,9 @@ var saleRails = map[string]bool{"nmi": true, "stripe": true}
 // NMISalePayload is an invoice's accepted card sale: its money, instrument
 // and binding. Paying settles the invoice's own frozen lines.
 type NMISalePayload struct {
+	// FailoverRoutes are the remaining PSPs accepted for this purchase.
+	FailoverRoutes []SaleFailoverRoute `json:"failover_routes,omitempty"`
+
 	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
 	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
@@ -86,6 +89,12 @@ type NMISalePayload struct {
 	// CustodianBinding freezes the custodian policy binding for custodians that
 	// require one (e.g. HyperSwitch's account/profile/deployment binding).
 	CustodianBinding custodians.FrozenBinding `json:"custodian_binding,omitempty"`
+}
+
+type SaleFailoverRoute struct {
+	PSPID uuid.UUID `json:"psp_id"`
+	PSP   string    `json:"psp"`
+	Rail  string    `json:"rail"`
 }
 
 // NewCardBilling is who a new NMI card bills, for its vault.

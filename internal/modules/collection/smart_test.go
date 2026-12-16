@@ -278,6 +278,17 @@ func TestSmartDeclineTransientIssuerOutageBackoff(t *testing.T) {
 	require.Equal(t, Retry, d4.Outcome)
 	require.Equal(t, 1, d4.Case.Declines)
 	require.Equal(t, billing.DunningRetryReasonBusinessHoursShift, d4.Case.RetryReason)
+
+	verdict := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "processing_error", NetworkAdvice: "25"})
+	require.True(t, verdict.Transient)
+	require.Equal(t, 24*time.Hour, verdict.RetryAfter)
+	decision, err := Decline(policy, Case{
+		InvoiceID: invID, Due: due, PeriodStart: due, PeriodEnd: due.Add(30 * 24 * time.Hour),
+		Method: MethodChargeAutomatically,
+	}, Answer{Decline: verdict, RetryAfter: verdict.RetryAfter, At: due})
+	require.NoError(t, err)
+	require.NotNil(t, decision.Case.NextAttemptAt)
+	require.GreaterOrEqual(t, decision.Case.NextAttemptAt.Sub(due), verdict.RetryAfter)
 }
 
 func TestSmartDeclineHardDeclinesAndNetworkAdviceFloor(t *testing.T) {

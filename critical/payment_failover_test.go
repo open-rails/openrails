@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,9 +22,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/custodians/basistheory"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -331,6 +337,98 @@ func TestPaymentFailover(t *testing.T) {
 
 		// Intermediate failover failure must NOT emit payment.failed host events.
 		require.Empty(t, paymentFailedEvents(t, h.a), "cascaded intermediate decline must emit 0 payment.failed host events")
+
+		payDisconnected := func(t *testing.T, session billing.CheckoutSession, pay billing.PayParams, key string) {
+			t.Helper()
+			op := checkout.CollectionID(h.a.alpha.MerchantID().UUID(), session.ID.UUID(), "pay:"+key)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			restore := failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+				if site.Point == failpoint.BeforeComplete && site.Kind == "card_sale" && site.Operation == op {
+					cancel()
+				}
+				return nil
+			})
+			defer restore()
+			body, err := json.Marshal(pay)
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, h.a.server.URL+checkoutPath(session)+"/pay", bytes.NewReader(body))
+			present(t, h.a.auth, req, h.a.aliceToken)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", key)
+			reply := httptest.NewRecorder()
+			h.a.server.Config.Handler.ServeHTTP(reply, req)
+			require.ErrorIs(t, ctx.Err(), context.Canceled, "pay returned %d: %s", reply.Code, reply.Body)
+			var status string
+			require.NoError(t, h.a.pool.QueryRow(t.Context(),
+				"SELECT status FROM "+pgx.Identifier{h.a.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+				h.a.alpha.MerchantID().UUID(), op).Scan(&status))
+			require.Equal(t, intents.StatusFailedTerminal, status)
+		}
+
+		t.Run("disconnected-token-releases-payable", func(t *testing.T) {
+			item := oneTimePrice(t, h.a, "disconnected-token", amount("14 USD"))
+			opened := newCheckout(t, h.a, "disconnected-token", item)
+			const pan = "4111111111111111"
+			card := nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"}
+			h.nmiPrimary.AddNumber(pan, card)
+			h.nmiBackup.AddNumber(pan, card)
+			h.nmiPrimary.SetDecline("1111", "201")
+			pay := billing.PayParams{ExpectedTotal: opened.AmountDue, Reusable: ptr(false),
+				Payment: billing.PaymentParams{Token: h.vendor.collectCard(merchantBTTenant, pan, basistheory.CardDetails{
+					Last4: "1111", Brand: "visa", ExpirationMonth: 12, ExpirationYear: 2035,
+				}), PSPID: &h.pspPrimary.ID, BillingDetails: billedTo("US", "10001")}}
+			backupBefore := saleAttemptCount(h.nmiBackup)
+			key := "disconnect-token-pay"
+			payDisconnected(t, opened, pay, key)
+			current, err := h.a.alpha.Checkouts().Get(t.Context(), opened.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, current.Payment.Status, "the known decline must release the checkout")
+			h.a.request(t, http.MethodPost, checkoutPath(opened)+"/pay", h.a.aliceToken, pay, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup))
+			h.a.clock.advanceTo(opened.ExpiresAt.Add(time.Second))
+			status, raw := h.a.request(t, http.MethodPost, checkoutPath(opened)+"/expire", h.a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, billing.CheckoutSessionExpired, readCheckout(t, raw).Status)
+		})
+
+		t.Run("disconnected-saved-card-settles-on-backup", func(t *testing.T) {
+			h.nmiPrimary.SetDecline("4242", "")
+			seedPrice := oneTimePrice(t, h.a, "saved-cascade-seed", amount("14 USD"))
+			seed := newCheckout(t, h.a, "saved-cascade-seed", seedPrice)
+			status, raw := h.a.request(t, http.MethodPost, checkoutPath(seed)+"/pay", h.a.aliceToken,
+				billing.PayParams{ExpectedTotal: seed.AmountDue, Reusable: ptr(true),
+					Payment: billing.PaymentParams{Token: h.vendor.collect(merchantBTTenant), PSPID: &h.pspPrimary.ID, BillingDetails: billedTo("US", "10001")}},
+				map[string]string{"Idempotency-Key": "saved-cascade-seed-pay"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+			methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), h.a.alpha, "ListPaymentMethods", customerID, billing.PaymentMethodListParams{})
+			require.NoError(t, err)
+			require.Len(t, methods.Items, 1)
+			item := oneTimePrice(t, h.a, "disconnected-saved", amount("14 USD"))
+			opened := newCheckout(t, h.a, "disconnected-saved", item)
+			pay := billing.PayParams{ExpectedTotal: opened.AmountDue, Payment: billing.PaymentParams{PaymentMethodID: &methods.Items[0].ID}}
+			backupBefore := saleAttemptCount(h.nmiBackup)
+			h.nmiPrimary.SetDecline("4242", "201")
+			key := "disconnect-saved-pay"
+			payDisconnected(t, opened, pay, key)
+			var boundPSP uuid.UUID
+			require.NoError(t, h.a.pool.QueryRow(t.Context(),
+				"SELECT psp_id FROM "+pgx.Identifier{h.a.schema, "checkout_sessions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+				h.a.alpha.MerchantID().UUID(), opened.ID.UUID()).Scan(&boundPSP))
+			require.Equal(t, h.pspBackup.ID.UUID(), boundPSP, "the terminal decline must commit with the backup attached")
+
+			fleet := quietFleet(t, h.a.world)
+			eventually(t, func() bool {
+				wakeJobs(t, fleet, "openrails.provider_operation")
+				current, err := h.a.alpha.Checkouts().Get(t.Context(), opened.ID)
+				return err == nil && current.Status == billing.CheckoutSessionComplete
+			}, 20*time.Second, 50*time.Millisecond, "the worker must finish the saved-card continuation without a browser replay")
+			status, raw = h.a.request(t, http.MethodPost, checkoutPath(opened)+"/pay", h.a.aliceToken, pay, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+			require.Equal(t, backupBefore+1, saleAttemptCount(h.nmiBackup))
+		})
 	})
 
 	t.Run("OR-J12-S262/cit-cross-rail-cascade-nmi-primary-to-stripe-backup-direct-and-3ds", func(t *testing.T) {
@@ -402,15 +500,7 @@ func TestPaymentFailover(t *testing.T) {
 
 	t.Run("OR-J12-S263/hard-safety-fences-never-cascade", func(t *testing.T) {
 		h := newFailoverHarness(t)
-		pspNative := takingPSP(t, h.a.alphaRemote, billing.CreatePSPParams{
-			Key:             "nmi-native",
-			Rail:            billing.RailNMI,
-			Environment:     "test",
-			PSPAccount:      billing.PSPAccount{GatewayID: "gw-native"},
-			TokenizationKey: "collect-native",
-			Credentials:     map[string]string{"security_key": failoverNMINativeKey, "webhook_signing_secret": "whsec-native"},
-		})
-		h.configureFailover(t, []string{"nmi-primary", "nmi-backup", "nmi-native"}, &billing.PaymentFailoverSettings{
+		h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
 			FailoverPSPKeys: []string{"nmi-backup"},
@@ -440,6 +530,37 @@ func TestPaymentFailover(t *testing.T) {
 			"SELECT status FROM "+pgx.Identifier{h.a.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND psp_id=$2 ORDER BY created_at DESC LIMIT 1",
 			h.a.alpha.MerchantID().UUID(), h.pspPrimary.ID.UUID()).Scan(&droppedStatus))
 		require.Equal(t, intents.StatusUnknownNeedsVerify, droppedStatus)
+
+		t.Run("forwarded-proxy-response-without-destination-status", func(t *testing.T) {
+			h := newFailoverHarness(t)
+			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"},
+			})
+			price := oneTimePrice(t, h.a, "missing-proxy-status", amount("14 USD"))
+			opened := newCheckout(t, h.a, "missing-proxy-status", price)
+			h.vendor.mu.Lock()
+			h.vendor.omitSaleDestinationStatus = true
+			h.vendor.mu.Unlock()
+			pay := billing.PayParams{ExpectedTotal: opened.AmountDue, Reusable: ptr(false), Payment: billing.PaymentParams{
+				Token: h.vendor.collect(merchantBTTenant), PSPID: &h.pspPrimary.ID, BillingDetails: billedTo("US", "10001"),
+			}}
+			primaryBefore, backupBefore := saleAttemptCount(h.nmiPrimary), saleAttemptCount(h.nmiBackup)
+			status, raw := h.a.request(t, http.MethodPost, checkoutPath(opened)+"/pay", h.a.aliceToken, pay,
+				map[string]string{"Idempotency-Key": "missing-proxy-status-pay"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, primaryBefore+1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup), "a possibly forwarded sale must not cascade")
+			operations := actionCollectionsOf(t, h.a.world, "checkout_session_id", opened.ID.UUID())
+			require.Len(t, operations, 1)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, operations[0].Status)
+			runToEnd(t, h.a.world, operations[0].ID, intents.StatusSucceeded)
+			settled, err := h.a.alpha.Checkouts().Get(t.Context(), opened.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
+			require.NotNil(t, settled.Payment.PaymentID)
+			require.Equal(t, primaryBefore+1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup))
+		})
 
 		// B. Ambiguous NMI 420 communication error -> unknown_needs_verify -> 0 calls to backup.
 		interceptNMISale(h.nmiPrimary, func(url.Values) bool { return true }, func(form url.Values) string {
@@ -510,9 +631,17 @@ func TestPaymentFailover(t *testing.T) {
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Equal(t, 0, saleAttemptCount(h.nmiBackup), "NoReattempt / do_not_try_again must never cascade")
 
-		// D. Native PSP-vault card must never cascade.
-		// Advance clock past the card-decline abuse window from the 6 prior hard-blocked probes.
-		h.a.clock.Advance(2 * time.Hour)
+		// D. Native PSP-vault card must never cascade. Use a fresh world for
+		// the remaining probes, which would exceed the address purchase limit.
+		h = newFailoverHarness(t)
+		pspNative := takingPSP(t, h.a.alphaRemote, billing.CreatePSPParams{
+			Key:             "nmi-native",
+			Rail:            billing.RailNMI,
+			Environment:     "test",
+			PSPAccount:      billing.PSPAccount{GatewayID: "gw-native"},
+			TokenizationKey: "collect-native",
+			Credentials:     map[string]string{"security_key": failoverNMINativeKey, "webhook_signing_secret": "whsec-native"},
+		})
 		h.configureFailover(t, []string{"nmi-native", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
@@ -529,6 +658,38 @@ func TestPaymentFailover(t *testing.T) {
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Equal(t, 1, saleAttemptCount(h.nmiNative))
 		require.Equal(t, 0, saleAttemptCount(h.nmiBackup), "native PSP-vault card must never cascade")
+
+		h.configureFailover(t, []string{"stripe-bt", "nmi-backup"}, &billing.PaymentFailoverSettings{
+			Enabled: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"}, CascadeInsufficientFunds: true,
+		})
+		for _, tc := range []struct{ advice, code, pan string }{
+			{"40", "generic_decline", "5555555555554444"},
+			{"41", "generic_decline", "5200828282828210"},
+			{"25", "insufficient_funds", "5105105105105100"},
+		} {
+			t.Run("mac-"+tc.advice, func(t *testing.T) {
+				last4 := tc.pan[len(tc.pan)-4:]
+				h.nmiBackup.AddNumber(tc.pan, nmimock.Card{Brand: "mastercard", Last4: last4, Exp: "1235"})
+				h.stripe.SetRawCardDecline(tc.pan, tc.code, stripemock.Advice{NetworkAdviceCode: tc.advice})
+				price := oneTimePrice(t, h.a, "fence-advice-"+tc.advice, amount("14 USD"))
+				session := newCheckout(t, h.a, "advice-"+tc.advice, price)
+				pay := billing.PayParams{ExpectedTotal: session.AmountDue, Reusable: ptr(false), Payment: billing.PaymentParams{
+					Token: h.vendor.collectCard(merchantBTTenant, tc.pan, basistheory.CardDetails{
+						Last4: last4, Brand: "mastercard", ExpirationMonth: 12, ExpirationYear: 2035,
+					}), PSPID: &h.pspStripe.ID, BillingDetails: billedTo("US", "10001"),
+				}}
+				backupBefore := saleAttemptCount(h.nmiBackup)
+				status, raw := h.a.request(t, http.MethodPost, checkoutPath(session)+"/pay", h.a.aliceToken, pay, map[string]string{"Idempotency-Key": "mac-" + tc.advice})
+				var advice, code string
+				require.NoError(t, h.a.pool.QueryRow(t.Context(),
+					"SELECT result_evidence->>'network_advice_code', result_evidence->>'decline_code' FROM "+pgx.Identifier{h.a.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND checkout_session_id=$2 AND failover_hop=0",
+					h.a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&advice, &code))
+				require.Equal(t, tc.advice, advice)
+				require.Equal(t, tc.code, code)
+				require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup), "network advice bars immediate backup authorization")
+				require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+			})
+		}
 	})
 
 	t.Run("OR-J12-S264/idempotent-replay-across-cascade-issues-zero-extra-gateway-calls", func(t *testing.T) {
@@ -761,6 +922,163 @@ func TestPaymentFailover(t *testing.T) {
 			return err == nil && cur.Status == billing.SubscriptionActive && cur.CurrentPeriodEndsAt != nil && cur.CurrentPeriodEndsAt.After(dueB)
 		}, 15*time.Second, 20*time.Millisecond, "with an active nmi-backup mandate, MIT renewal retry must cascade cleanly to nmi-backup")
 		require.Equal(t, backupBeforeRetry+1, saleAttemptCount(h.nmiBackup))
+
+		openSubscription := func(t *testing.T, h *failoverHarness, key string, hours int, psp billing.PSPID) {
+			t.Helper()
+			product, err := invoke[*billing.Product](t.Context(), h.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
+			require.NoError(t, err)
+			price, err := invoke[*billing.Price](t.Context(), h.a.alpha, "CreatePrice", billing.CreatePriceParams{
+				ProductID: product.ID, Currency: "USD", Kind: "fixed",
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: &hours},
+			})
+			require.NoError(t, err)
+			status, raw := h.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", h.a.aliceToken, billing.CreateMyCheckoutSessionParams{
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(12_000_000)),
+				Payment: &billing.PaymentParams{Token: h.vendor.collect(merchantBTTenant), PSPID: &psp, BillingDetails: billedTo("US", "10001")},
+			}, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+		}
+
+		checkFailedRounds := func(t *testing.T, cycleHours, rounds int) {
+			h := newFailoverHarness(t)
+			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, AllowMIT: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"},
+			})
+			openSubscription(t, h, "renewal-primary", cycleHours, h.pspPrimary.ID)
+			openSubscription(t, h, "renewal-backup-mandate", 1440, h.pspBackup.ID)
+			customer := customerOf(h.a.alice)
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), h.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Len(t, subs.Items, 2)
+			var target billing.Subscription
+			for _, sub := range subs.Items {
+				if sub.PSPID == h.pspPrimary.ID {
+					target = sub
+				}
+			}
+			require.NotNil(t, target.CurrentPeriodEndsAt)
+			due := *target.CurrentPeriodEndsAt
+			h.nmiPrimary.SetDecline("4242", "201")
+			h.nmiBackup.SetDecline("4242", "201")
+			fleet := quietFleet(t, h.a.world)
+			database := internalengine.Graph(h.a.engine).Runtime.DB
+			var invoiceID uuid.UUID
+			next := due
+			for round := 1; round <= rounds; round++ {
+				arrived, release := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(unblock)
+				var once sync.Once
+				h.nmiBackup.Intercept(func(r *http.Request) bool {
+					return strings.Contains(r.URL.Path, "transact.php")
+				}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+					once.Do(func() { close(arrived); <-release })
+					return serve(), nil
+				})
+				h.a.clock.advanceTo(next)
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				eventually(t, func() bool {
+					wakeJobs(t, fleet, "openrails.provider_operation")
+					select {
+					case <-arrived:
+						return true
+					default:
+						return false
+					}
+				}, 20*time.Second, 50*time.Millisecond, "the pending backup must receive the renewal")
+
+				require.NoError(t, h.a.pool.QueryRow(t.Context(),
+					"SELECT id FROM "+pgx.Identifier{h.a.schema, "invoices"}.Sanitize()+" WHERE merchant_id=$1 AND subscription_id=$2 AND period_starts_at=$3",
+					h.a.alpha.MerchantID().UUID(), target.ID.UUID(), due).Scan(&invoiceID))
+				operations := actionCollectionsOf(t, h.a.world, "invoice_id", invoiceID)
+				require.Len(t, operations, 2*round)
+				require.Equal(t, intents.StatusFailedTerminal, operations[len(operations)-2].Status)
+				require.Equal(t, intents.StatusInFlight, operations[len(operations)-1].Status)
+				derived, _, err := subscriptionderive.ExplainSubscription(t.Context(), database, h.a.alpha.MerchantID().UUID(), target.ID.UUID(), h.a.clock.Now())
+				require.NoError(t, err)
+				declines := 0
+				if derived.Dunning != nil {
+					declines = derived.Dunning.Declines
+				}
+				require.Equal(t, round-1, declines, "the unresolved backup leaves this round out of dunning")
+				require.Len(t, paymentFailedEvents(t, h.a), round-1)
+
+				unblock()
+				runToEnd(t, h.a.world, operations[len(operations)-1].ID, intents.StatusFailedTerminal)
+				attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), h.a.alpha, "ListPaymentAttempts",
+					billing.PaymentAttemptListParams{InvoiceID: billing.InvoiceID(invoiceID)})
+				require.NoError(t, err)
+				require.Len(t, attempts.Items, 2*round)
+				require.Len(t, paymentFailedEvents(t, h.a), round)
+				require.NoError(t, h.a.pool.QueryRow(t.Context(),
+					"SELECT dunning_declines, next_collection_attempt_at FROM "+pgx.Identifier{h.a.schema, "invoices"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+					h.a.alpha.MerchantID().UUID(), invoiceID).Scan(&declines, &next))
+				require.Equal(t, round, declines, "each failed round must consume one retry")
+				derived, _, err = subscriptionderive.ExplainSubscription(t.Context(), database, h.a.alpha.MerchantID().UUID(), target.ID.UUID(), h.a.clock.Now())
+				require.NoError(t, err)
+				require.NotNil(t, derived.Dunning)
+				require.Equal(t, round, derived.Dunning.Declines)
+				require.NotNil(t, derived.Dunning.NextAttemptAt)
+				sameInstant(t, next, *derived.Dunning.NextAttemptAt)
+				parityHolds(t, h.a, target.ID, "reprojection must preserve the live dunning count and schedule")
+			}
+		}
+		t.Run("monthly-failover-counts-once", func(t *testing.T) { checkFailedRounds(t, 720, 1) })
+		t.Run("weekly-failover-keeps-the-second-retry", func(t *testing.T) { checkFailedRounds(t, 168, 2) })
+		checkRenewalAdvice := func(t *testing.T, code, advice string) {
+			h := newFailoverHarness(t)
+			h.configureFailover(t, []string{"stripe-bt", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, AllowMIT: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"}, CascadeInsufficientFunds: true,
+			})
+			// The first purchase saves the neutral card on Stripe. The backup
+			// purchase adds an NMI mandate to the same card.
+			openSubscription(t, h, "advice-stripe-renewal", 168, h.pspStripe.ID)
+			openSubscription(t, h, "advice-backup-mandate", 1440, h.pspBackup.ID)
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), h.a.alpha, "ListSubscriptions",
+				billing.SubscriptionListParams{CustomerID: customerOf(h.a.alice)})
+			require.NoError(t, err)
+			require.Len(t, subs.Items, 2)
+			var target billing.Subscription
+			for _, sub := range subs.Items {
+				if sub.PSPID == h.pspStripe.ID {
+					target = sub
+				}
+			}
+			require.NotNil(t, target.CurrentPeriodEndsAt)
+			method := chargedCard(t, h.a, &target)
+			var methodRail billing.Rail
+			require.NoError(t, h.a.pool.QueryRow(t.Context(),
+				"SELECT rail FROM "+pgx.Identifier{h.a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+				h.a.alpha.MerchantID().UUID(), method.UUID()).Scan(&methodRail))
+			require.Equal(t, target.Rail, methodRail)
+			var backupMandate bool
+			require.NoError(t, h.a.pool.QueryRow(t.Context(),
+				"SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{h.a.schema, "mandates"}.Sanitize()+" WHERE merchant_id=$1 AND payment_method_id=$2 AND psp_id=$3 AND kind='recurring' AND status='active')",
+				h.a.alpha.MerchantID().UUID(), method.UUID(), h.pspBackup.ID.UUID()).Scan(&backupMandate))
+			require.True(t, backupMandate, "the saved card must be eligible for the backup")
+			h.stripe.SetRawCardDecline("4242424242424242", code, stripemock.Advice{NetworkAdviceCode: advice})
+			backupBefore := saleAttemptCount(h.nmiBackup)
+			h.a.clock.advanceTo(*target.CurrentPeriodEndsAt)
+			fleet := quietFleet(t, h.a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			attempt := awaitAttempt(t, h.a, target.ID, "rebill")
+			require.Equal(t, h.pspStripe.ID, attempt.PSPID)
+			require.Equal(t, advice, attempt.NetworkAdviceCode)
+			dunned := subscriptionState(t, h.a, target.ID, "past_due")
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup), "renewal advice bars immediate backup authorization")
+			require.NotNil(t, dunned.Dunning)
+			if advice == "25" {
+				require.NotNil(t, dunned.Dunning.NextRetryAt)
+				require.GreaterOrEqual(t, dunned.Dunning.NextRetryAt.Sub(attempt.AttemptedAt), 24*time.Hour)
+			} else {
+				require.True(t, dunned.Dunning.WaitingForNewCard)
+				require.Nil(t, dunned.Dunning.NextRetryAt)
+			}
+		}
+		t.Run("renewal-waits-for-new-card", func(t *testing.T) { checkRenewalAdvice(t, "generic_decline", "40") })
+		t.Run("renewal-keeps-the-network-wait", func(t *testing.T) { checkRenewalAdvice(t, "insufficient_funds", "25") })
+
 	})
 
 	t.Run("OR-J12-S266/mit-usage-invoice-collection-failover", func(t *testing.T) {

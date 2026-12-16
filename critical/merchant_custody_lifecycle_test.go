@@ -33,15 +33,16 @@ import (
 // The vendor fixture owns collected intents, durable cards and conversion
 // idempotency. The separate NMI journal owns actual gateway debit evidence.
 type merchantBT struct {
-	mu            sync.Mutex
-	server        *httptest.Server
-	intents       map[string]basistheory.TokenIntent
-	tokens        map[string]basistheory.CardToken
-	conversions   int
-	deletions     int
-	dropSaleReply bool
-	gateway       http.RoundTripper
-	stripeGateway http.RoundTripper
+	mu                        sync.Mutex
+	server                    *httptest.Server
+	intents                   map[string]basistheory.TokenIntent
+	tokens                    map[string]basistheory.CardToken
+	conversions               int
+	deletions                 int
+	dropSaleReply             bool
+	omitSaleDestinationStatus bool
+	gateway                   http.RoundTripper
+	stripeGateway             http.RoundTripper
 	// numbers are the card numbers held behind intents and tokens; absent
 	// is 4242424242424242.
 	numbers map[string]string
@@ -290,13 +291,19 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 		if drop {
 			b.dropSaleReply = false
 		}
+		omitStatus := b.omitSaleDestinationStatus && r.Form.Get("type") == "sale"
+		if omitStatus {
+			b.omitSaleDestinationStatus = false
+		}
 		b.mu.Unlock()
 		if drop {
 			_, _ = io.Copy(io.Discard, response.Body)
 			http.Error(w, "gateway response lost", 502)
 			return
 		}
-		w.Header().Set("BT-PROXY-DESTINATION-STATUS", "200")
+		if !omitStatus {
+			w.Header().Set("BT-PROXY-DESTINATION-STATUS", "200")
+		}
 		w.Header().Set("Content-Type", "application/x-www-form-urlencoded")
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)

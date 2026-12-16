@@ -56,7 +56,7 @@ func TestEveryDeclineReasonClassifiedExhaustively(t *testing.T) {
 
 		verdict := Result{}.with(r)
 		gotDefault := ShouldCascade(verdict, FailoverPolicy{})
-		require.Equal(t, inDefault, gotDefault, "default ShouldCascade mismatch for reason %q", r)
+		require.Equal(t, inDefault && !verdict.Action.StopsCharging(), gotDefault, "default ShouldCascade mismatch for reason %q", r)
 
 		if hardBlocked {
 			// Even if explicitly listed and NSF opted in, hard-blocked reasons never cascade.
@@ -113,6 +113,17 @@ func TestShouldCascadeKillSwitches(t *testing.T) {
 		require.False(t, ShouldCascade(Result{Reason: billing.DeclineUnknown, Action: Retry}, FailoverPolicy{}))
 		require.False(t, ShouldCascade(Result{Reason: billing.DeclineReason("unrecognized"), Action: Retry}, FailoverPolicy{}))
 	})
+
+	for _, tc := range []struct{ code, advice string }{
+		{"generic_decline", "40"},
+		{"generic_decline", "41"},
+		{"insufficient_funds", "25"},
+	} {
+		t.Run("mastercard-"+tc.advice, func(t *testing.T) {
+			verdict := ClassifyEvidence(Evidence{Rail: "stripe", Code: tc.code, NetworkAdvice: tc.advice})
+			require.False(t, ShouldCascade(verdict, FailoverPolicy{CascadeInsufficientFunds: true}))
+		})
+	}
 }
 
 func TestShouldCascadeInsufficientFundsAndOverLimitOptIn(t *testing.T) {

@@ -114,6 +114,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
         AND pc.status = 'requires_action'
   );
 
+-- name: GetCheckoutActionDrawRoot :one
+SELECT COALESCE(failover_group_id, id)::uuid AS draw_root
+FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND id = sqlc.arg(action_id)::uuid;
+
 -- name: AdvanceCheckoutActionCollection :execrows
 -- Re-points a processing checkout session atomically from a terminal prior
 -- failover hop to the newly admitted next-hop action.
