@@ -389,12 +389,12 @@ func resolveStage1(ci canonicalInput) stage1State {
 	}
 
 	var pMeta *pendingMeta
-	var hasOpening bool
+	var latestOpeningAt time.Time
 
 	for _, f := range ci.facts {
 		switch f.Type {
 		case FactOpeningAgreement:
-			hasOpening = true
+			latestOpeningAt = f.EffectiveAt.UTC()
 			st.hasImport = false
 			st.importStatus = ""
 			st.importPeriodEnd = nil
@@ -729,9 +729,9 @@ func resolveStage1(ci canonicalInput) stage1State {
 		}
 	}
 
-	// Capture latest import book baseline if no FactImportDeclared or opening agreement supplied one.
-	if !st.hasImport && !hasOpening && len(ci.importBooks) > 0 {
-		ib := ci.importBooks[len(ci.importBooks)-1]
+	// The latest book fills gaps in the import baseline unless a later opening supersedes it.
+	if n := len(ci.importBooks); n > 0 && !ci.importBooks[n-1].DeclaredAt.Before(latestOpeningAt) {
+		ib := ci.importBooks[n-1]
 		st.hasImport = true
 		if st.importStatus == "" {
 			st.importStatus = ib.Status
