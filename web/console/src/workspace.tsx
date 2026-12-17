@@ -36,6 +36,7 @@ import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"
 import { SetupMerchantPage } from "./pages/setup-merchant"
 import { DeploymentMerchantsPage } from "./pages/deployment-merchants"
+import { DeploymentIncidentsPage } from "./pages/deployment-incidents"
 import { useOwnAccounts } from "./lib/own-accounts"
 import { takeMerchantFromHash } from "./lib/merchant"
 import { Redirect } from "./lib/redirect"
@@ -127,6 +128,8 @@ export function MerchantWorkspace({
   const merchant = selectDefaultMerchant(merchants, selected)
   const root = directory.data?.root ?? false
   const deploymentConfig = directory.data?.deploymentConfig ?? "none"
+  const deploymentIncidents = directory.data?.deploymentIncidents ?? "none"
+  const deploymentBreakerReset = directory.data?.deploymentBreakerReset ?? false
   const hasDeploymentScope = canUseDeploymentScope(root, deploymentConfig)
   const activeScope = directory.data
     ? resolveActiveScope({
@@ -188,6 +191,8 @@ export function MerchantWorkspace({
       merchants={directory.data.merchants}
       root={root}
       deploymentConfig={deploymentConfig}
+      deploymentIncidents={deploymentIncidents}
+      deploymentBreakerReset={deploymentBreakerReset}
       deploymentMode={deploymentMode}
       hasDeploymentScope={hasDeploymentScope}
       selectScope={selectScope}
@@ -213,6 +218,8 @@ interface WorkspaceProps {
   merchants: BillingAdminMerchant[]
   root: boolean
   deploymentConfig: DeploymentConfigAccess
+  deploymentIncidents: DeploymentConfigAccess
+  deploymentBreakerReset: boolean
   deploymentMode: boolean
   hasDeploymentScope: boolean
   selectScope(scope: ConsoleScope): void
@@ -231,6 +238,8 @@ function Workspace({
   merchants,
   root,
   deploymentConfig,
+  deploymentIncidents,
+  deploymentBreakerReset,
   deploymentMode,
   hasDeploymentScope,
   selectScope,
@@ -362,8 +371,9 @@ function Workspace({
         root,
         operators,
         deploymentConfig,
+        deploymentIncidents,
       }),
-    [root, operators, deploymentConfig]
+    [root, operators, deploymentConfig, deploymentIncidents]
   )
 
   const authUiAppearance = useMemo(() => ({ theme }), [theme])
@@ -427,6 +437,31 @@ function Workspace({
               ) : (
                 <p className="console-empty">
                   Only this deployment's operators see its operators.
+                </p>
+              )
+            }
+          />
+          {/* A deployment incident notice links /deployment/incidents/{id}. */}
+          <Route
+            path="deployment/incidents/*"
+            element={<DeploymentIncidentLink />}
+          />
+          <Route
+            path="deployment/ops/*"
+            element={
+              canAccessDeploymentConfig(deploymentIncidents) ? (
+                <DeploymentIncidentsPage
+                  apiBaseUrl={config.api_base_url}
+                  auth={auth}
+                  access={deploymentIncidents}
+                  breakerReset={deploymentBreakerReset}
+                  navigation={navigation}
+                  theme={theme}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only deployment operators with configuration access can view
+                  the deployment's incidents.
                 </p>
               )
             }
@@ -558,6 +593,17 @@ function DeploymentOperatorsRedirect() {
   const location = useLocation()
   const suffix = rest ? `/${rest}` : ""
   return <Redirect to={`/deployment/operators${suffix}${location.search}`} />
+}
+
+// DeploymentIncidentLink opens a deployment incident notice's link
+// (/deployment/incidents[/{id}]) on the billing console's incident pages.
+function DeploymentIncidentLink() {
+  const { "*": rest } = useParams()
+  const location = useLocation()
+  const suffix = rest ? `/${rest}` : ""
+  return (
+    <Redirect to={`/deployment/ops/incidents${suffix}${location.search}`} />
+  )
 }
 
 // MerchantBillingRedirect switches to the target merchant and opens its

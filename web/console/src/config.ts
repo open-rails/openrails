@@ -18,4 +18,6 @@ export interface MerchantPage {
   next_cursor: string | null
   root: boolean
   deployment_config?: DeploymentConfigAccess
+  deployment_incidents?: DeploymentConfigAccess
+  deployment_breaker_reset?: boolean
 }

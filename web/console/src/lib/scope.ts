@@ -5,6 +5,7 @@ import type {
 } from "@openrails/billing-ui/admin"
 import type { DeploymentConfigAccess } from "../config"
 import {
+  AlertIcon,
   CreditCardIcon,
   SettingsIcon,
   StoreIcon,
@@ -106,6 +107,7 @@ export function buildDeploymentSections(options: {
   root: boolean
   operators: boolean
   deploymentConfig: DeploymentConfigAccess
+  deploymentIncidents: DeploymentConfigAccess
 }): AdminNavSection[] {
   const items: AdminNavItem[] = []
   if (canAccessDeploymentConfig(options.deploymentConfig)) {
@@ -120,6 +122,13 @@ export function buildDeploymentSections(options: {
       title: "Operators",
       href: "/admin/deployment/operators",
       icon: UserShieldIcon,
+    })
+  }
+  if (canAccessDeploymentConfig(options.deploymentIncidents)) {
+    items.push({
+      title: "Incidents",
+      href: "/admin/deployment/ops/incidents",
+      icon: AlertIcon,
     })
   }
   if (options.root) {

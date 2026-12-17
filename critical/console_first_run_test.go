@@ -11,11 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // The console the openrails binary serves, driven in Chromium
@@ -44,11 +48,34 @@ func TestConsoleFirstRun(t *testing.T) {
 	t.Run("OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart", func(t *testing.T) {
 		consoleFirstRun(t, "the-team-is-the-merchants-and-server-operators-are-apart")
 	})
+	t.Run("OR-J01-S72/the-owner-opens-and-acknowledges-the-deployments-incident-without-a-merchant", func(t *testing.T) {
+		// A gap only a person resolves: the server's own checks would close
+		// a condition-resolved incident before the browser opened it.
+		var database *db.DB
+		var deployment billing.IncidentID
+		consoleFirstRunAfter(t, func(w *world) {
+			database = incidentDB(t, w)
+			row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.UsageRollupGap, Merchant: uuid.Nil,
+				Action: "restore the missing usage window", Evidence: []byte(`{"window_start":"2026-12-01T00:00:00Z"}`)})
+			require.NoError(t, err)
+			deployment = billing.IncidentID(row.ID)
+		}, "the-owner-opens-the-deployments-incidents")
+		row, err := database.GenDirectory().GetIncident(t.Context(), gen.GetIncidentParams{ID: deployment.UUID()})
+		require.NoError(t, err)
+		require.NotNil(t, row.AcknowledgedBy, "the owner acknowledged it from the Deployment area")
+	})
 }
 
 // consoleFirstRun starts a fresh server and runs browser cases that begin
 // with its setup link.
 func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
+	t.Helper()
+	return consoleFirstRunAfter(t, nil, cases...)
+}
+
+// consoleFirstRunAfter is consoleFirstRun with prepare run on the migrated
+// database before the browser opens.
+func consoleFirstRunAfter(t *testing.T, prepare func(*world), cases ...string) (*world, string) {
 	t.Helper()
 	w := bareWorld(t)
 	keys := staffKeys(t)
@@ -58,6 +85,9 @@ func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
 	links := s.setupLinks()
 	require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)
 	require.True(t, strings.HasPrefix(links[0], base+"/admin/setup#token="), links[0])
+	if prepare != nil {
+		prepare(w)
+	}
 
 	directory, err := filepath.Abs("../web/console")
 	require.NoError(t, err)

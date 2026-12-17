@@ -1,4 +1,4 @@
-import { useAdminServices } from "#orba/context"
+import { useAdminContext, useAdminServices } from "#orba/context"
 import { useQuery } from "@tanstack/react-query"
 
 import type { AdminAccess } from "#orck/wire"
@@ -155,6 +155,35 @@ export function usePendingActionsUpdates(): boolean {
 export function useDeploymentIncidents(): boolean {
   const level = useAccess()?.deployment_incidents
   return level === "read" || level === "update"
+}
+
+// isDeploymentOnly reports a root operator over the deployment's own
+// incidents and nothing else: no merchant open, a connection bound to none,
+// and no merchant area (a host's Deployment area).
+export function isDeploymentOnly(
+  access: AdminAccess,
+  merchantId: string
+): boolean {
+  return (
+    !merchantId &&
+    !access.scope_id &&
+    !hasAnyArea(access) &&
+    (access.deployment_incidents === "read" ||
+      access.deployment_incidents === "update")
+  )
+}
+
+// useIncidentPages reports a caller who opens the incident pages: one who
+// reads the merchant's configuration, or a root operator in a host's
+// Deployment area.
+export function useIncidentPages(): boolean {
+  const { activeMerchant } = useAdminContext()
+  const access = useAccess()
+  const merchantConfig = useMerchantConfig()
+  return (
+    merchantConfig ||
+    (access !== undefined && isDeploymentOnly(access, activeMerchant.id))
+  )
 }
 
 // useDeploymentIncidentUpdates reports a root operator who also acknowledges,
