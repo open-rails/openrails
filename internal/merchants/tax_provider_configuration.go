@@ -27,7 +27,7 @@ func (s *Service) taxProviderOps() providerConfigOps[billing.TaxProviderConfig] 
 			}
 			return keys, out
 		},
-		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.Set, error) {
+		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.WriteResult, error) {
 			return s.config.PutTaxProvider(ctx, mid, key, merchantdocs.TaxProvider(doc.Document()), expectedRev)
 		},
 		rollbackEdit: func(key string, refusedRev int64) any {
@@ -36,23 +36,24 @@ func (s *Service) taxProviderOps() providerConfigOps[billing.TaxProviderConfig] 
 				Revision            int64
 			}{key, refusedRev}
 		},
-		project: func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any) billing.TaxProviderConfig {
+		project: func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any, status billing.ConfigurationApplicationStatus) billing.TaxProviderConfig {
 			return billing.TaxProviderConfig{
-				Key:         key,
-				Kind:        billing.TaxProviderKind(doc.Kind),
-				Environment: billing.Environment(doc.Environment),
-				Settings:    settings,
-				Credentials: creds,
-				Active:      doc.Active,
-				Archived:    doc.Archived,
-				Revision:    doc.Revision,
+				Key:               key,
+				Kind:              billing.TaxProviderKind(doc.Kind),
+				Environment:       billing.Environment(doc.Environment),
+				Settings:          settings,
+				Credentials:       creds,
+				Active:            doc.Active,
+				Archived:          doc.Archived,
+				Revision:          doc.Revision,
+				ApplicationStatus: status,
 			}
 		},
 	}
 }
 
 func projectTaxProviderConfig(key string, doc merchantdocs.Doc[merchantdocs.TaxProvider]) billing.TaxProviderConfig {
-	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).taxProviderOps())
+	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).taxProviderOps(), "")
 }
 
 // TaxProviderConfigurations projects the merchant's Vault-backed external tax

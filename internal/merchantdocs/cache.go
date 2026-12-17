@@ -23,8 +23,8 @@ const Recheck = 30 * time.Second
 // loadTimeout bounds a load.
 const loadTimeout = 30 * time.Second
 
-// sourceWait bounds each read, write and readback. An acknowledged merchant
-// edit can return its saved revision while its reload continues.
+// sourceWait bounds each read, write and readback. An acknowledged edit can
+// return its saved revision while its reload continues.
 const sourceWait = 10 * time.Second
 
 // UnavailableRetryAfter is when a caller answered ErrUnavailable may try
@@ -480,40 +480,64 @@ func (c *Cache) refresh(id billing.MerchantID, e *entry) {
 	}()
 }
 
+// WriteResult describes application of the saved revision. Set contains only
+// validated readback, which can be older or newer than Revision.
+type WriteResult struct {
+	Set
+	Revision int64
+	Status   billing.ConfigurationApplicationStatus
+}
+
+func writeResult(set Set, name string, revision int64) WriteResult {
+	status := billing.ConfigurationPending
+	if set.RefusedRevisions[name] == revision && revision != 0 {
+		status = billing.ConfigurationRefused
+	} else if set.Revisions()[name] == revision {
+		status = billing.ConfigurationApplied
+	}
+	return WriteResult{Set: set, Revision: revision, Status: status}
+}
+
 // readAfterWrite reloads the merchant and announces the committed edit.
-func (c *Cache) readAfterWrite(ctx context.Context, id billing.MerchantID, next any, revision int64) (Set, error) {
+func (c *Cache) readAfterWrite(ctx context.Context, id billing.MerchantID, name string, revision int64) WriteResult {
 	set, err := c.Reload(ctx, id)
+	result := writeResult(set, name, revision)
 	if err != nil {
-		doc, merchantEdit := next.(Merchant)
-		if !merchantEdit {
-			return set, err
-		}
-		c.Log.WarnContext(ctx, "merchant config: edit saved; reloading in the background", logx.Err(err), "merchant_id", id.String(), "revision", revision)
+		result.Status = billing.ConfigurationPending
+		c.Log.WarnContext(ctx, "merchant config: edit saved; reloading in the background", logx.Err(err), "merchant_id", id.String(), "document", name, "revision", revision)
 		c.Invalidate(id)
-		// Return a receipt for the committed document. Only a load can publish it to the cache.
-		set = Set{HasMerchant: true, Merchant: Doc[Merchant]{Value: doc, Revision: revision}}
 	}
 	c.mu.Lock()
 	announce := c.announce
 	c.mu.Unlock()
 	if announce != nil {
-		if err := announce(ctx, id); err != nil {
+		announceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceWait)
+		defer cancel()
+		if err := announce(announceCtx, id); err != nil {
 			c.Log.WarnContext(ctx, "merchant config: announcing the edit failed; other replicas see it within the recheck", logx.Err(err), "merchant_id", id.String())
 		}
 	}
-	return set, nil
+	return result
 }
 
 // PutMerchant writes the merchant document at revision cas.
-func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
+func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
 	})
 }
 
+// PutMessages writes the messages document at revision cas.
+func (c *Cache) PutMessages(ctx context.Context, id billing.MerchantID, doc billing.MessageSettings, cas int64) (WriteResult, error) {
+	return c.admittedWrite(ctx, id, MessagesDoc, doc, cas, func(ctx context.Context) (int64, error) {
+		written, err := c.source.PutMessages(ctx, id, doc, cas)
+		return written.Revision, err
+	})
+}
+
 // PutPSP writes one PSP document at revision cas.
-func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
+func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
@@ -521,14 +545,14 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 }
 
 // DeletePSP removes one PSP document at revision cas.
-func (c *Cache) DeletePSP(ctx context.Context, id billing.MerchantID, key string, cas int64) (Set, error) {
+func (c *Cache) DeletePSP(ctx context.Context, id billing.MerchantID, key string, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, PSPDoc(key), nil, cas, func(ctx context.Context) (int64, error) {
 		return 0, c.source.DeletePSP(ctx, id, key)
 	})
 }
 
 // PutCustodian writes one custodian document at revision cas.
-func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
+func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err
@@ -536,7 +560,7 @@ func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key str
 }
 
 // PutTaxProvider writes one external tax provider document at revision cas.
-func (c *Cache) PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (Set, error) {
+func (c *Cache) PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, TaxProviderDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutTaxProvider(ctx, id, key, doc, cas)
 		return written.Revision, err
@@ -544,7 +568,7 @@ func (c *Cache) PutTaxProvider(ctx context.Context, id billing.MerchantID, key s
 }
 
 // PutShippingProvider writes one external shipping provider document at revision cas.
-func (c *Cache) PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Set, error) {
+func (c *Cache) PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, ShippingProviderDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutShippingProvider(ctx, id, key, doc, cas)
 		return written.Revision, err

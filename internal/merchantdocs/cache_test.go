@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"reflect"
+	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
+	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 )
 
 type countingSource struct {
@@ -53,6 +59,11 @@ func TestAcknowledgedWriteWithFailedReadback(t *testing.T) {
 	c := NewCache(slog.New(slog.DiscardHandler), source)
 	t.Cleanup(c.Close)
 	c.fingerprintKey = make([]byte, 32)
+	var announced atomic.Int32
+	c.SetAnnounce(func(context.Context, billing.MerchantID) error {
+		announced.Add(1)
+		return nil
+	})
 	refreshed := make(chan struct{}, 1)
 	c.SetSync(func(_ context.Context, _ billing.MerchantID, _, loaded Set) (Set, error) {
 		if loaded.Merchant.Revision == 7 {
@@ -68,8 +79,14 @@ func TestAcknowledgedWriteWithFailedReadback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acknowledged write: %v", err)
 	}
-	if !set.HasMerchant || set.Merchant.Revision != 7 || set.Merchant.Value.DisplayName != "After" {
-		t.Fatalf("write response has merchant %+v", set.Merchant)
+	if set.Revision != 7 || set.Status != billing.ConfigurationPending {
+		t.Fatalf("write response has revision %d and status %s", set.Revision, set.Status)
+	}
+	if set.Merchant.Revision != 6 {
+		t.Fatalf("served revision %d advanced before validation", set.Merchant.Revision)
+	}
+	if announced.Load() != 1 {
+		t.Fatalf("announced %d edits, want one", announced.Load())
 	}
 	select {
 	case <-refreshed:
@@ -347,6 +364,71 @@ func TestALoadReadingItsMerchantNeverWaitsOnItself(t *testing.T) {
 	for range 2 {
 		if r := <-reads; r.err != nil || r.name != "first" {
 			t.Fatalf("a read during the reload got %q, %v; want the served set", r.name, r.err)
+		}
+	}
+}
+
+func TestDocumentKindsInConfigurationHistory(t *testing.T) {
+	set := Set{
+		HasMerchant: true, HasMessages: true,
+		PSPs:              map[string]Doc[PSP]{"one": {}},
+		Custodians:        map[string]Doc[Custodian]{"one": {}},
+		TaxProviders:      map[string]Doc[TaxProvider]{"one": {}},
+		ShippingProviders: map[string]Doc[ShippingProvider]{"one": {}},
+	}
+	kinds := map[string]billing.LogObjectType{
+		MerchantDoc: billing.LogObjectMerchant, MessagesDoc: billing.LogObjectMessages,
+		PSPDoc("one"): billing.LogObjectPSP, CustodianDoc("one"): billing.LogObjectCustodian,
+		TaxProviderDoc("one"): billing.LogObjectTaxProvider, ShippingProviderDoc("one"): billing.LogObjectShippingProvider,
+	}
+	// Every document field needs a sample, including a kind introduced after this test.
+	count := 0
+	for field := range reflect.TypeFor[Set]().Fields() {
+		typ := field.Type
+		if typ.Kind() == reflect.Map {
+			typ = typ.Elem()
+		}
+		if strings.HasPrefix(typ.Name(), "Doc[") {
+			count++
+		}
+	}
+	docs := set.Documents()
+	if len(docs) != count {
+		t.Fatalf("history represents %d of %d document kinds", len(docs), count)
+	}
+	query, err := os.ReadFile("../db/queries/merchant_config_changes.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := postgresmigrations.FS.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objectTypes := regexp.MustCompile(`object_type IN \(([^)]+)\)`)
+	allowed := ""
+	for _, migration := range baseline {
+		body, err := postgresmigrations.FS.ReadFile(migration.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "merchant_config_changes") {
+			if match := objectTypes.FindSubmatch(body); match != nil {
+				allowed = string(match[1])
+			}
+		}
+	}
+	match := objectTypes.FindStringSubmatch(string(query))
+	if match == nil {
+		t.Fatal("configuration history query has no object type filter")
+	}
+	filter := strings.Split(match[1], ", ")
+	if len(filter) != count {
+		t.Errorf("configuration history query selects %d of %d document kinds", len(filter), count)
+	}
+	for name := range docs {
+		objectType := "'" + string(kinds[name]) + "'"
+		if !slices.Contains(filter, objectType) || !slices.Contains(strings.Split(allowed, ", "), objectType) {
+			t.Errorf("%s (%s) must appear in the reconstruction query and schema constraint", name, objectType)
 		}
 	}
 }
