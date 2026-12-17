@@ -266,12 +266,30 @@ func TestCCBillLateUpgrade(t *testing.T) {
 		require.Len(t, findings, 1)
 		require.Equal(t, "provider_bill_unresolved", findings[0].Evidence["operation"])
 		require.Equal(t, ccbill.TransactionID(transaction), findings[0].Evidence["transaction_id"])
+		const renewalSubscription, renewalTransaction = "0223344556677889925", "0812233445566778896"
+		renewalAt := now.Add(-time.Hour)
+		renewal := map[string]any{"subscriptionId": renewalSubscription, "transactionId": renewalTransaction,
+			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": renewalAt.Format(time.DateTime),
+			"nextRenewalDate": renewalAt.Add(30 * ccbillDay).Format(time.DateOnly)}
+		for range 2 {
+			status, body := ccbillNotice(t, a, "RenewalSuccess", renewal)
+			require.Equal(t, http.StatusInternalServerError, status, body)
+		}
+		require.Len(t, open(), 1)
+		require.EqualValues(t, 2, open()[0].OpenItems, "the renewal and upgrade are independent items")
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, original, "0812233445566778895", now.Add(5*ccbillDay)))
 		for range 2 {
 			status, body := ccbillNotice(t, a, "UpgradeSuccess", fields)
 			require.Equal(t, http.StatusOK, status, body)
 		}
 		require.Len(t, ccbillPayments(t, a.world, bob), 2)
+		require.Len(t, open(), 1)
+		require.EqualValues(t, 1, open()[0].OpenItems, "the upgrade clears only its own item")
+		alice := customerOf(a.alice)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, renewalSubscription, "0812233445566778897", now.Add(-3*time.Hour)))
+		status, body := ccbillNotice(t, a, "RenewalSuccess", renewal)
+		require.Equal(t, http.StatusOK, status, body)
+		require.Contains(t, ccbillPayments(t, a.world, alice), ccbill.TransactionID(renewalTransaction))
 		require.Empty(t, open())
 	})
 }

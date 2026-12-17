@@ -1011,11 +1011,14 @@ func TestCCBillIdentity(t *testing.T) {
 				"timestamp": at.Format(time.DateTime), "nextRenewalDate": at.Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"}
 			for range 2 {
 				status, body := ccbillNotice(t, a, "RenewalSuccess", fields)
-				require.NotEqual(t, http.StatusOK, status, body)
+				require.Equal(t, http.StatusInternalServerError, status, body)
 				findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 				require.NoError(t, err)
 				require.Len(t, findings.Items, 1)
 				require.Equal(t, "provider_bill_unresolved", findings.Items[0].Evidence["operation"])
+				require.EqualValues(t, 1, findings.Items[0].OpenItems)
+				require.True(t, strings.HasPrefix(findings.Items[0].ItemKey, "ccbill:renewal:"))
+				require.True(t, strings.HasSuffix(findings.Items[0].ItemKey, ":"+ccbill.TransactionID(transaction)))
 				require.Equal(t, ccbill.TransactionID(transaction), findings.Items[0].Evidence["transaction_id"])
 				require.Contains(t, *findings.Items[0].Action, "only while the PSP's refresh watermark (psp_sync_state) is still before the rebill")
 				require.Empty(t, ccbillPayments(t, a.world, bob))
@@ -1028,6 +1031,9 @@ func TestCCBillIdentity(t *testing.T) {
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: bob})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 2, "its sale and one rebill")
+				findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
+				require.NoError(t, err)
+				require.Empty(t, findings.Items, "booking clears the renewal repair on every replay")
 			}
 		})
 	})
