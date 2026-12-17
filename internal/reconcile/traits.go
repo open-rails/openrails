@@ -79,6 +79,12 @@ type ProviderTraits struct {
 	// SettlesFullRead: full subscription reads settle unknown terms, history,
 	// and cards on the rail.
 	SettlesFullRead bool
+	// LinksBackfillReversals: pulled refunds and chargebacks are linked to
+	// local charges inline during subscription payment backfill.
+	LinksBackfillReversals bool
+	// DeclinesRequireProviderBill: schedule decline attempts are only placed
+	// when accompanied by a ProviderBill (e.g. Stripe invoice).
+	DeclinesRequireProviderBill bool
 	// RenewalDeadline is how long past period end a renewal may go unseen
 	// before it is overdue (zero defaults to PeriodGrace).
 	RenewalDeadline time.Duration
@@ -100,14 +106,16 @@ func TraitsFor(p Provider) ProviderTraits {
 			ChecksScheduleTermsDrift:         true,
 			RailRefundRule:                   true,
 			SettlesFullRead:                  true,
+			LinksBackfillReversals:           true,
 			RenewalDeadline:                  NMIRebillDeadline,
 		}
 	case ProviderStripe:
 		return ProviderTraits{
-			ProviderOwnsPastDueRetries: true,
-			FirstPeriod:                FirstPeriodStripe,
-			UsesPaymentIntentAliases:   true,
-			IgnoresWonDisputes:         true,
+			ProviderOwnsPastDueRetries:  true,
+			FirstPeriod:                 FirstPeriodStripe,
+			UsesPaymentIntentAliases:    true,
+			IgnoresWonDisputes:          true,
+			DeclinesRequireProviderBill: true,
 		}
 	case ProviderCCBill:
 		return ProviderTraits{

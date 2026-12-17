@@ -203,4 +203,23 @@ var (
 	_ reconcile.TransactionByIDReader  = (*Fetcher)(nil)
 	_ reconcile.OperationReader        = (*Fetcher)(nil)
 	_ reconcile.RefundDiffer           = (*Fetcher)(nil)
+	_ reconcile.UsagePaymentRecoverer  = (*Fetcher)(nil)
+	_ reconcile.ReversalLinker         = (*Fetcher)(nil)
 )
+
+// IsUsageInvoiceReceipt reports whether an NMI pulled transaction is a
+// succeeded usage-invoice sale that should be qualified through the canonical
+// usage-payment writer before subscription diffing.
+func (*Fetcher) IsUsageInvoiceReceipt(t reconcile.RemoteTransaction) bool {
+	if t.Type != reconcile.TransactionTypeSale || !t.Success {
+		return false
+	}
+	var raw struct {
+		OrderDescription string `json:"order_description"`
+	}
+	return json.Unmarshal(t.Raw, &raw) == nil && strings.HasPrefix(raw.OrderDescription, "invoice")
+}
+
+// SupportsBackfillReversalLinking reports that NMI links pulled refunds and
+// chargebacks to local charges during subscription payment backfill.
+func (*Fetcher) SupportsBackfillReversalLinking() bool { return true }

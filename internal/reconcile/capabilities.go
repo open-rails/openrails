@@ -304,3 +304,31 @@ type CallbackRebillConfirmer interface {
 type SnapshotHistoryApplier interface {
 	ApplySnapshotHistory(ctx context.Context, database *db.DB, merchantID, pspID uuid.UUID, snap *RemoteSnapshot, now time.Time) error
 }
+
+// EnrichedSchedule holds the mirror-ready view of a RemoteSubscription after
+// rail-specific raw payload enrichment.
+type EnrichedSchedule struct {
+	RemoteSubscription
+	HasExplicitZeroAmount bool
+	ObservationStartedAt  *time.Time
+}
+
+// ScheduleEnricher extracts rail-specific schedule terms and normalized mirror
+// status from a RemoteSubscription's raw provider payload.
+type ScheduleEnricher interface {
+	EnrichSchedule(rs RemoteSubscription, observedAt time.Time) EnrichedSchedule
+	MirrorScheduleStatus(rs EnrichedSchedule) (ProviderScheduleStatus, bool)
+}
+
+// UsagePaymentRecoverer identifies pulled transactions that represent
+// usage-invoice receipts requiring qualification through the canonical
+// usage-payment writer before subscription diffing.
+type UsagePaymentRecoverer interface {
+	IsUsageInvoiceReceipt(t RemoteTransaction) bool
+}
+
+// ReversalLinker reports whether a rail links pulled refunds and chargebacks
+// to local charges during subscription payment backfill.
+type ReversalLinker interface {
+	SupportsBackfillReversalLinking() bool
+}
