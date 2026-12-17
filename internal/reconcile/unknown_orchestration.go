@@ -91,25 +91,12 @@ func BackfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 }
 
 func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
+	traits := TraitsFor(Provider(sub.Rail))
 	inserted := 0
 	chargeInserted := 0
-	// A receipt recorded is no unresolved bill, whichever read raised one.
-	// A reversal linked and recorded clears any prior unlinked-reversal finding.
 	var recorded, clearedReversals []string
 	var unresolvedErrs []error
-	clearRecorded := func() error {
-		if len(recorded) > 0 {
-			if _, err := incidents.Clear(ctx, database.Gen(ctx), sub.MerchantID, FindingBillUnresolved, recorded...); err != nil {
-				return err
-			}
-		}
-		if len(clearedReversals) > 0 {
-			if _, err := incidents.Clear(ctx, database.Gen(ctx), sub.MerchantID, string(FindingReversalUnlinked), clearedReversals...); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+
 	// Oldest first: schedule receipts settle cycles in the order they ran.
 	// Charge attempts precede reversals at the same timestamp so inline refunds
 	// always find their settled charge.
@@ -120,45 +107,10 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		}
 		if t.ProviderBill == nil && !chargeAttempt(t.Type) {
 			if t.Type == TransactionTypeRefund || t.Type == TransactionTypeChargeback {
-				if !t.Success {
-					continue
-				}
-				reason := "unsupported_rail"
-				if sub.Rail == models.RailNMI {
-					var created, linked bool
-					var err error
-					err = RetryOnDeadlock(ctx, database, func() error {
-						var rerr error
-						created, linked, reason, rerr = recordBackfillReversal(ctx, database, sub, *t, now)
-						return rerr
-					})
-					if err != nil {
-						return inserted, err
-					}
-					if linked {
-						clearedReversals = append(clearedReversals, reversalSubject(sub.Rail, t.TransactionID))
-						if created {
-							inserted++
-						}
-						clearParkedReversalOrphan(ctx, database, sub, t.TransactionID)
-						continue
-					}
-					if reason == "original_sale_not_found" {
-						retryLinked, retryCreated, err := parkUnlinkedReversalOrphan(ctx, database, sub, *t, now)
-						if err != nil {
-							return inserted, fmt.Errorf("park unlinked reversal orphan %s: %w", t.TransactionID, err)
-						}
-						if retryLinked {
-							clearedReversals = append(clearedReversals, reversalSubject(sub.Rail, t.TransactionID))
-							if retryCreated {
-								inserted++
-							}
-							continue
-						}
-					}
-				}
-				if err := recordUnlinkedReversalFinding(ctx, database.Gen(ctx), sub, *t, reason); err != nil {
-					return inserted, fmt.Errorf("record unlinked reversal finding %s: %w", t.TransactionID, err)
+				n, err := backfillOneReversal(ctx, database, sub, *t, traits, now, &clearedReversals)
+				inserted += n
+				if err != nil {
+					return inserted, err
 				}
 			}
 			continue
@@ -166,220 +118,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		// Stripe decline attempts require their invoice. Schedule declines
 		// older than attempt retention have nothing to place.
 		if t.ProviderBill == nil && !t.Success &&
-			(sub.Rail == models.RailStripe || t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))) {
+			(traits.DeclinesRequireProviderBill || t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))) {
 			continue
 		}
-		var result observed.Result
-		done := false
 		origTxn := *t
-		err := RetryOnDeadlock(ctx, database, func() error {
-			*t = origTxn
-			result = observed.Result{}
-			done = false
-			return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				d := database.NewWithPgxTx(tx)
-				if sub.MerchantID != uuid.Nil && sub.CustomerID != uuid.Nil {
-					if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-						return err
-					}
-				}
-				current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
-				if err != nil {
-					return err
-				}
-				recordAttempt := func() error {
-					if t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) ||
-						t.HistoricalRenewalPayment == nil && !t.HistoricalRenewalDecline && (t.Success || t.PlacedInvoice == nil) {
-						return nil
-					}
-					return recordScheduleAttempts(ctx, d.Gen(ctx), current, []RemoteTransaction{*t})
-				}
-				if t.ProviderBill != nil {
-					bill, _, err := t.ProviderBill.Observe(ctx, d, current)
-					if err != nil {
-						return err
-					}
-					result, err = t.ProviderBill.Record(ctx, d, current, now)
-					if err != nil {
-						return err
-					}
-					t.ObservedBill, done = &bill, true
-					if !t.Success {
-						t.CycleAlreadyPaid = result.Invoice.Status != "open"
-						if t.Type == TransactionTypeDecline && bill.Kind == "renewal" {
-							t.PlacedInvoice = &result.Invoice.ID
-						}
-					}
-					if t.Success && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
-						if bill.Kind == "renewal" || bill.Kind == "" {
-							t.HistoricalRenewalInvoice = &result.Invoice.ID
-							t.HistoricalRenewalPayment = &result.Payment.ID
-						} else {
-							if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, &result.Invoice.ID, &result.Payment.ID, result.Payment.PaymentMethodID); err != nil {
-								return err
-							}
-						}
-					}
-					return recordAttempt()
-				}
-				currency := ledger.NormalizeCurrency(t.Currency)
-				if currency == "" {
-					return fmt.Errorf("provider receipt %s has no billed currency", t.TransactionID)
-				}
-				amount, err := t.nativeIn(currency)
-				if err != nil {
-					return err
-				}
-				var next time.Time
-				if t.NextBillingAt != nil {
-					next = *t.NextBillingAt
-				}
-				receipt := observed.ScheduleReceipt{TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, NextBillingAt: next, Approved: t.Success, HistoryOnly: t.HistoryOnly}
-				history, err := observed.HistoricalBill(ctx, d, current, receipt)
-				if err != nil {
-					return err
-				}
-				if history.Skip {
-					if t.Success && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
-						rail := string(current.Rail)
-						if existing, err := d.Gen(ctx).GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
-							MerchantID: current.MerchantID, PspID: &current.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: t.TransactionID,
-						}); err == nil {
-							var billKind string
-							if existing.InvoiceID != nil {
-								if inv, invErr := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: current.MerchantID, ID: *existing.InvoiceID}); invErr == nil && inv.SubscriptionBillKind != nil {
-									billKind = *inv.SubscriptionBillKind
-								} else if invErr != nil && !db.IsNotFound(invErr) {
-									return invErr
-								}
-							}
-							day := existing.OccurredAt.UTC().Truncate(24 * time.Hour)
-							isRenewal := billKind == "renewal" || (billKind == "" && current.StartedAt != nil && day.After(current.StartedAt.UTC().Truncate(24*time.Hour)))
-							if isRenewal && !isBackfillInitialBill(observed.Bill{Kind: observed.KindUnknown}, *t) {
-								t.HistoricalRenewalInvoice = existing.InvoiceID
-								t.HistoricalRenewalPayment = &existing.ID
-							} else {
-								if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, existing.Amount, existing.Currency, existing.OccurredAt, existing.InvoiceID, &existing.ID, existing.PaymentMethodID); err != nil {
-									return err
-								}
-							}
-						} else if !db.IsNotFound(err) {
-							return err
-						}
-					}
-					if !t.Success && current.StartedAt != nil {
-						day := t.OccurredAt.UTC().Truncate(24 * time.Hour)
-						startedDay := current.StartedAt.UTC().Truncate(24 * time.Hour)
-						switch {
-						case day.After(startedDay):
-							t.HistoricalRenewalDecline = true
-						case day.Equal(startedDay):
-							if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, nil, nil, nil); err != nil {
-								return err
-							}
-						}
-					}
-					return recordAttempt()
-				}
-				var bill observed.Bill
-				if history.Bill != nil {
-					bill = *history.Bill
-				} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); errors.Is(err, observed.ErrCyclePaid) {
-					// A decline of a paid cycle bills nothing, but still attaches to the
-					// paid cycle's existing invoice so payment_attempts.invoice_id is
-					// populated regardless of approval-vs-decline arrival order.
-					var cpErr *observed.CyclePaidError
-					if errors.As(err, &cpErr) && !cpErr.Due.IsZero() {
-						if paidInvID, paidBill, found, perr := observed.PaidCycleBill(ctx, d, current, cpErr.Due); perr != nil {
-							return perr
-						} else if found {
-							paidBill.Settled = false
-							t.ObservedBill = &paidBill
-							t.PlacedInvoice = &paidInvID
-							t.CycleAlreadyPaid = true
-						}
-					}
-					done = true
-					return recordAttempt()
-				} else if err != nil {
-					return err
-				}
-				if t.Success {
-					meta, err := models.ToJSONB(t.PaymentMetadata)
-					if err != nil {
-						return err
-					}
-					bill.Payment = &gen.BillingPayment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: payments.RailPtr(sub.Rail),
-						TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, CreatedAt: now, Metadata: meta}
-					stampPaymentCard(bill.Payment, t.Answer)
-					// The sale names its vault: the customer's one card in it is
-					// the card charged.
-					if t.CustomerRef != "" {
-						cards, err := d.Gen(ctx).ListCustomerCardsByRailCustomerRef(ctx, gen.ListCustomerCardsByRailCustomerRefParams{
-							MerchantID: sub.MerchantID, PspID: sub.PspID, CustomerID: sub.CustomerID, RailCustomerRef: t.CustomerRef})
-						if err != nil {
-							return err
-						}
-						if len(cards) == 1 {
-							bill.Payment.PaymentMethodID = &cards[0]
-							if err := fillPaymentCardFromMethod(ctx, d.Gen(ctx), sub.MerchantID, bill.Payment); err != nil {
-								return err
-							}
-						}
-					}
-					bill.Settled, bill.SettlementSource = true, "cash"
-				}
-				if result, err = observed.Record(ctx, d, bill, now); err != nil {
-					return err
-				}
-				done = true
-				// Settled history renews nothing: only a cycle bill is renewal evidence.
-				withinAttemptRetention := !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))
-				if history.Bill == nil {
-					t.ObservedBill = &bill
-					if bill.SourceKind == observed.SourceCycle {
-						t.PlacedInvoice = &result.Invoice.ID
-						if t.Success && result.Payment != nil {
-							t.HistoricalRenewalPayment = &result.Payment.ID
-						}
-						if !t.Success && result.Invoice.Status != "open" {
-							t.CycleAlreadyPaid = true
-						}
-					} else if t.Success && withinAttemptRetention && (bill.Kind == "renewal" || bill.Kind == "") {
-						t.HistoricalRenewalInvoice = &result.Invoice.ID
-						if result.Payment != nil {
-							t.HistoricalRenewalPayment = &result.Payment.ID
-						}
-					}
-					if withinAttemptRetention && (isBackfillInitialBill(bill, *t) || (t.Success && bill.Kind != "" && bill.Kind != "renewal")) {
-						var payID, pmID *uuid.UUID
-						if result.Payment != nil {
-							payID, pmID = &result.Payment.ID, result.Payment.PaymentMethodID
-						}
-						if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, &result.Invoice.ID, payID, pmID); err != nil {
-							return err
-						}
-					}
-				} else if t.Success && withinAttemptRetention {
-					switch {
-					case bill.Kind == "renewal":
-						t.HistoricalRenewalInvoice = &result.Invoice.ID
-						if result.Payment != nil {
-							t.HistoricalRenewalPayment = &result.Payment.ID
-						}
-					default:
-						var payID, pmID *uuid.UUID
-						if result.Payment != nil {
-							payID, pmID = &result.Payment.ID, result.Payment.PaymentMethodID
-						}
-						if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, &result.Invoice.ID, payID, pmID); err != nil {
-							return err
-						}
-					}
-				}
-				return recordAttempt()
-			})
-		})
+		result, done, err := backfillOneCharge(ctx, database, sub, t, now)
 		if err != nil {
 			*t = origTxn
 			if ctx.Err() != nil || isDeadlockErr(err) {
@@ -400,20 +143,343 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			chargeInserted++
 		}
 	}
-	if chargeInserted > 0 && sub.Rail == models.RailNMI {
+	if chargeInserted > 0 && traits.LinksBackfillReversals {
 		relinked, err := relinkPendingSubscriptionReversals(ctx, database, sub, now, &clearedReversals)
 		if err != nil {
 			return inserted, err
 		}
 		inserted += relinked
 	}
-	if err := clearRecorded(); err != nil {
+	if err := clearBackfillIncidents(ctx, database, sub.MerchantID, recorded, clearedReversals); err != nil {
 		return inserted, fmt.Errorf("clear recorded receipts' unresolved bills: %w", err)
 	}
 	if len(unresolvedErrs) > 0 {
 		return inserted, errors.Join(unresolvedErrs...)
 	}
 	return inserted, nil
+}
+
+func clearBackfillIncidents(ctx context.Context, database *db.DB, merchantID uuid.UUID, recorded, clearedReversals []string) error {
+	if len(recorded) > 0 {
+		if _, err := incidents.Clear(ctx, database.Gen(ctx), merchantID, FindingBillUnresolved, recorded...); err != nil {
+			return err
+		}
+	}
+	if len(clearedReversals) > 0 {
+		if _, err := incidents.Clear(ctx, database.Gen(ctx), merchantID, string(FindingReversalUnlinked), clearedReversals...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func backfillOneReversal(
+	ctx context.Context,
+	database *db.DB,
+	sub *models.Subscription,
+	t RemoteTransaction,
+	traits ProviderTraits,
+	now time.Time,
+	clearedReversals *[]string,
+) (int, error) {
+	if !t.Success {
+		return 0, nil
+	}
+	reason := "unsupported_rail"
+	if traits.LinksBackfillReversals {
+		var created, linked bool
+		err := RetryOnDeadlock(ctx, database, func() error {
+			var rerr error
+			created, linked, reason, rerr = recordBackfillReversal(ctx, database, sub, t, now)
+			return rerr
+		})
+		if err != nil {
+			return 0, err
+		}
+		if linked {
+			*clearedReversals = append(*clearedReversals, reversalSubject(sub.Rail, t.TransactionID))
+			clearParkedReversalOrphan(ctx, database, sub, t.TransactionID)
+			if created {
+				return 1, nil
+			}
+			return 0, nil
+		}
+		if reason == "original_sale_not_found" {
+			retryLinked, retryCreated, err := parkUnlinkedReversalOrphan(ctx, database, sub, t, now)
+			if err != nil {
+				return 0, fmt.Errorf("park unlinked reversal orphan %s: %w", t.TransactionID, err)
+			}
+			if retryLinked {
+				*clearedReversals = append(*clearedReversals, reversalSubject(sub.Rail, t.TransactionID))
+				if retryCreated {
+					return 1, nil
+				}
+				return 0, nil
+			}
+		}
+	}
+	if err := recordUnlinkedReversalFinding(ctx, database.Gen(ctx), sub, t, reason); err != nil {
+		return 0, fmt.Errorf("record unlinked reversal finding %s: %w", t.TransactionID, err)
+	}
+	return 0, nil
+}
+
+func backfillOneCharge(ctx context.Context, database *db.DB, sub *models.Subscription, t *RemoteTransaction, now time.Time) (observed.Result, bool, error) {
+	var result observed.Result
+	done := false
+	origTxn := *t
+	err := RetryOnDeadlock(ctx, database, func() error {
+		*t = origTxn
+		result = observed.Result{}
+		done = false
+		return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var txErr error
+			result, done, txErr = backfillOneChargeInTx(ctx, database.NewWithPgxTx(tx), sub, t, now)
+			return txErr
+		})
+	})
+	return result, done, err
+}
+
+func backfillOneChargeInTx(ctx context.Context, d *db.DB, sub *models.Subscription, t *RemoteTransaction, now time.Time) (observed.Result, bool, error) {
+	if sub.MerchantID != uuid.Nil && sub.CustomerID != uuid.Nil {
+		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return observed.Result{}, false, err
+		}
+	}
+	current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
+	if err != nil {
+		return observed.Result{}, false, err
+	}
+	if t.ProviderBill != nil {
+		result, err := backfillProviderBillInTx(ctx, d, current, t, now)
+		if err != nil {
+			return observed.Result{}, false, err
+		}
+		return result, true, recordBackfillAttemptIfRetained(ctx, d.Gen(ctx), current, t, now)
+	}
+	currency := ledger.NormalizeCurrency(t.Currency)
+	if currency == "" {
+		return observed.Result{}, false, fmt.Errorf("provider receipt %s has no billed currency", t.TransactionID)
+	}
+	amount, err := t.nativeIn(currency)
+	if err != nil {
+		return observed.Result{}, false, err
+	}
+	var next time.Time
+	if t.NextBillingAt != nil {
+		next = *t.NextBillingAt
+	}
+	receipt := observed.ScheduleReceipt{
+		TransactionID: t.TransactionID, Amount: amount, Currency: currency,
+		OccurredAt: t.OccurredAt, NextBillingAt: next, Approved: t.Success, HistoryOnly: t.HistoryOnly,
+	}
+	history, err := observed.HistoricalBill(ctx, d, current, receipt)
+	if err != nil {
+		return observed.Result{}, false, err
+	}
+	if history.Skip {
+		if err := backfillSkippedHistoryInTx(ctx, d, current, t, amount, currency, now); err != nil {
+			return observed.Result{}, false, err
+		}
+		return observed.Result{}, false, recordBackfillAttemptIfRetained(ctx, d.Gen(ctx), current, t, now)
+	}
+	bill, cyclePaid, err := resolveBackfillScheduleBill(ctx, d, current, receipt, history.Bill, t)
+	if err != nil {
+		return observed.Result{}, false, err
+	}
+	if cyclePaid {
+		return observed.Result{}, true, recordBackfillAttemptIfRetained(ctx, d.Gen(ctx), current, t, now)
+	}
+	if t.Success {
+		if err := attachBackfillPayment(ctx, d, sub, t, &bill, amount, currency, now); err != nil {
+			return observed.Result{}, false, err
+		}
+	}
+	result, err := observed.Record(ctx, d, bill, now)
+	if err != nil {
+		return observed.Result{}, false, err
+	}
+	if err := recordBackfillScheduleResult(ctx, d, current, t, bill, result, history.Bill != nil, amount, currency, now); err != nil {
+		return observed.Result{}, false, err
+	}
+	return result, true, recordBackfillAttemptIfRetained(ctx, d.Gen(ctx), current, t, now)
+}
+
+func recordBackfillAttemptIfRetained(ctx context.Context, q *gen.Queries, current *models.Subscription, t *RemoteTransaction, now time.Time) error {
+	if t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) ||
+		t.HistoricalRenewalPayment == nil && !t.HistoricalRenewalDecline && (t.Success || t.PlacedInvoice == nil) {
+		return nil
+	}
+	return recordScheduleAttempts(ctx, q, current, []RemoteTransaction{*t})
+}
+
+func backfillProviderBillInTx(ctx context.Context, d *db.DB, current *models.Subscription, t *RemoteTransaction, now time.Time) (observed.Result, error) {
+	bill, _, err := t.ProviderBill.Observe(ctx, d, current)
+	if err != nil {
+		return observed.Result{}, err
+	}
+	result, err := t.ProviderBill.Record(ctx, d, current, now)
+	if err != nil {
+		return observed.Result{}, err
+	}
+	t.ObservedBill = &bill
+	if !t.Success {
+		t.CycleAlreadyPaid = result.Invoice.Status != "open"
+		if t.Type == TransactionTypeDecline && bill.Kind == "renewal" {
+			t.PlacedInvoice = &result.Invoice.ID
+		}
+	}
+	if t.Success && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+		if bill.Kind == "renewal" || bill.Kind == "" {
+			t.HistoricalRenewalInvoice = &result.Invoice.ID
+			t.HistoricalRenewalPayment = &result.Payment.ID
+		} else if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, &result.Invoice.ID, &result.Payment.ID, result.Payment.PaymentMethodID); err != nil {
+			return observed.Result{}, err
+		}
+	}
+	return result, nil
+}
+
+func backfillSkippedHistoryInTx(ctx context.Context, d *db.DB, current *models.Subscription, t *RemoteTransaction, amount int64, currency string, now time.Time) error {
+	if t.Success && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+		rail := string(current.Rail)
+		existing, err := d.Gen(ctx).GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+			MerchantID: current.MerchantID, PspID: &current.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: t.TransactionID,
+		})
+		if err != nil && !db.IsNotFound(err) {
+			return err
+		}
+		if err == nil {
+			var billKind string
+			if existing.InvoiceID != nil {
+				inv, invErr := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: current.MerchantID, ID: *existing.InvoiceID})
+				if invErr != nil && !db.IsNotFound(invErr) {
+					return invErr
+				}
+				if invErr == nil && inv.SubscriptionBillKind != nil {
+					billKind = *inv.SubscriptionBillKind
+				}
+			}
+			day := existing.OccurredAt.UTC().Truncate(24 * time.Hour)
+			isRenewal := billKind == "renewal" || (billKind == "" && current.StartedAt != nil && day.After(current.StartedAt.UTC().Truncate(24*time.Hour)))
+			if isRenewal && !isBackfillInitialBill(observed.Bill{Kind: observed.KindUnknown}, *t) {
+				t.HistoricalRenewalInvoice = existing.InvoiceID
+				t.HistoricalRenewalPayment = &existing.ID
+			} else if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, existing.Amount, existing.Currency, existing.OccurredAt, existing.InvoiceID, &existing.ID, existing.PaymentMethodID); err != nil {
+				return err
+			}
+		}
+	}
+	if !t.Success && current.StartedAt != nil {
+		day := t.OccurredAt.UTC().Truncate(24 * time.Hour)
+		startedDay := current.StartedAt.UTC().Truncate(24 * time.Hour)
+		switch {
+		case day.After(startedDay):
+			t.HistoricalRenewalDecline = true
+		case day.Equal(startedDay):
+			return recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, nil, nil, nil)
+		}
+	}
+	return nil
+}
+
+func resolveBackfillScheduleBill(ctx context.Context, d *db.DB, current *models.Subscription, receipt observed.ScheduleReceipt, historyBill *observed.Bill, t *RemoteTransaction) (observed.Bill, bool, error) {
+	if historyBill != nil {
+		return *historyBill, false, nil
+	}
+	bill, err := observed.ScheduleBill(ctx, d, current, receipt)
+	if !errors.Is(err, observed.ErrCyclePaid) {
+		return bill, false, err
+	}
+	var cpErr *observed.CyclePaidError
+	if errors.As(err, &cpErr) && !cpErr.Due.IsZero() {
+		paidInvID, paidBill, found, perr := observed.PaidCycleBill(ctx, d, current, cpErr.Due)
+		if perr != nil {
+			return observed.Bill{}, false, perr
+		}
+		if found {
+			paidBill.Settled = false
+			t.ObservedBill = &paidBill
+			t.PlacedInvoice = &paidInvID
+			t.CycleAlreadyPaid = true
+		}
+	}
+	return observed.Bill{}, true, nil
+}
+
+func attachBackfillPayment(ctx context.Context, d *db.DB, sub *models.Subscription, t *RemoteTransaction, bill *observed.Bill, amount int64, currency string, now time.Time) error {
+	meta, err := models.ToJSONB(t.PaymentMetadata)
+	if err != nil {
+		return err
+	}
+	bill.Payment = &gen.BillingPayment{
+		CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: payments.RailPtr(sub.Rail),
+		TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, CreatedAt: now, Metadata: meta,
+	}
+	stampPaymentCard(bill.Payment, t.Answer)
+	if t.CustomerRef != "" {
+		cards, err := d.Gen(ctx).ListCustomerCardsByRailCustomerRef(ctx, gen.ListCustomerCardsByRailCustomerRefParams{
+			MerchantID: sub.MerchantID, PspID: sub.PspID, CustomerID: sub.CustomerID, RailCustomerRef: t.CustomerRef,
+		})
+		if err != nil {
+			return err
+		}
+		if len(cards) == 1 {
+			bill.Payment.PaymentMethodID = &cards[0]
+			if err := fillPaymentCardFromMethod(ctx, d.Gen(ctx), sub.MerchantID, bill.Payment); err != nil {
+				return err
+			}
+		}
+	}
+	bill.Settled, bill.SettlementSource = true, "cash"
+	return nil
+}
+
+func recordBackfillScheduleResult(
+	ctx context.Context,
+	d *db.DB,
+	current *models.Subscription,
+	t *RemoteTransaction,
+	bill observed.Bill,
+	result observed.Result,
+	fromHistoryBill bool,
+	amount int64,
+	currency string,
+	now time.Time,
+) error {
+	withinAttemptRetention := !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))
+	var payID, pmID *uuid.UUID
+	if result.Payment != nil {
+		payID, pmID = &result.Payment.ID, result.Payment.PaymentMethodID
+	}
+	if fromHistoryBill {
+		if !t.Success || !withinAttemptRetention {
+			return nil
+		}
+		if bill.Kind == "renewal" {
+			t.HistoricalRenewalInvoice = &result.Invoice.ID
+			t.HistoricalRenewalPayment = payID
+			return nil
+		}
+		return recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, &result.Invoice.ID, payID, pmID)
+	}
+	t.ObservedBill = &bill
+	if bill.SourceKind == observed.SourceCycle {
+		t.PlacedInvoice = &result.Invoice.ID
+		if t.Success {
+			t.HistoricalRenewalPayment = payID
+		} else if result.Invoice.Status != "open" {
+			t.CycleAlreadyPaid = true
+		}
+	} else if t.Success && withinAttemptRetention && (bill.Kind == "renewal" || bill.Kind == "") {
+		t.HistoricalRenewalInvoice = &result.Invoice.ID
+		t.HistoricalRenewalPayment = payID
+	}
+	if withinAttemptRetention && (isBackfillInitialBill(bill, *t) || (t.Success && bill.Kind != "" && bill.Kind != "renewal")) {
+		return recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, amount, currency, t.OccurredAt, &result.Invoice.ID, payID, pmID)
+	}
+	return nil
 }
 
 // UnresolvedReceiptError is a provider receipt no accepted bill can hold. It

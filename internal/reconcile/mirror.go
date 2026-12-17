@@ -517,7 +517,7 @@ func buildProviderScheduleMirror(
 		params.RawAmount = &rawAmt
 	}
 	if cur := normalizeMirrorCurrency(enriched.Currency); cur != "" {
-		if enriched.AmountCents > 0 || (enriched.hasExplicitZeroAmount && enriched.AmountCents == 0) {
+		if enriched.AmountCents > 0 || (enriched.HasExplicitZeroAmount && enriched.AmountCents == 0) {
 			if native, err := moneyutil.RailMinorToNative(cur, moneyutil.Cents(enriched.AmountCents)); err == nil && native >= 0 {
 				params.Amount = &native
 				params.Currency = &cur
@@ -542,166 +542,36 @@ func buildProviderScheduleMirror(
 		params.EndReason = validEndReason(enriched.EndReason)
 	}
 
-	return params, enriched.observationStartedAt, true
+	return params, enriched.ObservationStartedAt, true
 }
 
-type enrichedRemoteSubscription struct {
-	RemoteSubscription
-	hasExplicitZeroAmount bool
-	observationStartedAt  *time.Time
+var scheduleEnrichers = map[models.Rail]ScheduleEnricher{
+	models.RailStripe: stripeScheduleEnricher{},
+	models.RailNMI:    nmiScheduleEnricher{},
 }
 
-func enrichFromRaw(rail models.Rail, rs RemoteSubscription, observedAt time.Time) enrichedRemoteSubscription {
-	out := enrichedRemoteSubscription{
+// RegisterScheduleEnricher registers a rail's ScheduleEnricher implementation.
+func RegisterScheduleEnricher(rail models.Rail, enricher ScheduleEnricher) {
+	if enricher == nil {
+		return
+	}
+	scheduleEnrichers[rail] = enricher
+}
+
+func enrichFromRaw(rail models.Rail, rs RemoteSubscription, observedAt time.Time) EnrichedSchedule {
+	if e, ok := scheduleEnrichers[rail]; ok {
+		return e.EnrichSchedule(rs, observedAt)
+	}
+	return EnrichedSchedule{
 		RemoteSubscription:   rs,
-		observationStartedAt: utcTimePtr(rs.StartedAt),
+		ObservationStartedAt: utcTimePtr(rs.StartedAt),
 	}
-	// NMI Recurring v5 start_date is the first scheduled recurring billing date,
-	// not subscription signup: never store a future start_date as started_at.
-	if rail == models.RailNMI && out.StartedAt != nil && !observedAt.IsZero() && out.StartedAt.After(observedAt) {
-		out.StartedAt = nil
-	}
-	if len(rs.Raw) == 0 {
-		return out
-	}
-	switch rail {
-	case models.RailStripe:
-		var env struct {
-			Status             string          `json:"status"`
-			Currency           string          `json:"currency"`
-			CurrentPeriodStart int64           `json:"current_period_start"`
-			PauseCollection    json.RawMessage `json:"pause_collection"`
-			Items              struct {
-				Data []struct {
-					CurrentPeriodStart int64 `json:"current_period_start"`
-					Price              struct {
-						ID         string `json:"id"`
-						UnitAmount *int64 `json:"unit_amount"`
-						Currency   string `json:"currency"`
-						Recurring  *struct {
-							Interval      string `json:"interval"`
-							IntervalCount int    `json:"interval_count"`
-						} `json:"recurring"`
-					} `json:"price"`
-				} `json:"data"`
-			} `json:"items"`
-		}
-		if json.Unmarshal(rs.Raw, &env) != nil {
-			return out
-		}
-		if isJSONObjectBytes(env.PauseCollection) {
-			out.Paused = true
-		}
-		if out.Items == 0 && len(env.Items.Data) > 0 {
-			out.Items = len(env.Items.Data)
-		}
-		if out.Currency == "" && env.Currency != "" {
-			out.Currency = strings.ToUpper(strings.TrimSpace(env.Currency))
-		}
-		periodStart := env.CurrentPeriodStart
-		if len(env.Items.Data) > 0 {
-			item := env.Items.Data[0]
-			if out.PlanID == "" {
-				out.PlanID = strings.TrimSpace(item.Price.ID)
-			}
-			if out.Currency == "" && item.Price.Currency != "" {
-				out.Currency = strings.ToUpper(strings.TrimSpace(item.Price.Currency))
-			}
-			if out.AmountCents == 0 && item.Price.UnitAmount != nil {
-				if *item.Price.UnitAmount == 0 {
-					out.hasExplicitZeroAmount = true
-				} else if *item.Price.UnitAmount > 0 {
-					out.AmountCents = *item.Price.UnitAmount
-				}
-			}
-			if out.IntervalDays == 0 && out.IntervalMonths == 0 && item.Price.Recurring != nil {
-				count := item.Price.Recurring.IntervalCount
-				if count <= 0 {
-					count = 1
-				}
-				switch strings.ToLower(strings.TrimSpace(item.Price.Recurring.Interval)) {
-				case "day":
-					out.IntervalDays = count
-				case "week":
-					out.IntervalDays = count * 7
-				case "month":
-					out.IntervalMonths = count
-				case "year":
-					out.IntervalMonths = count * 12
-				}
-			}
-			if periodStart == 0 {
-				periodStart = item.CurrentPeriodStart
-			}
-		}
-		if out.PeriodStart == nil && periodStart > 0 {
-			t := time.Unix(periodStart, 0).UTC()
-			out.PeriodStart = &t
-		}
-	case models.RailNMI:
-		var wrap struct {
-			Source       string `json:"source"`
-			Subscription *struct {
-				PausedSubscription any    `json:"paused_subscription"`
-				StartDate          string `json:"start_date"`
-				Plan               *struct {
-					DayFrequency   string `json:"day_frequency"`
-					MonthFrequency string `json:"month_frequency"`
-				} `json:"plan"`
-			} `json:"subscription"`
-		}
-		if json.Unmarshal(rs.Raw, &wrap) != nil || wrap.Subscription == nil {
-			return out
-		}
-		if !out.Paused && wrap.Subscription.PausedSubscription != nil {
-			text := strings.TrimSpace(toStringAny(wrap.Subscription.PausedSubscription))
-			if text == "1" || strings.EqualFold(text, "true") {
-				out.Paused = true
-				if out.RawStatus == "" {
-					out.RawStatus = "paused"
-				}
-			}
-		}
-		if out.IntervalDays == 0 && out.IntervalMonths == 0 && wrap.Subscription.Plan != nil {
-			out.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.DayFrequency))
-			out.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.MonthFrequency))
-		}
-		if (out.StartedAt == nil || out.observationStartedAt == nil) && strings.TrimSpace(wrap.Subscription.StartDate) != "" {
-			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02", "20060102"} {
-				if ts, err := time.ParseInLocation(layout, strings.TrimSpace(wrap.Subscription.StartDate), time.UTC); err == nil {
-					t := ts.UTC()
-					if out.observationStartedAt == nil {
-						obsStart := t
-						out.observationStartedAt = &obsStart
-					}
-					if out.StartedAt == nil && (observedAt.IsZero() || !t.After(observedAt)) {
-						out.StartedAt = &t
-					}
-					break
-				}
-			}
-		}
-	}
-	return out
 }
 
-func mirrorScheduleStatus(rail models.Rail, rs enrichedRemoteSubscription) (ProviderScheduleStatus, bool) {
-	rawStatus := strings.ToLower(strings.TrimSpace(rs.RawStatus))
-	if rail == models.RailStripe {
-		if rs.Paused && (rawStatus == "" || rawStatus == "active" || rawStatus == "trialing" || rawStatus == "past_due" || rawStatus == "paused") {
-			return ProviderSchedulePaused, true
-		}
-		switch rawStatus {
-		case "active", "trialing":
-			return ProviderScheduleActive, true
-		case "past_due", "unpaid":
-			return ProviderSchedulePastDue, true
-		case "paused":
-			return ProviderSchedulePaused, true
-		case "canceled", "incomplete_expired":
-			return ProviderScheduleCanceled, true
-		case "incomplete":
-			return "", false
+func mirrorScheduleStatus(rail models.Rail, rs EnrichedSchedule) (ProviderScheduleStatus, bool) {
+	if e, ok := scheduleEnrichers[rail]; ok {
+		if status, handled := e.MirrorScheduleStatus(rs); handled {
+			return status, status != ""
 		}
 	}
 	if rs.Paused {
@@ -714,14 +584,191 @@ func mirrorScheduleStatus(rail models.Rail, rs enrichedRemoteSubscription) (Prov
 		return ProviderSchedulePastDue, true
 	case SubscriptionStatusCanceled, SubscriptionStatusExpired:
 		return ProviderScheduleCanceled, true
-	case SubscriptionStatusUnknown:
-		if rail == models.RailNMI && rawStatus == "" {
-			return ProviderScheduleActive, true
-		}
-		return "", false
 	default:
 		return "", false
 	}
+}
+
+type stripeScheduleEnricher struct{}
+
+func (stripeScheduleEnricher) EnrichSchedule(rs RemoteSubscription, _ time.Time) EnrichedSchedule {
+	out := EnrichedSchedule{
+		RemoteSubscription:   rs,
+		ObservationStartedAt: utcTimePtr(rs.StartedAt),
+	}
+	if len(rs.Raw) == 0 {
+		return out
+	}
+	var env struct {
+		Status             string          `json:"status"`
+		Currency           string          `json:"currency"`
+		CurrentPeriodStart int64           `json:"current_period_start"`
+		PauseCollection    json.RawMessage `json:"pause_collection"`
+		Items              struct {
+			Data []struct {
+				CurrentPeriodStart int64 `json:"current_period_start"`
+				Price              struct {
+					ID         string `json:"id"`
+					UnitAmount *int64 `json:"unit_amount"`
+					Currency   string `json:"currency"`
+					Recurring  *struct {
+						Interval      string `json:"interval"`
+						IntervalCount int    `json:"interval_count"`
+					} `json:"recurring"`
+				} `json:"price"`
+			} `json:"data"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(rs.Raw, &env) != nil {
+		return out
+	}
+	if isJSONObjectBytes(env.PauseCollection) {
+		out.Paused = true
+	}
+	if out.Items == 0 && len(env.Items.Data) > 0 {
+		out.Items = len(env.Items.Data)
+	}
+	if out.Currency == "" && env.Currency != "" {
+		out.Currency = strings.ToUpper(strings.TrimSpace(env.Currency))
+	}
+	periodStart := env.CurrentPeriodStart
+	if len(env.Items.Data) > 0 {
+		item := env.Items.Data[0]
+		if out.PlanID == "" {
+			out.PlanID = strings.TrimSpace(item.Price.ID)
+		}
+		if out.Currency == "" && item.Price.Currency != "" {
+			out.Currency = strings.ToUpper(strings.TrimSpace(item.Price.Currency))
+		}
+		if out.AmountCents == 0 && item.Price.UnitAmount != nil {
+			if *item.Price.UnitAmount == 0 {
+				out.HasExplicitZeroAmount = true
+			} else if *item.Price.UnitAmount > 0 {
+				out.AmountCents = *item.Price.UnitAmount
+			}
+		}
+		if out.IntervalDays == 0 && out.IntervalMonths == 0 && item.Price.Recurring != nil {
+			applyStripeRecurringInterval(&out.RemoteSubscription, item.Price.Recurring.Interval, item.Price.Recurring.IntervalCount)
+		}
+		if periodStart == 0 {
+			periodStart = item.CurrentPeriodStart
+		}
+	}
+	if out.PeriodStart == nil && periodStart > 0 {
+		t := time.Unix(periodStart, 0).UTC()
+		out.PeriodStart = &t
+	}
+	return out
+}
+
+func applyStripeRecurringInterval(rs *RemoteSubscription, interval string, count int) {
+	if count <= 0 {
+		count = 1
+	}
+	switch strings.ToLower(strings.TrimSpace(interval)) {
+	case "day":
+		rs.IntervalDays = count
+	case "week":
+		rs.IntervalDays = count * 7
+	case "month":
+		rs.IntervalMonths = count
+	case "year":
+		rs.IntervalMonths = count * 12
+	}
+}
+
+func (stripeScheduleEnricher) MirrorScheduleStatus(rs EnrichedSchedule) (ProviderScheduleStatus, bool) {
+	rawStatus := strings.ToLower(strings.TrimSpace(rs.RawStatus))
+	if rs.Paused && (rawStatus == "" || rawStatus == "active" || rawStatus == "trialing" || rawStatus == "past_due" || rawStatus == "paused") {
+		return ProviderSchedulePaused, true
+	}
+	switch rawStatus {
+	case "active", "trialing":
+		return ProviderScheduleActive, true
+	case "past_due", "unpaid":
+		return ProviderSchedulePastDue, true
+	case "paused":
+		return ProviderSchedulePaused, true
+	case "canceled", "incomplete_expired":
+		return ProviderScheduleCanceled, true
+	case "incomplete":
+		return "", true
+	default:
+		return "", false
+	}
+}
+
+type nmiScheduleEnricher struct{}
+
+func (nmiScheduleEnricher) EnrichSchedule(rs RemoteSubscription, observedAt time.Time) EnrichedSchedule {
+	out := EnrichedSchedule{
+		RemoteSubscription:   rs,
+		ObservationStartedAt: utcTimePtr(rs.StartedAt),
+	}
+	// NMI Recurring v5 start_date is the first scheduled recurring billing date,
+	// not subscription signup: never store a future start_date as started_at.
+	if out.StartedAt != nil && !observedAt.IsZero() && out.StartedAt.After(observedAt) {
+		out.StartedAt = nil
+	}
+	if len(rs.Raw) == 0 {
+		return out
+	}
+	var wrap struct {
+		Source       string `json:"source"`
+		Subscription *struct {
+			PausedSubscription any    `json:"paused_subscription"`
+			StartDate          string `json:"start_date"`
+			Plan               *struct {
+				DayFrequency   string `json:"day_frequency"`
+				MonthFrequency string `json:"month_frequency"`
+			} `json:"plan"`
+		} `json:"subscription"`
+	}
+	if json.Unmarshal(rs.Raw, &wrap) != nil || wrap.Subscription == nil {
+		return out
+	}
+	if !out.Paused && wrap.Subscription.PausedSubscription != nil {
+		text := strings.TrimSpace(toStringAny(wrap.Subscription.PausedSubscription))
+		if text == "1" || strings.EqualFold(text, "true") {
+			out.Paused = true
+			if out.RawStatus == "" {
+				out.RawStatus = "paused"
+			}
+		}
+	}
+	if out.IntervalDays == 0 && out.IntervalMonths == 0 && wrap.Subscription.Plan != nil {
+		out.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.DayFrequency))
+		out.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(wrap.Subscription.Plan.MonthFrequency))
+	}
+	if (out.StartedAt == nil || out.ObservationStartedAt == nil) && strings.TrimSpace(wrap.Subscription.StartDate) != "" {
+		if t, ok := parseNMIStartDate(wrap.Subscription.StartDate); ok {
+			if out.ObservationStartedAt == nil {
+				obsStart := t
+				out.ObservationStartedAt = &obsStart
+			}
+			if out.StartedAt == nil && (observedAt.IsZero() || !t.After(observedAt)) {
+				out.StartedAt = &t
+			}
+		}
+	}
+	return out
+}
+
+func (nmiScheduleEnricher) MirrorScheduleStatus(rs EnrichedSchedule) (ProviderScheduleStatus, bool) {
+	if !rs.Paused && rs.Status == SubscriptionStatusUnknown && strings.TrimSpace(rs.RawStatus) == "" {
+		return ProviderScheduleActive, true
+	}
+	return "", false
+}
+
+func parseNMIStartDate(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02", "20060102"} {
+		if ts, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+			return ts.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 func isJSONObjectBytes(raw json.RawMessage) bool {

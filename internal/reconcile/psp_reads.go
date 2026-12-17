@@ -509,7 +509,7 @@ func OpenImportedEpisodes(ctx context.Context, d *db.DB, merchantID uuid.UUID, p
 func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*time.Duration, error) {
 	v.init()
 	var next *time.Time
-	var backoff *time.Time
+	st := &readLoopState{}
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		now := v.Clock.Now()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
@@ -518,6 +518,10 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			return fmt.Errorf("psp reads %s: %w", psp, ErrPSPConfigUnavailable)
 		case PSPDisabled:
 			return nil
+		case PSPUnarmed:
+			// Its credentials are missing: its rows wait on them, polling
+			// nothing, until their release wakes this job.
+			return v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, "its credentials are missing"))
 		}
 		q := v.DB.Gen(ctx)
 		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
@@ -532,41 +536,12 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				verify = append(verify, row)
 			}
 		}
-		if arming == PSPUnarmed {
-			// Its credentials are missing: its rows wait on them, polling
-			// nothing, until their release wakes this job.
-			return v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, "its credentials are missing"))
+		plan, err := v.planQueuedReads(ctx, q, mid, psp, provider, full, now)
+		if err != nil {
+			return err
 		}
-		// The drain that ends an import's live reads walks the PSP's roster
-		// and starts Phase 2a history without waiting on historical ended rows.
-		hadFull := len(full) > 0
-		hadLiveFull := false
-		if hadFull {
-			if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
-				hadLiveFull = true
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		imported := slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
-		_, hasHistoryProvider := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
-		initialImportBeforeHotWindow := false
-		if hasHistoryProvider {
-			if _, syncRows, fErr := PSPFreshness(ctx, q, mid.UUID(), &psp, now); fErr == nil && len(syncRows) == 1 {
-				initialImportBeforeHotWindow = shouldDeferInitialImportReads(syncRows[0], imported, now)
-			}
-		}
-		// A run of many full reads is a bootstrap's: its reader may read the
-		// provider's rosters whole, once, rather than a record at a time.
-		bootstrap := len(full) > bootstrapRows
-		// While Phase 2a hot-window history is still running on a large initial
-		// import (or once only ended import rows remain), defer historical ended
-		// import rows so live rows finish and trigger openrails.psp_history
-		// immediately without probing thousands of already-ended rows first.
-		deferEndedImport := initialImportBeforeHotWindow && (bootstrap || !hadLiveFull)
-		var pausedEndedImport bool
-		full, pausedEndedImport = filterPausedEndedImport(full, deferEndedImport)
-		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, bootstrap, imported)
+		full = plan.full
+		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, plan.bootstrap, plan.imported)
 		if reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP's rail has no reader; its rows wait", "psp_id", psp, "rail", provider)
 			at := now.Add(time.Hour)
@@ -574,415 +549,481 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			return nil
 		}
 		lc := v.lifecycle()
-		var roster []RemoteSubscription
-		unread := false
-		var credsRefused error
-		// While Phase 2a hot-window history is still running on an initial
-		// import, skip decision-verify reads for Phase-1 deferred rows
-		// (provider_read_at IS NOT NULL, awaiting_provider) so a slow history
-		// pass never triggers a per-subscription Verify storm.
-		if initialImportBeforeHotWindow && len(verify) > 0 {
-			verifyIDs := make([]uuid.UUID, len(verify))
-			for i, row := range verify {
-				verifyIDs[i] = row.SubscriptionID
-			}
-			waitingIDs, err := q.ListHotWindowUnsettledByIDs(ctx, gen.ListHotWindowUnsettledByIDsParams{
-				MerchantID: mid.UUID(), PspID: psp, Ids: verifyIDs,
-			})
+		if plan.initialImportBeforeHotWindow && len(verify) > 0 {
+			verify, err = deferHotWindowVerifyReads(ctx, q, mid.UUID(), psp, verify, now)
 			if err != nil {
 				return err
-			}
-			if len(waitingIDs) > 0 {
-				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
-					MerchantID: mid.UUID(), Ids: waitingIDs, ReadAt: now, DueAt: now.Add(deferredHotWindowVerifyWait), FullRead: false,
-				}); err != nil {
-					return err
-				}
-				skip := make(map[uuid.UUID]bool, len(waitingIDs))
-				for _, id := range waitingIDs {
-					skip[id] = true
-				}
-				filtered := verify[:0]
-				for _, row := range verify {
-					if !skip[row.SubscriptionID] {
-						filtered = append(filtered, row)
-					}
-				}
-				verify = filtered
 			}
 		}
 		// Decision reads (verify) run first so live verifications never wait on
 		// a large preparatory bootstrap.
-		for rows := verify; len(rows) > 0; {
-			n := min(len(rows), max(reader.Batch(), 1))
-			read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readVerify)
-			if isCredentialsRefused(err) {
-				credsRefused = err
-				break
-			}
-			if until, ok := BackoffUntil(err); ok {
-				// The provider's pacing holds the account: the run stops, its
-				// rows still due, and sleeps until it may read again.
-				backoff = &until
-				break
-			}
-			if errors.Is(err, ErrProviderUnread) {
-				// The provider could not be read: stop the pass rather than
-				// fail one batch after another, keeping any records already
-				// read by a partially settled batch.
-				roster = append(roster, read...)
-				unread = true
-				break
-			}
-			if err != nil {
-				return err
-			}
-			roster = append(roster, read...)
-			rows = rows[n:]
+		if err := v.runReadLoop(ctx, lc, reader, provider, psp, verify, now, readVerify, st); err != nil {
+			return err
 		}
-		// Phase 1 (streaming bootstrap): when the reader supports incremental
-		// roster streaming, settle matched live preparatory rows page-by-page
-		// and land live roster gaps inline before falling back to bounded
-		// concurrent probes for any remaining mismatches.
 		runFull := len(full) > 0
-		rosterWalkedInStream := false
-		streamDeferredTxns := false
-		if !unread && backoff == nil && credsRefused == nil && len(full) > 0 {
+		if !st.stopped() && runFull {
 			if streamer, ok := reader.(StreamingBootstrapReader); ok {
-				var (
-					streamed                int
-					streamImported          bool
-					streamBatchUnread       bool
-					streamBatchCredsRefused bool
-				)
-				streamOpts := StreamingBootstrapOptions{
-					LandGaps:          imported && !v.pspArchived(ctx, mid, psp),
-					DeferTransactions: initialImportBeforeHotWindow,
-				}
-				streamRes, err := streamer.StreamBootstrap(ctx, streamOpts, func(railKeys []string, pageReader PSPReader) error {
-					if len(railKeys) == 0 {
-						return nil
-					}
-					matched, err := q.ListDuePSPReadsByRailRefs(ctx, gen.ListDuePSPReadsByRailRefsParams{
-						MerchantID: mid.UUID(),
-						PspID:      psp,
-						RailKeys:   railKeys,
-						Now:        now,
-					})
-					if err != nil {
-						return err
-					}
-					if len(matched) == 0 {
-						return nil
-					}
-					rows := make([]gen.ListDuePSPReadsRow, len(matched))
-					for i, m := range matched {
-						rows[i] = gen.ListDuePSPReadsRow{
-							SubscriptionID: m.SubscriptionID,
-							Attempts:       m.Attempts,
-							Imported:       m.Imported,
-							Preparatory:    m.Preparatory,
-							Verifying:      m.Verifying,
-						}
-						streamImported = streamImported || m.Imported
-					}
-					batchSize := pageReader.Batch()
-					if batchSize <= 0 {
-						batchSize = len(rows)
-					}
-					for len(rows) > 0 {
-						n := min(len(rows), batchSize)
-						read, err := v.readBatch(ctx, lc, pageReader, provider, psp, rows[:n], now, readFull)
-						if isCredentialsRefused(err) {
-							streamBatchCredsRefused = true
-							return err
-						}
-						if _, ok := BackoffUntil(err); ok {
-							return err
-						}
-						if errors.Is(err, ErrProviderUnread) {
-							roster = append(roster, read...)
-							streamBatchUnread = true
-							return err
-						}
-						if err != nil {
-							return err
-						}
-						roster = append(roster, read...)
-						streamed += n
-						rows = rows[n:]
-					}
-					return nil
-				})
-				imported = imported || streamImported
-				rosterWalkedInStream = streamRes.RosterWalked
-				streamDeferredTxns = streamRes.DeferredTransactions
-				var landedForQueue []uuid.UUID
-				if !streamRes.DeferredTransactions {
-					landedForQueue = streamRes.LandedGaps
-				}
-				if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 || len(streamRes.LandedGapCustomers) > 0 {
-					if qErr := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-						txdb := v.DB.NewWithPgxTx(tx)
-						if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 {
-							if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landedForQueue, streamRes.ConvergeGaps, now); err != nil {
-								return err
-							}
-						}
-						for _, cid := range streamRes.LandedGapCustomers {
-							if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, cid); err != nil {
-								return err
-							}
-						}
-						return nil
-					}); qErr != nil {
-						return qErr
-					}
-				}
-				if len(streamRes.LandedGaps)+len(streamRes.ConvergeGaps) > 0 {
-					v.Log.InfoContext(ctx, "psp reads: live provider subscriptions the book lacked", "psp_id", psp, "landed", len(streamRes.LandedGaps), "converged", len(streamRes.ConvergeGaps))
-				}
-				if streamRes.Handled && streamRes.RosterWalked {
-					if mErr := v.DB.Gen(ctx).UpsertPSPRosterMark(ctx, gen.UpsertPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp, WatermarkAt: now}); mErr != nil {
-						v.Log.WarnContext(ctx, "psp reads: the roster walk was not marked; the next daily read walks it again", "psp_id", psp, logx.Err(mErr))
-					}
-				}
-				switch {
-				case err != nil:
-					if isCredentialsRefused(err) {
-						if !streamBatchCredsRefused {
-							recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
-						}
-						credsRefused = err
-						runFull = false
-					} else if until, ok := BackoffUntil(err); ok {
-						backoff = &until
-						runFull = false
-					} else if errors.Is(err, ErrProviderUnread) {
-						if !streamBatchUnread {
-							recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
-						}
-						unread = true
-						runFull = false
-					} else {
-						return err
-					}
-				case streamRes.Handled && streamed > 0:
-					// Phase 1 streamed the complete live roster and settled
-					// live rows incrementally; skip the stale full slice so
-					// remaining mismatch rows read fresh with the warm cache.
-					runFull = false
-				case !streamRes.Handled && streamed > 0:
-					// Mid-stream pagination fallback after settling some pages:
-					// refresh full so already-settled rows are not re-read.
-					refreshed, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
-					if err != nil {
-						return err
-					}
-					full = full[:0]
-					for _, row := range refreshed {
-						if row.Preparatory {
-							full = append(full, row)
-							imported = imported || row.Imported
-						}
-					}
-					var pausedRefreshed bool
-					full, pausedRefreshed = filterPausedEndedImport(full, deferEndedImport)
-					pausedEndedImport = pausedEndedImport || pausedRefreshed
-					runFull = len(full) > 0
-				}
-			}
-		}
-		if !unread && backoff == nil && credsRefused == nil && runFull {
-			for rows := full; len(rows) > 0; {
-				n := min(len(rows), max(reader.Batch(), 1))
-				read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readFull)
-				if isCredentialsRefused(err) {
-					credsRefused = err
-					break
-				}
-				if until, ok := BackoffUntil(err); ok {
-					// The provider's pacing holds the account: the run stops, its
-					// rows still due, and sleeps until it may read again.
-					backoff = &until
-					break
-				}
-				if errors.Is(err, ErrProviderUnread) {
-					// The provider could not be read: stop the pass rather than
-					// fail one batch after another, keeping any records already
-					// read by a partially settled batch.
-					roster = append(roster, read...)
-					unread = true
-					break
-				}
+				var err error
+				full, runFull, err = v.runStreamingBootstrap(ctx, q, lc, streamer, provider, mid, psp, full, now, &plan, st)
 				if err != nil {
 					return err
 				}
-				roster = append(roster, read...)
-				rows = rows[n:]
 			}
 		}
-		// Terms a read could not accept (its price disagrees) are each a
-		// finding of this pass over the PSP's unresolved schedules.
-		if len(roster) > 0 {
-			w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
-			if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: roster}, false, nil); err != nil {
-				v.Log.WarnContext(ctx, "psp reads: provider schedules not accepted", "psp_id", psp, logx.Err(err))
-			}
-		}
-		if credsRefused != nil {
-			// Rejected credentials (including CCBill AuthLockoutError, which
-			// also implements BackoffUntil) park the PSP's queued reads on a
-			// credentials hold and surface the refusal instead of snoozing 1h
-			// forever.
-			if err := v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, credsRefused.Error())); err != nil {
+		if !st.stopped() && runFull {
+			if err := v.runReadLoop(ctx, lc, reader, provider, psp, full, now, readFull, st); err != nil {
 				return err
 			}
-			return credsRefused
 		}
-		if backoff != nil {
+		plan.full = full
+		next, err = v.finalizeReadQueuedPass(ctx, q, reader, provider, mid, psp, now, &plan, st)
+		return err
+	})
+	return finalizeReadQueuedOutcome(st.backoff, next, err, v.Clock.Now())
+}
+
+type readLoopState struct {
+	roster       []RemoteSubscription
+	backoff      *time.Time
+	unread       bool
+	credsRefused error
+	processed    int
+}
+
+func (s *readLoopState) stopped() bool {
+	return s.unread || s.backoff != nil || s.credsRefused != nil
+}
+
+// recordErr classifies a readBatch / streaming-bootstrap error once:
+// credentials refused, pacing backoff, and provider-unread halt the pass
+// cleanly; any other error is returned as fatal.
+func (s *readLoopState) recordErr(err error) (stopped bool, fatal error) {
+	if err == nil {
+		return false, nil
+	}
+	if isCredentialsRefused(err) {
+		s.credsRefused = err
+		return true, nil
+	}
+	if until, ok := BackoffUntil(err); ok {
+		s.backoff = &until
+		return true, nil
+	}
+	if errors.Is(err, ErrProviderUnread) {
+		s.unread = true
+		return true, nil
+	}
+	return false, err
+}
+
+func (v *Verifier) runReadLoop(
+	ctx context.Context,
+	lc *subscriptions.SubscriptionLifecycleService,
+	reader PSPReader,
+	provider Provider,
+	psp uuid.UUID,
+	rows []gen.ListDuePSPReadsRow,
+	now time.Time,
+	mode readMode,
+	st *readLoopState,
+) error {
+	batchSize := max(reader.Batch(), 1)
+	for len(rows) > 0 {
+		n := min(len(rows), batchSize)
+		read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, mode)
+		if err != nil {
+			if errors.Is(err, ErrProviderUnread) {
+				st.roster = append(st.roster, read...)
+			}
+			stopped, fatal := st.recordErr(err)
+			if stopped {
+				return nil
+			}
+			return fatal
+		}
+		st.roster = append(st.roster, read...)
+		st.processed += n
+		rows = rows[n:]
+	}
+	return nil
+}
+
+type queuedReadPlan struct {
+	full                         []gen.ListDuePSPReadsRow
+	hadFull                      bool
+	hadLiveFull                  bool
+	imported                     bool
+	hasHistoryProvider           bool
+	initialImportBeforeHotWindow bool
+	bootstrap                    bool
+	deferEndedImport             bool
+	pausedEndedImport            bool
+	rosterWalkedInStream         bool
+	streamDeferredTxns           bool
+}
+
+func (v *Verifier) planQueuedReads(
+	ctx context.Context,
+	q *gen.Queries,
+	mid billing.MerchantID,
+	psp uuid.UUID,
+	provider Provider,
+	full []gen.ListDuePSPReadsRow,
+	now time.Time,
+) (queuedReadPlan, error) {
+	plan := queuedReadPlan{
+		hadFull:  len(full) > 0,
+		imported: slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported }),
+	}
+	if plan.hadFull {
+		if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
+			plan.hadLiveFull = true
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return plan, err
+		}
+	}
+	_, plan.hasHistoryProvider = rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
+	if plan.hasHistoryProvider {
+		if _, syncRows, fErr := PSPFreshness(ctx, q, mid.UUID(), &psp, now); fErr == nil && len(syncRows) == 1 {
+			plan.initialImportBeforeHotWindow = shouldDeferInitialImportReads(syncRows[0], plan.imported, now)
+		}
+	}
+	plan.bootstrap = len(full) > bootstrapRows
+	plan.deferEndedImport = plan.initialImportBeforeHotWindow && (plan.bootstrap || !plan.hadLiveFull)
+	plan.full, plan.pausedEndedImport = filterPausedEndedImport(full, plan.deferEndedImport)
+	return plan, nil
+}
+
+func deferHotWindowVerifyReads(
+	ctx context.Context,
+	q *gen.Queries,
+	merchantID, psp uuid.UUID,
+	verify []gen.ListDuePSPReadsRow,
+	now time.Time,
+) ([]gen.ListDuePSPReadsRow, error) {
+	verifyIDs := make([]uuid.UUID, len(verify))
+	for i, row := range verify {
+		verifyIDs[i] = row.SubscriptionID
+	}
+	waitingIDs, err := q.ListHotWindowUnsettledByIDs(ctx, gen.ListHotWindowUnsettledByIDsParams{
+		MerchantID: merchantID, PspID: psp, Ids: verifyIDs,
+	})
+	if err != nil || len(waitingIDs) == 0 {
+		return verify, err
+	}
+	if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
+		MerchantID: merchantID, Ids: waitingIDs, ReadAt: now, DueAt: now.Add(deferredHotWindowVerifyWait), FullRead: false,
+	}); err != nil {
+		return nil, err
+	}
+	skip := make(map[uuid.UUID]bool, len(waitingIDs))
+	for _, id := range waitingIDs {
+		skip[id] = true
+	}
+	filtered := verify[:0]
+	for _, row := range verify {
+		if !skip[row.SubscriptionID] {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered, nil
+}
+
+func (v *Verifier) runStreamingBootstrap(
+	ctx context.Context,
+	q *gen.Queries,
+	lc *subscriptions.SubscriptionLifecycleService,
+	streamer StreamingBootstrapReader,
+	provider Provider,
+	mid billing.MerchantID,
+	psp uuid.UUID,
+	full []gen.ListDuePSPReadsRow,
+	now time.Time,
+	plan *queuedReadPlan,
+	st *readLoopState,
+) ([]gen.ListDuePSPReadsRow, bool, error) {
+	beforeProcessed := st.processed
+	streamImported := false
+	streamBatchStopped := false
+	streamOpts := StreamingBootstrapOptions{
+		LandGaps:          plan.imported && !v.pspArchived(ctx, mid, psp),
+		DeferTransactions: plan.initialImportBeforeHotWindow,
+	}
+	streamRes, err := streamer.StreamBootstrap(ctx, streamOpts, func(railKeys []string, pageReader PSPReader) error {
+		if len(railKeys) == 0 {
 			return nil
 		}
-		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
-		switch {
-		case err == nil:
-			next = &at
-		case !errors.Is(err, pgx.ErrNoRows):
+		matched, err := q.ListDuePSPReadsByRailRefs(ctx, gen.ListDuePSPReadsByRailRefsParams{
+			MerchantID: mid.UUID(), PspID: psp, RailKeys: railKeys, Now: now,
+		})
+		if err != nil || len(matched) == 0 {
 			return err
 		}
-		if unread {
-			nowAt := v.Clock.Now()
-			next = unreadNextDue(next, nowAt)
-			if next != nil {
-				if err := q.CooldownPSPReads(ctx, gen.CooldownPSPReadsParams{
-					MerchantID: mid.UUID(),
-					PspID:      psp,
-					Now:        nowAt,
-					DueAt:      *next,
-				}); err != nil {
-					return err
-				}
+		rows := make([]gen.ListDuePSPReadsRow, len(matched))
+		for i, m := range matched {
+			rows[i] = gen.ListDuePSPReadsRow{
+				SubscriptionID: m.SubscriptionID,
+				Attempts:       m.Attempts,
+				Imported:       m.Imported,
+				Preparatory:    m.Preparatory,
+				Verifying:      m.Verifying,
 			}
-			return nil
+			streamImported = streamImported || m.Imported
 		}
-		if pausedEndedImport && len(full) == 0 {
-			if v.DB.RiverProducerBound() {
-				if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := v.DB.NewWithPgxTx(tx).InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
-					return err
-				}); err != nil {
-					return err
-				}
-			}
-			floor := now.Add(pausedEndedReadsSnooze)
-			if next == nil || next.Before(floor) {
-				next = &floor
-			}
-			return nil
-		}
-		if !hadFull {
-			return nil
-		}
-		if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
+		if err := v.runReadLoop(ctx, lc, pageReader, provider, psp, rows, now, readFull, st); err != nil {
 			return err
 		}
-		// Its live full reads done, an import's roster gaps land and are read
-		// before the PSP's history, which then places their charges; the
-		// history is read next, and a stale PSP's catch-up ends its episode
-		// with what they found while historical ended rows drain in the
-		// background. Verifications keep their own pace. Any other drain walks
-		// nothing: the daily read walks the roster once a day.
-		var landed []uuid.UUID
-		var gaps []string
-		if imported && !rosterWalkedInStream {
-			walk := hadLiveFull
-			if !walk {
-				var dueErr error
-				walk, dueErr = v.rosterWalkDue(ctx, mid.UUID(), psp, now)
-				if dueErr != nil {
-					return dueErr
-				}
+		if st.stopped() {
+			streamBatchStopped = true
+			if st.credsRefused != nil {
+				return st.credsRefused
 			}
-			if walk {
-				landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
+			if st.unread {
+				return ErrProviderUnread
+			}
+			return &backoffStopError{until: *st.backoff}
+		}
+		return nil
+	})
+	streamed := st.processed - beforeProcessed
+	plan.imported = plan.imported || streamImported
+	plan.rosterWalkedInStream = streamRes.RosterWalked
+	plan.streamDeferredTxns = streamRes.DeferredTransactions
+	if qErr := v.queueStreamBootstrapGaps(ctx, mid, psp, provider, streamRes, now); qErr != nil {
+		return full, false, qErr
+	}
+	if err != nil {
+		var bs *backoffStopError
+		if errors.As(err, &bs) {
+			return full, false, nil
+		}
+		if !streamBatchStopped && (isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread)) {
+			recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+		}
+		if stopped, fatal := st.recordErr(err); stopped {
+			return full, false, nil
+		} else if fatal != nil {
+			return full, false, fatal
+		}
+	}
+	if streamRes.Handled && streamed > 0 {
+		return full, false, nil
+	}
+	if !streamRes.Handled && streamed > 0 {
+		refreshed, rerr := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
+		if rerr != nil {
+			return full, false, rerr
+		}
+		full = full[:0]
+		for _, row := range refreshed {
+			if row.Preparatory {
+				full = append(full, row)
+				plan.imported = plan.imported || row.Imported
 			}
 		}
-		return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var pausedRefreshed bool
+		full, pausedRefreshed = filterPausedEndedImport(full, plan.deferEndedImport)
+		plan.pausedEndedImport = plan.pausedEndedImport || pausedRefreshed
+		return full, len(full) > 0, nil
+	}
+	return full, true, nil
+}
+
+type backoffStopError struct{ until time.Time }
+
+func (e *backoffStopError) Error() string { return "psp read backoff" }
+
+func (v *Verifier) queueStreamBootstrapGaps(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, streamRes StreamingBootstrapResult, now time.Time) error {
+	var landedForQueue []uuid.UUID
+	if !streamRes.DeferredTransactions {
+		landedForQueue = streamRes.LandedGaps
+	}
+	if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 || len(streamRes.LandedGapCustomers) > 0 {
+		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
-			if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landed, gaps, now); err != nil {
-				return err
+			if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 {
+				if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landedForQueue, streamRes.ConvergeGaps, now); err != nil {
+					return err
+				}
 			}
-			// A live read queued while the drain walked (the walk's gaps, a
-			// person's Read now) is read before the drain ends.
-			if at, err := txdb.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
-				if next == nil || at.Before(*next) {
-					next = &at
+			for _, cid := range streamRes.LandedGapCustomers {
+				if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, cid); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if len(streamRes.LandedGaps)+len(streamRes.ConvergeGaps) > 0 {
+		v.Log.InfoContext(ctx, "psp reads: live provider subscriptions the book lacked", "psp_id", psp, "landed", len(streamRes.LandedGaps), "converged", len(streamRes.ConvergeGaps))
+	}
+	if streamRes.Handled && streamRes.RosterWalked {
+		if mErr := v.DB.Gen(ctx).UpsertPSPRosterMark(ctx, gen.UpsertPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp, WatermarkAt: now}); mErr != nil {
+			v.Log.WarnContext(ctx, "psp reads: the roster walk was not marked; the next daily read walks it again", "psp_id", psp, logx.Err(mErr))
+		}
+	}
+	return nil
+}
+
+func (v *Verifier) finalizeReadQueuedPass(
+	ctx context.Context,
+	q *gen.Queries,
+	reader PSPReader,
+	provider Provider,
+	mid billing.MerchantID,
+	psp uuid.UUID,
+	now time.Time,
+	plan *queuedReadPlan,
+	st *readLoopState,
+) (*time.Time, error) {
+	if len(st.roster) > 0 {
+		w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
+		if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: st.roster}, false, nil); err != nil {
+			v.Log.WarnContext(ctx, "psp reads: provider schedules not accepted", "psp_id", psp, logx.Err(err))
+		}
+	}
+	if st.credsRefused != nil {
+		if err := v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, st.credsRefused.Error())); err != nil {
+			return nil, err
+		}
+		return nil, st.credsRefused
+	}
+	if st.backoff != nil {
+		return nil, nil
+	}
+	var next *time.Time
+	at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
+	switch {
+	case err == nil:
+		next = &at
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
+	if st.unread {
+		nowAt := v.Clock.Now()
+		next = unreadNextDue(next, nowAt)
+		if next != nil {
+			if err := q.CooldownPSPReads(ctx, gen.CooldownPSPReadsParams{
+				MerchantID: mid.UUID(), PspID: psp, Now: nowAt, DueAt: *next,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return next, nil
+	}
+	if plan.pausedEndedImport && len(plan.full) == 0 {
+		if v.DB.RiverProducerBound() {
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := v.DB.NewWithPgxTx(tx).InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+				return err
+			}); err != nil {
+				return nil, err
+			}
+		}
+		floor := now.Add(pausedEndedReadsSnooze)
+		if next == nil || next.Before(floor) {
+			next = &floor
+		}
+		return next, nil
+	}
+	if !plan.hadFull {
+		return next, nil
+	}
+	if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
+		return next, err
+	}
+	var landed []uuid.UUID
+	var gaps []string
+	if plan.imported && !plan.rosterWalkedInStream {
+		walk := plan.hadLiveFull
+		if !walk {
+			var dueErr error
+			walk, dueErr = v.rosterWalkDue(ctx, mid.UUID(), psp, now)
+			if dueErr != nil {
+				return nil, dueErr
+			}
+		}
+		if walk {
+			landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
+		}
+	}
+	err = v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := v.DB.NewWithPgxTx(tx)
+		if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landed, gaps, now); err != nil {
+			return err
+		}
+		if at, err := txdb.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
+			if next == nil || at.Before(*next) {
+				next = &at
+			}
+			return nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := queueHistoryAfterFullDrain(ctx, txdb, tx, mid.UUID(), psp, plan.hadLiveFull); err != nil {
+			return err
+		}
+		return queueCatchUpAfterFullDrain(ctx, txdb, tx, mid.UUID(), psp, now, plan, &next)
+	})
+	return next, err
+}
+
+func queueHistoryAfterFullDrain(ctx context.Context, txdb *db.DB, tx pgx.Tx, merchantID, psp uuid.UUID, hadLiveFull bool) error {
+	if hadLiveFull {
+		return queuePSPHistory(ctx, txdb, merchantID, psp)
+	}
+	_, started, err := HistoryMark(ctx, txdb.Gen(ctx), merchantID, psp, HistoryCursor)
+	if err != nil || started {
+		return err
+	}
+	_, err = txdb.InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: merchantID, PSPID: psp}, nil)
+	return err
+}
+
+func queueCatchUpAfterFullDrain(
+	ctx context.Context,
+	txdb *db.DB,
+	tx pgx.Tx,
+	merchantID, psp uuid.UUID,
+	now time.Time,
+	plan *queuedReadPlan,
+	next **time.Time,
+) error {
+	if plan.hasHistoryProvider || !plan.hadLiveFull {
+		_, syncRows, err := PSPFreshness(ctx, txdb.Gen(ctx), merchantID, &psp, now)
+		if err != nil {
+			return err
+		}
+		if !plan.hadLiveFull && (len(syncRows) != 1 || syncRows[0].StaleSince == nil) {
+			return nil
+		}
+		if plan.hasHistoryProvider && len(syncRows) == 1 && shouldDeferInitialImportReads(syncRows[0], plan.imported, now) {
+			deferCatchUp := plan.streamDeferredTxns
+			if !deferCatchUp {
+				if deferCatchUp, err = txdb.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: merchantID, PspID: psp}); err != nil {
+					return err
+				}
+			}
+			if deferCatchUp {
+				if floor := now.Add(pausedEndedReadsSnooze); *next != nil && (*next).Before(floor) {
+					*next = &floor
 				}
 				return nil
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
 			}
-			// Background batches draining only historical ended rows start
-			// history once if it has never begun (an ended-only import),
-			// without waking a rate-limited history job or re-queueing a
-			// completed one.
-			if hadLiveFull {
-				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
-					return err
-				}
-			} else {
-				_, started, err := HistoryMark(ctx, txdb.Gen(ctx), mid.UUID(), psp, HistoryCursor)
-				if err != nil {
-					return err
-				}
-				if !started {
-					if _, err := txdb.InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
-						return err
-					}
-				}
-			}
-			// When Phase 1 streaming deferred transactions during an initial
-			// import whose hot-window history has not yet landed, Phase 2a's
-			// hot-window history settles live periods and closes/hands off
-			// catch-up without firing thousands of per-subscription Verify calls.
-			// On an already-live PSP or once hot-window history has already
-			// crossed, always queue CatchUpArgs so stale_since cannot strand.
-			if hasHistoryProvider || !hadLiveFull {
-				_, syncRows, err := PSPFreshness(ctx, txdb.Gen(ctx), mid.UUID(), &psp, now)
-				if err != nil {
-					return err
-				}
-				if !hadLiveFull && (len(syncRows) != 1 || syncRows[0].StaleSince == nil) {
-					return nil
-				}
-				if hasHistoryProvider && len(syncRows) == 1 && shouldDeferInitialImportReads(syncRows[0], imported, now) {
-					deferCatchUp := streamDeferredTxns
-					if !deferCatchUp {
-						if deferCatchUp, err = txdb.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp}); err != nil {
-							return err
-						}
-					}
-					if deferCatchUp {
-						if floor := now.Add(pausedEndedReadsSnooze); next != nil && next.Before(floor) {
-							next = &floor
-						}
-						return nil
-					}
-				}
-			}
-			if pausedEndedImport {
-				if floor := now.Add(pausedEndedReadsSnooze); next != nil && next.Before(floor) {
-					next = &floor
-				}
-			}
-			if !hadLiveFull {
-				_, err := txdb.InsertRiverJobTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
-				return err
-			}
-			return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
-		})
-	})
-	return finalizeReadQueuedOutcome(backoff, next, err, v.Clock.Now())
+		}
+	}
+	if plan.pausedEndedImport {
+		if floor := now.Add(pausedEndedReadsSnooze); *next != nil && (*next).Before(floor) {
+			*next = &floor
+		}
+	}
+	if !plan.hadLiveFull {
+		_, err := txdb.InsertRiverJobTx(ctx, tx, CatchUpArgs{MerchantID: merchantID, PSPID: psp}, nil)
+		return err
+	}
+	return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: merchantID, PSPID: psp}, nil)
 }
 
 // filterPausedEndedImport removes historical ended import rows while Phase 2a
@@ -1208,415 +1249,458 @@ const (
 // pass stops instead of hammering subsequent batches in a tight loop.
 var ErrProviderUnread = errors.New("the provider could not be read")
 
-// readBatch reads one batch of rows and settles each: a row its read settled
-// is deleted, one whose read failed is deferred with its error, the rest of
-// the batch settling without it. It answers the live records the batch read,
-// the terms a run accepts. A decision or provider-wide read its provider did
-// not answer returns ErrProviderUnread.
+type readBatchState struct {
+	mid            billing.MerchantID
+	provider       Provider
+	psp            uuid.UUID
+	due            []gen.ListDuePSPReadsRow
+	now            time.Time
+	mode           readMode
+	q              *gen.Queries
+	repo           *subscriptions.SubscriptionRepo
+	byID           map[uuid.UUID]gen.ListDuePSPReadsRow
+	needsVerify    map[uuid.UUID]bool
+	subs, charged  []*models.Subscription
+	subByID        map[uuid.UUID]*models.Subscription
+	gone           []gen.ListDuePSPReadsRow
+	charges        map[uuid.UUID]string
+	reads          map[uuid.UUID]*PSPRead
+	schedules      map[string]string
+	chargeErr      error
+	providerUnread error
+	failed         *apperr.Tally
+	settled        map[uuid.UUID]bool
+	resolving      map[uuid.UUID]error
+	resolved       []uuid.UUID
+	live           []*models.Subscription
+	snaps          map[uuid.UUID]*RemoteSnapshot
+	settlementErr  map[uuid.UUID]error
+	conclusive     map[uuid.UUID]bool
+	roster         []RemoteSubscription
+}
+
+// readBatch reads one batch of rows and settles each in 4 explicit stages:
+// load/read from provider, prepare per-row settlements, apply verification &
+// history projections, and finalize queue rows.
 func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, reader PSPReader, provider Provider, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time, mode readMode) ([]RemoteSubscription, error) {
+	st, err := v.loadReadBatch(ctx, reader, provider, psp, due, now, mode)
+	if err != nil {
+		return nil, err
+	}
+	v.prepareBatchSettlement(ctx, lc, st)
+	if err := v.applyBatchVerification(ctx, lc, reader, st); err != nil {
+		return nil, err
+	}
+	return v.finalizeBatchQueue(ctx, st)
+}
+
+// Stage 1: load due subscriptions, fetch remote state, and check batch-level
+// context/backoff/unread stops.
+func (v *Verifier) loadReadBatch(ctx context.Context, reader PSPReader, provider Provider, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time, mode readMode) (*readBatchState, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	q := v.DB.Gen(ctx)
-	var roster []RemoteSubscription
-	byID := make(map[uuid.UUID]gen.ListDuePSPReadsRow, len(due))
-	needsVerify := make(map[uuid.UUID]bool, len(due))
-	repo := subscriptions.NewSubscriptionRepo(v.DB)
-	var subs, charged []*models.Subscription
-	subByID := make(map[uuid.UUID]*models.Subscription, len(due))
-	var gone []gen.ListDuePSPReadsRow
+	st := &readBatchState{
+		mid:           mid,
+		provider:      provider,
+		psp:           psp,
+		due:           due,
+		now:           now,
+		mode:          mode,
+		q:             v.DB.Gen(ctx),
+		repo:          subscriptions.NewSubscriptionRepo(v.DB),
+		byID:          make(map[uuid.UUID]gen.ListDuePSPReadsRow, len(due)),
+		needsVerify:   make(map[uuid.UUID]bool, len(due)),
+		subByID:       make(map[uuid.UUID]*models.Subscription, len(due)),
+		failed:        apperr.NewTally("subscriptions"),
+		settled:       map[uuid.UUID]bool{},
+		snaps:         map[uuid.UUID]*RemoteSnapshot{},
+		settlementErr: map[uuid.UUID]error{},
+	}
 	for _, row := range due {
-		byID[row.SubscriptionID] = row
-		sub, err := repo.GetByID(ctx, row.SubscriptionID)
+		st.byID[row.SubscriptionID] = row
+		sub, err := st.repo.GetByID(ctx, row.SubscriptionID)
 		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
-			gone = append(gone, row)
+			st.gone = append(st.gone, row)
 			continue
 		} else if err != nil {
 			return nil, err
 		}
-		subByID[sub.ID] = sub
+		st.subByID[sub.ID] = sub
 		if sub.RailSubscriptionID == "" {
-			// No schedule to read: its book's charge finds it.
-			charged = append(charged, sub)
+			st.charged = append(st.charged, sub)
 			continue
 		}
-		needsVerify[sub.ID] = row.Verifying || (liveStatus(sub.Status) && (sub.ProviderReadAt == nil || sub.CurrentPeriodEndsAt == nil))
-		subs = append(subs, sub)
+		st.needsVerify[sub.ID] = row.Verifying || (liveStatus(sub.Status) && (sub.ProviderReadAt == nil || sub.CurrentPeriodEndsAt == nil))
+		st.subs = append(st.subs, sub)
 	}
-	charges, err := importCharges(ctx, q, mid.UUID(), charged)
+	charges, err := importCharges(ctx, st.q, mid.UUID(), st.charged)
 	if err != nil {
 		return nil, err
 	}
-	var reads map[uuid.UUID]*PSPRead
+	st.charges = charges
 	var unread error
 	if mode == readFull {
-		reads = reader.Read(ctx, subs, now)
+		st.reads = reader.Read(ctx, st.subs, now)
 	} else {
-		reads, unread = reader.Verify(ctx, subs, now)
+		st.reads, unread = reader.Verify(ctx, st.subs, now)
 	}
-	providerUnread := firstProviderUnread(unread, readErrs(reads)...)
-	var schedules map[string]string
-	var chargeErr error
-	if len(charges) > 0 {
-		if unread == nil && providerUnread == nil {
-			schedules, chargeErr = reader.ChargeSchedules(ctx, slices.Compact(slices.Sorted(maps.Values(charges))))
-			providerUnread = firstProviderUnread(chargeErr)
-		} else if providerUnread != nil {
-			chargeErr = providerUnread
+	st.providerUnread = firstProviderUnread(unread, readErrs(st.reads)...)
+	if len(st.charges) > 0 {
+		if unread == nil && st.providerUnread == nil {
+			st.schedules, st.chargeErr = reader.ChargeSchedules(ctx, slices.Compact(slices.Sorted(maps.Values(st.charges))))
+			st.providerUnread = firstProviderUnread(st.chargeErr)
+		} else if st.providerUnread != nil {
+			st.chargeErr = st.providerUnread
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		// The job ended (a shutdown): no read failed, and its rows stay due.
 		return nil, err
 	}
-	if err := batchBackoffError(append([]error{unread, chargeErr}, readErrs(reads)...), func(err error) {
+	if err := batchBackoffError(append([]error{unread, st.chargeErr}, readErrs(st.reads)...), func(err error) {
 		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
 	}); err != nil {
-		// Nothing of the batch is settled or deferred: its rows stay due.
 		return nil, err
 	}
 	if unread != nil {
 		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, unread)
 	}
-	if providerUnread != nil && allBatchUnread(subs, reads, charges, chargeErr) {
-		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, providerUnread)
+	if st.providerUnread != nil && allBatchUnread(st.subs, st.reads, st.charges, st.chargeErr) {
+		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, st.providerUnread)
 	}
-	failed := apperr.NewTally("subscriptions")
-	settled := map[uuid.UUID]bool{}
-	for _, row := range gone {
-		settled[row.SubscriptionID] = true
+	return st, nil
+}
+
+// Stage 2: resolve charge-backed schedules, mirror/settle each read, and
+// collect live subscriptions ready for verification.
+func (v *Verifier) prepareBatchSettlement(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, st *readBatchState) {
+	for _, row := range st.gone {
+		st.settled[row.SubscriptionID] = true
 	}
-	resolving := resolveSchedules(ctx, v.DB, v.Builder.Rails, charged, charges, schedules, chargeErr, now)
-	var resolved []uuid.UUID
-	for id, err := range resolving {
+	st.resolving = resolveSchedules(ctx, v.DB, v.Builder.Rails, st.charged, st.charges, st.schedules, st.chargeErr, st.now)
+	for id, err := range st.resolving {
 		if err != nil {
-			failed.Add(billing.SubscriptionID(id).String(), err)
+			st.failed.Add(billing.SubscriptionID(id).String(), err)
 		} else {
-			resolved = append(resolved, id)
+			st.resolved = append(st.resolved, id)
 		}
 	}
-	var live []*models.Subscription
-	snaps := map[uuid.UUID]*RemoteSnapshot{}
-	settlementErr := map[uuid.UUID]error{}
-	w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
-	for _, sub := range subs {
-		read := reads[sub.ID]
-		if read == nil {
-			read = &PSPRead{Err: errors.New("the reader gave no answer")}
-			reads[sub.ID] = read
+	w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return st.now }}
+	for _, sub := range st.subs {
+		v.settleOneBatchRead(ctx, lc, w, st, sub)
+	}
+}
+
+func (v *Verifier) settleOneBatchRead(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, w *PGLocalWriter, st *readBatchState, sub *models.Subscription) {
+	read := st.reads[sub.ID]
+	if read == nil {
+		read = &PSPRead{Err: errors.New("the reader gave no answer")}
+		st.reads[sub.ID] = read
+	}
+	willDecide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
+	if read.Err == nil && !willDecide {
+		if mErr := MirrorSubscriptionRead(ctx, v.DB, sub, read, st.now, ObservationSourceProbe); mErr != nil {
+			v.Log.WarnContext(ctx, "psp reads: mirroring provider schedule failed", "subscription_id", sub.ID, "psp_id", st.psp, logx.Err(mErr))
 		}
-		willDecide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
-		if read.Err == nil && !willDecide {
-			if mErr := MirrorSubscriptionRead(ctx, v.DB, sub, read, now, ObservationSourceProbe); mErr != nil {
-				v.Log.WarnContext(ctx, "psp reads: mirroring provider schedule failed", "subscription_id", sub.ID, "psp_id", psp, logx.Err(mErr))
-			}
-		}
-		row := byID[sub.ID]
-		switch {
-		case read.Err != nil:
-		case mode != readFull:
-			// A decision read states no terms: a schedule its provider says
-			// it never held is a finding, and nothing is decided of it.
-			// Already-ended rows settle normally; live unheld rows stamp
-			// provider_read_at and evidence-based started_at without marking
-			// their unresolved import_record as read so import.review
-			// (unreadable:absent) stays open.
-			if read.Unheld {
-				read.Err = recordProviderRecordAbsent(ctx, q, sub)
-				if read.Err == nil {
-					if liveStatus(sub.Status) {
-						read.Err = subscriptions.StampUnheldProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, now)
-					} else {
-						read.Err = subscriptions.StampProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, now)
-					}
-				}
-			}
-		case TraitsFor(provider).SettlesFullRead:
-			if read.Unheld && needsVerify[sub.ID] {
-				read.Err = recordProviderRecordAbsent(ctx, q, sub)
-			}
-			if read.Err == nil && (!read.Unheld || row.Imported || !needsVerify[sub.ID]) {
-				read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
-				if read.Err != nil {
-					settlementErr[sub.ID] = read.Err
+	}
+	row := st.byID[sub.ID]
+	switch {
+	case read.Err != nil:
+	case st.mode != readFull:
+		if read.Unheld {
+			read.Err = recordProviderRecordAbsent(ctx, st.q, sub)
+			if read.Err == nil {
+				if liveStatus(sub.Status) {
+					read.Err = subscriptions.StampUnheldProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, st.now)
+				} else {
+					read.Err = subscriptions.StampProviderRead(ctx, v.DB, sub.MerchantID, sub.ID, st.now)
 				}
 			}
 		}
-		decide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
-		if decide && read.Terms != nil {
-			// It is decided as its read settled it (its price and start), on
-			// the terms the read states: its charges then land in their cycles.
-			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
+	case TraitsFor(st.provider).SettlesFullRead:
+		if read.Unheld && st.needsVerify[sub.ID] {
+			read.Err = recordProviderRecordAbsent(ctx, st.q, sub)
 		}
-		if read.Err == nil && !read.Unheld && !liveStatus(sub.Status) && readSchedulePaused(sub, read) {
-			if _, err := StagePausedEndedNMICancel(ctx, v.DB, sub, now); err != nil {
-				read.Err = err
-			}
-		}
-		if read.Err != nil {
-			if !IsWrongAccount(read.Err) {
-				failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
-			}
-			continue
-		}
-		settled[sub.ID] = true
-		if decide {
-			live, snaps[sub.ID] = append(live, sub), read.Snapshot
-			if read.Terms != nil && (read.Terms.NextBillingAt != nil || read.Terms.Paused) {
-				roster = append(roster, *read.Terms)
+		if read.Err == nil && (!read.Unheld || row.Imported || !st.needsVerify[sub.ID]) {
+			read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, st.now)
+			if read.Err != nil {
+				st.settlementErr[sub.ID] = read.Err
 			}
 		}
 	}
-	// A live subscription is decided from its read as the verifier decides
-	// any. A decision read on a rail with overdue-cycle settlement then
-	// settles its overdue cycles.
-	var conclusive map[uuid.UUID]bool
-	if len(live) > 0 {
+	decide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
+	if decide && read.Terms != nil {
+		sub, read.Err = acceptReadTerms(ctx, w, st.repo, sub, read.Terms)
+	}
+	if read.Err == nil && !read.Unheld && !liveStatus(sub.Status) && readSchedulePaused(sub, read) {
+		if _, err := StagePausedEndedNMICancel(ctx, v.DB, sub, st.now); err != nil {
+			read.Err = err
+		}
+	}
+	if read.Err != nil {
+		if !IsWrongAccount(read.Err) {
+			st.failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
+		}
+		return
+	}
+	st.settled[sub.ID] = true
+	if decide {
+		st.live, st.snaps[sub.ID] = append(st.live, sub), read.Snapshot
+		if read.Terms != nil && (read.Terms.NextBillingAt != nil || read.Terms.Paused) {
+			st.roster = append(st.roster, *read.Terms)
+		}
+	}
+}
+
+// Stage 3: decide live subscriptions, settle MRR history, recompute access
+// projections, and refresh subscription import progress.
+func (v *Verifier) applyBatchVerification(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, reader PSPReader, st *readBatchState) error {
+	if len(st.live) > 0 {
 		var settler OverdueCycleSettler
-		if s, ok := reader.(OverdueCycleSettler); ok && mode != readFull {
+		if s, ok := reader.(OverdueCycleSettler); ok && st.mode != readFull {
 			settler = s
 		}
 		var undecided map[uuid.UUID]error
-		conclusive, undecided, err = applyVerified(ctx, v.DB, lc, live, snaps, now, settler)
+		var err error
+		st.conclusive, undecided, err = applyVerified(ctx, v.DB, lc, st.live, st.snaps, st.now, settler)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for id, err := range undecided {
-			if isCredentialsRefused(err) {
-				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
-				return nil, err
+		for id, uerr := range undecided {
+			if isCredentialsRefused(uerr) {
+				recordPSPReads(ctx, v.DB, st.mid.UUID(), st.psp, st.now, uerr)
+				return uerr
 			}
-			if _, ok := BackoffUntil(err); ok {
-				return nil, err
+			if _, ok := BackoffUntil(uerr); ok {
+				return uerr
 			}
-			delete(settled, id)
-			reads[id].Err = err
-			failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", err))
+			delete(st.settled, id)
+			st.reads[id].Err = uerr
+			st.failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", uerr))
 		}
 	}
-	// The MRR history the facts each settled row's read recorded give: a row
-	// that fails is read again.
-	if err := settleHistory(ctx, v.DB, mid.UUID(), subs, reads, settled, now); err != nil {
-		for _, sub := range subs {
-			if settled[sub.ID] {
-				delete(settled, sub.ID)
-				settlementErr[sub.ID] = fmt.Errorf("history: %w", err)
+	if err := settleHistory(ctx, v.DB, st.mid.UUID(), st.subs, st.reads, st.settled, st.now); err != nil {
+		for _, sub := range st.subs {
+			if st.settled[sub.ID] {
+				delete(st.settled, sub.ID)
+				st.settlementErr[sub.ID] = fmt.Errorf("history: %w", err)
 			}
 		}
-		failed.Add("history", err)
+		st.failed.Add("history", err)
 	}
-	// Settle ended book subscriptions' paid-through end dates on full reads,
-	// and recompute derived customer access for every settled row.
-	if unsettled, err := settleReadEndedBooksAndRecompute(ctx, v.DB, v.lifecycle(), mid.UUID(), subs, reads, settled, mode == readFull, now); err != nil {
+	if unsettled, err := settleReadEndedBooksAndRecompute(ctx, v.DB, v.lifecycle(), st.mid.UUID(), st.subs, st.reads, st.settled, st.mode == readFull, st.now); err != nil {
 		for _, id := range unsettled {
-			if settled[id] {
-				delete(settled, id)
-				settlementErr[id] = fmt.Errorf("access projection: %w", err)
+			if st.settled[id] {
+				delete(st.settled, id)
+				st.settlementErr[id] = fmt.Errorf("access projection: %w", err)
 			}
 		}
-		failed.Add("access projection", err)
+		st.failed.Add("access projection", err)
 	}
-	// What the batch settled counts down its imports' waiting reads.
-	read := resolved
-	for id := range settled {
+	read := st.resolved
+	for id := range st.settled {
 		read = append(read, id)
 	}
-	if err := RefreshSubscriptionImports(ctx, q, mid.UUID(), read); err != nil {
-		failed.Add("import reads", err)
+	if err := RefreshSubscriptionImports(ctx, st.q, st.mid.UUID(), read); err != nil {
+		st.failed.Add("import reads", err)
 	}
-	// A full read answers each of its rows' reasons; a decision read only
-	// their verifications, a reason queued meanwhile waiting for its own.
-	full := mode == readFull
-	type abandonedRow struct {
-		sub       *models.Subscription
-		row       gen.ListDuePSPReadsRow
-		cause     error
-		permanent bool
-	}
-	type wrongAccountRow struct {
-		sub   *models.Subscription
-		cause error
-	}
+	return nil
+}
+
+type abandonedReadRow struct {
+	sub       *models.Subscription
+	row       gen.ListDuePSPReadsRow
+	cause     error
+	permanent bool
+}
+
+type wrongAccountReadRow struct {
+	sub   *models.Subscription
+	cause error
+}
+
+// Stage 4: classify queue outcomes (done, inconclusive, wrong-account,
+// abandoned, deferred), persist updates, and record PSP progress.
+func (v *Verifier) finalizeBatchQueue(ctx context.Context, st *readBatchState) ([]RemoteSubscription, error) {
+	full := st.mode == readFull
 	var done, inconclusive, abandoned, wrongAccount []uuid.UUID
-	var abandonedRows []abandonedRow
-	var wrongAccountRows []wrongAccountRow
-	for _, row := range due {
+	var abandonedRows []abandonedReadRow
+	var wrongAccountRows []wrongAccountReadRow
+	for _, row := range st.due {
 		id := row.SubscriptionID
-		cause, charge := resolving[id]
+		cause, charge := st.resolving[id]
 		settleFail := false
 		switch {
 		case charge && cause == nil:
-			continue // its resolution took it off the queue
-		case settled[id]:
-			if needsVerify[id] && !conclusive[id] {
-				if reads[id] != nil && reads[id].TransactionsDeferred {
-					done = append(done, id)
-				} else if sub := subByID[id]; sub != nil && liveStatus(sub.Status) {
-					inconclusive = append(inconclusive, id)
-				} else {
-					done = append(done, id)
-				}
+			continue
+		case st.settled[id]:
+			if st.needsVerify[id] && !st.conclusive[id] && (st.reads[id] == nil || !st.reads[id].TransactionsDeferred) && st.subByID[id] != nil && liveStatus(st.subByID[id].Status) {
+				inconclusive = append(inconclusive, id)
 			} else {
 				done = append(done, id)
 			}
 			continue
-		case settlementErr[id] != nil:
-			// The provider read succeeded and only post-read DB settlement
-			// failed: preserve the DB error and retry instead of abandoning.
-			cause = settlementErr[id]
+		case st.settlementErr[id] != nil:
+			cause = st.settlementErr[id]
 			settleFail = true
 		case charge:
-		case reads[id] != nil && reads[id].Err != nil:
-			cause = reads[id].Err
+		case st.reads[id] != nil && st.reads[id].Err != nil:
+			cause = st.reads[id].Err
 		default:
 			cause = errors.New("the provider read failed")
 		}
 		if !settleFail && IsWrongAccount(cause) {
 			wrongAccount = append(wrongAccount, id)
-			if sub := subByID[id]; sub != nil {
-				wrongAccountRows = append(wrongAccountRows, wrongAccountRow{
-					sub:   sub,
-					cause: cause,
-				})
+			if sub := st.subByID[id]; sub != nil {
+				wrongAccountRows = append(wrongAccountRows, wrongAccountReadRow{sub: sub, cause: cause})
 			}
 			continue
 		}
 		if !settleFail && shouldAbandonPSPRead(cause, row.Attempts) {
 			abandoned = append(abandoned, id)
-			if sub := subByID[id]; sub != nil {
-				abandonedRows = append(abandonedRows, abandonedRow{
-					sub:       sub,
-					row:       row,
-					cause:     cause,
-					permanent: isPermanentPSPReadError(cause),
+			if sub := st.subByID[id]; sub != nil {
+				abandonedRows = append(abandonedRows, abandonedReadRow{
+					sub: sub, row: row, cause: cause, permanent: isPermanentPSPReadError(cause),
 				})
 			}
 			continue
 		}
 		reason := truncate(cause.Error(), 400)
-		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: now,
-			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full}); err != nil {
-			return nil, err
-		}
-	}
-	if len(wrongAccount) > 0 {
-		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := v.DB.NewWithPgxTx(tx)
-			q := txdb.Gen(ctx)
-			for _, w := range wrongAccountRows {
-				if liveStatus(w.sub.Status) {
-					if err := recordWrongAccountSubscription(ctx, q, w.sub, w.cause); err != nil {
-						return err
-					}
-					if _, err := q.MarkImportUnresolved(ctx, gen.MarkImportUnresolvedParams{
-						MerchantID: w.sub.MerchantID,
-						ObjectID:   w.sub.ID,
-						Reason:     "wrong_account",
-					}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-						return err
-					}
-					if err := subscriptions.StampUnheldProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, now); err != nil {
-						return err
-					}
-				} else {
-					if err := subscriptions.StampProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, now); err != nil {
-						return err
-					}
-				}
-			}
-			return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: wrongAccount})
-		}); err != nil {
-			return nil, err
-		}
-		v.Log.WarnContext(ctx, "psp reads: isolated wrong-account subscriptions into incident", "psp_id", psp, "rows", len(wrongAccount))
-	}
-	if len(abandoned) > 0 {
-		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := v.DB.NewWithPgxTx(tx).Gen(ctx)
-			for _, a := range abandonedRows {
-				if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent); err != nil {
-					return err
-				}
-			}
-			return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: abandoned})
-		}); err != nil {
-			return nil, err
-		}
-		v.Log.WarnContext(ctx, "psp reads: abandoned non-retryable rows", "psp_id", psp, "rows", len(abandoned))
-	}
-	if len(done) > 0 || len(inconclusive) > 0 {
-		// Its customer converges on what the read settled: a duplicate pair
-		// waits for both reads (ConDuplicateSubscriptions).
-		customers := map[uuid.UUID]bool{}
-		var wrongAccountCleared []string
-		for _, sub := range subs {
-			if settled[sub.ID] && reads[sub.ID] != nil && reads[sub.ID].Err == nil && !reads[sub.ID].Unheld {
-				wrongAccountCleared = append(wrongAccountCleared, subscriptionRecord(sub.ID))
-			}
-		}
-		for _, sub := range append(subs, charged...) {
-			if slices.Contains(done, sub.ID) || slices.Contains(inconclusive, sub.ID) {
-				customers[sub.CustomerID] = true
-			}
-		}
-		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := v.DB.NewWithPgxTx(tx)
-			q := txdb.Gen(ctx)
-			if len(done) > 0 {
-				if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
-					return err
-				}
-				if err := mrrhistory.RecordUnverifiedRisk(ctx, q, mid.UUID(), done, false, now); err != nil {
-					return err
-				}
-			}
-			// A live row the provider read could not settle keeps a
-			// verification read in billing.psp_reads with exponential backoff
-			// (1h -> 2h -> 4h -> 8h -> 16h -> 24h, weekly once attempts >= 10).
-			if len(inconclusive) > 0 {
-				if err := q.ParkInconclusivePSPReads(ctx, gen.ParkInconclusivePSPReadsParams{
-					MerchantID: mid.UUID(),
-					Ids:        inconclusive,
-					ReadAt:     now,
-					FullRead:   full,
-				}); err != nil {
-					return err
-				}
-				if err := mrrhistory.RecordUnverifiedRisk(ctx, q, mid.UUID(), inconclusive, true, now); err != nil {
-					return err
-				}
-			}
-			if len(wrongAccountCleared) > 0 {
-				if _, err := incidents.Clear(ctx, q, mid.UUID(), incidents.DriftWrongAccount, wrongAccountCleared...); err != nil {
-					return err
-				}
-			}
-			for customer := range customers {
-				if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, customer); err != nil {
-					return err
-				}
-			}
-			return nil
+		if err := st.q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
+			DueAt: st.now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: st.now,
+			MerchantID: st.mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full,
 		}); err != nil {
 			return nil, err
 		}
 	}
-	if err := failed.Err(); err != nil {
-		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", psp, logx.Err(err))
+	if err := v.persistWrongAccountReads(ctx, st, wrongAccount, wrongAccountRows); err != nil {
+		return nil, err
 	}
-	if providerUnread != nil {
-		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, providerUnread)
-		return roster, providerUnread
+	if err := v.persistAbandonedReads(ctx, st, abandoned, abandonedRows); err != nil {
+		return nil, err
 	}
-	// The provider answered: the queue's decision reads keep its known-through.
-	if mode == readVerify {
-		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, nil)
+	if err := v.persistSettledReads(ctx, st, done, inconclusive, full); err != nil {
+		return nil, err
 	}
-	if mode == readFull && (batchProviderSettled(subs, settled, resolved, charges) > 0 || len(wrongAccount) > 0) {
-		recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
+	if err := st.failed.Err(); err != nil {
+		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", st.psp, logx.Err(err))
 	}
-	return roster, nil
+	if st.providerUnread != nil {
+		recordPSPReads(ctx, v.DB, st.mid.UUID(), st.psp, st.now, st.providerUnread)
+		return st.roster, st.providerUnread
+	}
+	if st.mode == readVerify {
+		recordPSPReads(ctx, v.DB, st.mid.UUID(), st.psp, st.now, nil)
+	}
+	if st.mode == readFull && (batchProviderSettled(st.subs, st.settled, st.resolved, st.charges) > 0 || len(wrongAccount) > 0) {
+		recordPSPReadProgress(ctx, v.DB, st.mid.UUID(), st.psp, st.now)
+	}
+	return st.roster, nil
+}
+
+func (v *Verifier) persistWrongAccountReads(ctx context.Context, st *readBatchState, ids []uuid.UUID, rows []wrongAccountReadRow) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := v.DB.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		for _, w := range rows {
+			if liveStatus(w.sub.Status) {
+				if err := recordWrongAccountSubscription(ctx, q, w.sub, w.cause); err != nil {
+					return err
+				}
+				if _, err := q.MarkImportUnresolved(ctx, gen.MarkImportUnresolvedParams{
+					MerchantID: w.sub.MerchantID, ObjectID: w.sub.ID, Reason: "wrong_account",
+				}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err := subscriptions.StampUnheldProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, st.now); err != nil {
+					return err
+				}
+			} else {
+				if err := subscriptions.StampProviderRead(ctx, txdb, w.sub.MerchantID, w.sub.ID, st.now); err != nil {
+					return err
+				}
+			}
+		}
+		return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: st.mid.UUID(), Ids: ids})
+	}); err != nil {
+		return err
+	}
+	v.Log.WarnContext(ctx, "psp reads: isolated wrong-account subscriptions into incident", "psp_id", st.psp, "rows", len(ids))
+	return nil
+}
+
+func (v *Verifier) persistAbandonedReads(ctx context.Context, st *readBatchState, ids []uuid.UUID, rows []abandonedReadRow) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+		for _, a := range rows {
+			if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent); err != nil {
+				return err
+			}
+		}
+		return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: st.mid.UUID(), Ids: ids})
+	}); err != nil {
+		return err
+	}
+	v.Log.WarnContext(ctx, "psp reads: abandoned non-retryable rows", "psp_id", st.psp, "rows", len(ids))
+	return nil
+}
+
+func (v *Verifier) persistSettledReads(ctx context.Context, st *readBatchState, done, inconclusive []uuid.UUID, full bool) error {
+	if len(done) == 0 && len(inconclusive) == 0 {
+		return nil
+	}
+	customers := map[uuid.UUID]bool{}
+	var wrongAccountCleared []string
+	for _, sub := range st.subs {
+		if st.settled[sub.ID] && st.reads[sub.ID] != nil && st.reads[sub.ID].Err == nil && !st.reads[sub.ID].Unheld {
+			wrongAccountCleared = append(wrongAccountCleared, subscriptionRecord(sub.ID))
+		}
+	}
+	for _, sub := range append(st.subs, st.charged...) {
+		if slices.Contains(done, sub.ID) || slices.Contains(inconclusive, sub.ID) {
+			customers[sub.CustomerID] = true
+		}
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := v.DB.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		if len(done) > 0 {
+			if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: st.mid.UUID(), Ids: done, FullRead: full}); err != nil {
+				return err
+			}
+			if err := mrrhistory.RecordUnverifiedRisk(ctx, q, st.mid.UUID(), done, false, st.now); err != nil {
+				return err
+			}
+		}
+		if len(inconclusive) > 0 {
+			if err := q.ParkInconclusivePSPReads(ctx, gen.ParkInconclusivePSPReadsParams{
+				MerchantID: st.mid.UUID(), Ids: inconclusive, ReadAt: st.now, FullRead: full,
+			}); err != nil {
+				return err
+			}
+			if err := mrrhistory.RecordUnverifiedRisk(ctx, q, st.mid.UUID(), inconclusive, true, st.now); err != nil {
+				return err
+			}
+		}
+		if len(wrongAccountCleared) > 0 {
+			if _, err := incidents.Clear(ctx, q, st.mid.UUID(), incidents.DriftWrongAccount, wrongAccountCleared...); err != nil {
+				return err
+			}
+		}
+		for customer := range customers {
+			if err := jobargs.QueueCustomerConverge(ctx, txdb, st.mid, customer); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // unreadBatch defers every row of a batch its provider did not answer, its

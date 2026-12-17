@@ -384,197 +384,255 @@ type DisputeRecorder interface {
 	VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, provider Provider, reader DisputeByIDReader, snap *RemoteSnapshot, policy DisputePullPolicy) error
 }
 
+// ReconcileStage is one discrete phase in a provider reconciliation run.
+type ReconcileStage struct {
+	Name string
+	Run  func(ctx context.Context, st *providerRunState) error
+}
+
+type providerRunState struct {
+	runID           uuid.UUID
+	provider        Provider
+	params          RunParams
+	fetcher         RailFetcher
+	unwrapped       RailFetcher
+	traits          ProviderTraits
+	binding         PSPBinding
+	write           bool
+	mirrorDB        *db.DB
+	passStartedAt   time.Time
+	now             time.Time
+	rep             *ProviderReport
+	local           *LocalState
+	localLive       int
+	snap            *RemoteSnapshot
+	localPayments   []LocalPayment
+	recoveryErrors  map[string]error
+	findings        []Finding
+	deferredCharges map[string]bool
+	records         []FindingRecord
+	planned         []MutationRecord
+	appliedChanges  []MutationRecord
+	toApply         []*Finding
+}
+
+func (e *Engine) persistRunFinding(ctx context.Context, st *providerRunState, f *Finding) error {
+	rec, err := e.Store.UpsertFinding(ctx, st.runID, *f)
+	if err != nil {
+		return fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
+	}
+	st.records = append(st.records, rec)
+	if rec.New() {
+		st.rep.NewFindings++
+	} else {
+		st.rep.UpdatedFindings++
+	}
+	if rec.Status == FindingStatusAdminRequired {
+		st.rep.RequiresReview++
+		st.rep.AdminRequired++
+	}
+	return nil
+}
+
 // runProvider fetches, diffs, persists, applies (enforce), and auto-resolves
-// for one provider. A returned error means the provider's reconciliation did
-// not complete (e.g. fetch failure or circuit-breaker abort) and NOTHING was
+// for one provider via an ordered []ReconcileStage pipeline. A returned error
+// means the provider's reconciliation did not complete and NOTHING was
 // persisted or fixed for it.
 func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Provider, params RunParams) (*ProviderReport, []FindingRecord, []MutationRecord, []MutationRecord, error) {
-	rep := &ProviderReport{
-		Provider:           provider,
-		FindingsByType:     map[string]int{},
-		FindingsBySeverity: map[string]int{},
-	}
-
 	fetcher := e.Fetchers[provider]
-	// A pull is always bound to the one PSP whose credentials armed its
-	// fetcher; an unbound section would diff one PSP's roster against
-	// another's rows. Refuse.
-	binding, ok := params.PSPs[provider]
-	if !ok || binding.ID == uuid.Nil {
-		return rep, nil, nil, nil, fmt.Errorf("no PSP binding for provider %s: a pull must name the PSP its credentials armed from", provider)
+	st := &providerRunState{
+		runID:     runID,
+		provider:  provider,
+		params:    params,
+		fetcher:   fetcher,
+		unwrapped: UnwrapFetcher(fetcher),
+		traits:    TraitsFor(provider),
+		rep: &ProviderReport{
+			Provider:           provider,
+			FindingsByType:     map[string]int{},
+			FindingsBySeverity: map[string]int{},
+		},
 	}
-	rep.PspID = binding.ID.String()
+	if e.Writer != nil && e.Writer.DB != nil {
+		st.mirrorDB = e.Writer.DB
+	} else if e.Local != nil && e.Local.DB != nil {
+		st.mirrorDB = e.Local.DB
+	}
+	stages := []ReconcileStage{
+		{Name: "load_and_fetch", Run: e.stageLoadAndFetch},
+		{Name: "respell_and_guard", Run: e.stageRespellAndGuard},
+		{Name: "mirror_and_accept", Run: e.stageMirrorAndAccept},
+		{Name: "load_and_recover_payments", Run: e.stageLoadAndRecoverPayments},
+		{Name: "diff_and_confirm", Run: e.stageDiffAndConfirm},
+		{Name: "classify_and_persist", Run: e.stageClassifyAndPersist},
+		{Name: "enforce_applies", Run: e.stageEnforceApplies},
+		{Name: "disputes", Run: e.stageDisputes},
+		{Name: "auto_resolve", Run: e.stageAutoResolve},
+		{Name: "snapshot_history", Run: e.stageSnapshotHistory},
+	}
+	for _, stage := range stages {
+		if err := stage.Run(ctx, st); err != nil {
+			return st.rep, st.records, st.planned, st.appliedChanges, err
+		}
+	}
+	return st.rep, st.records, st.planned, st.appliedChanges, nil
+}
+
+func (e *Engine) stageLoadAndFetch(ctx context.Context, st *providerRunState) error {
+	binding, ok := st.params.PSPs[st.provider]
+	if !ok || binding.ID == uuid.Nil {
+		return fmt.Errorf("no PSP binding for provider %s: a pull must name the PSP its credentials armed from", st.provider)
+	}
+	st.binding = binding
+	st.rep.PspID = binding.ID.String()
 	// Local rows load BEFORE the fetch: a row created while the roster was
 	// being read is absent from it without being gone at the provider.
-	local, err := e.Local.Load(ctx, provider, binding.ID)
+	local, err := e.Local.Load(ctx, st.provider, binding.ID)
 	if err != nil {
-		return rep, nil, nil, nil, fmt.Errorf("load local state: %w", err)
+		return fmt.Errorf("load local state: %w", err)
 	}
-	rep.LocalSubscriptions = len(local.Subscriptions)
-	passStartedAt := e.now()
-	snap, err := fetcher.Fetch(ctx, FetchParams{
-		Since:            params.Since,
-		Until:            params.Until,
-		ObservedAt:       passStartedAt,
+	st.local = local
+	st.rep.LocalSubscriptions = len(local.Subscriptions)
+	st.passStartedAt = e.now()
+	snap, err := st.fetcher.Fetch(ctx, FetchParams{
+		Since:            st.params.Since,
+		Until:            st.params.Until,
+		ObservedAt:       st.passStartedAt,
 		PspID:            binding.ID.String(),
 		Rail:             binding.Rail,
 		AccountID:        binding.AccountID,
-		Reversals:        params.Reversals,
-		Scope:            params.Scope,
-		TransactionsOnly: params.TransactionsOnly,
-		Chain:            params.Chain,
+		Reversals:        st.params.Reversals,
+		Scope:            st.params.Scope,
+		TransactionsOnly: st.params.TransactionsOnly,
+		Chain:            st.params.Chain,
 	})
 	if err != nil {
-		return rep, nil, nil, nil, fmt.Errorf("fetch: %w", err)
+		return fmt.Errorf("fetch: %w", err)
 	}
 	snap.PspID = binding.ID.String()
-	if params.Reversals {
+	if st.params.Reversals {
 		narrowToReversals(snap)
 	}
-	// Strip the absence proof when the pass did not read every active PSP on
-	// the rail, or a merchant with two NMI PSPs would have the unread one's
-	// whole book canceled as "absent from an exhaustive roster".
-	if cov, ok := params.PSPCoverage[provider]; ok && !cov.Complete() && snap.Coverage.SubscriptionsExhaustive {
+	if cov, ok := st.params.PSPCoverage[st.provider]; ok && !cov.Complete() && snap.Coverage.SubscriptionsExhaustive {
 		snap.Coverage.SubscriptionsExhaustive = false
-		e.Log.WarnContext(ctx, "reconcile: rail is covered by only some of its active PSPs; the roster is NOT an absence proof", "provider", provider, "active_psps", cov.Declared, "pulled_psps", cov.Pulled)
+		e.Log.WarnContext(ctx, "reconcile: rail is covered by only some of its active PSPs; the roster is NOT an absence proof", "provider", st.provider, "active_psps", cov.Declared, "pulled_psps", cov.Pulled)
 	}
-	rep.Coverage = snap.Coverage
-	rep.RemoteSubscriptions = len(snap.Subscriptions)
-	rep.RemoteTransactions = len(snap.Transactions)
-	rep.RemotePaymentMethods = len(snap.PaymentMethods)
+	st.snap = snap
+	st.rep.Coverage = snap.Coverage
+	st.rep.RemoteSubscriptions = len(snap.Subscriptions)
+	st.rep.RemoteTransactions = len(snap.Transactions)
+	st.rep.RemotePaymentMethods = len(snap.PaymentMethods)
+	return nil
+}
 
-	// The provider's spelling of a provider id wins, before anything matches
-	// by id: rows the snapshot names by identity but spelled otherwise (a
-	// CCBill id whose leading zero a legacy import dropped) take it in every
-	// mode, and in the database as a mirror write of a provider fact.
-	write := params.Mode == ModeEnforce && e.Writer != nil && params.Mutations.allowsInsert()
-	if err := e.respell(ctx, binding, snap, local, write); err != nil {
-		return rep, nil, nil, nil, fmt.Errorf("respell provider subscription ids: %w", err)
+func (e *Engine) stageRespellAndGuard(ctx context.Context, st *providerRunState) error {
+	st.write = st.params.Mode == ModeEnforce && e.Writer != nil && st.params.Mutations.allowsInsert()
+	if err := e.respell(ctx, st.binding, st.snap, st.local, st.write); err != nil {
+		return fmt.Errorf("respell provider subscription ids: %w", err)
 	}
-
-	// The roster breaker weighs locally-live linked subscriptions.
-	localLive := 0
-	for i := range local.Subscriptions {
-		s := &local.Subscriptions[i]
+	for i := range st.local.Subscriptions {
+		s := &st.local.Subscriptions[i]
 		if s.RailSubscriptionID != "" && s.IsLive() {
-			localLive++
+			st.localLive++
 		}
 	}
-
-	traits := TraitsFor(provider)
-	unwrapped := UnwrapFetcher(fetcher)
-	// A pass that cannot confirm unsigned callbacks would leave what they
-	// reported unchecked: it does nothing.
-	if _, ok := unwrapped.(CallbackRebillConfirmer); traits.UnsignedCallbacks && !params.Reversals && !ok {
-		return rep, nil, nil, nil, fmt.Errorf("%s fetcher cannot confirm the rebills its unsigned callbacks reported", provider)
+	if _, ok := st.unwrapped.(CallbackRebillConfirmer); st.traits.UnsignedCallbacks && !st.params.Reversals && !ok {
+		return fmt.Errorf("%s fetcher cannot confirm the rebills its unsigned callbacks reported", st.provider)
 	}
-	// Circuit breaker: on absence-based providers, refuse to treat absence as
-	// truth when the remote live set is implausibly small against local live
-	// state; a truncated report would otherwise cancel the whole roster as
-	// mass PS-2. It guards small books too, and only where the roster claims
-	// to be an absence proof (a non-exhaustive one yields no absence findings).
-	if (params.Mutations == nil || params.Mutations.Overwrite) && traits.AbsenceMeansCanceled && snap.Capabilities.Subscriptions && snap.Coverage.SubscriptionsExhaustive {
-		tripped, reason := e.rosterBreaker().Implausible(provider, len(snap.Subscriptions), localLive)
-		// The ratio is emitted on every absence-capable pass, not only when it
-		// trips, so a roster degrading toward the threshold can be trended.
-		logx.EmitMetric(ctx, e.Log, logx.MetricRosterRatio, []any{"provider", string(provider), "remote_live", len(snap.Subscriptions), "local_live", localLive, "ratio", ratioOf(len(snap.Subscriptions), localLive), "threshold", e.rosterBreaker().ratio(), "tripped", tripped})
+	if (st.params.Mutations == nil || st.params.Mutations.Overwrite) && st.traits.AbsenceMeansCanceled && st.snap.Capabilities.Subscriptions && st.snap.Coverage.SubscriptionsExhaustive {
+		tripped, reason := e.rosterBreaker().Implausible(st.provider, len(st.snap.Subscriptions), st.localLive)
+		logx.EmitMetric(ctx, e.Log, logx.MetricRosterRatio, []any{"provider", string(st.provider), "remote_live", len(st.snap.Subscriptions), "local_live", st.localLive, "ratio", ratioOf(len(st.snap.Subscriptions), st.localLive), "threshold", e.rosterBreaker().ratio(), "tripped", tripped})
 		if tripped {
-			rep.Aborted = true
-			return rep, nil, nil, nil, errors.New(reason)
+			st.rep.Aborted = true
+			return errors.New(reason)
 		}
 	}
+	return nil
+}
 
-	// Mirror verbatim PSP schedule observations into billing.provider_schedules
-	// (strictly skipping engine-only rails and guarding any exhaustive absence
-	// sweep with RosterBreaker).
-	var mirrorDB *db.DB
-	if e.Writer != nil && e.Writer.DB != nil {
-		mirrorDB = e.Writer.DB
-	} else if e.Local != nil && e.Local.DB != nil {
-		mirrorDB = e.Local.DB
-	}
-	if mirrorDB != nil && !params.Reversals && snap.Capabilities.Subscriptions {
+func (e *Engine) stageMirrorAndAccept(ctx context.Context, st *providerRunState) error {
+	if st.mirrorDB != nil && !st.params.Reversals && st.snap.Capabilities.Subscriptions {
 		if mid, ok := merchant.FromContext(ctx); ok {
 			src := ObservationSourceRoster
-			if params.TransactionsOnly {
+			if st.params.TransactionsOnly {
 				src = ObservationSourceHistory
 			}
-			if _, tripped, mErr := MirrorProviderSnapshot(ctx, mirrorDB, mid.UUID(), binding.ID, snap, passStartedAt, src, localLive, e.rosterBreaker()); mErr != nil {
-				e.Log.WarnContext(ctx, "reconcile: mirroring provider schedules failed; the next pass refreshes them", logx.Err(mErr), "provider", provider, "psp_id", binding.ID)
-				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("mirror provider schedules: %v", mErr))
+			if _, tripped, mErr := MirrorProviderSnapshot(ctx, st.mirrorDB, mid.UUID(), st.binding.ID, st.snap, st.passStartedAt, src, st.localLive, e.rosterBreaker()); mErr != nil {
+				e.Log.WarnContext(ctx, "reconcile: mirroring provider schedules failed; the next pass refreshes them", logx.Err(mErr), "provider", st.provider, "psp_id", st.binding.ID)
+				st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("mirror provider schedules: %v", mErr))
 			} else if tripped {
-				e.Log.WarnContext(ctx, "reconcile: provider schedule absence sweep skipped by roster breaker", "provider", provider, "psp_id", binding.ID, "local_live", localLive)
+				e.Log.WarnContext(ctx, "reconcile: provider schedule absence sweep skipped by roster breaker", "provider", st.provider, "psp_id", st.binding.ID, "local_live", st.localLive)
 			}
 		}
 	}
-
-	// A live schedule imported without proven terms takes them from this
-	// read of the provider's recurring record, before the window's receipts
-	// are placed. A failure leaves its finding open for the next pass and holds
-	// applied watermark advancement; the window's own receipts do not wait on it.
-	if params.Mode == ModeEnforce && params.Mutations.allowsInsert() && snap.Capabilities.Subscriptions {
-		reader, _ := unwrapped.(TransactionByIDReader)
-		exhaustive := snap.Coverage.SubscriptionsExhaustive && traits.AbsenceMeansCanceled
-		res, err := e.Writer.AcceptProviderSchedules(ctx, binding.ID, snap, exhaustive, reader)
+	if st.params.Mode == ModeEnforce && st.params.Mutations.allowsInsert() && st.snap.Capabilities.Subscriptions {
+		reader, _ := st.unwrapped.(TransactionByIDReader)
+		exhaustive := st.snap.Coverage.SubscriptionsExhaustive && st.traits.AbsenceMeansCanceled
+		res, err := e.Writer.AcceptProviderSchedules(ctx, st.binding.ID, st.snap, exhaustive, reader)
 		if err != nil {
-			e.Log.WarnContext(ctx, "reconcile: accepting provider schedules failed; their findings stay open", logx.Err(err), "provider", provider)
-			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("accept provider schedules: %v", err))
+			e.Log.WarnContext(ctx, "reconcile: accepting provider schedules failed; their findings stay open", logx.Err(err), "provider", st.provider)
+			st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("accept provider schedules: %v", err))
 		}
 		if res.Accepted+res.Unresolved > 0 {
-			e.Log.InfoContext(ctx, "reconcile: imported schedules evaluated against the provider's recurring records", "provider", provider, "accepted", res.Accepted, "unresolved", res.Unresolved, "receipts_placed", res.Replayed)
+			e.Log.InfoContext(ctx, "reconcile: imported schedules evaluated against the provider's recurring records", "provider", st.provider, "accepted", res.Accepted, "unresolved", res.Unresolved, "receipts_placed", res.Replayed)
 		}
 	}
+	return nil
+}
 
-	// Local payments are looked up by the snapshot's transaction identity
-	// set (plus refund->charge links) rather than a date window.
-	txnIDs := collectTxnLookupIDs(snap)
-	localPayments, err := e.Local.PaymentsByTransactionIDs(ctx, provider, binding.ID, txnIDs)
+func (e *Engine) stageLoadAndRecoverPayments(ctx context.Context, st *providerRunState) error {
+	txnIDs := collectTxnLookupIDs(st.snap)
+	localPayments, err := e.Local.PaymentsByTransactionIDs(ctx, st.provider, st.binding.ID, txnIDs)
 	if err != nil {
-		return rep, nil, nil, nil, fmt.Errorf("load local payments: %w", err)
+		return fmt.Errorf("load local payments: %w", err)
 	}
-	recoveryErrors := map[string]error{}
-	if traits.RecoversUsagePayments && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && e.RecoverUsagePayment != nil && !params.Reversals {
-		known := make(map[string]bool, len(localPayments))
-		for _, payment := range localPayments {
-			known[payment.TransactionID] = true
+	st.localPayments = localPayments
+	st.recoveryErrors = map[string]error{}
+	recoverer, hasRecoverer := st.unwrapped.(UsagePaymentRecoverer)
+	if !hasRecoverer || !st.traits.RecoversUsagePayments || st.params.Mode != ModeEnforce || !st.params.Mutations.allowsInsert() || e.RecoverUsagePayment == nil || st.params.Reversals {
+		return nil
+	}
+	known := make(map[string]bool, len(localPayments))
+	for _, payment := range localPayments {
+		known[payment.TransactionID] = true
+	}
+	recovered := false
+	for _, transaction := range st.snap.Transactions {
+		if known[transaction.TransactionID] || !recoverer.IsUsageInvoiceReceipt(transaction) {
+			continue
 		}
-		recovered := false
-		for _, transaction := range snap.Transactions {
-			var raw struct {
-				OrderDescription string `json:"order_description"`
-			}
-			if json.Unmarshal(transaction.Raw, &raw) != nil || known[transaction.TransactionID] || transaction.Type != TransactionTypeSale || !transaction.Success || !strings.HasPrefix(raw.OrderDescription, "invoice") {
-				continue
-			}
-			if err := e.RecoverUsagePayment(ctx, binding.ID, transaction.TransactionID); err != nil {
-				recoveryErrors[transaction.TransactionID] = err
-			} else {
-				recovered = true
-			}
-		}
-		if recovered {
-			localPayments, err = e.Local.PaymentsByTransactionIDs(ctx, provider, binding.ID, txnIDs)
-			if err != nil {
-				return rep, nil, nil, nil, fmt.Errorf("reload recovered invoice payments: %w", err)
-			}
+		if err := e.RecoverUsagePayment(ctx, st.binding.ID, transaction.TransactionID); err != nil {
+			st.recoveryErrors[transaction.TransactionID] = err
+		} else {
+			recovered = true
 		}
 	}
+	if recovered {
+		reloaded, err := e.Local.PaymentsByTransactionIDs(ctx, st.provider, st.binding.ID, txnIDs)
+		if err != nil {
+			return fmt.Errorf("reload recovered invoice payments: %w", err)
+		}
+		st.localPayments = reloaded
+	}
+	return nil
+}
 
-	now := e.now()
+func (e *Engine) stageDiffAndConfirm(ctx context.Context, st *providerRunState) error {
+	st.now = e.now()
 	var dunning collection.Policy
 	if e.Local != nil {
 		dunning = merchantDunningPolicy(ctx, e.Local.DB)
 	}
 	var resolveAliases func(*RemoteSnapshot, map[string]*LocalPayment) map[string]bool
-	if r, ok := unwrapped.(PaymentAliasResolver); ok {
+	if r, ok := st.unwrapped.(PaymentAliasResolver); ok {
 		resolveAliases = r.ResolvePaymentAliases
 	}
 	var diffRefund func(*RemoteTransaction, map[string]*LocalPayment, time.Time) (Finding, bool)
-	if r, ok := unwrapped.(RefundDiffer); ok {
+	if r, ok := st.unwrapped.(RefundDiffer); ok {
 		diffRefund = r.DiffRefund
 	}
-	findings := diffProvider(provider, snap, local, localPayments, now, diffOptions{
-		Materialize:           params.Mode == ModeEnforce && params.Mutations.allowsInsert(),
+	findings := diffProvider(st.provider, st.snap, st.local, st.localPayments, st.now, diffOptions{
+		Materialize:           st.params.Mode == ModeEnforce && st.params.Mutations.allowsInsert(),
 		EvidenceFloor:         e.evidenceFloor(ctx),
 		Dunning:               dunning,
 		ResolvePaymentAliases: resolveAliases,
@@ -582,231 +640,203 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	})
 	for i := range findings {
 		finding := &findings[i]
-		if err := recoveryErrors[finding.SubjectKey]; err != nil && finding.Type == FindingChargeMissingLocal {
+		if err := st.recoveryErrors[finding.SubjectKey]; err != nil && finding.Type == FindingChargeMissingLocal {
 			finding.Apply = nil
 			finding.Status, finding.RequiresAdmin = FindingStatusRequiresReview, true
 			finding.RecommendedAction = "invoice receipt remains unresolved: " + err.Error()
 		}
 	}
-	findings, deferredCharges := e.deferOperationCharges(ctx, provider, binding.ID, fetcher, snap, findings)
-	e.wakeObservedUnknownOperations(ctx, provider, binding.ID, snap, now)
-	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
+	findings, st.deferredCharges = e.deferOperationCharges(ctx, st.provider, st.binding.ID, st.fetcher, st.snap, findings)
+	e.wakeObservedUnknownOperations(ctx, st.provider, st.binding.ID, st.snap, st.now)
+	findings = confirmPaymentMethodFindings(ctx, e.Log, st.provider, st.fetcher, st.local, findings)
 	var mirrorMerchant uuid.UUID
 	if mid, ok := merchant.FromContext(ctx); ok {
 		mirrorMerchant = mid.UUID()
 	}
-	findings = confirmRosterAbsencesMirror(ctx, e.Log, mirrorDB, mirrorMerchant, binding.ID, provider, fetcher, findings, now)
-	bindApplyActions(findings, binding.ID)
-	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)
-
-	// Unsigned callbacks are confirmed against each read's listed rebills.
-	if confirmer, ok := unwrapped.(CallbackRebillConfirmer); ok && !params.Reversals {
-		unconfirmed, err := confirmer.ConfirmCallbackRebills(ctx, e.Local.DB, e.Store, binding.ID, snap, params.Until, now)
+	findings = confirmRosterAbsencesMirror(ctx, e.Log, st.mirrorDB, mirrorMerchant, st.binding.ID, st.provider, st.fetcher, findings, st.now)
+	bindApplyActions(findings, st.binding.ID)
+	findings = e.classifyProvenance(ctx, st.binding.ID, st.snap, findings)
+	if confirmer, ok := st.unwrapped.(CallbackRebillConfirmer); ok && !st.params.Reversals {
+		unconfirmed, err := confirmer.ConfirmCallbackRebills(ctx, e.Local.DB, e.Store, st.binding.ID, st.snap, st.params.Until, st.now)
 		if err != nil {
-			return rep, nil, nil, nil, fmt.Errorf("confirm callback rebills: %w", err)
+			return fmt.Errorf("confirm callback rebills: %w", err)
 		}
 		findings = append(findings, unconfirmed...)
 	}
+	st.findings = findings
+	return nil
+}
 
-	// An enforcing pass applies the local corrections that adopt what the
-	// provider states where it finds them: applied, they raise nothing and an
-	// earlier sighting resolves. Everything else is raised (stable identity:
-	// upsert by (tenant, provider, type, subject_key)): what needs a person,
-	// what this pass withholds, and what failed to apply or found nothing to.
-	records := make([]FindingRecord, 0, len(findings))
-	var planned []MutationRecord
-	var appliedChanges []MutationRecord
-	var toApply []*Finding
-	persist := func(f *Finding) error {
-		rec, err := e.Store.UpsertFinding(ctx, runID, *f)
-		if err != nil {
-			return fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
-		}
-		records = append(records, rec)
-		if rec.New() {
-			rep.NewFindings++
-		} else {
-			rep.UpdatedFindings++
-		}
-		if rec.Status == FindingStatusAdminRequired {
-			rep.RequiresReview++
-			rep.AdminRequired++
-		}
-		return nil
-	}
-	for i := range findings {
-		f := &findings[i]
-		f.PSPID = binding.ID
-		rep.FindingsByType[string(f.Type)]++
-		rep.FindingsBySeverity[string(f.Severity)]++
+func (e *Engine) stageClassifyAndPersist(ctx context.Context, st *providerRunState) error {
+	st.records = make([]FindingRecord, 0, len(st.findings))
+	for i := range st.findings {
+		f := &st.findings[i]
+		f.PSPID = st.binding.ID
+		st.rep.FindingsByType[string(f.Type)]++
+		st.rep.FindingsBySeverity[string(f.Severity)]++
 		correction := f.Apply != nil && f.Status == FindingStatusReconcileRequired
 		if f.Apply != nil {
-			planned = append(planned, mutationRecordsForFinding(provider, f, nil, "planned")...)
+			st.planned = append(st.planned, mutationRecordsForFinding(st.provider, f, nil, "planned")...)
 		}
 		switch {
-		case correction && !params.Mutations.allows(f):
-			rep.WithheldChanges++
-		case correction && params.Mode == ModeEnforce:
-			toApply = append(toApply, f)
+		case correction && !st.params.Mutations.allows(f):
+			st.rep.WithheldChanges++
+		case correction && st.params.Mode == ModeEnforce:
+			st.toApply = append(st.toApply, f)
 			continue
 		}
-		if err := persist(f); err != nil {
-			return rep, records, planned, appliedChanges, err
+		if err := e.persistRunFinding(ctx, st, f); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Enforce: apply the idempotent local writes. An apply failure doesn't
-	// abort the provider: it is reported and raised for the next run.
-	if params.Mode == ModeEnforce {
-		// Record the coverage proof and predicted row count before an enforcing pass writes.
-		destRunID, runErr := e.openDestructiveRun(ctx, provider, binding, snap, countStateOverwrites(toApply))
-		if runErr != nil {
-			return rep, records, planned, appliedChanges, runErr
+func (e *Engine) stageEnforceApplies(ctx context.Context, st *providerRunState) error {
+	if st.params.Mode != ModeEnforce {
+		return nil
+	}
+	destRunID, runErr := e.openDestructiveRun(ctx, st.provider, st.binding, st.snap, countStateOverwrites(st.toApply))
+	if runErr != nil {
+		return runErr
+	}
+	runAffected := map[string]int{}
+	if destRunID != uuid.Nil {
+		st.rep.DestructiveRunID = destRunID.String()
+	}
+	for _, f := range st.toApply {
+		evidence, didApply, err := e.applyFinding(ctx, f)
+		if err != nil {
+			st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, err))
+		} else if !didApply {
+			st.rep.ApplySkipped++
 		}
-		runAffected := map[string]int{}
-		if destRunID != uuid.Nil {
-			rep.DestructiveRunID = destRunID.String()
+		if err != nil || !didApply {
+			if err := e.persistRunFinding(ctx, st, f); err != nil {
+				return err
+			}
+			continue
 		}
-
-		for _, f := range toApply {
-			evidence, didApply, err := e.applyFinding(ctx, f)
-			if err != nil {
-				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, err))
-			} else if !didApply {
-				rep.ApplySkipped++
-			}
-			if err != nil || !didApply {
-				if err := persist(f); err != nil {
-					return rep, records, planned, appliedChanges, err
-				}
-				continue
-			}
-			if destRunID != uuid.Nil && f.Apply.Reproject != nil {
-				runAffected["subscriptions"]++
-			}
-			appliedChanges = append(appliedChanges, mutationRecordsForFinding(provider, f, evidence, "applied")...)
-			e.Log.DebugContext(ctx, "reconcile: enforce applied local fix", "type", f.Type, "subject_key", f.SubjectKey, "provider", provider, "evidence", evidence)
-			if err := e.Store.ResolveFinding(ctx, *f); err != nil {
-				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: resolve: %v", f.Type, f.SubjectKey, err))
-				continue
-			}
-			rep.AutoFixed++
+		if destRunID != uuid.Nil && f.Apply.Reproject != nil {
+			runAffected["subscriptions"]++
 		}
-
-		// Close the run with what it actually did.
-		if destRunID != uuid.Nil {
-			status := "completed"
-			if len(rep.ApplyErrors) > 0 {
-				status = "failed"
-			}
-			if ferr := e.Runs.Finish(ctx, destRunID, status, runAffected); ferr != nil {
-				e.Log.ErrorContext(ctx, "reconcile: could not close the destructive run", logx.Err(ferr), "destructive_run_id", destRunID)
-			}
+		st.appliedChanges = append(st.appliedChanges, mutationRecordsForFinding(st.provider, f, evidence, "applied")...)
+		e.Log.DebugContext(ctx, "reconcile: enforce applied local fix", "type", f.Type, "subject_key", f.SubjectKey, "provider", st.provider, "evidence", evidence)
+		if err := e.Store.ResolveFinding(ctx, *f); err != nil {
+			st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("%s/%s: resolve: %v", f.Type, f.SubjectKey, err))
+			continue
+		}
+		st.rep.AutoFixed++
+	}
+	if destRunID != uuid.Nil {
+		status := "completed"
+		if len(st.rep.ApplyErrors) > 0 {
+			status = "failed"
+		}
+		if ferr := e.Runs.Finish(ctx, destRunID, status, runAffected); ferr != nil {
+			e.Log.ErrorContext(ctx, "reconcile: could not close the destructive run", logx.Err(ferr), "destructive_run_id", destRunID)
 		}
 	}
+	return nil
+}
 
-	// Confirm dispute movements after placing this window's sales and only
-	// on a pass authorized to insert processor facts.
-	disputePolicy := DisputePullPolicy{BookMovements: write, RestoreAccess: write && (params.Mutations == nil || params.Mutations.Overwrite)}
-	if e.Disputes != nil && len(snap.Disputes) > 0 {
-		if err := e.Disputes.RecordPulledDisputes(ctx, binding.ID, provider, snap.Disputes, disputePolicy); err != nil {
-			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", provider)
-			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("record pulled disputes: %v", err))
+func (e *Engine) stageDisputes(ctx context.Context, st *providerRunState) error {
+	disputePolicy := DisputePullPolicy{BookMovements: st.write, RestoreAccess: st.write && (st.params.Mutations == nil || st.params.Mutations.Overwrite)}
+	if e.Disputes != nil && len(st.snap.Disputes) > 0 {
+		if err := e.Disputes.RecordPulledDisputes(ctx, st.binding.ID, st.provider, st.snap.Disputes, disputePolicy); err != nil {
+			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", st.provider)
+			st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("record pulled disputes: %v", err))
 		}
 	}
-	if e.Disputes != nil && params.Mode != ModeAdvisory {
-		reader, _ := UnwrapFetcher(fetcher).(DisputeByIDReader)
-		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, binding.ID, provider, reader, snap, disputePolicy); err != nil {
-			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", provider)
-			rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("verify unverified disputes: %v", err))
+	if e.Disputes != nil && st.params.Mode != ModeAdvisory {
+		reader, _ := st.unwrapped.(DisputeByIDReader)
+		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, st.binding.ID, st.provider, reader, st.snap, disputePolicy); err != nil {
+			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", st.provider)
+			st.rep.ApplyErrors = append(st.rep.ApplyErrors, fmt.Sprintf("verify unverified disputes: %v", err))
 		}
 	}
+	return nil
+}
 
-	// Auto-resolve: state-roster findings absent from this completed run
-	// vanished on their own. Card findings only when the vault was read.
+func (e *Engine) stageAutoResolve(ctx context.Context, st *providerRunState) error {
 	var resolvable []FindingType
-	if snap.Capabilities.Vault {
+	if st.snap.Capabilities.Vault {
 		resolvable = []FindingType{FindingPaymentMethodMismatch}
 	}
-	if snap.Coverage.SubscriptionsExhaustive {
+	if st.snap.Coverage.SubscriptionsExhaustive {
 		resolvable = stateRosterFindingTypes
 	}
 	if len(resolvable) > 0 {
-		resolved, err := e.Store.AutoResolveVanished(ctx, binding.ID, runID, resolvable)
+		resolved, err := e.Store.AutoResolveVanished(ctx, st.binding.ID, st.runID, resolvable)
 		if err != nil {
-			return rep, records, planned, appliedChanges, fmt.Errorf("auto-resolve vanished findings: %w", err)
+			return fmt.Errorf("auto-resolve vanished findings: %w", err)
 		}
-		rep.AutoResolved = resolved
+		st.rep.AutoResolved = resolved
 	}
-
-	// Transaction windows may be keyed by provider modification time (NMI),
-	// not occurrence time. Only an actually returned transaction can qualify
-	// its earlier finding as resolved; an absent date-window match proves none.
-	observedTransactions := make(map[string]bool, len(snap.Transactions))
+	observedTransactions := make(map[string]bool, len(st.snap.Transactions))
 	observedInvoices := map[string]bool{}
-	for _, transaction := range snap.Transactions {
+	for _, transaction := range st.snap.Transactions {
 		observedTransactions[transaction.TransactionID] = true
 		if transaction.Type == TransactionTypeSettlement && transaction.ProviderBill != nil && transaction.TransactionID != "" {
 			observedInvoices[transaction.TransactionID] = true
 		}
 	}
-	actionable, err := e.Store.ListActionablePullFindings(ctx, binding.ID)
+	actionable, err := e.Store.ListActionablePullFindings(ctx, st.binding.ID)
 	if err != nil {
-		return rep, records, planned, appliedChanges, fmt.Errorf("list actionable findings: %w", err)
+		return fmt.Errorf("list actionable findings: %w", err)
 	}
 	for _, rec := range actionable {
-		if rec.LastSeenRun != nil && *rec.LastSeenRun == runID {
+		if rec.LastSeenRun != nil && *rec.LastSeenRun == st.runID {
 			continue
 		}
-		switch rec.Type {
-		case FindingRefundUnrecorded, FindingChargebackActiveSub, FindingReversalUnlinked:
-		case FindingChargeMissingLocal:
-			// A reversals read saw no sale: an NMI refund carries its sale's id.
-			if params.Reversals {
-				continue
-			}
-		case FindingType(FindingBillUnresolved):
-			if params.Reversals {
-				continue
-			}
-			invID, ok := strings.CutPrefix(rec.CauseKey, "invoice:")
-			if !ok || !observedInvoices[invID] {
-				continue
-			}
-			if err := e.Store.MarkFindingVanished(ctx, rec.ID); err != nil {
-				return rep, records, planned, appliedChanges, fmt.Errorf("auto-resolve bill finding %s: %w", rec.ID, err)
-			}
-			rep.AutoResolved++
-			continue
-		default:
-			continue
-		}
-		if !observedTransactions[rec.CauseKey] {
-			continue
-		}
-		// An executing operation has not yet supplied local payment
-		// evidence. Keep any earlier financial finding visible until it does.
-		if rec.Type == FindingChargeMissingLocal && deferredCharges[rec.CauseKey] {
+		if !shouldAutoResolveActionable(rec, st.params.Reversals, observedTransactions, observedInvoices, st.deferredCharges) {
 			continue
 		}
 		if err := e.Store.MarkFindingVanished(ctx, rec.ID); err != nil {
-			return rep, records, planned, appliedChanges, fmt.Errorf("auto-resolve windowed finding %s: %w", rec.ID, err)
+			if rec.Type == FindingType(FindingBillUnresolved) {
+				return fmt.Errorf("auto-resolve bill finding %s: %w", rec.ID, err)
+			}
+			return fmt.Errorf("auto-resolve windowed finding %s: %w", rec.ID, err)
 		}
-		rep.AutoResolved++
+		st.rep.AutoResolved++
 	}
+	return nil
+}
 
-	// Recover unknown subscription facts stated by the read's export rows once
-	// the enforcing pass has applied.
-	if applier, ok := unwrapped.(SnapshotHistoryApplier); ok && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && !params.Reversals && e.Local != nil {
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return rep, records, planned, appliedChanges, err
+func shouldAutoResolveActionable(
+	rec FindingRecord,
+	reversals bool,
+	observedTransactions, observedInvoices, deferredCharges map[string]bool,
+) bool {
+	switch rec.Type {
+	case FindingRefundUnrecorded, FindingChargebackActiveSub, FindingReversalUnlinked:
+		return observedTransactions[rec.CauseKey]
+	case FindingChargeMissingLocal:
+		return !reversals && observedTransactions[rec.CauseKey] && !deferredCharges[rec.CauseKey]
+	case FindingType(FindingBillUnresolved):
+		if reversals {
+			return false
 		}
-		if err := applier.ApplySnapshotHistory(ctx, e.Local.DB, mid.UUID(), binding.ID, snap, now); err != nil {
-			return rep, records, planned, appliedChanges, fmt.Errorf("recover from snapshot rows: %w", err)
-		}
+		invID, ok := strings.CutPrefix(rec.CauseKey, "invoice:")
+		return ok && observedInvoices[invID]
+	default:
+		return false
 	}
-	return rep, records, planned, appliedChanges, nil
+}
+
+func (e *Engine) stageSnapshotHistory(ctx context.Context, st *providerRunState) error {
+	applier, ok := st.unwrapped.(SnapshotHistoryApplier)
+	if !ok || st.params.Mode != ModeEnforce || !st.params.Mutations.allowsInsert() || st.params.Reversals || e.Local == nil {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	if err := applier.ApplySnapshotHistory(ctx, e.Local.DB, mid.UUID(), st.binding.ID, st.snap, st.now); err != nil {
+		return fmt.Errorf("recover from snapshot rows: %w", err)
+	}
+	return nil
 }
 
 // narrowToReversals makes a snapshot a reversals-lane read whatever its
