@@ -202,6 +202,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 	if len(set.Rejected) == 0 {
 		set.Rejected = nil
 	}
+	s.InvalidateCache(id)
 	return keepServed(previous, set), nil
 }
 

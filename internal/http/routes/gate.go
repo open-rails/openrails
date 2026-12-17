@@ -400,10 +400,17 @@ func boundScope(v billingauth.Verified) billingauth.Scope {
 }
 
 // liveMerchant reads the directory for an active merchant, outside any
-// merchant's connection.
+// merchant's connection, serving warm reads from merchants.Service's cache when
+// wired.
 func liveMerchant(rt *app.Runtime) func(context.Context, billing.MerchantID) (bool, error) {
 	return func(ctx context.Context, id billing.MerchantID) (bool, error) {
-		if rt == nil || rt.DB == nil {
+		if rt == nil {
+			return false, errors.New("no database lists merchants")
+		}
+		if rt.Merchants != nil {
+			return rt.Merchants.IsMerchantLive(ctx, id)
+		}
+		if rt.DB == nil {
 			return false, errors.New("no database lists merchants")
 		}
 		row, err := rt.DB.GenDirectory().GetMerchantDirectoryByID(ctx, id.UUID())
@@ -415,6 +422,52 @@ func liveMerchant(rt *app.Runtime) func(context.Context, billing.MerchantID) (bo
 		}
 		return row.Status == string(merchants.StatusActive), nil
 	}
+}
+
+func parseCanonicalCustomerID(subject string) (billing.CustomerID, bool) {
+	id, err := billing.ParseCustomerID(subject)
+	if err != nil || id.IsZero() || id.String() != subject {
+		return billing.CustomerID{}, false
+	}
+	return id, true
+}
+
+func hasSelfScope(v billingauth.Verified, allowAsserted bool) bool {
+	scoped, ok := v.(interface{ Scopes() []string })
+	if !ok {
+		return true
+	}
+	if allowAsserted && asserted(v) {
+		return true
+	}
+	return slices.Contains(scoped.Scopes(), billing.ScopeSelf)
+}
+
+func (e *Env) requireLiveMerchant(r *httprequest.Request, route Route, a any, mid billing.MerchantID) bool {
+	switch live, err := e.live(r.Request.Context(), mid); {
+	case err != nil:
+		refuse(r, route, a, stepCan, errors.Join(auth.ErrUnavailable, err))
+		return false
+	case !live:
+		refuseCode(r, route, a, billing.CodeMerchantUnresolved, "")
+		return false
+	}
+	return true
+}
+
+func checkRecentSignIn(r *httprequest.Request, route Route, a any, v billingauth.Verified) bool {
+	if !route.Sensitive {
+		return true
+	}
+	if err := recentSignIn(r.Request.Context(), v); err != nil {
+		refuse(r, route, a, stepRecentSignIn, err)
+		return false
+	}
+	return true
+}
+
+func isReadOnlyMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
 }
 
 // bound is the request's subject and the merchant its credential is bound
@@ -644,12 +697,7 @@ func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a
 		r.AbortCode(billing.CodeMerchantMismatch, "The credential is bound to a different merchant; the operation was not executed.")
 		return false
 	}
-	switch live, err := e.live(ctx, mid); {
-	case err != nil:
-		refuse(r, route, a, stepCan, errors.Join(auth.ErrUnavailable, err))
-		return false
-	case !live:
-		refuseCode(r, route, a, billing.CodeMerchantUnresolved, "")
+	if !e.requireLiveMerchant(r, route, a, mid) {
 		return false
 	}
 	target := billingauth.Target{MerchantID: mid}
@@ -706,8 +754,8 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 				// PayURL capability until a customer is bound before payment.
 				var id billing.CustomerID
 				if c.Subject != "" {
-					parsed, err := billing.ParseCustomerID(c.Subject)
-					if err != nil || parsed.IsZero() || parsed.String() != c.Subject {
+					parsed, ok := parseCanonicalCustomerID(c.Subject)
+					if !ok {
 						refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
 						return
 					}
@@ -720,17 +768,14 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 				next(r)
 				return
 			}
-			id, err := billing.ParseCustomerID(c.Subject)
-			if err != nil || id.IsZero() || id.String() != c.Subject {
+			id, ok := parseCanonicalCustomerID(c.Subject)
+			if !ok {
 				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
 				return
 			}
 			// A declared sensitivity holds on every customer mount.
-			if route.Sensitive {
-				if err := recentSignIn(r.Request.Context(), v); err != nil {
-					refuse(r, route, a, stepRecentSignIn, err)
-					return
-				}
+			if !checkRecentSignIn(r, route, a, v) {
+				return
 			}
 			who, err := customerIssuer(r.Request.Context(), a, v, c)
 			switch {
@@ -747,18 +792,31 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 					return
 				}
 			}
-			switch err := e.admit(r.Request.Context(), target.MerchantID, id, who.issuer, !asserted(v)); {
-			case errors.Is(err, db.ErrCustomerIssuerMismatch):
-				refuseCode(r, route, a, billing.CodeCustomerIssuerMismatch, "")
-			case err != nil:
-				refuse(r, route, a, stepCan, err)
-			default:
-				e.recordContact(r.Request.Context(), target.MerchantID, id, who.issuer, c)
-				bindCustomer(r, c, id, target)
-				next(r)
+			if !e.admitOrMemo(r, route, a, target.MerchantID, id, who.issuer, !asserted(v)) {
+				return
 			}
+			e.recordContact(r.Request.Context(), target.MerchantID, id, who.issuer, c)
+			bindCustomer(r, c, id, target)
+			next(r)
 		}
 	}
+}
+
+func (e *Env) admitOrMemo(r *httprequest.Request, route Route, a billingauth.Authenticator, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) bool {
+	key := admitKey{merchantID: mid, customerID: id, issuer: issuer, signedIn: signedIn}
+	if isReadOnlyMethod(route.Method) && e.admitMemo.Has(key) {
+		return true
+	}
+	switch err := e.admit(r.Request.Context(), mid, id, issuer, signedIn); {
+	case errors.Is(err, db.ErrCustomerIssuerMismatch):
+		refuseCode(r, route, a, billing.CodeCustomerIssuerMismatch, "")
+		return false
+	case err != nil:
+		refuse(r, route, a, stepCan, err)
+		return false
+	}
+	e.admitMemo.Add(key)
+	return true
 }
 
 // recordContact keeps what the admitted customer's credential claims as its
@@ -808,11 +866,11 @@ type customerOf struct {
 // credential that says nothing of its scopes is a native session or the host's
 // own mint.
 func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billingauth.Identity) (customerOf, error) {
-	scoped, has := v.(interface{ Scopes() []string })
-	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
-	if has && !asserted(v) && !self {
+	if !hasSelfScope(v, true) {
 		return customerOf{}, nil
 	}
+	scoped, has := v.(interface{ Scopes() []string })
+	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
 	_, isRoot := a.(auth.Root)
 	bound := boundScope(v) != (billingauth.Scope{})
 	if !bound && !isRoot {
@@ -971,7 +1029,54 @@ func (e *Env) callerCheck(route Route, a billingauth.Authenticator, pair Pair) r
 // inPerson admits a user acting in person, or the in-process host: the host
 // is the root of trust for its own merchant.
 func inPerson(c billingauth.Identity) bool {
-	return billingauth.Interactive(c) || c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject
+	return billingauth.Interactive(c) || isHostIdentity(c)
+}
+
+func isHostIdentity(c billingauth.Identity) bool {
+	return c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject
+}
+
+type staffPermissionCheck struct {
+	pair         Pair
+	rootOnly     bool
+	requireHuman bool
+	hostBypass   bool
+	refusalMsg   string
+}
+
+func (e *Env) checkStaffPermission(r *httprequest.Request, cfg staffPermissionCheck) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if cfg.hostBypass && isHostIdentity(staff.Identity) {
+		return nil
+	}
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	var allowed bool
+	if cfg.rootOnly {
+		name := asked(e.Auth, Pair{Root: cfg.pair.Root}).Root
+		allowed, err = can(ctx, v, root, string(name))
+	} else {
+		allowed, err = holds(ctx, v, root, staff.Merchant, asked(e.Auth, cfg.pair))
+	}
+	switch {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, cfg.refusalMsg)
+	case cfg.requireHuman && !inPerson(staff.Identity):
+		return billingauth.Refusal(billing.CodePersonRequired)
+	}
+	return nil
 }
 
 // staffCan answers whether the request's admitted staff member or
@@ -986,24 +1091,14 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 	if !ok || !other.Staff() {
 		return errors.Join(auth.ErrUnavailable, fault(routeKey+" is not a staff route"))
 	}
-	ctx := r.Request.Context()
-	staff, admitted := billingauth.StaffFromContext(ctx)
-	v, verified := billingauth.VerifiedFrom(ctx)
-	if !admitted || !verified {
-		return billingauth.Refusal(billing.CodeAuthenticationRequired)
-	}
-	root, err := rootScope(ctx, e.Auth)
-	if err != nil {
+	if err := e.checkStaffPermission(r, staffPermissionCheck{
+		pair:         other.Needs(),
+		requireHuman: other.Person,
+		refusalMsg:   "this also needs " + string(other.Needs().Merchant) + " or " + string(other.Needs().Root),
+	}); err != nil {
 		return err
 	}
-	switch allowed, err := holds(ctx, v, root, staff.Merchant, asked(e.Auth, other.Needs())); {
-	case err != nil:
-		return err
-	case !allowed:
-		return billingauth.Refusal(billing.CodePermissionRequired, "this also needs "+string(other.Needs().Merchant)+" or "+string(other.Needs().Root))
-	case other.Person && !inPerson(staff.Identity):
-		return billingauth.Refusal(billing.CodePersonRequired)
-	case other.Limit != "":
+	if other.Limit != "" {
 		return e.AdminLimiter.AdmitWeighted(r, other.Limit, items)
 	}
 	return nil
@@ -1014,68 +1109,34 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 // person (handlers.PermCan): what an incident action needs besides its
 // route. A name the Authenticator does not know is held by no one.
 func (e *Env) permCan(r *httprequest.Request, merchantName, rootName billing.Permission) error {
-	ctx := r.Request.Context()
-	staff, admitted := billingauth.StaffFromContext(ctx)
-	v, verified := billingauth.VerifiedFrom(ctx)
-	if !admitted || !verified {
-		return billingauth.Refusal(billing.CodeAuthenticationRequired)
-	}
-	root, err := rootScope(ctx, e.Auth)
-	if err != nil {
-		return err
-	}
-	pair := Pair{merchantName, rootName}
-	switch allowed, err := holds(ctx, v, root, staff.Merchant, asked(e.Auth, pair)); {
-	case err != nil:
-		return err
-	case !allowed:
-		return billingauth.Refusal(billing.CodePermissionRequired, "this also needs "+string(merchantName)+" or "+string(rootName))
-	case !inPerson(staff.Identity):
-		return billingauth.Refusal(billing.CodePersonRequired)
-	}
-	return nil
+	return e.checkStaffPermission(r, staffPermissionCheck{
+		pair:         Pair{merchantName, rootName},
+		requireHuman: true,
+		refusalMsg:   "this also needs " + string(merchantName) + " or " + string(rootName),
+	})
 }
 
 // rootPermCan answers whether the request's admitted caller holds perm in the
 // Authenticator's root scope. The in-process host always does. subject names
 // what requires perm in the refusal message.
 func (e *Env) rootPermCan(r *httprequest.Request, perm billing.Permission, subject string) error {
-	ctx := r.Request.Context()
-	staff, admitted := billingauth.StaffFromContext(ctx)
-	if !admitted {
-		return billingauth.Refusal(billing.CodeAuthenticationRequired)
-	}
-	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
-		return nil
-	}
-	v, verified := billingauth.VerifiedFrom(ctx)
-	if !verified {
-		return billingauth.Refusal(billing.CodeAuthenticationRequired)
-	}
-	root, err := rootScope(ctx, e.Auth)
-	if err != nil {
-		return err
-	}
-	name := asked(e.Auth, Pair{Root: perm}).Root
-	switch allowed, err := can(ctx, v, root, string(name)); {
-	case err != nil:
-		return err
-	case !allowed:
-		return billingauth.Refusal(billing.CodePermissionRequired, subject+" need "+string(perm))
-	}
-	return nil
+	return e.checkStaffPermission(r, staffPermissionCheck{
+		pair:       Pair{Root: perm},
+		rootOnly:   true,
+		hostBypass: true,
+		refusalMsg: subject + " need " + string(perm),
+	})
 }
 
 // rootCan answers whether the request's admitted caller holds its route's
 // root: permission in the Authenticator's root scope (handlers.RootCan): the
 // deployment's incidents are a root's alone. The in-process host does.
 func (e *Env) rootCan(r *httprequest.Request) error {
-	ctx := r.Request.Context()
-	staff, admitted := billingauth.StaffFromContext(ctx)
+	staff, admitted := billingauth.StaffFromContext(r.Request.Context())
 	if !admitted {
 		return billingauth.Refusal(billing.CodeAuthenticationRequired)
 	}
-	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+	if isHostIdentity(staff.Identity) {
 		return nil
 	}
 	route, ok := routeByKey(staff.Route)
@@ -1181,11 +1242,8 @@ func (e *Env) networkCheck(route Route, a billingauth.Authenticator) router.Midd
 				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
 				return
 			}
-			if route.Sensitive {
-				if err := recentSignIn(r.Request.Context(), v); err != nil {
-					refuse(r, route, a, stepRecentSignIn, err)
-					return
-				}
+			if !checkRecentSignIn(r, route, a, v) {
+				return
 			}
 			r.Request = r.Request.WithContext(billingauth.BindIdentity(r.Request.Context(), id))
 			next(r)
@@ -1251,15 +1309,21 @@ func adminAccess(e *Env) router.Handler {
 			return
 		}
 		var failed error
+		memo := make(map[Pair]bool, 16)
 		has := func(on bool, pair Pair) bool {
 			if !on || failed != nil {
 				return false
 			}
+			if cached, ok := memo[pair]; ok {
+				return cached
+			}
 			ok, err := holds(ctx, v, root, staff.Merchant, asked(e.Auth, pair))
 			if err != nil {
 				failed = err
+				return false
 			}
-			return ok && err == nil
+			memo[pair] = ok
+			return ok
 		}
 		level := func(read, update bool) billing.AccessLevel {
 			switch {

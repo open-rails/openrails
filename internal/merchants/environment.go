@@ -64,8 +64,26 @@ func (s *Service) environmentRefusal(rail, environment string) string {
 }
 
 // MerchantEnvironment returns the merchant book's environment (live or test)
-// and its paired twin ID, if any.
+// and its paired twin ID, if any, serving warm reads from the write-invalidated
+// merchant cache.
 func (s *Service) MerchantEnvironment(ctx context.Context, id billing.MerchantID) (billing.MerchantEnvironment, *billing.MerchantID, error) {
+	if s == nil || s.database == nil {
+		return billing.MerchantEnvironmentLive, nil, nil
+	}
+	entry, found, err := s.loadDirectoryEntry(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if !found {
+		return "", nil, billing.ErrMerchantNotFound
+	}
+	return entry.env, cloneMerchantIDPtr(entry.pairedID), nil
+}
+
+// merchantEnvironmentFresh reads the merchant book's environment directly from
+// the directory table without consulting the read cache, used by admin write
+// guards.
+func (s *Service) merchantEnvironmentFresh(ctx context.Context, id billing.MerchantID) (billing.MerchantEnvironment, *billing.MerchantID, error) {
 	if s == nil || s.database == nil {
 		return billing.MerchantEnvironmentLive, nil, nil
 	}
@@ -87,7 +105,7 @@ func (s *Service) MerchantEnvironment(ctx context.Context, id billing.MerchantID
 // and deployment fake-provider guards for rail in environment.
 func (s *Service) merchantEnvironmentRefusal(ctx context.Context, id billing.MerchantID, rail, environment string) (string, error) {
 	if s != nil && s.database != nil && !id.IsZero() {
-		merchantEnv, _, err := s.MerchantEnvironment(ctx, id)
+		merchantEnv, _, err := s.merchantEnvironmentFresh(ctx, id)
 		if err != nil && !errors.Is(err, billing.ErrMerchantNotFound) {
 			return "", err
 		}

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/url"
@@ -14,12 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/currency"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -65,23 +63,23 @@ func GetCustomerConfig(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeServiceUnavailable, "merchant configuration is unavailable")
 		return
 	}
-	payment, ok := loadPaymentConfig(r, mid)
-	if !ok {
+	doc, err := billingservice.CustomerConfigFor(r.Request.Context(), r.State, r.Log, mid, r.ClientCountry())
+	if err != nil {
+		if errors.Is(err, billingservice.ErrCustomerConfigUnavailable) {
+			r.ErrorCode(billing.CodeServiceUnavailable, "merchant configuration is unavailable")
+			return
+		}
+		r.ErrorCode(billing.CodeInternalError, "failed to load customer configuration")
 		return
 	}
-	who, units, fields, ok := loadPublicMerchant(r, mid)
-	if !ok {
-		return
-	}
-	payment.BillingFields = fields
 	// A document listing a temporarily unavailable PSP is never stored: the
 	// next request may find it available.
 	cache := "private"
-	if degraded(payment) {
+	if degraded(doc.Payment) {
 		cache = "no-store"
 	}
 	r.SetHeader("Cache-Control", cache)
-	r.SuccessJSON(billing.CustomerConfig{Payment: payment, Merchant: who, ClientCountry: r.ClientCountry(), PricingUnits: units})
+	r.SuccessJSON(doc)
 }
 
 // PublicConfigDocument is GET /v1/config on a mount reporting capabilities:
@@ -122,70 +120,6 @@ func sanitizePublicURL(raw string) string {
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = strings.TrimRight(u.RawPath, "/")
 	return u.String()
-}
-
-// loadPaymentConfig projects the merchant's armed PSPs and Solana acceptance
-// onto the browser-safe payment setup.
-func loadPaymentConfig(r *httprequest.Request, mid billing.MerchantID) (billing.PaymentConfig, bool) {
-	psps, err := r.State.Merchants.PublicPSPs(r.Request.Context(), mid, billingservice.PSPArmed(r.State.RailConfigs))
-	if err != nil {
-		r.Log.ErrorContext(r.Request.Context(), "payment config: PSPs could not be loaded", logx.Err(err), "merchant_id", mid.String())
-		r.ErrorCode(billing.CodeInternalError, "failed to load payment configuration")
-		return billing.PaymentConfig{}, false
-	}
-	solana, err := solanaPaymentConfig(r)
-	if err != nil {
-		r.Log.ErrorContext(r.Request.Context(), "payment config: Solana acceptance could not be loaded", logx.Err(err), "merchant_id", mid.String())
-		r.ErrorCode(billing.CodeInternalError, "failed to load solana payment configuration")
-		return billing.PaymentConfig{}, false
-	}
-	return billing.PaymentConfig{PSPs: psps, Solana: solana}, true
-}
-
-// loadPublicMerchant is the merchant's display name, its logo and support
-// page when they are https URLs, its own units and its card forms' billing
-// fields.
-func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing.PublicMerchant, []billing.PricingUnit, billing.BillingFieldSettings, bool) {
-	name, settings, err := r.State.Merchants.MerchantSettings(r.Request.Context(), mid)
-	var units currency.Registry
-	if err == nil {
-		units, err = merchantconfig.NormalizeCurrencies(settings.PricingUnits)
-	}
-	if err != nil {
-		r.Log.ErrorContext(r.Request.Context(), "customer config: merchant settings could not be loaded", logx.Err(err), "merchant_id", mid.String())
-		r.ErrorCode(billing.CodeInternalError, "failed to load the merchant")
-		return billing.PublicMerchant{}, nil, billing.BillingFieldSettings{}, false
-	}
-	env := billing.MerchantEnvironmentLive
-	if r.State != nil && r.State.Merchants != nil {
-		if mEnv, _, envErr := r.State.Merchants.MerchantEnvironment(r.Request.Context(), mid); envErr == nil {
-			env = mEnv
-		}
-	}
-	who := billing.PublicMerchant{DisplayName: name, Environment: env, EmbedOrigins: merchantconfig.EmbedOrigins(settings)}
-	if r.State != nil && r.State.NetworkEnabled() {
-		if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(settings.CustomerAccountMode)))); mode == billing.CustomerAccountModeShared {
-			who.NetworkEnabled = true
-			who.CustomerAccountMode = billing.CustomerAccountModeShared
-		}
-	}
-	if p := settings.Profile; p != nil {
-		who.LogoURL, who.SupportURL = httpsURL(p.LogoURL), httpsURL(p.SupportURL)
-		who.TermsURL, who.PrivacyURL = httpsURL(p.TermsURL), httpsURL(p.PrivacyURL)
-		if d := strings.TrimSpace(p.StatementDescriptor); d != "" {
-			who.StatementDescriptor = &d
-		}
-	}
-	return who, merchantconfig.Currencies(units), merchantconfig.BillingFields(settings), true
-}
-
-func httpsURL(raw string) *string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return nil
-	}
-	out := u.String()
-	return &out
 }
 
 func degraded(cfg billing.PaymentConfig) bool {

@@ -93,8 +93,9 @@ type Env struct {
 	// providers is ProviderRoutes resolved.
 	providers ProviderRoutes
 	// admit pins a customer to the issuer of its subject and records its own
-	// sign-in (db.AdmitCustomer);
-	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
+	// sign-in (db.AdmitCustomer); admitMemo avoids repeat writes on warm reads.
+	admit     func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
+	admitMemo *admitCache
 	// live reports an active merchant of the directory.
 	live func(context.Context, billing.MerchantID) (bool, error)
 	// lookupCustomerSession reads a customer session row by SHA-256 hash
@@ -114,7 +115,26 @@ type Env struct {
 }
 
 func newEnv(logger *slog.Logger, rt *app.Runtime, opts Options) *Env {
-	env := &Env{Options: opts, Runtime: rt, providers: AllProviderRoutes(), admit: admitCustomer(rt), live: opts.live, Log: logger}
+	env := &Env{
+		Options:   opts,
+		Runtime:   rt,
+		providers: AllProviderRoutes(),
+		admit:     admitCustomer(rt),
+		admitMemo: newAdmitCache(admitCacheMaxEntries, admitCacheTTL),
+		live:      opts.live,
+		Log:       logger,
+	}
+	if rt != nil {
+		rt.OnMerchantChange(func(mid billing.MerchantID) {
+			env.admitMemo.InvalidateMerchant(mid)
+			if rt.Merchants != nil {
+				rt.Merchants.InvalidateCache(mid)
+			}
+			if cm := rt.CatalogManager(); cm != nil {
+				cm.InvalidatePublicPricing(mid)
+			}
+		})
+	}
 	if env.live == nil {
 		env.live = liveMerchant(rt)
 	}

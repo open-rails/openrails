@@ -138,6 +138,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 	})
 	if err == nil {
 		if writes {
+			s.InvalidatePublicPricing(mid)
 			if s.rt.MerchantChanged != nil {
 				s.rt.MerchantChanged(mid)
 			}

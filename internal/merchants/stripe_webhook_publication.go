@@ -160,6 +160,7 @@ func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, c
 	}); err != nil {
 		return err
 	}
+	s.InvalidateCache(p.merchant)
 	scope, ok, err := s.PSPScopeByID(ctx, p.merchant, p.scope.ID)
 	if err == nil && ok {
 		p.scope = scope

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/auth"
@@ -35,14 +34,14 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 	if !billingauth.Interactive(id) {
 		return refused(billingauth.Refusal(billing.CodeInvokerScopedPrincipal))
 	}
-	customer, err := billing.ParseCustomerID(id.Subject)
-	if err != nil || customer.IsZero() || customer.String() != id.Subject {
+	customer, ok := parseCanonicalCustomerID(id.Subject)
+	if !ok {
 		return refused(billingauth.Refusal(billing.CodeAuthenticationRequired))
 	}
 	// OAuth customer proof is explicit even when the host declares this issuer.
 	// Native sessions have no OAuth scope capability. Console/resource tokens
 	// without customer self scope must not become merchant-side link proof.
-	if scoped, ok := verified.(interface{ Scopes() []string }); ok && !slices.Contains(scoped.Scopes(), billing.ScopeSelf) {
+	if !hasSelfScope(verified, false) {
 		return refused(billingauth.Refusal(billing.CodePermissionRequired))
 	}
 	env := &Env{Runtime: rt, live: liveMerchant(rt), Log: logger}
@@ -67,18 +66,6 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 		default:
 			return refused(errors.Join(auth.ErrUnavailable, err))
 		}
-	}
-	// Storage may wait. Recheck live source and merchant policy before handing
-	// the binding to the consumer; no original request is authenticated again.
-	current, err := env.boundMerchant(ctx, authority, verified, id)
-	if err != nil {
-		return refused(err)
-	}
-	if current.MerchantID != target.MerchantID {
-		return refused(billingauth.Refusal(billing.CodeMerchantUnresolved))
-	}
-	if err := checkCustomerCredential(ctx, verified); err != nil {
-		return refused(err)
 	}
 	return billing.CustomerProof{MerchantID: target.MerchantID, CustomerID: customer, Issuer: issuer}, nil
 }
