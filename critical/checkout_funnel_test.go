@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -716,22 +718,92 @@ func TestCheckoutFunnel(t *testing.T) {
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 	})
 	t.Run("OR-J47-S12/an-erasure-clears-a-checkouts-attribution", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		customer := keptCustomer(t, a, "erased-buyer")
+		a, provider := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		customer := customerOf(a.alice)
+		declareContact(t, a.alpha, customer, "erased-buyer", "erased-buyer@directory.invalid")
+		other := keptCustomer(t, a, "other-buyer")
 		_, price := publicSale(t, a, "funnel-erased", amount("9.99 USD"), nil)
 		given := billing.Attribution{Source: ptr("newsletter"), Medium: ptr("email"), Campaign: ptr("spring"), Term: ptr("recipient-4711"),
 			Content: ptr("variant-b"), Referrer: ptr("news.example.org"), Affiliate: ptr("partner-7")}
-		made, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, Attribution: &given}, openrails.WithIdempotencyKey("funnel-erased"))
-		require.NoError(t, err)
-		require.Equal(t, "recipient-4711", *made.Facts.Attribution.Term)
-
-		{
-			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+		read := func(cursor string) *billing.EventPage {
+			t.Helper()
+			page, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Cursor: cursor})
 			require.NoError(t, err)
+			require.False(t, page.HasMore)
+			return page
 		}
+		checkoutFact := func(page *billing.EventPage, id billing.CheckoutSessionID, kind billing.HostEventType) (billing.Event, billing.CheckoutSessionHostEvent) {
+			t.Helper()
+			for _, event := range page.Data {
+				if event.Type == string(kind) && event.Subject.ID == id.String() {
+					var data billing.CheckoutSessionHostEvent
+					require.NoError(t, json.Unmarshal(event.Data, &data))
+					return event, data
+				}
+			}
+			t.Fatalf("missing %s fact for %s", kind, id)
+			return billing.Event{}, billing.CheckoutSessionHostEvent{}
+		}
+		start := read("").NextCursor
+		otherCheckout, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: other, Lines: []billing.LineParams{{PriceID: price.ID}},
+			Attribution: &billing.Attribution{Term: ptr("recipient-4712")}}, openrails.WithIdempotencyKey("funnel-other"))
+		require.NoError(t, err)
+		made, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, Attribution: &given}, openrails.WithIdempotencyKey("funnel-erased"))
+		require.NoError(t, err)
+		made, err = a.alphaRemote.Checkouts().Update(t.Context(), made.ID, billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer})
+		require.NoError(t, err)
+		before := read(start)
+		created, data := checkoutFact(before, made.ID, billing.HostEventCheckoutSessionCreated)
+		require.True(t, data.CustomerID.IsZero(), "its creation fact predates customer binding")
+		require.Equal(t, decUSD(9_990_000), data.Amount)
+		require.Equal(t, &given, data.Attribution)
+
+		// Erase while the provider's accepted payment is on its way back,
+		// then let settlement record its checkout fact.
+		held := provider.core.Hold(stripePaymentIntentPosts, stripemock.HoldResponse)
+		defer held.Release()
+		pay := billing.PayParams{ExpectedTotal: made.Total, Payment: billing.PaymentParams{
+			Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}),
+		}}
+		done := make(chan error, 1)
+		go func() {
+			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions/"+made.ID.String()+"/pay", a.aliceToken, pay,
+				map[string]string{"Idempotency-Key": "funnel-erased-payment"})
+			if err == nil && status != http.StatusOK {
+				err = fmt.Errorf("checkout pay answered %d: %s", status, raw)
+			}
+			done <- err
+		}()
+		select {
+		case <-held.Arrived():
+		case err := <-done:
+			t.Fatalf("payment finished before the provider hold: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("payment did not reach the provider")
+		}
+		_, err = a.alphaRemote.Customers().Delete(t.Context(), customer)
+		require.NoError(t, err)
 		facts := checkoutOf(t, a, made.ID)
 		require.Equal(t, billing.Attribution{}, facts.Attribution, "an erasure leaves nothing attribution said of the customer")
 		require.Equal(t, 1, facts.PurchaseNumber, "the checkout itself stands")
+		after := read(before.NextCursor)
+		require.True(t, slices.ContainsFunc(after.Data, func(event billing.Event) bool {
+			return event.Type == string(billing.HostEventCustomerErased) && event.Subject.ID == customer.String()
+		}), "the checkout cursor still reads through to the erasure")
+		held.Release()
+		require.NoError(t, <-done)
+
+		replay := read(start)
+		redacted, scrubbed := checkoutFact(replay, made.ID, billing.HostEventCheckoutSessionCreated)
+		require.Equal(t, created.ID, redacted.ID)
+		assert.Nil(t, scrubbed.Attribution, "replaying the original fact after erasure returns no attribution")
+		data.Attribution, scrubbed.Attribution = nil, nil
+		same(t, data, scrubbed)
+		_, otherData := checkoutFact(replay, otherCheckout.ID, billing.HostEventCheckoutSessionCreated)
+		require.Equal(t, &billing.Attribution{Term: ptr("recipient-4712")}, otherData.Attribution)
+		_, completed := checkoutFact(read(after.NextCursor), made.ID, billing.HostEventCheckoutSessionCompleted)
+		require.Equal(t, decUSD(9_990_000), completed.Amount)
+		require.Nil(t, completed.Attribution, "settlement beside erasure does not restore attribution")
 	})
 	t.Run("OR-J47-S13/a-charges-captcha-subjects-keep-no-client-address", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) {
