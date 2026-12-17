@@ -957,91 +957,104 @@ func (r *revenueRead) edgeIndex() map[int64]int {
 	return index
 }
 
-// loadRevenueLines reads the bills in scope and applies each: a bill's lines
-// with the money its payments and reversals moved, and a bill priced in a
-// merchant's unit, the grants' money its spends paid, per currency.
-func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenueLine, error) {
-	args := r.scopeArgs()
-	type lineRow struct {
-		id                uuid.UUID
-		amount            int64
-		product           string
-		starts, ends      *time.Time
-		ended             *time.Time
-		months            int32
-		recurring, credit bool
-		skip              bool
-	}
-	type billRow struct {
-		currency       string
-		completed      time.Time
-		total          int64
-		creditedAmount int64
-		paymentID      *uuid.UUID
-		providerBill   bool
-		hybridUsage    bool
-		lines          []lineRow
-	}
-	bills := map[uuid.UUID]*billRow{}
-	var order []uuid.UUID
-	var unitBillIDs []uuid.UUID
-	rows, err := tx.Query(ctx, revenueLinesSQL, args...)
+type revenueLineRow struct {
+	id                uuid.UUID
+	amount            int64
+	product           string
+	starts, ends      *time.Time
+	ended             *time.Time
+	months            int32
+	recurring, credit bool
+	skip              bool
+}
+
+type revenueBillRow struct {
+	currency       string
+	completed      time.Time
+	total          int64
+	creditedAmount int64
+	paymentID      *uuid.UUID
+	providerBill   bool
+	hybridUsage    bool
+	lines          []revenueLineRow
+}
+
+type revenuePaymentRow struct {
+	id                           uuid.UUID
+	amount                       int64
+	at, recorded                 time.Time
+	kind                         string
+	reverses                     string
+	refunded                     *uuid.UUID
+	own, receipt, settledReverse bool
+}
+
+type revenueUnitSpend struct {
+	line     string
+	currency string
+	at       time.Time
+	money    int64
+}
+
+type loadedRevenueBills struct {
+	bills       map[uuid.UUID]*revenueBillRow
+	order       []uuid.UUID
+	unitBillIDs []uuid.UUID
+}
+
+type loadedRevenuePayments struct {
+	byInvoice         map[uuid.UUID][]revenuePaymentRow
+	captured          map[uuid.UUID]int64
+	receiptPaymentIDs []uuid.UUID
+}
+
+func queryRevenueBills(ctx context.Context, tx pgx.Tx, r *revenueRead) (loadedRevenueBills, error) {
+	out := loadedRevenueBills{bills: map[uuid.UUID]*revenueBillRow{}}
+	rows, err := tx.Query(ctx, revenueLinesSQL, r.scopeArgs()...)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var id uuid.UUID
-		var b billRow
-		var l lineRow
+		var b revenueBillRow
+		var l revenueLineRow
 		if err := rows.Scan(&id, &b.currency, &b.completed, &b.total, &b.creditedAmount, &b.paymentID, &b.providerBill, &b.hybridUsage, &l.id, &l.amount, &l.product, &l.starts, &l.ends, &l.ended, &l.months, &l.recurring, &l.credit, &l.skip); err != nil {
-			rows.Close()
-			return nil, err
+			return out, err
 		}
-		if bills[id] == nil {
-			bills[id] = &billRow{currency: b.currency, completed: b.completed, total: b.total, creditedAmount: b.creditedAmount, paymentID: b.paymentID, providerBill: b.providerBill, hybridUsage: b.hybridUsage}
-			order = append(order, id)
+		if out.bills[id] == nil {
+			out.bills[id] = &revenueBillRow{currency: b.currency, completed: b.completed, total: b.total, creditedAmount: b.creditedAmount, paymentID: b.paymentID, providerBill: b.providerBill, hybridUsage: b.hybridUsage}
+			out.order = append(out.order, id)
 			if unit.IsUnitCode(b.currency) {
-				unitBillIDs = append(unitBillIDs, id)
+				out.unitBillIDs = append(out.unitBillIDs, id)
 			}
 		}
-		bills[id].lines = append(bills[id].lines, l)
+		out.bills[id].lines = append(out.bills[id].lines, l)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(order) == 0 {
-		return nil, nil
-	}
+	return out, rows.Err()
+}
 
-	type paymentRow struct {
-		id                           uuid.UUID
-		amount                       int64
-		at, recorded                 time.Time
-		kind                         string
-		reverses                     string
-		refunded                     *uuid.UUID
-		own, receipt, settledReverse bool
+func queryRevenuePayments(ctx context.Context, tx pgx.Tx, merchant uuid.UUID, bills map[uuid.UUID]*revenueBillRow, order []uuid.UUID) (loadedRevenuePayments, error) {
+	out := loadedRevenuePayments{
+		byInvoice: map[uuid.UUID][]revenuePaymentRow{},
+		captured:  map[uuid.UUID]int64{},
 	}
-	payments := map[uuid.UUID][]paymentRow{}
-	captured := map[uuid.UUID]int64{}
-	var receiptPaymentIDs []uuid.UUID
-	rows, err = tx.Query(ctx, revenuePaymentsSQL, r.merchant, order)
+	rows, err := tx.Query(ctx, revenuePaymentsSQL, merchant, order)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var invoice uuid.UUID
-		var p paymentRow
+		var p revenuePaymentRow
 		var test bool
 		if err := rows.Scan(&invoice, &p.id, &p.amount, &p.at, &p.recorded, &p.kind, &p.refunded, &p.reverses, &p.receipt, &p.settledReverse, &test); err != nil {
-			rows.Close()
-			return nil, err
+			return out, err
 		}
 		if test {
 			// Paid, but no revenue: never a non-cash settlement either.
 			if p.receipt {
-				captured[invoice] += p.amount
+				out.captured[invoice] += p.amount
 			}
 			continue
 		}
@@ -1049,202 +1062,228 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 			p.own = true
 		}
 		if p.receipt {
-			captured[invoice] += p.amount
-			receiptPaymentIDs = append(receiptPaymentIDs, p.id)
+			out.captured[invoice] += p.amount
+			out.receiptPaymentIDs = append(out.receiptPaymentIDs, p.id)
 		}
-		payments[invoice] = append(payments[invoice], p)
+		out.byInvoice[invoice] = append(out.byInvoice[invoice], p)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+// queryRevenueCredit loads the credit each payment bought, and what each
+// reversal's adjustment released of it.
+func queryRevenueCredit(ctx context.Context, tx pgx.Tx, merchant uuid.UUID, receiptPaymentIDs []uuid.UUID) (credit, released map[uuid.UUID]int64, err error) {
+	credit, released = map[uuid.UUID]int64{}, map[uuid.UUID]int64{}
+	if len(receiptPaymentIDs) == 0 {
+		return credit, released, nil
+	}
+	rows, err := tx.Query(ctx, revenueCreditSQL, merchant, receiptPaymentIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var payment uuid.UUID
+		var paid, units int64
+		var reversal *uuid.UUID
+		var amount, before *int64
+		if err := rows.Scan(&payment, &paid, &units, &reversal, &amount, &before); err != nil {
+			return nil, nil, err
+		}
+		credit[payment] = paid
+		if reversal != nil && amount != nil && before != nil {
+			released[*reversal] += ledger.Worth(paid, units, *before) - ledger.Worth(paid, units, *before+*amount)
+		}
+	}
+	return credit, released, rows.Err()
+}
+
+func queryRevenueUnitSpends(ctx context.Context, tx pgx.Tx, merchant uuid.UUID, unitBillIDs []uuid.UUID) (map[uuid.UUID][]revenueUnitSpend, error) {
+	spends := map[uuid.UUID][]revenueUnitSpend{}
+	if len(unitBillIDs) == 0 {
+		return spends, nil
+	}
+	rows, err := tx.Query(ctx, revenueUnitSQL, merchant, unitBillIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var invoice uuid.UUID
+		var s revenueUnitSpend
+		var amount, units, before, paid int64
+		var source string
+		if err := rows.Scan(&invoice, &s.line, &amount, &s.at, &paid, &s.currency, &units, &source, &before); err != nil {
+			return nil, err
+		}
+		if s.money = grantMoney(paid, units, before, before+amount); s.money > 0 && !unit.IsUnitCode(s.currency) {
+			spends[invoice] = append(spends[invoice], s)
+		}
+	}
+	return spends, rows.Err()
+}
+
+func toLedgerRevenueLine(l revenueLineRow, paid time.Time, moves []ledger.Move) ledger.RevenueLine {
+	account := ledger.OneTimeRevenue
+	if l.recurring {
+		account = ledger.SubscriptionRevenue
+	}
+	svc := ledger.ServicePeriod{Starts: paid, Ends: paid}
+	if l.starts != nil && l.ends != nil && l.ends.After(*l.starts) {
+		svc = ledger.ServicePeriod{Starts: *l.starts, Ends: *l.ends, Months: int(l.months)}
+	}
+	return ledger.RevenueLine{Account: account, Service: svc, Ended: l.ended, Paid: paid, Moves: moves}
+}
+
+func projectUnitBillRevenue(b *revenueBillRow, billSpends []revenueUnitSpend) []revenueLine {
+	// Each line's money is its spends', per currency the grants were paid in,
+	// from its completion.
+	var out []revenueLine
+	paid := b.completed
+	for _, l := range b.lines {
+		if l.starts == nil {
+			continue
+		}
+		byCurrency := map[string][]ledger.Move{}
+		var currencies []string
+		for _, s := range billSpends {
+			if s.line != l.id.String() {
+				continue
+			}
+			at := s.at
+			if at.Before(paid) {
+				at = paid
+			}
+			if byCurrency[s.currency] == nil {
+				currencies = append(currencies, s.currency)
+			}
+			byCurrency[s.currency] = append(byCurrency[s.currency], ledger.Move{At: at, Amount: s.money})
+		}
+		for _, c := range currencies {
+			out = append(out, revenueLine{currency: c, product: l.product, line: toLedgerRevenueLine(l, paid, byCurrency[c])})
+		}
+	}
+	return out
+}
+
+func projectHybridUsageBillRevenue(b *revenueBillRow) []revenueLine {
+	// Non-usage consolidated lines on a paid usage invoice recognize
+	// independently of usage_line_postings (which revenueUsageLinesSQL handles)
+	// so SubscriptionRevenue / OneTimeRevenue never double-count UsageRevenue.
+	var out []revenueLine
+	for _, l := range b.lines {
+		if l.skip || l.credit || l.amount <= 0 || l.starts == nil {
+			continue
+		}
+		moves := []ledger.Move{{At: b.completed, Amount: l.amount}}
+		out = append(out, revenueLine{currency: b.currency, product: l.product, line: toLedgerRevenueLine(l, b.completed, moves)})
+	}
+	return out
+}
+
+func projectCashBillRevenue(b *revenueBillRow, nonCash int64, ps []revenuePaymentRow, credit, released map[uuid.UUID]int64) []revenueLine {
+	bill := ledger.Bill{Completed: b.completed, NonCash: nonCash}
+	for _, l := range b.lines {
+		// A line that sells no service takes nothing; a provider's discount
+		// line still reduces the others.
+		bill.Lines = append(bill.Lines, ledger.BillLine{Amount: l.amount, Credit: l.credit, Skip: l.skip || l.amount == 0 || l.starts == nil && l.amount > 0})
+	}
+	slices.SortStableFunc(ps, func(x, y revenuePaymentRow) int {
+		if x.own != y.own {
+			if x.own {
+				return -1
+			}
+			return 1
+		}
+		if c := x.at.Compare(y.at); c != 0 {
+			return c
+		}
+		return strings.Compare(x.id.String(), y.id.String())
+	})
+	receipts := map[uuid.UUID]int{}
+	for _, p := range ps {
+		if p.receipt {
+			receipts[p.id] = len(bill.Payments)
+			bill.Payments = append(bill.Payments, ledger.Payment{ID: p.id.String(), At: p.at, Amount: p.amount, Credit: credit[p.id]})
+		}
+	}
+	for _, p := range ps {
+		if !p.settledReverse || p.refunded == nil {
+			continue
+		}
+		i, ok := receipts[*p.refunded]
+		if !ok {
+			continue
+		}
+		amount := p.amount
+		if amount < 0 {
+			amount = -amount
+		}
+		bill.Payments[i].Reversals = append(bill.Payments[i].Reversals, ledger.Reversal{ID: p.id.String(), Kind: ledger.ReversalKind(p.kind),
+			At: p.at, Recorded: p.recorded, Amount: amount, Reverses: p.reverses, Released: released[p.id]})
+	}
+	applied := bill.Apply()
+	var out []revenueLine
+	if len(applied.Postings) > 0 {
+		out = append(out, revenueLine{currency: b.currency, bill: applied.Postings})
+	}
+	for i, l := range b.lines {
+		rl := revenueLine{currency: b.currency, product: l.product}
+		if applied.Lines[i] != nil && l.starts != nil {
+			rl.line = toLedgerRevenueLine(l, applied.Paid, applied.Lines[i])
+		}
+		if i < len(applied.NonCash) && applied.NonCash[i] > 0 {
+			rl.bill = []ledger.Posting{{At: applied.Paid, Account: ledger.RevenueAdjustments, Amount: -applied.NonCash[i]}}
+		}
+		if rl.line.Moves != nil || rl.bill != nil {
+			out = append(out, rl)
+		}
+	}
+	return out
+}
+
+// loadRevenueLines reads the bills in scope and applies each: a bill's lines
+// with the money its payments and reversals moved, and a bill priced in a
+// merchant's unit, the grants' money its spends paid, per currency.
+func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenueLine, error) {
+	loaded, err := queryRevenueBills(ctx, tx, r)
+	if err != nil || len(loaded.order) == 0 {
+		return nil, err
+	}
+	pmts, err := queryRevenuePayments(ctx, tx, r.merchant, loaded.bills, loaded.order)
+	if err != nil {
+		return nil, err
+	}
+	credit, released, err := queryRevenueCredit(ctx, tx, r.merchant, pmts.receiptPaymentIDs)
+	if err != nil {
+		return nil, err
+	}
+	spends, err := queryRevenueUnitSpends(ctx, tx, r.merchant, loaded.unitBillIDs)
+	if err != nil {
 		return nil, err
 	}
 
-	// The credit each payment bought, and what each reversal's adjustment
-	// released of it.
-	credit, released := map[uuid.UUID]int64{}, map[uuid.UUID]int64{}
-	if len(receiptPaymentIDs) > 0 {
-		rows, err = tx.Query(ctx, revenueCreditSQL, r.merchant, receiptPaymentIDs)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var payment uuid.UUID
-			var paid, units int64
-			var reversal *uuid.UUID
-			var amount, before *int64
-			if err := rows.Scan(&payment, &paid, &units, &reversal, &amount, &before); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			credit[payment] = paid
-			if reversal != nil && amount != nil && before != nil {
-				released[*reversal] += ledger.Worth(paid, units, *before) - ledger.Worth(paid, units, *before+*amount)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
-
-	type spend struct {
-		line     string
-		currency string
-		at       time.Time
-		money    int64
-	}
-	spends := map[uuid.UUID][]spend{}
-	if len(unitBillIDs) > 0 {
-		rows, err = tx.Query(ctx, revenueUnitSQL, r.merchant, unitBillIDs)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var invoice uuid.UUID
-			var s spend
-			var amount, units, before, paid int64
-			var source string
-			if err := rows.Scan(&invoice, &s.line, &amount, &s.at, &paid, &s.currency, &units, &source, &before); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if s.money = grantMoney(paid, units, before, before+amount); s.money > 0 && !unit.IsUnitCode(s.currency) {
-				spends[invoice] = append(spends[invoice], s)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
-
-	nonCash := map[uuid.UUID]int64{}
-	for _, id := range order {
-		b := bills[id]
-		if b.providerBill && b.total > captured[id] {
-			nonCash[id] = b.total - captured[id]
-		} else if b.creditedAmount > 0 && b.total > captured[id] {
-			nonCash[id] = min(b.creditedAmount, b.total-captured[id])
-		}
-	}
-
 	var out []revenueLine
-	for _, id := range order {
-		b := bills[id]
-		line := func(l lineRow, paid time.Time, moves []ledger.Move) ledger.RevenueLine {
-			account := ledger.OneTimeRevenue
-			if l.recurring {
-				account = ledger.SubscriptionRevenue
-			}
-			svc := ledger.ServicePeriod{Starts: paid, Ends: paid}
-			if l.starts != nil && l.ends != nil && l.ends.After(*l.starts) {
-				svc = ledger.ServicePeriod{Starts: *l.starts, Ends: *l.ends, Months: int(l.months)}
-			}
-			return ledger.RevenueLine{Account: account, Service: svc, Ended: l.ended, Paid: paid, Moves: moves}
-		}
+	for _, id := range loaded.order {
+		b := loaded.bills[id]
 		if unit.IsUnitCode(b.currency) {
-			// Each line's money is its spends', per currency the grants were
-			// paid in, from its completion.
-			paid := b.completed
-			for _, l := range b.lines {
-				if l.starts == nil {
-					continue
-				}
-				byCurrency := map[string][]ledger.Move{}
-				var currencies []string
-				for _, s := range spends[id] {
-					if s.line != l.id.String() {
-						continue
-					}
-					at := s.at
-					if at.Before(paid) {
-						at = paid
-					}
-					if byCurrency[s.currency] == nil {
-						currencies = append(currencies, s.currency)
-					}
-					byCurrency[s.currency] = append(byCurrency[s.currency], ledger.Move{At: at, Amount: s.money})
-				}
-				for _, c := range currencies {
-					out = append(out, revenueLine{currency: c, product: l.product, line: line(l, paid, byCurrency[c])})
-				}
-			}
+			out = append(out, projectUnitBillRevenue(b, spends[id])...)
 			continue
 		}
 		if _, ok := unit.Lookup(b.currency); !ok {
 			continue
 		}
 		if b.hybridUsage {
-			// Non-usage consolidated lines on a paid usage invoice recognize
-			// independently of usage_line_postings (which revenueUsageLinesSQL
-			// handles) so SubscriptionRevenue / OneTimeRevenue never
-			// double-count UsageRevenue.
-			for _, l := range b.lines {
-				if l.skip || l.credit || l.amount <= 0 || l.starts == nil {
-					continue
-				}
-				moves := []ledger.Move{{At: b.completed, Amount: l.amount}}
-				out = append(out, revenueLine{currency: b.currency, product: l.product, line: line(l, b.completed, moves)})
-			}
+			out = append(out, projectHybridUsageBillRevenue(b)...)
 			continue
 		}
-		bill := ledger.Bill{Completed: b.completed, NonCash: nonCash[id]}
-		for _, l := range b.lines {
-			// A line that sells no service takes nothing; a provider's discount
-			// line still reduces the others.
-			bill.Lines = append(bill.Lines, ledger.BillLine{Amount: l.amount, Credit: l.credit, Skip: l.skip || l.amount == 0 || l.starts == nil && l.amount > 0})
+		var nonCash int64
+		if b.providerBill && b.total > pmts.captured[id] {
+			nonCash = b.total - pmts.captured[id]
+		} else if b.creditedAmount > 0 && b.total > pmts.captured[id] {
+			nonCash = min(b.creditedAmount, b.total-pmts.captured[id])
 		}
-		receipts := map[uuid.UUID]int{}
-		ps := payments[id]
-		slices.SortStableFunc(ps, func(x, y paymentRow) int {
-			if x.own != y.own {
-				if x.own {
-					return -1
-				}
-				return 1
-			}
-			if c := x.at.Compare(y.at); c != 0 {
-				return c
-			}
-			return strings.Compare(x.id.String(), y.id.String())
-		})
-		for _, p := range ps {
-			if p.receipt {
-				receipts[p.id] = len(bill.Payments)
-				bill.Payments = append(bill.Payments, ledger.Payment{ID: p.id.String(), At: p.at, Amount: p.amount, Credit: credit[p.id]})
-			}
-		}
-		for _, p := range ps {
-			if !p.settledReverse || p.refunded == nil {
-				continue
-			}
-			i, ok := receipts[*p.refunded]
-			if !ok {
-				continue
-			}
-			amount := p.amount
-			if amount < 0 {
-				amount = -amount
-			}
-			bill.Payments[i].Reversals = append(bill.Payments[i].Reversals, ledger.Reversal{ID: p.id.String(), Kind: ledger.ReversalKind(p.kind),
-				At: p.at, Recorded: p.recorded, Amount: amount, Reverses: p.reverses, Released: released[p.id]})
-		}
-		applied := bill.Apply()
-		if len(applied.Postings) > 0 {
-			out = append(out, revenueLine{currency: b.currency, bill: applied.Postings})
-		}
-		for i, l := range b.lines {
-			rl := revenueLine{currency: b.currency, product: l.product}
-			if applied.Lines[i] != nil && l.starts != nil {
-				rl.line = line(l, applied.Paid, applied.Lines[i])
-			}
-			if i < len(applied.NonCash) && applied.NonCash[i] > 0 {
-				rl.bill = []ledger.Posting{{At: applied.Paid, Account: ledger.RevenueAdjustments, Amount: -applied.NonCash[i]}}
-			}
-			if rl.line.Moves != nil || rl.bill != nil {
-				out = append(out, rl)
-			}
-		}
+		out = append(out, projectCashBillRevenue(b, nonCash, pmts.byInvoice[id], credit, released)...)
 	}
 	return out, nil
 }

@@ -288,7 +288,7 @@ func (h *StripeSubscriptionItemHandler) Verify(ctx context.Context, in gen.Billi
 	if err := p.validate(); err != nil {
 		return intents.Terminal(err.Error())
 	}
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
+	changer, ok := rails.As[rails.StripeSubscriptionChangeAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return intents.Ambiguous("stripe subscription change adapter is not configured")
 	}
@@ -621,7 +621,7 @@ func (s *Collector) resolveProviderStripeRailItemID(ctx context.Context, sub *mo
 	if item.RailItemID != nil && strings.TrimSpace(*item.RailItemID) != "" {
 		return strings.TrimSpace(*item.RailItemID), nil
 	}
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.deps.railsRegistry, models.RailStripe)
+	changer, ok := rails.As[rails.StripeSubscriptionChangeAdapter](s.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return "", &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "subscription item is missing its Stripe rail_item_id; reconcile before mutating"}
 	}

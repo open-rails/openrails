@@ -71,6 +71,119 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, 
 	return stmts, nil
 }
 
+type compileContext struct {
+	plan          *Plan
+	merchantID    uuid.UUID
+	fam           Family
+	spec          familySpec
+	leaves        []*Measure
+	periodStart   bool
+	prior         bool
+	burns         []burn
+	del           delinquentSet
+	dunningPolicy entitlements.DunningAccessPolicy
+}
+
+func singleStmt(fn func(compileContext) (stmt, error)) func(compileContext) ([]stmt, error) {
+	return func(cc compileContext) ([]stmt, error) {
+		st, err := fn(cc)
+		if err != nil {
+			return nil, err
+		}
+		return []stmt{st}, nil
+	}
+}
+
+func compileFlowFamily(cc compileContext) ([]stmt, error) {
+	if cc.prior {
+		return singleStmt(func(c compileContext) (stmt, error) {
+			return compilePriorFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+		})(cc)
+	}
+	return singleStmt(func(c compileContext) (stmt, error) {
+		return compileFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+	})(cc)
+}
+
+func compileMRRFlowFamily(cc compileContext) ([]stmt, error) {
+	if cc.prior {
+		return singleStmt(func(c compileContext) (stmt, error) {
+			return compilePriorFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+		})(cc)
+	}
+	if byProducts(cc.plan) {
+		return singleStmt(func(c compileContext) (stmt, error) {
+			return compileLineFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+		})(cc)
+	}
+	return singleStmt(func(c compileContext) (stmt, error) {
+		return compileFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+	})(cc)
+}
+
+func compileSnapshotFamily(cc compileContext) ([]stmt, error) {
+	return singleStmt(func(c compileContext) (stmt, error) {
+		return compileSnapshot(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+	})(cc)
+}
+
+func compileRiskMovesFamily(cc compileContext) ([]stmt, error) {
+	// A case's episode of reason any counts its subscription once; by
+	// reason, each status reason's episodes (they exclude each other).
+	spec := cc.spec
+	spec.BaseWhere = "x.reason = 'any'"
+	if slices.Contains(cc.plan.Dims, "risk_reason") || cc.plan.Filters["risk_reason"] != nil {
+		spec.BaseWhere = "x.reason <> 'any'"
+	}
+	st, err := compileFlow(cc.plan, cc.merchantID, cc.fam, spec, cc.leaves)
+	if err != nil {
+		return nil, err
+	}
+	return []stmt{st}, nil
+}
+
+func init() {
+	byKind := map[string]func(compileContext) ([]stmt, error){
+		"flow":       compileFlowFamily,
+		"snapshot":   compileSnapshotFamily,
+		"risk":       singleStmt(func(cc compileContext) (stmt, error) { return compileRisk(cc.plan, cc.merchantID, cc.leaves, cc.del) }),
+		"risk_moves": compileRiskMovesFamily,
+		"mrr":        func(cc compileContext) ([]stmt, error) { return compileMRR(cc.plan, cc.merchantID, cc.leaves) },
+		"mrr_base":   singleStmt(func(cc compileContext) (stmt, error) { return compileMRRBase(cc.plan, cc.merchantID, cc.leaves) }),
+		"expansion":  singleStmt(func(cc compileContext) (stmt, error) { return compileExpansion(cc.plan, cc.merchantID, cc.leaves) }),
+		"plan_moves": singleStmt(func(cc compileContext) (stmt, error) { return compilePlanMoves(cc.plan, cc.merchantID, cc.leaves) }),
+		"entries":    singleStmt(func(cc compileContext) (stmt, error) { return compileEntries(cc.plan, cc.merchantID, cc.leaves) }),
+		"scheduled":  singleStmt(func(cc compileContext) (stmt, error) { return compileScheduled(cc.plan, cc.merchantID, cc.leaves) }),
+		"cohort":     singleStmt(func(cc compileContext) (stmt, error) { return compileCohort(cc.plan, cc.merchantID, cc.leaves) }),
+		"trailing": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileTrailing(cc.plan, cc.merchantID, cc.leaves, cc.prior)
+		}),
+		"committed":      singleStmt(func(cc compileContext) (stmt, error) { return compileCommitted(cc.plan, cc.merchantID, cc.leaves) }),
+		"committed_nrr":  singleStmt(func(cc compileContext) (stmt, error) { return compileCommittedNRR(cc.plan, cc.merchantID, cc.leaves) }),
+		"unconfirmed":    singleStmt(func(cc compileContext) (stmt, error) { return compileUnconfirmed(cc.plan, cc.merchantID, cc.leaves) }),
+		"first_payments": singleStmt(func(cc compileContext) (stmt, error) { return compileFirstPayments(cc.plan, cc.merchantID, cc.leaves) }),
+		"buyers":         singleStmt(func(cc compileContext) (stmt, error) { return compileBuyers(cc.plan, cc.merchantID, cc.leaves) }),
+		"card_testing":   singleStmt(func(cc compileContext) (stmt, error) { return compileCardTesting(cc.plan, cc.merchantID, cc.leaves) }),
+		"members": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileMembers(cc.plan, cc.merchantID, cc.leaves, cc.del, cc.dunningPolicy)
+		}),
+		"member_moves": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileMemberMoves(cc.plan, cc.merchantID, cc.leaves, cc.del, cc.dunningPolicy)
+		}),
+		"depletion": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileDepletion(cc.plan, cc.merchantID, cc.leaves, cc.burns)
+		}),
+	}
+	for fam, spec := range families {
+		if fam == FamMRRFlows {
+			spec.Compile = compileMRRFlowFamily
+		} else if fn, ok := byKind[spec.Kind]; ok {
+			spec.Compile = fn
+		}
+		families[fam] = spec
+	}
+}
+
 // compileRaw builds one parameterized statement per source family involved,
 // leaving MRR statements unwrapped (usesLog=true) so the caller can inspect
 // referenced relations or wrap them with mrrhistory.WithProjection.
@@ -110,92 +223,37 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 	var stmts []stmt
 	for _, k := range famOrder {
 		fam := k.fam
-		leaves := famLeaves[k]
 		if storeFamily(fam) || fam == FamForecast || fam == FamNewSalesForecast || fam == FamRevenue || fam == FamRunoff || fam == FamBalances {
 			continue
 		}
 		spec := families[fam]
-		var st stmt
-		var err error
-		switch spec.Kind {
-		case "flow":
-			if k.prior {
-				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
-			} else if fam == FamMRRFlows {
-				if byProducts(plan) {
-					st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
-				} else {
-					st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-				}
-			} else {
-				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-			}
-		case "snapshot":
-			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
-		case "risk":
-			st, err = compileRisk(plan, merchantID, leaves, del)
-		case "risk_moves":
-			// A case's episode of reason any counts its subscription once; by
-			// reason, each status reason's episodes (they exclude each other).
-			spec.BaseWhere = "x.reason = 'any'"
-			if slices.Contains(plan.Dims, "risk_reason") || plan.Filters["risk_reason"] != nil {
-				spec.BaseWhere = "x.reason <> 'any'"
-			}
-			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-		case "mrr":
-			mrr, merr := compileMRR(plan, merchantID, leaves)
-			if merr != nil {
-				return nil, merr
-			}
-			for i := range mrr {
-				mrr[i].atEnd = plan.HasTime && !k.periodStart
-				mrr[i].usesLog = true
-			}
-			stmts = append(stmts, mrr...)
-			continue
-		case "mrr_base":
-			st, err = compileMRRBase(plan, merchantID, leaves)
-		case "expansion":
-			st, err = compileExpansion(plan, merchantID, leaves)
-		case "plan_moves":
-			st, err = compilePlanMoves(plan, merchantID, leaves)
-		case "entries":
-			st, err = compileEntries(plan, merchantID, leaves)
-		case "scheduled":
-			st, err = compileScheduled(plan, merchantID, leaves)
-		case "cohort":
-			st, err = compileCohort(plan, merchantID, leaves)
-		case "trailing":
-			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
-		case "committed":
-			st, err = compileCommitted(plan, merchantID, leaves)
-		case "committed_nrr":
-			st, err = compileCommittedNRR(plan, merchantID, leaves)
-		case "unconfirmed":
-			st, err = compileUnconfirmed(plan, merchantID, leaves)
-		case "first_payments":
-			st, err = compileFirstPayments(plan, merchantID, leaves)
-		case "buyers":
-			st, err = compileBuyers(plan, merchantID, leaves)
-		case "card_testing":
-			st, err = compileCardTesting(plan, merchantID, leaves)
-		case "members":
-			st, err = compileMembers(plan, merchantID, leaves, del, dunningPolicy)
-		case "member_moves":
-			st, err = compileMemberMoves(plan, merchantID, leaves, del, dunningPolicy)
-		case "depletion":
-			st, err = compileDepletion(plan, merchantID, leaves, burns)
-		default:
-			err = fmt.Errorf("metrics: family %s has no skeleton", fam)
+		if spec.Compile == nil {
+			return nil, fmt.Errorf("metrics: family %s has no skeleton", fam)
 		}
+		built, err := spec.Compile(compileContext{
+			plan:          plan,
+			merchantID:    merchantID,
+			fam:           fam,
+			spec:          spec,
+			leaves:        famLeaves[k],
+			periodStart:   k.periodStart,
+			prior:         k.prior,
+			burns:         burns,
+			del:           del,
+			dunningPolicy: dunningPolicy,
+		})
 		if err != nil {
 			return nil, err
 		}
-		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
-		if logFamilies[fam] {
-			st.usesLog = true
+		atEnd := plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
+		usesLog := logFamilies[fam]
+		for i := range built {
+			built[i].atEnd = atEnd
+			if usesLog {
+				built[i].usesLog = true
+			}
 		}
-		stmts = append(stmts, st)
+		stmts = append(stmts, built...)
 	}
 	return append(stmts, newRevenueRead(plan, merchantID).statements()...), nil
 }

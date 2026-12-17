@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Basis is what a program's ratio divides.
@@ -116,7 +118,7 @@ func AcquirerProgram(limitBPS int64) Program {
 
 // Applies reports whether p monitors a PSP on rail.
 func (p Program) Applies(rail billing.Rail) bool {
-	if rail != billing.RailNMI && rail != billing.RailStripe && rail != billing.RailCCBill {
+	if !rails.IsCardRail(models.Rail(rail)) {
 		return false
 	}
 	return p.Rail == "" || p.Rail == rail

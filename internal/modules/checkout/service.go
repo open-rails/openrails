@@ -357,7 +357,7 @@ func (s *Collector) processTierChangeStripe(
 	// The Stripe object is read once before anything is frozen: the item the
 	// change targets, and proof that Stripe bills the price the local
 	// subscription says it does. Nothing is written here.
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.deps.railsRegistry, models.RailStripe)
+	changer, ok := rails.As[rails.StripeSubscriptionChangeAdapter](s.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return nil, &TierChangeError{Code: billing.CodeServiceUnavailable, Message: "stripe subscription change adapter is not configured"}
 	}

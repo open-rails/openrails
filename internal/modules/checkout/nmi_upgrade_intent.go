@@ -192,7 +192,7 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingAction
 	if !ok {
 		return intents.Parked("tier change provider account is unavailable")
 	}
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](h.Collector.deps.railsRegistry, target.Rail)
+	changer, ok := rails.As[rails.NMIScheduleAdapter](h.Collector.deps.railsRegistry, target.Rail)
 	if !ok {
 		return intents.Parked("tier change provider account is unavailable")
 	}
@@ -356,7 +356,7 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingAction
 
 // scheduleMovable reads the schedule the upgrade moves and answers why it
 // could not move it: gone, billing another vault, or past another boundary.
-func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
+func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, changer rails.NMIScheduleAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
 	remote, err := changer.InspectSchedule(ctx, target, p.OldProviderSubscriptionID, p.Currency)
 	switch {
 	case err != nil:
@@ -380,7 +380,7 @@ func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, changer rail
 // decided from a fresh read of the schedule on every attempt, so an operation
 // admitted before a plan was linked converges once the link exists. A
 // schedule already at the target is left untouched.
-func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, in gen.BillingAction, p subscriptions.NMIUpgradePayload, send bool) error {
+func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, changer rails.NMIScheduleAdapter, target rails.PSPTarget, in gen.BillingAction, p subscriptions.NMIUpgradePayload, send bool) error {
 	cents, err := moneyutil.NativeToRailMinorExact(p.Currency, p.RecurringAmount)
 	if err != nil {
 		return err
@@ -468,7 +468,7 @@ func nmiScheduleBoundaryMatches(raw string, accepted time.Time) bool {
 // targetPlan is the named plan a named-plan schedule switches to: the plan
 // frozen at admission, else (an operation admitted before the price was
 // linked) the target price's current link, verified at NMI.
-func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
+func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, changer rails.NMIScheduleAdapter, target rails.PSPTarget, p subscriptions.NMIUpgradePayload) (string, error) {
 	price, err := h.Collector.deps.prices.GetByID(ctx, p.PriceID)
 	if err != nil {
 		return "", fmt.Errorf("load target price: %w", err)

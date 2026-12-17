@@ -132,6 +132,9 @@ type familySpec struct {
 	// Ahead: a flow takes only rows dated after the as-of instant: what is
 	// still to happen.
 	Ahead bool
+	// Compile builds the SQL statement(s) for this family. Non-SQL families
+	// (event store, revenue, forecast) leave Compile nil.
+	Compile func(compileContext) ([]stmt, error)
 }
 
 // Slice restricts a funnel measure to the rows whose dimensions take the

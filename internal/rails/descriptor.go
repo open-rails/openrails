@@ -262,6 +262,10 @@ type Descriptor struct {
 	// read back and checked for drift against the provider catalog.
 	SupportsCatalogSync bool
 
+	// IsCardRail reports whether this rail processes card-network payments
+	// subject to card dispute monitoring programs (NMI, CCBill, Stripe).
+	IsCardRail bool
+
 	// BrowserCSP declares the Content-Security-Policy origins this rail's
 	// browser fields load from.
 	BrowserCSP CSPSources
@@ -432,6 +436,7 @@ var descriptors = []Descriptor{
 		false,               // HostedSubscription
 		false,               // TierChangeProrationEstimate
 		true,                // SupportsCatalogSync
+		true,                // IsCardRail
 		CSPSources{
 			ScriptSrc:  nmiCSPOrigins,
 			FrameSrc:   nmiCSPOrigins,
@@ -484,6 +489,7 @@ var descriptors = []Descriptor{
 		true,         // HostedSubscription
 		false,        // TierChangeProrationEstimate
 		false,        // SupportsCatalogSync
+		true,         // IsCardRail
 		CSPSources{}, // BrowserCSP
 	},
 	{
@@ -535,6 +541,7 @@ var descriptors = []Descriptor{
 		false,               // HostedSubscription
 		true,                // TierChangeProrationEstimate
 		true,                // SupportsCatalogSync
+		true,                // IsCardRail
 		CSPSources{
 			ScriptSrc:  []string{"https://js.stripe.com", "https://*.js.stripe.com"},
 			FrameSrc:   []string{"https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"},
@@ -587,6 +594,7 @@ var descriptors = []Descriptor{
 		false,                 // HostedSubscription
 		false,                 // TierChangeProrationEstimate
 		false,                 // SupportsCatalogSync
+		false,                 // IsCardRail
 		CSPSources{},          // BrowserCSP
 	},
 }
@@ -695,6 +703,13 @@ func AccountParts(rail models.Rail, account string) map[string]string {
 func HasRemoteCustomer(rail models.Rail) bool {
 	d, ok := Lookup(rail)
 	return ok && d.HasRemoteCustomer
+}
+
+// IsCardRail reports whether rail processes card-network payments subject to
+// card dispute monitoring programs. Unknown rails: false.
+func IsCardRail(rail models.Rail) bool {
+	d, ok := Lookup(rail)
+	return ok && d.IsCardRail
 }
 
 // SupportsPSPs reports whether the rail participates in the

@@ -22,9 +22,9 @@ import (
 const customerIssuerReadTimeout = 2 * time.Second
 
 var (
-	_ rails.WriteReadinessChecker     = (*Rail)(nil)
-	_ rails.CardCheckoutAdapter       = (*Rail)(nil)
-	_ rails.SubscriptionChangeAdapter = (*Rail)(nil)
+	_ rails.WriteReadinessChecker = (*Rail)(nil)
+	_ rails.CardCheckoutAdapter   = (*Rail)(nil)
+	_ rails.NMIScheduleAdapter    = (*Rail)(nil)
 )
 
 func (r *Rail) receiptClient(ctx context.Context, target rails.PSPTarget) (*nmiint.NMIClient, error) {
@@ -307,7 +307,7 @@ func (r *Rail) FindSuccessfulSaleByOrder(ctx context.Context, target rails.PSPTa
 	return client.FindSuccessfulSaleByOrderID(ctx, orderID)
 }
 
-// SubscriptionChangeAdapter (NMI legacy schedule methods + unsupported Stripe stubs)
+// NMIScheduleAdapter (NMI legacy schedule methods)
 
 func (r *Rail) InspectSchedule(ctx context.Context, target rails.PSPTarget, subscriptionRef, currency string) (rails.ScheduleCheckResult, error) {
 	client, err := r.nmiClientForTarget(ctx, target)
@@ -380,28 +380,4 @@ func (r *Rail) VerifyNamedPlan(ctx context.Context, target rails.PSPTarget, plan
 		return false, nil
 	}
 	return true, nil
-}
-
-func (r *Rail) GetSubscriptionState(context.Context, rails.PSPTarget, string) (rails.StripeSubscriptionState, error) {
-	return rails.StripeSubscriptionState{}, errors.New("nmi does not support Stripe subscription state")
-}
-
-func (r *Rail) ChangeSubscriptionPrice(context.Context, rails.PSPTarget, rails.StripePriceChangeParams) (rails.StripeSubscriptionState, error) {
-	return rails.StripeSubscriptionState{}, errors.New("nmi does not support Stripe price changes")
-}
-
-func (r *Rail) CreateScheduleFromSubscription(context.Context, rails.PSPTarget, string, string) (rails.StripeScheduleState, error) {
-	return rails.StripeScheduleState{}, errors.New("nmi does not support Stripe schedules")
-}
-
-func (r *Rail) GetScheduleState(context.Context, rails.PSPTarget, string) (rails.StripeScheduleState, error) {
-	return rails.StripeScheduleState{}, errors.New("nmi does not support Stripe schedules")
-}
-
-func (r *Rail) SetSchedulePhases(context.Context, rails.PSPTarget, rails.StripeSchedulePhasesParams) (rails.StripeScheduleState, error) {
-	return rails.StripeScheduleState{}, errors.New("nmi does not support Stripe schedules")
-}
-
-func (r *Rail) ListActiveSubscriptions(context.Context, rails.PSPTarget, string) ([]rails.StripeSubscriptionSummary, error) {
-	return nil, errors.New("nmi does not support Stripe subscription summaries")
 }

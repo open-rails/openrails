@@ -12,8 +12,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/holds"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -51,62 +49,30 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 		return river.JobCancel(errors.New("psp transactions: psp_id is required"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	workCtx, release, acquired, err := acquirePSPTransactionsLock(ctx, w.Verifier.DB, mid, psp)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	return runPSPJob(ctx, pspJobConfig{
+		label:      "psp transactions",
+		db:         w.Verifier.DB,
+		log:        w.Verifier.Log,
+		verifier:   w.Verifier,
+		rails:      w.Rails,
+		lock:       acquirePSPTransactionsLock,
+		merchantID: job.Args.MerchantID,
+		pspID:      psp,
+		jobRow:     job.JobRow,
+		checkHeld:  true,
+		onError: func(err error) error {
+			return pspTransactionsOutcome(err, timeutil.FirstClock(w.Verifier.Clock).Now())
+		},
+	}, func(workCtx context.Context) error {
+		if job.Args.From.IsZero() {
+			return w.Verifier.ReadNewTransactions(workCtx, mid, psp)
 		}
-		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: lock check failed; snoozing",
-			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
-		return river.JobSnooze(pspReadLockErrorSnooze)
-	}
-	if !acquired {
-		// One live transactions worker runs per PSP at a time: another worker
-		// currently holds this PSP's transactions advisory lock.
-		return river.JobSnooze(pspReadLockContentionSnooze)
-	}
-	defer release()
-	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp transactions")
-	if err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-		return err
-	}
-	if held != nil {
-		// The PSP's catch-up reports the hold; this sleeps until a
-		// change of its configuration wakes it.
-		return holds.SleepPSPHeld(workCtx, job.JobRow)
-	}
-	if job.Args.From.IsZero() {
-		err = w.Verifier.ReadNewTransactions(workCtx, mid, psp)
-	} else {
-		err = w.Verifier.ReadTransactionsWindow(workCtx, mid, psp, job.Args.From, job.Args.To)
-	}
-	if err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp transactions: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-	}
-	return pspTransactionsOutcome(err, timeutil.FirstClock(w.Verifier.Clock).Now())
+		return w.Verifier.ReadTransactionsWindow(workCtx, mid, psp, job.Args.From, job.Args.To)
+	})
 }
 
 func pspTransactionsOutcome(err error, now time.Time) error {
-	if err == nil {
-		return nil
-	}
-	if reconcile.IsCredentialsRefused(err) {
-		return river.JobCancel(err)
-	}
-	if until, ok := reconcile.BackoffUntil(err); ok {
-		// The provider's pacing holds the account: read again once it may.
-		return river.JobSnooze(max(until.Sub(now), time.Second))
-	}
-	return err
+	return pspErrorOutcome(err, now)
 }
 
 // daily queues the read of every armed PSP on a rail with a registered

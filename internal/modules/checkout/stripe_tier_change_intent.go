@@ -205,11 +205,11 @@ func (h *StripeTierChangeAdapter) Verify(ctx context.Context, in gen.BillingActi
 	return h.advance(ctx, in, false)
 }
 
-func (h *StripeTierChangeAdapter) changer(in gen.BillingAction) (rails.SubscriptionChangeAdapter, rails.PSPTarget, error) {
+func (h *StripeTierChangeAdapter) changer(in gen.BillingAction) (rails.StripeSubscriptionChangeAdapter, rails.PSPTarget, error) {
 	if h.Collector == nil {
 		return nil, rails.PSPTarget{}, errors.New("tier change service unavailable")
 	}
-	ch, ok := rails.As[rails.SubscriptionChangeAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
+	ch, ok := rails.As[rails.StripeSubscriptionChangeAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return nil, rails.PSPTarget{}, errors.New("stripe subscription change adapter is not configured")
 	}
@@ -245,7 +245,7 @@ type stripeStepRun struct {
 	p        StripeTierChangePayload
 	progress *stripeTierChangeProgress
 	store    *intents.Store
-	changer  rails.SubscriptionChangeAdapter
+	changer  rails.StripeSubscriptionChangeAdapter
 	target   rails.PSPTarget
 	send     bool
 }
