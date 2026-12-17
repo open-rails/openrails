@@ -42,7 +42,7 @@ type CustomerMessageBrandParams struct {
 // The originating site brand key recorded for a customer notice: from the
 // fact's subscription's checkout session, else its invoice's checkout session
 // or metadata, else the customer's most recent checkout session that recorded
-// one. '' falls back to the merchant slug.
+// one. ” falls back to the merchant slug.
 func (q *Queries) CustomerMessageBrand(ctx context.Context, arg CustomerMessageBrandParams) (string, error) {
 	row := q.db.QueryRow(ctx, customerMessageBrand,
 		arg.MerchantID,
