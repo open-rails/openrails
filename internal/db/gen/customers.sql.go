@@ -427,13 +427,14 @@ const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
 SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
-LIMIT $4::int
+LIMIT $5::int OFFSET $4::int
 `
 
 type ListCustomersByIDRangeParams struct {
 	MerchantID uuid.UUID
 	Lo         uuid.UUID
 	Hi         uuid.UUID
+	RowOffset  int32
 	RowLimit   int32
 }
 
@@ -444,6 +445,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 		arg.MerchantID,
 		arg.Lo,
 		arg.Hi,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

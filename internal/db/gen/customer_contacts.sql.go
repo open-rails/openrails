@@ -466,15 +466,16 @@ SELECT n.merchant_id, n.customer_id, n.email, n.display_name, n.user_name, n.rep
 JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
 WHERE n.merchant_id = $1::uuid
   AND (n.email ILIKE $2::text OR n.user_name ILIKE $2::text OR n.display_name ILIKE $2::text)
-ORDER BY (lower(n.user_name) = lower($3::text) OR lower(n.email) = lower($3::text)) DESC NULLS LAST,
+ORDER BY COALESCE(lower(n.user_name) = lower($3::text) OR lower(n.email) = lower($3::text), false) DESC,
   c.created_at DESC, c.id DESC
-LIMIT $4::int
+LIMIT $5::int OFFSET $4::int
 `
 
 type SearchCustomerContactsOfCustomersParams struct {
 	MerchantID uuid.UUID
 	Pattern    string
 	Query      string
+	RowOffset  int32
 	RowLimit   int32
 }
 
@@ -484,6 +485,7 @@ func (q *Queries) SearchCustomerContactsOfCustomers(ctx context.Context, arg Sea
 		arg.MerchantID,
 		arg.Pattern,
 		arg.Query,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

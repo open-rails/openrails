@@ -117,7 +117,7 @@ func TestSearchCustomersFindsCustomersPastOtherPeople(t *testing.T) {
 	customers.add(dir.join("match"), start.Add(time.Hour))
 	customers.add(dir.join("matchnew"), start.Add(2*time.Hour))
 	live := Live{Lookup: dir, rows: customers}
-	found, err := live.SearchCustomers(t.Context(), mid, "match", 2)
+	found, err := live.SearchCustomers(t.Context(), mid, "match", 2, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"match", "matchnew"}, names(found), "the exact match, then the newest")
 }
@@ -135,7 +135,7 @@ func TestSearchCustomersOfALargeMerchantReadsTheDirectory(t *testing.T) {
 	customers.add(dir.join("other"), start.Add(2*time.Hour))
 	customers.add(dir.join("othernew"), start.Add(3*time.Hour))
 	live := Live{Lookup: dir, rows: customers}
-	found, err := live.SearchCustomers(t.Context(), mid, "other", 10)
+	found, err := live.SearchCustomers(t.Context(), mid, "other", 10, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"other", "othernew", "otherold"}, names(found))
 }
@@ -154,11 +154,11 @@ func TestSearchCustomersRefusesWhatItCannotReadInFull(t *testing.T) {
 		return Live{Lookup: dir, rows: customers}
 	}
 	// 999 matches are read in full: the one customer among them is found.
-	found, err := setup(searchWindow).SearchCustomers(t.Context(), mid, "crowd", 10)
+	found, err := setup(searchWindow).SearchCustomers(t.Context(), mid, "crowd", 10, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"crowdbuyer"}, names(found))
 	// 1,000 may hide more, AuthKit answering no more: refused, not partial.
-	_, err = setup(searchWindow+1).SearchCustomers(t.Context(), mid, "crowd", 10)
+	_, err = setup(searchWindow+1).SearchCustomers(t.Context(), mid, "crowd", 10, nil)
 	require.True(t, errors.Is(err, ErrSearchTooBroad), "%v", err)
 }
 
@@ -243,7 +243,7 @@ func TestServerAccountsNameOnlyCustomersWhoSignedInThere(t *testing.T) {
 	for i := range customerScan {
 		customers.add(uuid.New(), start.Add(-time.Duration(i+1)*time.Second))
 	}
-	large, err := live.SearchCustomers(t.Context(), mid, "shop", 10)
+	large, err := live.SearchCustomers(t.Context(), mid, "shop", 10, nil)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"shopalice", "shopassertedbob", "shopdave"}, names(large))
 	for _, username := range []string{"shopbob", "shopcarol"} {
@@ -276,8 +276,13 @@ func (c copied) Search(_ context.Context, _ billing.MerchantID, query string, li
 	return out, nil
 }
 
-func (c copied) SearchCustomers(ctx context.Context, m billing.MerchantID, query string, limit int) ([]Contact, error) {
-	return c.Search(ctx, m, query, limit)
+func (c copied) SearchCustomers(ctx context.Context, m billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
+	found, err := c.Search(ctx, m, query, len(c))
+	if err != nil {
+		return nil, err
+	}
+	found, err = eligible.contacts(ctx, found)
+	return found[:min(len(found), limit)], err
 }
 
 func TestLayeredReadsTheCopyOnlyForCustomersNoLiveSourceNames(t *testing.T) {
@@ -299,14 +304,14 @@ func TestLayeredReadsTheCopyOnlyForCustomersNoLiveSourceNames(t *testing.T) {
 	require.Equal(t, "keptalice", found[alice].Username, "a live source wins")
 	require.Equal(t, "keptdeclaredbob", found[bob].Username, "what the merchant declared, never his account")
 	require.Equal(t, "keptcarol", found[carol].Username)
-	all, err := d.SearchCustomers(t.Context(), mid, "kept", 10)
+	all, err := d.SearchCustomers(t.Context(), mid, "kept", 10, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"keptcarol", "keptdeclaredbob", "keptalice"}, names(all), "both answers, newest first")
-	exact, err := d.SearchCustomers(t.Context(), mid, "keptalice", 10)
+	exact, err := d.SearchCustomers(t.Context(), mid, "keptalice", 10, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"keptalice"}, names(exact))
 	for _, query := range []string{"stale", "keptbob"} {
-		none, err := d.SearchCustomers(t.Context(), mid, query, 10)
+		none, err := d.SearchCustomers(t.Context(), mid, query, 10, nil)
 		require.NoError(t, err)
 		require.Empty(t, none, "%q: neither a replaced copy nor an account that never signed in here", query)
 		people, err := d.Search(t.Context(), mid, query, 10)
