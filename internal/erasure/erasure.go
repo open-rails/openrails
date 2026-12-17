@@ -112,10 +112,10 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	)
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		// Capture the customer's key before EraseCustomerContact clears it so
-		// raw usage telemetry and rating failures attributed by key are scrubbed too.
-		if custRow, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: action.MerchantID, ID: customer}); err == nil && custRow.Key != nil {
-			customerKey = *custRow.Key
+		// Lock before touching checkouts, as settlement does. Keep the key
+		// for scrubbing usage telemetry and rating failures attributed by it.
+		if key, err := q.LockCustomerKeyForErasure(ctx, gen.LockCustomerKeyForErasureParams{MerchantID: action.MerchantID, CustomerID: customer}); err == nil && key != nil {
+			customerKey = *key
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
