@@ -311,9 +311,10 @@ type publishedNotice struct {
 		Label string `json:"label"`
 		URL   string `json:"url"`
 	} `json:"link"`
-	Locale   string `json:"locale"`
-	Brand    string `json:"brand"`
-	Livemode bool   `json:"livemode"`
+	Locale        string `json:"locale"`
+	Brand         string `json:"brand"`
+	Livemode      bool   `json:"livemode"`
+	EmailEligible *bool  `json:"email_eligible"`
 }
 
 func noticeContent(t *testing.T, data json.RawMessage) publishedNotice {
@@ -968,6 +969,8 @@ func TestNoticesFollowState(t *testing.T) {
 			items := accountNotices(t, inbox, a.alice.ID)
 			return len(items) == 1 && retriesLeftOf(t, items[0]) == *last.Data.RetriesLeft && items[0].ReadAt == nil
 		}, 20*time.Second, 20*time.Millisecond, "the last update shows")
+		item := accountNotices(t, inbox, a.alice.ID)[0]
+		require.Equal(t, ptr(false), noticeContent(t, item.Data).EmailEligible, "a retry arriving first is explicitly ineligible for email")
 		gate.allow(updates[0].ID, failed[0].ID)
 		noticesRedelivered(t, fleet, a.world)
 		items := accountNotices(t, inbox, a.alice.ID)

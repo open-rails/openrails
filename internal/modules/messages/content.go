@@ -18,6 +18,8 @@ type content struct {
 	// Livemode is false for a fact on a PSP that moves no real money, as
 	// Stripe marks a test event: the receiver decides whether to tell it.
 	Livemode bool `json:"livemode"`
+	// EmailEligible is the producer's email policy for the fact.
+	EmailEligible bool `json:"email_eligible"`
 }
 
 // contentField is message.Field: type "data" is a fact a sender does not
@@ -34,8 +36,9 @@ type contentLink struct {
 	URL   string `json:"url"`
 }
 
-func contentOf(m message.Message, brand string, livemode bool) content {
-	c := content{Title: m.Title, Body: m.Body, Fields: make([]contentField, len(m.Fields)), Locale: m.Locale, Brand: brand, Livemode: livemode}
+func contentOf(m message.Message, brand string, livemode, emailEligible bool) content {
+	c := content{Title: m.Title, Body: m.Body, Fields: make([]contentField, len(m.Fields)), Locale: m.Locale, Brand: brand,
+		Livemode: livemode, EmailEligible: emailEligible}
 	if m.Link != nil {
 		c.Link = &contentLink{Label: m.Link.Label, URL: m.Link.URL}
 	}

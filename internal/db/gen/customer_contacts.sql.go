@@ -15,29 +15,30 @@ import (
 const eraseCustomerContact = `-- name: EraseCustomerContact :exec
 WITH erased AS (
   INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, reported_at)
-  SELECT c.merchant_id, c.id, $3::timestamptz FROM billing.customers c
-  WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+  SELECT c.merchant_id, c.id, $1::timestamptz FROM billing.customers c
+  WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
   ON CONFLICT (merchant_id, customer_id) DO UPDATE SET email = NULL, display_name = NULL, user_name = NULL,
     reported_at = GREATEST(n.reported_at, EXCLUDED.reported_at), updated_at = now()
 )
 UPDATE billing.customers
 SET invoice_billing_contacts = NULL, key = NULL,
-    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL)
+    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL,
+    erased_at = COALESCE(erased_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND (erased_at IS NULL OR invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL)
 `
 
 type EraseCustomerContactParams struct {
+	ErasedAt   time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	ErasedAt   time.Time
 }
 
 // Empty the customer's contact, dated no earlier than its erasure so an older
 // report cannot restore it, its invoice billing contacts and the merchant's
-// key for it.
+// key for it. Mark the billing customer permanently erased for notices.
 func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerContactParams) error {
-	_, err := q.db.Exec(ctx, eraseCustomerContact, arg.MerchantID, arg.CustomerID, arg.ErasedAt)
+	_, err := q.db.Exec(ctx, eraseCustomerContact, arg.ErasedAt, arg.MerchantID, arg.CustomerID)
 	return err
 }
 
