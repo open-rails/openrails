@@ -38,58 +38,63 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	if err != nil {
 		return nil, err
 	}
-	cases, err := CasesOf(ctx, d, mid.UUID(), dunned...)
-	if err != nil {
-		return nil, err
+	var ids []uuid.UUID
+	var dues []time.Time
+	for _, sub := range dunned {
+		if sub.CurrentPeriodEndsAt != nil {
+			ids = append(ids, sub.ID)
+			dues = append(dues, sub.CurrentPeriodEndsAt.UTC())
+		}
+	}
+	inputs := make(map[uuid.UUID]gen.ListRenewalDeclinesRow, len(ids))
+	if len(ids) > 0 {
+		rows, err := d.Gen(ctx).ListRenewalDeclines(ctx, gen.ListRenewalDeclinesParams{MerchantID: mid.UUID(), SubscriptionIds: ids, DueAts: dues})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			inputs[row.SubscriptionID] = row
+		}
 	}
 	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return nil, err
 	}
 	now := timeutil.FirstClock(clocks...).Now()
-	var ids []uuid.UUID
-	var dues, starts []time.Time
-	subByID := make(map[uuid.UUID]*models.Subscription, len(dunned))
+	posture := postures.Posture(ctx, mid.UUID())
 	for _, sub := range dunned {
-		subByID[sub.ID] = sub
-		c, ok := cases[sub.ID]
-		if out[sub.ID], err = dunningOf(policy, sub, c, ok, prices[sub.PriceID], now); err != nil {
+		row := inputs[sub.ID]
+		c, ok := collection.CaseOf(gen.BillingInvoice{
+			ID:                       row.InvoiceID,
+			Origin:                   "subscription",
+			CollectionMethod:         row.CollectionMethod,
+			DueAt:                    row.DueAt,
+			PeriodStartsAt:           row.PeriodStartsAt,
+			PeriodEndsAt:             row.PeriodEndsAt,
+			NextCollectionAttemptAt:  row.NextCollectionAttemptAt,
+			DunningDeclines:          row.DunningDeclines,
+			DunningTransientDeclines: row.DunningTransientDeclines,
+			DunningDeclinedAt:        row.DunningDeclinedAt,
+			DunningAdvisedAt:         row.DunningAdvisedAt,
+			DunningWait:              row.DunningWait,
+			DunningEndsAt:            row.DunningEndsAt,
+			DunningResumedAt:         row.DunningResumedAt,
+			DunningRetryReason:       row.DunningRetryReason,
+			DunningScheduledWindow:   row.DunningScheduledWindow,
+		})
+		view, err := dunningOf(policy, sub, c, ok, prices[sub.PriceID], now)
+		if err != nil {
 			return nil, err
 		}
-		if sub.CurrentPeriodEndsAt != nil {
-			// A resumed case counts from its first own attempt: the
-			// provider's declines before it spend none of the case.
-			due, start := sub.CurrentPeriodEndsAt.UTC(), time.Time{}
-			if ok && c.ResumedAt != nil {
-				start = c.Start()
-			}
-			ids, dues, starts = append(ids, sub.ID), append(dues, due), append(starts, start)
-		}
-	}
-	posture := postures.Posture(ctx, mid.UUID())
-	if posture.Limited() {
-		for _, sub := range dunned {
-			view := out[sub.ID]
-			if view == nil || sub.CollectionPolicy == models.CollectionPolicyProvider {
-				continue
-			}
+		if posture.Limited() && sub.CollectionPolicy != models.CollectionPolicyProvider {
 			view.Paused = true
 			view.PauseReason = "automatic_collection_paused"
 			if posture.ReadOnly() {
 				view.PauseReason = string(billing.CodeProviderWritesDisabled)
 			}
 		}
-	}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := d.Gen(ctx).ListRenewalDeclines(ctx, gen.ListRenewalDeclinesParams{MerchantID: mid.UUID(), SubscriptionIds: ids, DueAts: dues, CaseStarts: starts, RowLimit: int32(len(ids))}) // #nosec G115 -- ids is at most one page (MaxPageLimit)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		c, ok := cases[row.SubscriptionID]
-		applyRenewalDecline(out[row.SubscriptionID], subByID[row.SubscriptionID], c, ok, row)
+		applyRenewalDecline(view, sub, c, ok, row)
+		out[sub.ID] = view
 	}
 	return out, nil
 }
