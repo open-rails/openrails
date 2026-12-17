@@ -130,6 +130,17 @@ func (t *table) keep(key string, value []byte, expires, now time.Time) []byte {
 	return t.entries[key].blob
 }
 
+func (t *table) deleteValue(key, value string, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	if e := t.entries[key]; e != nil && string(e.blob) == value {
+		t.drop(heap.Remove(&t.expiry, e.index).(*entry))
+		return true
+	}
+	return false
+}
+
 // held is the instant key's slot opens when that is after at; ok=false when
 // it is open.
 func (t *table) held(key string, at int64, now time.Time) (int64, bool) {
