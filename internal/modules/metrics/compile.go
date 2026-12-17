@@ -89,6 +89,7 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 	type famKey struct {
 		fam                Family
 		periodStart, prior bool
+		subscriberUnion    bool
 	}
 	famOrder := []famKey{}
 	famLeaves := map[famKey][]*Measure{}
@@ -99,7 +100,9 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 				continue
 			}
 			seen[leaf.Name] = true
-			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
+			union := !byCurrency(plan) && leaf.Unit == "count" &&
+				(leaf.Family == FamMRR || leaf.Family == FamMRRFlows || leaf.Family == FamMRRBase)
+			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior, subscriberUnion: union}
 			if _, ok := famLeaves[k]; !ok {
 				famOrder = append(famOrder, k)
 			}
@@ -122,7 +125,9 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
 			} else if fam == FamMRRFlows {
-				if byProducts(plan) {
+				if k.subscriberUnion {
+					st, err = compileSubscriberFlow(plan, merchantID, spec, leaves)
+				} else if byProducts(plan) {
 					st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
 				} else {
 					st, err = compileFlow(plan, merchantID, fam, spec, leaves)
@@ -143,18 +148,9 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			}
 			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
-			mrr, merr := compileMRR(plan, merchantID, leaves)
-			if merr != nil {
-				return nil, merr
-			}
-			for i := range mrr {
-				mrr[i].atEnd = plan.HasTime && !k.periodStart
-				mrr[i].usesLog = true
-			}
-			stmts = append(stmts, mrr...)
-			continue
+			st, err = compileMRR(plan, merchantID, leaves, k.subscriberUnion)
 		case "mrr_base":
-			st, err = compileMRRBase(plan, merchantID, leaves)
+			st, err = compileMRRBase(plan, merchantID, leaves, k.subscriberUnion)
 		case "expansion":
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
@@ -302,8 +298,7 @@ var merchantCols = map[Family]string{
 	FamNewSalesForecast: "p.merchant_id",
 }
 
-func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
-	var args []any
+func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure, args ...any) (stmt, error) {
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
 
 	sel := []string{}
@@ -843,7 +838,7 @@ func byDim(plan *Plan, dim string) bool {
 }
 
 func byCurrency(plan *Plan) bool {
-	return slices.Contains(plan.Dims, "currency") || plan.Filters["currency"] != nil
+	return slices.Contains(plan.Dims, "currency") || len(plan.Filters["currency"]) == 1
 }
 
 // trailingWindow is the three months ending at the end of the bucket

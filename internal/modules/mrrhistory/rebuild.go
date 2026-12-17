@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // ErrNoTransaction refuses MRR writes outside the transaction of the change
@@ -243,6 +244,25 @@ func RebuildCustomersMRR(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 			})
 		}
 
+		var nmiSubs []uuid.UUID
+		for _, s := range subs {
+			if s.CollectionPolicy == string(models.CollectionPolicyNMISchedule) && len(billsBySub[s.ID]) > 0 {
+				nmiSubs = append(nmiSubs, s.ID)
+			}
+		}
+		declinesBySub := make(map[uuid.UUID][]time.Time)
+		if len(nmiSubs) > 0 {
+			declines, err := q.ListNMIRebillDeclinesForMRR(ctx, gen.ListNMIRebillDeclinesForMRRParams{
+				MerchantID: merchantID, SubscriptionIds: nmiSubs,
+			})
+			if err != nil {
+				return fmt.Errorf("mrr: read NMI rebill declines: %w", err)
+			}
+			for _, decline := range declines {
+				declinesBySub[decline.SubscriptionID] = append(declinesBySub[decline.SubscriptionID], decline.AttemptedAt)
+			}
+		}
+
 		priorRows, err := q.ListPriorPaidSubscriptionsForCustomers(ctx, gen.ListPriorPaidSubscriptionsForCustomersParams{
 			MerchantID:  merchantID,
 			CustomerIds: ids,
@@ -285,6 +305,7 @@ func RebuildCustomersMRR(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 				ItemsBySub:         itemsBySub,
 				ChangesBySub:       changesBySub,
 				BillsBySub:         billsBySub,
+				NMIDeclinesBySub:   declinesBySub,
 				TermsBySub:         termsBySub,
 				Prices:             prices,
 				HistoryMarks:       historyMarks,
