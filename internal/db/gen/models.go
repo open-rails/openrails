@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed; all other actions are permanent.
+// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed, except provider stops referenced by open incident items; all other actions are permanent.
 type BillingAction struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -94,6 +94,8 @@ type BillingAction struct {
 	FailoverHop int16
 	// The terminal prior-hop action that authorized cascading to this hop.
 	FailoverFromActionID *uuid.UUID
+	// The earliest dispatch slot after a hold releases this action, on the database clock.
+	DispatchAt *time.Time
 }
 
 // A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
@@ -1092,6 +1094,18 @@ type BillingIncidentItem struct {
 	IntentIds []uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// The current inbox cycle and withdrawal progress of a merchant incident group.
+type BillingIncidentNoticeGroup struct {
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	Type             string
+	PspID            *uuid.UUID
+	Cycle            int64
+	OpenedAt         time.Time
+	Open             bool
+	WithdrawnThrough int64
 }
 
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.

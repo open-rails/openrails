@@ -368,9 +368,25 @@ WHERE type = sqlc.arg(type)::text AND merchant_id IS NOT DISTINCT FROM sqlc.narg
   AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND state = 'open' AND needs_person;
 
 -- name: LockNotice :exec
--- Serializes the deliveries of one notice to the end of the transaction: each
--- reads after the last committed, so a later read is a later state.
+-- Serializes reads of one notice and any group changes through commit.
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(key)::text, 0));
+
+-- name: GetIncidentNoticeGroup :one
+SELECT * FROM billing.incident_notice_groups
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = sqlc.arg(type)::text
+  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid;
+
+-- name: SetIncidentNoticeGroup :exec
+INSERT INTO billing.incident_notice_groups (merchant_id, type, psp_id, cycle, opened_at, open, withdrawn_through)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(type)::text, sqlc.narg(psp_id)::uuid, sqlc.arg(cycle)::bigint,
+        sqlc.arg(opened_at)::timestamptz, sqlc.arg(open)::boolean, 0)
+ON CONFLICT (merchant_id, type, psp_id) DO UPDATE
+SET cycle = EXCLUDED.cycle, opened_at = EXCLUDED.opened_at, open = EXCLUDED.open;
+
+-- name: RecordIncidentGroupWithdrawals :exec
+UPDATE billing.incident_notice_groups SET withdrawn_through = sqlc.arg(through)::bigint
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND withdrawn_through < sqlc.arg(through)::bigint;
 
 -- name: NoticeClock :one
 -- The database's clock now: a notice change's sequence, read under its lock.

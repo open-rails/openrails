@@ -42,21 +42,20 @@ func (q *Queries) ActionClaimHeld(ctx context.Context, arg ActionClaimHeldParams
 	return exists, err
 }
 
-const actionLeaseLeft = `-- name: ActionLeaseLeft :one
-SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+const actionDispatchWait = `-- name: ActionDispatchWait :one
+SELECT GREATEST(EXTRACT(EPOCH FROM GREATEST(lease_expires_at, dispatch_at) - now()), 0)::float8 AS seconds
 FROM billing.actions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
-type ActionLeaseLeftParams struct {
+type ActionDispatchWaitParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// How long the operation's lease still holds on the database's clock; zero
-// when it holds none.
-func (q *Queries) ActionLeaseLeft(ctx context.Context, arg ActionLeaseLeftParams) (float64, error) {
-	row := q.db.QueryRow(ctx, actionLeaseLeft, arg.MerchantID, arg.ID)
+// The later of the release slot and lease on the database's clock.
+func (q *Queries) ActionDispatchWait(ctx context.Context, arg ActionDispatchWaitParams) (float64, error) {
+	row := q.db.QueryRow(ctx, actionDispatchWait, arg.MerchantID, arg.ID)
 	var seconds float64
 	err := row.Scan(&seconds)
 	return seconds, err
@@ -204,7 +203,7 @@ WHERE actions.merchant_id = $4::uuid AND id = ANY($5::uuid[])
   AND billing.actions.collection_bound_at IS NULL
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
 type CancelActionsParams struct {
@@ -288,6 +287,7 @@ func (q *Queries) CancelActions(ctx context.Context, arg CancelActionsParams) ([
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -310,6 +310,7 @@ SET status = 'in_flight',
 WHERE pi.merchant_id = $2::uuid AND pi.id = $3
   AND pi.status IN ('pending', 'failed_retryable')
   AND (pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
+  AND (pi.dispatch_at IS NULL OR pi.dispatch_at <= now())
   AND CASE $5::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.next_attempt_at <= $4::timestamptz AND pi.blocked_by IS NULL
@@ -317,7 +318,7 @@ WHERE pi.merchant_id = $2::uuid AND pi.id = $3
         WHEN 'now' THEN true
         ELSE false
       END
-RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi.payment_id, pi.price_id, pi.payment_method_id, pi.customer_id, pi.invoice_id, pi.amount, pi.currency, pi.payload, pi.idempotency_key, pi.status, pi.attempts, pi.next_attempt_at, pi.lease_expires_at, pi.origin, pi.origin_reason, pi.actor, pi.last_failure_reason, pi.expires_at, pi.result_evidence, pi.created_at, pi.executed_at, pi.updated_at, pi.psp_id, pi.card_vault_id, pi.subject, pi.credential, pi.destructive_action_id, pi.sent_attempt, pi.approved_at, pi.approved_by, pi.approval_reason, pi.canceled_at, pi.canceled_by, pi.cancel_reason, pi.admitted_at, pi.blocked_by, pi.claim_token, pi.irreversible, pi.category, pi.checkout_session_id, pi.collection_bound_at, pi.failover_group_id, pi.failover_hop, pi.failover_from_action_id
+RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi.payment_id, pi.price_id, pi.payment_method_id, pi.customer_id, pi.invoice_id, pi.amount, pi.currency, pi.payload, pi.idempotency_key, pi.status, pi.attempts, pi.next_attempt_at, pi.lease_expires_at, pi.origin, pi.origin_reason, pi.actor, pi.last_failure_reason, pi.expires_at, pi.result_evidence, pi.created_at, pi.executed_at, pi.updated_at, pi.psp_id, pi.card_vault_id, pi.subject, pi.credential, pi.destructive_action_id, pi.sent_attempt, pi.approved_at, pi.approved_by, pi.approval_reason, pi.canceled_at, pi.canceled_by, pi.cancel_reason, pi.admitted_at, pi.blocked_by, pi.claim_token, pi.irreversible, pi.category, pi.checkout_session_id, pi.collection_bound_at, pi.failover_group_id, pi.failover_hop, pi.failover_from_action_id, pi.dispatch_at
 `
 
 type ClaimActionByIDParams struct {
@@ -397,6 +398,7 @@ func (q *Queries) ClaimActionByID(ctx context.Context, arg ClaimActionByIDParams
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
@@ -408,8 +410,9 @@ SET lease_expires_at = now() + make_interval(secs => $1::float8),
     updated_at = now()
 WHERE actions.merchant_id = $2::uuid AND id = $3
   AND status = 'unknown_needs_verify'
+  AND (dispatch_at IS NULL OR dispatch_at <= now())
   AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
 type ClaimUnknownActionByIDParams struct {
@@ -475,6 +478,7 @@ func (q *Queries) ClaimUnknownActionByID(ctx context.Context, arg ClaimUnknownAc
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
@@ -701,7 +705,7 @@ WHERE billing.actions.merchant_id = $5::uuid
   AND billing.actions.collection_bound_at IS NULL
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
 type DiscardActionsParams struct {
@@ -785,6 +789,7 @@ func (q *Queries) DiscardActions(ctx context.Context, arg DiscardActionsParams) 
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -905,7 +910,7 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN now()
         ELSE billing.actions.updated_at
     END
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
 type EnqueueActionParams struct {
@@ -1038,6 +1043,7 @@ func (q *Queries) EnqueueAction(ctx context.Context, arg EnqueueActionParams) (B
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
@@ -1184,7 +1190,7 @@ func (q *Queries) FreezeSolanaPullAgreement(ctx context.Context, arg FreezeSolan
 }
 
 const getAction = `-- name: GetAction :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions WHERE actions.merchant_id = $2::uuid AND id = $1
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions WHERE actions.merchant_id = $2::uuid AND id = $1
 `
 
 type GetActionParams struct {
@@ -1245,12 +1251,13 @@ func (q *Queries) GetAction(ctx context.Context, arg GetActionParams) (BillingAc
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getActionByIdempotencyKey = `-- name: GetActionByIdempotencyKey :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -1312,12 +1319,13 @@ func (q *Queries) GetActionByIdempotencyKey(ctx context.Context, arg GetActionBy
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getActiveNMIScheduleTakeover = `-- name: GetActiveNMIScheduleTakeover :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'nmi_schedule_takeover'
@@ -1383,12 +1391,13 @@ func (q *Queries) GetActiveNMIScheduleTakeover(ctx context.Context, arg GetActiv
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getLatestActionByFailoverGroup = `-- name: GetLatestActionByFailoverGroup :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND failover_group_id = $2::uuid
 ORDER BY failover_hop DESC
@@ -1453,12 +1462,13 @@ func (q *Queries) GetLatestActionByFailoverGroup(ctx context.Context, arg GetLat
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getLatestManualRebillForPeriod = `-- name: GetLatestManualRebillForPeriod :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'manual_rebill'
@@ -1528,12 +1538,13 @@ func (q *Queries) GetLatestManualRebillForPeriod(ctx context.Context, arg GetLat
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getLatestSubscriptionCollectionForPeriod = `-- name: GetLatestSubscriptionCollectionForPeriod :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'subscription_collection'
@@ -1600,12 +1611,13 @@ func (q *Queries) GetLatestSubscriptionCollectionForPeriod(ctx context.Context, 
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getLatestSystemInvoiceCollection = `-- name: GetLatestSystemInvoiceCollection :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND invoice_id = $2::uuid
   AND intent_type = 'invoice_collection'
@@ -1674,12 +1686,13 @@ func (q *Queries) GetLatestSystemInvoiceCollection(ctx context.Context, arg GetL
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getLiveTierChangeAction = `-- name: GetLiveTierChangeAction :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type IN ('initial_membership', 'stripe_subscription_item'))
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
@@ -1747,12 +1760,13 @@ func (q *Queries) GetLiveTierChangeAction(ctx context.Context, arg GetLiveTierCh
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getRefundIntentByReservation = `-- name: GetRefundIntentByReservation :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND intent_type = $3::text AND payload->>'reservation_id' = $4::text
 `
@@ -1823,12 +1837,13 @@ func (q *Queries) GetRefundIntentByReservation(ctx context.Context, arg GetRefun
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getUnresolvedManualRebill = `-- name: GetUnresolvedManualRebill :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'manual_rebill'
@@ -1897,12 +1912,13 @@ func (q *Queries) GetUnresolvedManualRebill(ctx context.Context, arg GetUnresolv
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const getUnresolvedSubscriptionCollection = `-- name: GetUnresolvedSubscriptionCollection :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'subscription_collection'
@@ -1968,6 +1984,7 @@ func (q *Queries) GetUnresolvedSubscriptionCollection(ctx context.Context, arg G
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
@@ -2190,7 +2207,7 @@ func (q *Queries) LatestSubscriptionIntent(ctx context.Context, arg LatestSubscr
 }
 
 const listActions = `-- name: ListActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE actions.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
   AND ($3::text IS NULL OR rail = $3::text)
   AND ($4::text IS NULL OR intent_type = $4::text)
@@ -2276,6 +2293,7 @@ func (q *Queries) ListActions(ctx context.Context, arg ListActionsParams) ([]Bil
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2288,7 +2306,7 @@ func (q *Queries) ListActions(ctx context.Context, arg ListActionsParams) ([]Bil
 }
 
 const listActionsByFailoverGroup = `-- name: ListActionsByFailoverGroup :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND failover_group_id = $2::uuid
 ORDER BY failover_hop ASC
@@ -2358,6 +2376,7 @@ func (q *Queries) ListActionsByFailoverGroup(ctx context.Context, arg ListAction
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2370,7 +2389,7 @@ func (q *Queries) ListActionsByFailoverGroup(ctx context.Context, arg ListAction
 }
 
 const listActionsForCancel = `-- name: ListActionsForCancel :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE actions.merchant_id = $1::uuid
   AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
   AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
@@ -2461,6 +2480,7 @@ func (q *Queries) ListActionsForCancel(ctx context.Context, arg ListActionsForCa
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2473,7 +2493,7 @@ func (q *Queries) ListActionsForCancel(ctx context.Context, arg ListActionsForCa
 }
 
 const listCCBillRefundsOfSubscription = `-- name: ListCCBillRefundsOfSubscription :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid AND intent_type = 'refund' AND rail = 'ccbill'
   AND ltrim(payload ->> 'provider_target', '0') = ltrim($2::text, '0')
 `
@@ -2544,6 +2564,7 @@ func (q *Queries) ListCCBillRefundsOfSubscription(ctx context.Context, arg ListC
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2556,7 +2577,7 @@ func (q *Queries) ListCCBillRefundsOfSubscription(ctx context.Context, arg ListC
 }
 
 const listCompletedManualRebillPaymentCoverage = `-- name: ListCompletedManualRebillPaymentCoverage :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at, i.failover_group_id, i.failover_hop, i.failover_from_action_id, p.id AS covered_payment_id, p.customer_id AS paid_customer_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at, i.failover_group_id, i.failover_hop, i.failover_from_action_id, i.dispatch_at, p.id AS covered_payment_id, p.customer_id AS paid_customer_id,
        p.psp_id AS paid_psp_id, p.subscription_id AS paid_subscription_id,
        p.rail AS paid_rail, p.transaction_id AS paid_transaction_id, (SELECT l.price_id FROM billing.invoice_lines l WHERE l.merchant_id=p.merchant_id AND l.invoice_id=p.invoice_id AND l.price_id=i.price_id LIMIT 1) AS paid_price_id,
        p.amount AS paid_amount, p.currency AS paid_currency
@@ -2651,6 +2672,7 @@ func (q *Queries) ListCompletedManualRebillPaymentCoverage(ctx context.Context, 
 			&i.BillingAction.FailoverGroupID,
 			&i.BillingAction.FailoverHop,
 			&i.BillingAction.FailoverFromActionID,
+			&i.BillingAction.DispatchAt,
 			&i.CoveredPaymentID,
 			&i.PaidCustomerID,
 			&i.PaidPspID,
@@ -2672,7 +2694,7 @@ func (q *Queries) ListCompletedManualRebillPaymentCoverage(ctx context.Context, 
 }
 
 const listLiveProviderOperations = `-- name: ListLiveProviderOperations :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND id > $2::uuid
   AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
@@ -2746,6 +2768,7 @@ func (q *Queries) ListLiveProviderOperations(ctx context.Context, arg ListLivePr
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2763,6 +2786,7 @@ WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_veri
   AND next_attempt_at < $1::timestamptz
   AND (next_attempt_at, id) > ($2::timestamptz, $3::uuid)
   AND (lease_expires_at IS NULL OR lease_expires_at < now() - make_interval(secs => $4::float8))
+  AND (dispatch_at IS NULL OR dispatch_at < now() - make_interval(secs => $4::float8))
 ORDER BY next_attempt_at, id
 LIMIT $5::int
 `
@@ -2782,8 +2806,8 @@ type ListOverdueProviderOperationsRow struct {
 }
 
 // CROSS-MERCHANT: live operations whose next attempt ended before before (on
-// the business clock) and whose lease, if any, ended more than
-// lease_grace_seconds ago (on the database clock), oldest first from the
+// the business clock) and whose lease and release slot, if any, ended more
+// than lease_grace_seconds ago (on the database clock), oldest first from the
 // (after_at, after_id) cursor: each one's wake should have run it by then.
 // Operations blocked on a cause have no wake.
 func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOverdueProviderOperationsParams) ([]ListOverdueProviderOperationsRow, error) {
@@ -2813,7 +2837,7 @@ func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOve
 }
 
 const listRebillTermOwners = `-- name: ListRebillTermOwners :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at, i.failover_group_id, i.failover_hop, i.failover_from_action_id
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at, i.failover_group_id, i.failover_hop, i.failover_from_action_id, i.dispatch_at
 FROM billing.actions i
 JOIN billing.subscriptions s ON s.id=i.subscription_id AND s.merchant_id=i.merchant_id
 WHERE i.merchant_id=$1::uuid
@@ -2894,6 +2918,7 @@ func (q *Queries) ListRebillTermOwners(ctx context.Context, arg ListRebillTermOw
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2906,7 +2931,7 @@ func (q *Queries) ListRebillTermOwners(ctx context.Context, arg ListRebillTermOw
 }
 
 const listRetainedInitialEnrollmentsForArchive = `-- name: ListRetainedInitialEnrollmentsForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id=$1::uuid AND intent_type='initial_membership'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -2977,6 +3002,7 @@ func (q *Queries) ListRetainedInitialEnrollmentsForArchive(ctx context.Context, 
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2989,7 +3015,7 @@ func (q *Queries) ListRetainedInitialEnrollmentsForArchive(ctx context.Context, 
 }
 
 const listRetainedOperationsForArchive = `-- name: ListRetainedOperationsForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id=$1::uuid AND intent_type=ANY($2::text[])
   AND ($3::uuid IS NULL OR id>$3::uuid)
 ORDER BY id LIMIT $4::int
@@ -3066,6 +3092,7 @@ func (q *Queries) ListRetainedOperationsForArchive(ctx context.Context, arg List
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3078,7 +3105,7 @@ func (q *Queries) ListRetainedOperationsForArchive(ctx context.Context, arg List
 }
 
 const listRetainedSalesForArchive = `-- name: ListRetainedSalesForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id=$1::uuid AND intent_type='card_sale'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -3149,6 +3176,7 @@ func (q *Queries) ListRetainedSalesForArchive(ctx context.Context, arg ListRetai
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3161,7 +3189,7 @@ func (q *Queries) ListRetainedSalesForArchive(ctx context.Context, arg ListRetai
 }
 
 const listRetainedSubscriptionCollectionsForArchive = `-- name: ListRetainedSubscriptionCollectionsForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id=$1::uuid AND intent_type='subscription_collection'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -3232,6 +3260,7 @@ func (q *Queries) ListRetainedSubscriptionCollectionsForArchive(ctx context.Cont
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3244,7 +3273,7 @@ func (q *Queries) ListRetainedSubscriptionCollectionsForArchive(ctx context.Cont
 }
 
 const listStuckActions = `-- name: ListStuckActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE actions.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= $2::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= $2::timestamptz)
    OR (status IN ('in_flight', 'unknown_needs_verify') AND created_at <= $3::timestamptz)
@@ -3337,6 +3366,7 @@ func (q *Queries) ListStuckActions(ctx context.Context, arg ListStuckActionsPara
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3443,7 +3473,7 @@ func (q *Queries) LockActionCustomers(ctx context.Context, arg LockActionCustome
 }
 
 const lockActionForCollectionCompletion = `-- name: LockActionForCollectionCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE id = $1::uuid AND merchant_id = $2::uuid
   AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
 FOR UPDATE
@@ -3509,12 +3539,13 @@ func (q *Queries) LockActionForCollectionCompletion(ctx context.Context, arg Loc
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const lockActionForFailover = `-- name: LockActionForFailover :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 FOR UPDATE
@@ -3578,12 +3609,13 @@ func (q *Queries) LockActionForFailover(ctx context.Context, arg LockActionForFa
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const lockActionForInitialEnrollmentCompletion = `-- name: LockActionForInitialEnrollmentCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='initial_membership'
 FOR UPDATE
 `
@@ -3646,12 +3678,13 @@ func (q *Queries) LockActionForInitialEnrollmentCompletion(ctx context.Context, 
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const lockActionForSaleCompletion = `-- name: LockActionForSaleCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='card_sale'
 FOR UPDATE
 `
@@ -3714,12 +3747,13 @@ func (q *Queries) LockActionForSaleCompletion(ctx context.Context, arg LockActio
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
 
 const lockActionForTierCompletion = `-- name: LockActionForTierCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid
   AND intent_type = 'tier_change' AND rail <> 'solana'
 FOR UPDATE
@@ -3784,6 +3818,7 @@ func (q *Queries) LockActionForTierCompletion(ctx context.Context, arg LockActio
 		&i.FailoverGroupID,
 		&i.FailoverHop,
 		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }

@@ -19,6 +19,7 @@ WITH claimed AS MATERIALIZED (
       AND a.psp_id = sqlc.arg(psp_id)::uuid
       AND a.status = 'unknown_needs_verify'
       AND a.blocked_by IS NULL
+      AND (a.dispatch_at IS NULL OR a.dispatch_at <= now())
       AND a.intent_type <> 'method_delete'
       AND (a.id = sqlc.arg(trigger_id)::uuid OR a.next_attempt_at <= sqlc.arg(due_before)::timestamptz)
       AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())

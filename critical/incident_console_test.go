@@ -15,15 +15,18 @@ import (
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/retention"
 )
 
 // raised raises in in alpha with items and names the incident.
@@ -279,6 +282,26 @@ func TestIncidentItemActions(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S179/a-failed-schedule-stop-is-offered-again-and-its-retry-stops-the-schedule-once", func(t *testing.T) {
+		t.Run("already-pruned", func(t *testing.T) {
+			o := newOrphanedSchedule(t, true)
+			mid := o.a.alpha.MerchantID()
+			setWritePosture(t, o.a.world, "readonly", mid)
+			first := o.approved(t)
+			require.Equal(t, billing.IncidentActionQueued, first.Outcome)
+			require.Len(t, first.Operations, 1)
+			o.cancel(t, first.Operations)
+			tag, err := o.a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{o.a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", mid.UUID(), first.Operations[0].UUID())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			require.True(t, o.p.core.ScheduleLive(o.schedule))
+
+			retry := o.approved(t)
+			require.Equal(t, billing.IncidentActionQueued, retry.Outcome, "a missing stop cannot complete the approval")
+			require.Len(t, retry.Operations, 1)
+			require.NotEqual(t, first.Operations, retry.Operations)
+			o.stopsRun(t)
+		})
+
 		o := newOrphanedSchedule(t, true)
 		setWritePosture(t, o.a.world, "readonly", o.a.alpha.MerchantID())
 		stop := []string{string(incidents.ActionCancelProviderSchedule)}
@@ -295,6 +318,26 @@ func TestIncidentItemActions(t *testing.T) {
 		require.True(t, failed.ActionFailed)
 		require.Equal(t, first.Operations, failed.FailedOperations)
 		require.Equal(t, stop, failed.Actions)
+		database := incidentDB(t, o.a.world)
+		mid := o.a.alpha.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		cleanupAt := o.a.clock.Now().Add(retention.ProviderWrites + 24*time.Hour)
+		sweep := func() {
+			t.Helper()
+			_, err := database.Gen(ctx).DeleteFinishedOutboxIntentsBefore(ctx, gen.DeleteFinishedOutboxIntentsBeforeParams{
+				MerchantID: mid.UUID(), Cutoff: cleanupAt.Add(-retention.ProviderWrites), RowLimit: 100,
+			})
+			require.NoError(t, err)
+		}
+		for _, op := range opsOf(t, o.a.world, "provider_cancel") {
+			require.True(t, cleanupAt.After(op.UpdatedAt.Add(retention.ProviderWrites)))
+		}
+		sweep()
+		failed = itemOf(t, o.a, o.a.aliceToken, o.incident)
+		assert.True(t, failed.ActionFailed, "retention keeps the open item's failed stop")
+		assert.Equal(t, first.Operations, failed.FailedOperations)
+		assert.Equal(t, stop, failed.Actions)
+
 		// Approved again it queues a stop of its own; approved a third time
 		// while that one waits, it answers it and queues nothing.
 		retry := o.approved(t)
@@ -303,7 +346,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.NotEqual(t, first.Operations, retry.Operations, "a new stop, not the canceled one")
 		again := o.approved(t)
 		require.Equal(t, retry.Operations, again.Operations)
-		require.Len(t, o.stops(t), 3, "the cancel's, the approval's and its retry's")
+		require.ElementsMatch(t, append(first.Operations, retry.Operations...), o.stops(t))
 		require.Empty(t, itemOf(t, o.a, o.a.aliceToken, o.incident).Actions)
 
 		// Writes on: NMI deletes the schedule once, and the record clears as
@@ -314,6 +357,8 @@ func TestIncidentItemActions(t *testing.T) {
 		f := incidentByID(t, o.a.alpha, o.incident)
 		require.Equal(t, billing.IncidentResolved, f.Status)
 		require.NotNil(t, f.ResolvedBy, "as its approver's")
+		sweep()
+		require.Empty(t, o.stops(t), "finished stops are reclaimable after the item resolves")
 	})
 
 	t.Run("OR-J06-S180/a-schedule-stop-is-refused-while-another-stop-of-it-may-still-run", func(t *testing.T) {
