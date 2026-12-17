@@ -3,11 +3,14 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +27,41 @@ import (
 
 // rollupTables are the rollups, in the job's order.
 var rollupTables = []string{"usage_periods", "usage_history", "limit_usage"}
+
+// observedRollup pauses after each committed write for the reader to check it.
+type observedRollup struct {
+	driver.Conn
+	now      time.Time
+	wrote    chan struct{}
+	readDone chan struct{}
+}
+
+func (c *observedRollup) Query(ctx context.Context, query string, args ...any) (driver.Rows, error) {
+	if query == "SELECT now64(6)" && !c.now.IsZero() {
+		query = fmt.Sprintf("SELECT fromUnixTimestamp64Micro(%d, 'UTC')", c.now.UnixMicro())
+	}
+	return c.Conn.Query(ctx, query, args...)
+}
+
+func (c *observedRollup) Exec(ctx context.Context, query string, args ...any) error {
+	if err := c.Conn.Exec(ctx, query, args...); err != nil {
+		return err
+	}
+	if c.wrote == nil {
+		return nil
+	}
+	select {
+	case c.wrote <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-c.readDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // seedUsage takes alpha's event whose id is source again as a new event,
 // id, as if the store had taken it at at.
@@ -266,34 +304,59 @@ func TestUsageRollup(t *testing.T) {
 		alice, _ := fundedCustomer(t, w)
 		bob, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(alice, "alice", 1), walletInput(bob, "bob", 2))
-		// Raw events across two hours of windows, the store's first.
-		now := storeNow(t, w)
+		// The last four seeded windows become due for recheck between the
+		// two clock readings. The original events remain in the raw tail.
+		now := storeNow(t, w).Truncate(eventstore.RollupWindow)
+		first := now.Add(-eventstore.RecheckAfter - 24*eventstore.RollupWindow)
 		for k := range 24 {
-			seedUsage(t, w, []string{"alice", "bob"}[k%2], now.Add(time.Duration(k)*time.Second-time.Duration(k+1)*5*time.Minute), fmt.Sprintf("seed-%d", k))
+			seedUsage(t, w, []string{"alice", "bob"}[k%2], first.Add(time.Duration(k)*eventstore.RollupWindow), fmt.Sprintf("seed-%d", k))
 		}
 		want := billedAs(rawSums(t, w, everything))
 		require.Equal(t, billedUsage{Requests: 26, Quantity: qty("39"), PeriodQuantity: qty("39"), Units: qty("39")}, want, "the quota's usage is its limit units in the store")
 
-		// Every read while the job rolls them up is the raw events' sums: a
-		// window's totals and the mark past it land together.
+		// Read after each write while the job runs: a window's totals and
+		// the mark past it must land together.
 		store, ctx := usageStore(t, w)
-		var rolled error
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			rolled = store.RollUp(ctx)
-		}()
-		reads := 0
-		for running := true; running; reads++ {
-			select {
-			case <-done:
-				running = false
-			default:
+		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		conn := &observedRollup{Conn: w.deps.ClickHouse}
+		observed, err := eventstore.Open(ctx, conn, w.schema, eventstore.Options{Validate: true})
+		require.NoError(t, err)
+		require.Equal(t, want, readUsageIn(t, ctx, w, w.alpha.MerchantID()), "before any rollup")
+		run := func(at time.Time) {
+			passCtx, stop := context.WithCancel(ctx)
+			var rolling sync.WaitGroup
+			defer func() {
+				stop()
+				rolling.Wait()
+			}()
+			conn.now = at
+			conn.wrote, conn.readDone = make(chan struct{}), make(chan struct{})
+			var rolled error
+			rolling.Go(func() {
+				defer close(conn.wrote)
+				rolled = observed.RollUp(passCtx)
+			})
+			reads := 0
+			for range conn.wrote {
+				reads++
+				require.Equal(t, want, readUsageIn(t, passCtx, w, w.alpha.MerchantID()), "read %d during rollup at %s", reads, at)
+				select {
+				case conn.readDone <- struct{}{}:
+				case <-passCtx.Done():
+					t.Fatal(passCtx.Err())
+				}
 			}
-			require.Equal(t, want, readUsage(t, w, w.alpha.MerchantID()), "read %d while the job runs", reads)
+			require.NoError(t, rolled)
+			require.Positive(t, reads, "read the usage while the job ran")
+			checked := at.Add(-eventstore.RecheckAfter-eventstore.RollupWindow).Unix() / int64(eventstore.RollupWindow/time.Second)
+			for _, table := range rollupTables {
+				mark := storeInts(t, w, "SELECT toString(max(checked_through)) FROM {db}."+table+" WHERE ingest_window = 0 AND merchant_id = toUUID('00000000-0000-0000-0000-000000000000')")
+				require.Equal(t, checked, mark[0], table)
+			}
 		}
-		require.NoError(t, rolled)
-		t.Logf("%d reads while the job rolled up", reads)
+		run(now.Add(-4 * eventstore.RollupWindow))
+		run(now)
 		mark := rollupMark(t, w)
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w))
 		require.GreaterOrEqual(t, rolledSums(t, w).Requests, int64(24), "the seeded windows are rolled up")
@@ -302,7 +365,7 @@ func TestUsageRollup(t *testing.T) {
 		// was, row for row and part for part.
 		holdMerges(t, w)
 		before := rollupState(t, w)
-		require.NoError(t, store.Rebuild(ctx, now.Add(-2*time.Hour-5*time.Minute), now))
+		require.NoError(t, store.Rebuild(ctx, first, now))
 		require.Equal(t, before, rollupState(t, w))
 		require.Equal(t, want, readUsage(t, w, w.alpha.MerchantID()))
 	})
