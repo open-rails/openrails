@@ -10,7 +10,6 @@ import { useConfigurationEdit } from "./configuration-edit"
 import {
   EditActions,
   ReadOnlyNotice,
-  RefusedRevisionNotice,
   SettingDetail,
   SettingEditField,
 } from "./setting-fields"
@@ -24,7 +23,6 @@ export function MerchantSettingsTab() {
   return (
     <div className="grid gap-10">
       <ReadOnlyNotice />
-      <RefusedRevisionNotice configuration={data} />
       <MerchantProfileForm configuration={data} edits={edits} />
       <RepriceNoticeWindowForm configuration={data} edits={edits} />
     </div>

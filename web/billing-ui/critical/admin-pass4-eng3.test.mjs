@@ -867,6 +867,11 @@ describe("Pass-4 Engineer 3 regressions (Incidents, Ops, Imports, Settings)", ()
     assert.ok(refusedHtml.includes("Revision 3 of this configuration was refused"))
     assert.ok(refusedHtml.includes("revision 2 still is"))
     assert.ok(refusedHtml.includes("expected_revision: 3"))
+    assert.ok(
+      refusedHtml.includes(
+        "openrails apply-merchant-config --merchant &lt;merchant&gt; -f"
+      )
+    )
 
     const pspsHtml = renderWithServices(React.createElement(PSPSettingsPage), {
       pathname: "/admin/billing/settings/psps",

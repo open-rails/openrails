@@ -5,7 +5,6 @@ import { useQuery } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import { Label } from "#orba/components/ui/label"
-import type { MerchantConfigurationState } from "#orck/wire"
 
 // ReadOnlyNotice explains the missing edit controls when the merchant's
 // configuration comes from a file.
@@ -22,16 +21,16 @@ export function ReadOnlyNotice() {
   )
 }
 
-// RefusedRevisionNotice stays while the merchant document's newest revision
-// is refused: the console edits the served revision, so the repair is the
-// CLI's update naming the refused one, or a fix in Vault.
-export function RefusedRevisionNotice({
-  configuration,
-}: {
-  configuration: MerchantConfigurationState
-}) {
-  const refused = configuration.refused_revision
-  if (!refused) return null
+// RefusedRevisionNotice stays on every page that edits the merchant
+// document while its newest revision is refused: the console edits the served
+// revision, so the repair is the CLI's update naming the refused one, or a
+// fix in Vault.
+export function RefusedRevisionNotice() {
+  const { adminQueries } = useAdminServices()
+
+  const { data } = useQuery(adminQueries.merchantConfiguration())
+  const refused = data?.refused_revision
+  if (!data || !refused) return null
   return (
     <div
       role="status"
@@ -39,7 +38,7 @@ export function RefusedRevisionNotice({
     >
       <p className="font-medium">
         Revision {refused} of this configuration was refused and is not served;
-        revision {configuration.revision} still is.
+        revision {data.revision} still is.
       </p>
       <p className="mt-1 text-muted-foreground">
         Edits here are refused until it is replaced. Correct it in Vault, or
