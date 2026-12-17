@@ -62,7 +62,7 @@ func (s *Service) CustodianScopeByKey(ctx context.Context, id billing.MerchantID
 	if s == nil || s.pool == nil || id.IsZero() || key == "" {
 		return CustodianScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return CustodianScope{}, false, err
 	}
@@ -79,7 +79,7 @@ func (s *Service) CustodianScopeByID(ctx context.Context, id billing.MerchantID,
 	if s == nil || s.pool == nil || id.IsZero() || custodianID == uuid.Nil {
 		return CustodianScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return CustodianScope{}, false, err
 	}
@@ -96,7 +96,7 @@ func (s *Service) CustodianScopeByIdentity(ctx context.Context, id billing.Merch
 	if s == nil || s.pool == nil || id.IsZero() || kind == "" || accountID == "" {
 		return CustodianScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return CustodianScope{}, false, err
 	}

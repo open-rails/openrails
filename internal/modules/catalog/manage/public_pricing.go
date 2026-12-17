@@ -5,25 +5,134 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
 )
+
+const publicPricingCacheTTL = 45 * time.Second
+
+type publicPricingKey struct {
+	merchantID billing.MerchantID
+	slug       string
+}
+
+type publicPricingEntry struct {
+	table     *billing.PublicPricingTable
+	expiresAt time.Time
+}
+
+type publicPricingCache struct {
+	mu      sync.RWMutex
+	entries map[publicPricingKey]publicPricingEntry
+	now     func() time.Time
+}
+
+func newPublicPricingCache() *publicPricingCache {
+	return &publicPricingCache{
+		entries: make(map[publicPricingKey]publicPricingEntry),
+		now:     time.Now, //openrails:clock in-memory cache TTL uses physical wall clock
+	}
+}
+
+func (c *publicPricingCache) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now() //openrails:clock in-memory cache TTL uses physical wall clock
+}
+
+func (c *publicPricingCache) get(mid billing.MerchantID, slug string) (*billing.PublicPricingTable, bool) {
+	if c == nil {
+		return nil, false
+	}
+	now := c.currentTime()
+	c.mu.RLock()
+	entry, ok := c.entries[publicPricingKey{merchantID: mid, slug: slug}]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return clonePublicPricingTable(entry.table), true
+}
+
+func (c *publicPricingCache) set(mid billing.MerchantID, slug string, table *billing.PublicPricingTable) {
+	if c == nil || table == nil {
+		return
+	}
+	entry := publicPricingEntry{
+		table:     clonePublicPricingTable(table),
+		expiresAt: c.currentTime().Add(publicPricingCacheTTL),
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[publicPricingKey]publicPricingEntry)
+	}
+	c.entries[publicPricingKey{merchantID: mid, slug: slug}] = entry
+	c.mu.Unlock()
+}
+
+func (c *publicPricingCache) invalidate(mid billing.MerchantID) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if mid.IsZero() {
+		clear(c.entries)
+		return
+	}
+	for k := range c.entries {
+		if k.merchantID == mid {
+			delete(c.entries, k)
+		}
+	}
+}
+
+func clonePublicPricingTable(in *billing.PublicPricingTable) *billing.PublicPricingTable {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Products = make([]billing.PublicPricingProduct, len(in.Products))
+	for i, p := range in.Products {
+		p.Entitlements = slices.Clone(p.Entitlements)
+		p.Prices = slices.Clone(p.Prices)
+		out.Products[i] = p
+	}
+	return &out
+}
+
+// InvalidatePublicPricing drops cached buyer pricing projections for mid (or
+// for all merchants when mid is zero).
+func (s *Service) InvalidatePublicPricing(mid billing.MerchantID) {
+	if s == nil {
+		return
+	}
+	s.publicPricing.invalidate(mid)
+}
 
 // GetPublicPricing projects the bound merchant's active, non-archived catalog
 // onto the unauthenticated buyer pricing-table response. Internal PSP bindings,
 // provider identifiers, archived items, merchant configuration, and secrets
 // are structurally omitted.
 func (s *Service) GetPublicPricing(ctx context.Context, slug string) (*billing.PublicPricingTable, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s != nil && s.catalog.tx == nil {
+		if cached, ok := s.publicPricing.get(mid, slug); ok {
+			return cached, nil
+		}
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	merchantName := slug
 	if s != nil && s.rt.Merchants != nil {
@@ -34,11 +143,11 @@ func (s *Service) GetPublicPricing(ctx context.Context, slug string) (*billing.P
 
 	products := []billing.PublicPricingProduct{}
 	for page := (billing.PageRequest{Limit: billing.MaxPageLimit}); ; {
-		res, err := s.ListProducts(ctx, billing.ProductListParams{
+		res, err := s.listProductsWithPrices(ctx, billing.ProductListParams{
 			PageRequest: page,
 			Archived:    new(false),
 			ForSale:     new(true),
-		})
+		}, false)
 		if err != nil {
 			return nil, err
 		}
@@ -57,11 +166,15 @@ func (s *Service) GetPublicPricing(ctx context.Context, slug string) (*billing.P
 	}
 
 	slices.SortFunc(products, comparePublicPricingProducts)
-	return &billing.PublicPricingTable{
+	table := &billing.PublicPricingTable{
 		MerchantSlug: slug,
 		MerchantName: merchantName,
 		Products:     products,
-	}, nil
+	}
+	if s != nil && s.catalog.tx == nil {
+		s.publicPricing.set(mid, slug, table)
+	}
+	return table, nil
 }
 
 // ProjectPublicPricingProduct converts an active catalog product into its

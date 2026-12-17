@@ -66,6 +66,7 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 	}
 	created := err == nil
 	if created {
+		s.InvalidateCache(id)
 		if err := eventlog.EnsureStream(ctx, q, id.UUID()); err != nil {
 			return nil, false, fmt.Errorf("merchants: create restore destination: %w", err)
 		}

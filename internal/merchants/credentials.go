@@ -75,7 +75,7 @@ func (s *Service) ActivePSPScope(ctx context.Context, id billing.MerchantID, rai
 		return PSPScope{}, false, nil
 	}
 	rail = normalizeProviderSecretType(rail)
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return PSPScope{}, false, fmt.Errorf("load active PSP %s: %w", rail, err)
 	}
@@ -107,7 +107,7 @@ func (s *Service) PSPKeyArchived(ctx context.Context, id billing.MerchantID, key
 	if s == nil || s.pool == nil || id.IsZero() || key == "" {
 		return false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return false, fmt.Errorf("load archived PSP by key %s: %w", key, err)
 	}
@@ -129,7 +129,7 @@ func (s *Service) PSPScopeByKey(ctx context.Context, id billing.MerchantID, key 
 	if s == nil || s.pool == nil || id.IsZero() || key == "" {
 		return PSPScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return PSPScope{}, false, fmt.Errorf("load PSP by key %s: %w", key, err)
 	}
@@ -147,7 +147,7 @@ func (s *Service) ActivePSPScopesForRail(ctx context.Context, id billing.Merchan
 	if s == nil || s.pool == nil || id.IsZero() {
 		return nil, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("list PSPs %s: %w", rail, err)
 	}
@@ -186,7 +186,7 @@ func (s *Service) LivePSPScopes(ctx context.Context, id billing.MerchantID) ([]P
 	if s == nil || s.pool == nil || id.IsZero() {
 		return nil, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("list PSPs: %w", err)
 	}
@@ -215,7 +215,7 @@ func (s *Service) PSPScopeByAccountID(ctx context.Context, id billing.MerchantID
 	if s == nil || s.pool == nil || id.IsZero() || accountID == "" {
 		return PSPScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return PSPScope{}, false, fmt.Errorf("load PSP %s/%s: %w", rail, accountID, err)
 	}
@@ -591,7 +591,7 @@ func (s *Service) CountActivePSPsForRail(ctx context.Context, id billing.Merchan
 	if s == nil || s.pool == nil || id.IsZero() {
 		return 0, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return 0, fmt.Errorf("count active PSPs %s: %w", rail, err)
 	}
@@ -604,7 +604,7 @@ func (s *Service) PSPScopeByID(ctx context.Context, id billing.MerchantID, pspID
 	if s == nil || s.pool == nil || id.IsZero() || pspID == uuid.Nil {
 		return PSPScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return PSPScope{}, false, err
 	}

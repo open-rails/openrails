@@ -3,7 +3,6 @@ package routes
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -45,7 +44,7 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 			}
 			// OAuth tokens acting as a mapped customer must explicitly carry
 			// ScopeSelf; native sessions have no OAuth scope capability.
-			if scoped, ok := v.(interface{ Scopes() []string }); ok && !asserted(v) && !slices.Contains(scoped.Scopes(), billing.ScopeSelf) {
+			if !hasSelfScope(v, true) {
 				refuseCode(r, route, a, billing.CodePermissionRequired, "")
 				return
 			}
@@ -65,18 +64,12 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 				refuse(r, route, a, stepCan, fault("customer resolver returned an empty binding"))
 				return
 			}
-			ctx := r.Request.Context()
-			live, err := e.live(ctx, binding.MerchantID)
-			if err != nil {
-				refuse(r, route, a, stepCan, errors.Join(auth.ErrUnavailable, err))
-				return
-			}
-			if !live {
-				refuseCode(r, route, a, billing.CodeMerchantUnresolved, "")
+			if !e.requireLiveMerchant(r, route, a, binding.MerchantID) {
 				return
 			}
 			// Existence is checked by the billing owner, without DTO network
 			// enrichment or customer creation.
+			ctx := r.Request.Context()
 			_, err = e.Runtime.DB.GenDirectory().GetCustomer(ctx, gen.GetCustomerParams{MerchantID: binding.MerchantID.UUID(), ID: binding.CustomerID.UUID()})
 			if errors.Is(err, pgx.ErrNoRows) {
 				refuseCode(r, route, a, billing.CodeResourceNotFound, "")
@@ -89,11 +82,8 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 			if !expectedMerchant(r, binding.MerchantID) {
 				return
 			}
-			if route.Sensitive {
-				if err := recentSignIn(ctx, v); err != nil {
-					refuse(r, route, a, stepRecentSignIn, err)
-					return
-				}
+			if !checkRecentSignIn(r, route, a, v) {
+				return
 			}
 			pin(r, billingauth.Target{MerchantID: binding.MerchantID})
 			ctx = billingauth.BindIdentity(r.Request.Context(), identity)

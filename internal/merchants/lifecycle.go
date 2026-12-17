@@ -117,6 +117,7 @@ type Service struct {
 	// when set, reads live deployment configuration.
 	directCard   bool
 	directCardFn func() bool
+	cache        merchantCache
 	Log          *slog.Logger
 }
 
@@ -291,6 +292,7 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	s.InvalidateCache(billing.MerchantID(id))
 	return s.merchantByGroupID(ctx, groupID)
 }
 
@@ -356,16 +358,23 @@ func (s *Service) Pair(ctx context.Context, first, second billing.MerchantID) er
 	if err := q.SetMerchantPairedID(ctx, gen.SetMerchantPairedIDParams{ID: b, PairedMerchantID: a}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.InvalidateCache(first)
+	s.InvalidateCache(second)
+	return nil
 }
 
 func (s *Service) changed(id billing.MerchantID) {
+	s.InvalidateCache(id)
 	if s.Changed != nil {
 		s.Changed(id)
 	}
 }
 
 func (s *Service) retired(ctx context.Context, id billing.MerchantID) error {
+	s.InvalidateCache(id)
 	if s == nil || s.Retired == nil {
 		return nil
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -163,21 +165,20 @@ func publicSettingValue(settings map[string]any, key string) string {
 // through. A PSP declared without credentials (an import attribution) is an
 // identity, never advertised as available.
 func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed func(context.Context, PSPScope) (bool, error)) ([]PublicPSPConfig, error) {
-	scopes, err := s.LivePSPScopes(ctx, id)
-	if err != nil {
-		return nil, err
+	if s == nil || s.pool == nil || id.IsZero() {
+		return []PublicPSPConfig{}, nil
 	}
-	// One extra round trip for the whole catalog, not one per custodial PSP:
-	// several PSPs may reference the SAME custodian (that is the point of the
-	// custodian registry).
-	declared, err := s.ListCustodians(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("list custodians: %w", err)
+		return nil, fmt.Errorf("list PSPs: %w", err)
 	}
-	byID := make(map[uuid.UUID]CustodianScope, len(declared))
-	for _, c := range declared {
+	scopes := j.live("")
+	sort.SliceStable(scopes, func(a, b int) bool { return scopes[a].Rail < scopes[b].Rail })
+	byID := make(map[uuid.UUID]CustodianScope, len(j.custodians))
+	for _, c := range j.custodians {
 		byID[c.ID] = c
 	}
+	armedCtx := withJoinedSnapshot(ctx, id, j)
 	// The hosted vault's public key, read once for every PSP storing cards
 	// in it.
 	var platformConfig *config.ResolvedCustodian
@@ -192,7 +193,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 			}
 		}
 		if armed != nil {
-			ok, err := armed(ctx, scope)
+			ok, err := armed(armedCtx, scope)
 			if err != nil && storeFailure(err) {
 				return nil, fmt.Errorf("resolve %s account %s: %w", scope.Rail, scope.AccountID, err)
 			}
@@ -219,7 +220,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 		if custodian != nil {
 			if desc, ok := custodians.DescriptorOf(custodian.Kind); ok && desc.Hosted {
 				if !platformRead {
-					platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
+					platformConfig, platformErr = s.PlatformCustodianConfig(armedCtx, id, custodian.ID)
 					platformRead = true
 				}
 				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), CardVault: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
@@ -241,10 +242,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 		pspNoted.Clear(scope.ID)
 		out = append(out, cfg)
 	}
-	selectors, err := s.pspSelectors(ctx, id)
-	if err != nil {
-		return nil, err
-	}
+	selectors := pspSelectorsFromSet(j.set)
 	taking := make(map[billing.PSPID]bool, len(scopes))
 	for _, scope := range scopes {
 		taking[billing.PSPID(scope.ID)] = scope.TakesNewPayments
@@ -278,16 +276,17 @@ func (s *Service) ArmedPSPs(ctx context.Context, id billing.MerchantID, pspIDs [
 	if len(pspIDs) == 0 || armed == nil {
 		return out, nil
 	}
-	j, err := s.load(ctx, id)
+	j, err := s.loadCached(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	armedCtx := withJoinedSnapshot(ctx, id, j)
 	for _, pspID := range pspIDs {
 		scope, ok := j.byID(pspID.UUID())
 		if !ok || scope.Archived {
 			continue
 		}
-		ok, err := armed(ctx, scope)
+		ok, err := armed(armedCtx, scope)
 		if err != nil && storeFailure(err) {
 			return nil, fmt.Errorf("resolve %s account %s: %w", scope.Rail, scope.AccountID, err)
 		}
@@ -296,20 +295,13 @@ func (s *Service) ArmedPSPs(ctx context.Context, id billing.MerchantID, pspIDs [
 	return out, nil
 }
 
-// pspSelectors is every PSP key or rail the merchant's PSP routing
+// pspSelectorsFromSet is every PSP key or rail the merchant's PSP routing
 // can pick; nil means no policy, so routing may pick any armed PSP that
 // takes new payments.
-func (s *Service) pspSelectors(ctx context.Context, id billing.MerchantID) (map[string]bool, error) {
-	if s.config == nil {
-		return nil, nil
-	}
-	set, err := s.config.Get(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("load PSP routing policy: %w", err)
-	}
+func pspSelectorsFromSet(set merchantdocs.Set) map[string]bool {
 	routing := set.Merchant.Value.PSPRouting
 	if routing == nil || len(*routing) == 0 {
-		return nil, nil
+		return nil
 	}
 	selectors := map[string]bool{}
 	for _, rule := range *routing {
@@ -317,7 +309,7 @@ func (s *Service) pspSelectors(ctx context.Context, id billing.MerchantID) (map[
 			selectors[strings.ToLower(strings.TrimSpace(selector))] = true
 		}
 	}
-	return selectors, nil
+	return selectors
 }
 
 // Browser purchase drivers: how @openrails/billing-ui executes one option.

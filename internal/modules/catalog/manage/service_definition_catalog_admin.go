@@ -71,6 +71,10 @@ func (s *Service) GetProductByKey(ctx context.Context, key string) (*billing.Pro
 // ListProducts returns one page of products, newest first, each with its
 // current prices.
 func (s *Service) ListProducts(ctx context.Context, params billing.ProductListParams) (billing.ListPage[billing.Product], error) {
+	return s.listProductsWithPrices(ctx, params, true)
+}
+
+func (s *Service) listProductsWithPrices(ctx context.Context, params billing.ProductListParams, includeSubscribers bool) (billing.ListPage[billing.Product], error) {
 	var err error
 	if params.IDs, err = pagination.IDs("ids", params.IDs); err != nil {
 		return billing.ListPage[billing.Product]{}, err
@@ -78,7 +82,7 @@ func (s *Service) ListProducts(ctx context.Context, params billing.ProductListPa
 	params.TierGroup = strings.TrimSpace(params.TierGroup)
 	out, err := s.listProducts(ctx, params)
 	if err == nil {
-		err = s.HydratePrices(ctx, out.Items)
+		err = s.hydratePrices(ctx, out.Items, includeSubscribers)
 	}
 	return out, err
 }
@@ -113,6 +117,10 @@ func (s *Service) listProducts(ctx context.Context, params billing.ProductListPa
 
 // HydratePrices sets each product's Prices to its current prices.
 func (s *Service) HydratePrices(ctx context.Context, products []billing.Product) error {
+	return s.hydratePrices(ctx, products, true)
+}
+
+func (s *Service) hydratePrices(ctx context.Context, products []billing.Product, includeSubscribers bool) error {
 	if len(products) == 0 {
 		return nil
 	}
@@ -156,8 +164,10 @@ func (s *Service) HydratePrices(ctx context.Context, products []billing.Product)
 			allViews = append(allViews, price)
 		}
 	}
-	if err := s.hydratePriceSubscribers(ctx, allRaws, allViews, reg); err != nil {
-		return err
+	if includeSubscribers {
+		if err := s.hydratePriceSubscribers(ctx, allRaws, allViews, reg); err != nil {
+			return err
+		}
 	}
 	offset := 0
 	for i := range products {

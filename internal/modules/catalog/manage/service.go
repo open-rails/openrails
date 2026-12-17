@@ -81,14 +81,15 @@ type Deps struct {
 // Service owns merchant catalog reads, dashboard edits, document applications,
 // catalog allowances, usage meters, and public pricing projections.
 type Service struct {
-	rt      Deps
-	catalog catalogApplyTx
-	Log     *slog.Logger
+	rt            Deps
+	catalog       catalogApplyTx
+	publicPricing *publicPricingCache
+	Log           *slog.Logger
 }
 
 // New constructs a catalog management service from its narrow dependencies.
 func New(logger *slog.Logger, deps Deps) *Service {
-	return &Service{rt: deps, Log: logger}
+	return &Service{rt: deps, publicPricing: newPublicPricingCache(), Log: logger}
 }
 
 func (s *Service) now() time.Time { return timeutil.FirstClock(s.rt.Clock).Now() }

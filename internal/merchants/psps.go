@@ -649,6 +649,7 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			}
 			return err
 		}
+		s.InvalidateCache(id)
 		if !ownsVaultDoc {
 			if _, reloadErr := s.config.Reload(ctx, id); reloadErr != nil && s.Log != nil {
 				s.Log.WarnContext(ctx, "merchants: reload after deleting undeclared PSP row failed", "merchant_id", id.String(), "psp_id", pspID.String(), "err", reloadErr)
@@ -1177,6 +1178,7 @@ func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key str
 		}); err != nil {
 			return billing.PSP{}, err
 		}
+		s.InvalidateCache(id)
 	}
 	if restored && s.jobs != nil && s.jobs.RiverProducerBound() {
 		if err := s.enqueueRestoreCatchUp(ctx, id, scope); err != nil && s.Log != nil {
