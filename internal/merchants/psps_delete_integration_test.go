@@ -54,7 +54,7 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 		}
 		if _, err := database.Pool().Exec(ctx,
 			`INSERT INTO `+schema+`.incidents (merchant_id, type, rail, psp_id, subject, severity, state, needs_person)
-			 VALUES ($1, 'config.invalid', 'solana', $2, 'psp:test', 'warning', 'open', false)`,
+			 VALUES ($1, 'config.invalid', 'solana', $2, 'psp:test', 'medium', 'open', false)`,
 			alpha.UUID(), unused.ID.UUID()); err != nil {
 			return err
 		}
@@ -151,10 +151,17 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 			alpha.UUID(), subID, prodID, custID, withSub.ID.UUID()); err != nil {
 			return err
 		}
+		csID := uuid.New()
+		if _, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.checkout_sessions (id, merchant_id, customer_id, origin, status, payment_status, expires_at, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total)
+			 VALUES ($1, $2, $3, 'merchant', 'open', 'requires_payment_method', $4, 'USD', 1000000, 0, 0, 0, 'none', 'none', 1000000)`,
+			csID, alpha.UUID(), custID, now.Add(time.Hour)); err != nil {
+			return err
+		}
 		_, err := database.Pool().Exec(ctx,
-			`INSERT INTO `+schema+`.payments (merchant_id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at)
-			 VALUES ($1, $2, 'rail', 'solana', $3, 'tx_del_1', 1000000, 'USD', $4)`,
-			alpha.UUID(), custID, withSub.ID.UUID(), now)
+			`INSERT INTO `+schema+`.payments (merchant_id, customer_id, checkout_session_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at)
+			 VALUES ($1, $2, $3, 'rail', 'solana', $4, 'tx_del_1', 1000000, 'USD', $5)`,
+			alpha.UUID(), custID, csID, withSub.ID.UUID(), now)
 		return err
 	})
 	require.NoError(t, err)

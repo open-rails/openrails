@@ -313,7 +313,8 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 	require.Equal(t, subID, runway.ID)
 
 	// B7: ListOwnershipHolders keeps holding processing unconditionally past 15m,
-	// and holds requires_action until expires_at (not 15m).
+	// and holds requires_action only while both within ownership.InProgress (15m)
+	// and unexpired (expires_at > now).
 	prodOther := uuid.New()
 	priceOther := uuid.New()
 	_, err = database.DataPool().Exec(ctx, `
@@ -332,6 +333,7 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 
 	csProc := uuid.New()
 	csHosted := uuid.New()
+	csHostedStale := uuid.New()
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.checkout_sessions (
 			merchant_id, id, customer_id, origin, status, currency,
@@ -340,15 +342,17 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 			payment_status, expires_at, created_at, updated_at
 		) VALUES
 		  ($1, $2, $3, 'customer', 'open', 'USD', 10000000, 0, 0, 'none', 0, 0, 'none', 'none', 10000000, 'processing', $4, $5, $5),
-		  ($1, $6, $3, 'customer', 'open', 'USD', 10000000, 0, 0, 'none', 0, 0, 'none', 'none', 10000000, 'requires_action', $7, $5, $5)
-	`, mid, csProc, custID, now.Add(-time.Hour), now.Add(-2*time.Hour), csHosted, now.Add(time.Hour))
+		  ($1, $6, $3, 'customer', 'open', 'USD', 10000000, 0, 0, 'none', 0, 0, 'none', 'none', 10000000, 'requires_action', $7, $5, $5),
+		  ($1, $8, $3, 'customer', 'open', 'USD', 10000000, 0, 0, 'none', 0, 0, 'none', 'none', 10000000, 'requires_action', $7, $5, $5)
+	`, mid, csProc, custID, now.Add(-time.Hour), now.Add(-2*time.Hour), csHosted, now.Add(time.Hour), csHostedStale)
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.checkout_session_lines (merchant_id, checkout_session_id, position, product_id, price_id, description, unit_amount, amount, ownership, claim_key)
 		VALUES
 		  ($1, $2, 0, $3, $4, 'Other', 10000000, 10000000, 'unique', $5),
-		  ($1, $6, 0, $3, $4, 'Other', 10000000, 10000000, 'unique', $5)
-	`, mid, csProc, prodOther, priceOther, claimKey, csHosted)
+		  ($1, $6, 0, $3, $4, 'Other', 10000000, 10000000, 'unique', $5),
+		  ($1, $7, 0, $3, $4, 'Other', 10000000, 10000000, 'unique', $5)
+	`, mid, csProc, prodOther, priceOther, claimKey, csHosted, csHostedStale)
 	require.NoError(t, err)
 	stripePSPID := uuid.New()
 	_, err = database.DataPool().Exec(ctx,
@@ -362,11 +366,15 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx, `
 		INSERT INTO billing.payment_collections (merchant_id, id, rail, collection_type, psp_id, customer_id, checkout_session_id, amount, currency, status, bound_at, expires_at, created_at, updated_at)
-		VALUES ($1, $2, 'stripe', 'stripe_checkout', $3, $4, $5, 10000000, 'USD', 'requires_action', $6, $7, $6, $6)
-	`, mid, uuid.New(), stripePSPID, custID, csHosted, now.Add(-30*time.Minute), now.Add(30*time.Minute))
+		VALUES
+		  ($1, $2, 'stripe', 'stripe_checkout', $3, $4, $5, 10000000, 'USD', 'requires_action', $6, $7, $6, $6),
+		  ($1, $8, 'stripe', 'stripe_checkout', $3, $4, $9, 10000000, 'USD', 'requires_action', $10, $11, $10, $10)
+	`, mid, uuid.New(), stripePSPID, custID, csHosted, now.Add(-10*time.Minute), now.Add(2*time.Minute),
+		uuid.New(), csHostedStale, now.Add(-30*time.Minute), now.Add(30*time.Minute))
 	require.NoError(t, err)
 
-	// At now (both bound > 15m ago): BOTH processing and unexpired requires_action hold the slot!
+	// At now: processing (bound 2h ago) holds unconditionally, fresh unexpired requires_action (bound 10m ago) holds,
+	// while stale requires_action (bound 30m ago > 15m InProgress) stops holding.
 	b7Holders, err := ownership.Holders(ctx, q, mid, custID, []ownership.Line{{Product: prodOther, Key: claimKey}}, uuid.Nil, now)
 	require.NoError(t, err)
 	heldIDs := map[uuid.UUID]bool{}
@@ -376,10 +384,11 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 		}
 	}
 	require.True(t, heldIDs[csProc], "B7: processing collection bound 2h ago must still hold slot")
-	require.True(t, heldIDs[csHosted], "B7: unexpired requires_action collection bound 30m ago must still hold slot")
+	require.True(t, heldIDs[csHosted], "B7: unexpired requires_action collection bound 10m ago must hold slot")
+	require.False(t, heldIDs[csHostedStale], "B7: stale requires_action collection bound 30m ago must stop holding after InProgress")
 
-	// At now + 31m: requires_action expired so csHosted stops holding, while csProc (processing) STILL holds!
-	b7Later, err := ownership.Holders(ctx, q, mid, custID, []ownership.Line{{Product: prodOther, Key: claimKey}}, uuid.Nil, now.Add(31*time.Minute))
+	// At now + 3m (still within 15m of csHosted's binding, but past its expires_at): csHosted stops holding, while csProc STILL holds!
+	b7Later, err := ownership.Holders(ctx, q, mid, custID, []ownership.Line{{Product: prodOther, Key: claimKey}}, uuid.Nil, now.Add(3*time.Minute))
 	require.NoError(t, err)
 	heldLater := map[uuid.UUID]bool{}
 	for _, h := range b7Later {

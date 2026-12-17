@@ -141,12 +141,13 @@ func TestWrongAccountIncidentActionsEndAndSoftDelete(t *testing.T) {
 		Log:       logger,
 	}
 
+	entSvc := entitlements.NewEntitlementService(database, clockwork.NewFakeClockAt(now))
 	actSvc := incidentactions.New(logger, incidentactions.Deps{
 		DB:                 database,
 		Clock:              clockwork.NewFakeClockAt(now),
 		Config:             &billing.Config{},
 		SubscriptionRepo:   subscriptions.NewSubscriptionRepo(database),
-		EntitlementService: entitlements.NewEntitlementService(database),
+		EntitlementService: entSvc,
 		PullClients:        func() reconcile.MerchantFetcherBuilder { return builder },
 	})
 
@@ -201,11 +202,12 @@ func TestWrongAccountIncidentActionsEndAndSoftDelete(t *testing.T) {
 				mid.UUID(), s.id, prodID, priceID, s.railSub, s.custID, pspID, now.Add(-30*24*time.Hour), now.Add(24*time.Hour)); err != nil {
 				return err
 			}
-			// Grant active stale access tied to the subscription so we prove both actions revoke it.
+			// Seed imported book_history access tied to the subscription so we prove soft_delete_subscription prunes it,
+			// while live subscription access is derived from billing.subscriptions.
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO `+schema+`.product_access
 				 (merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)
-				 VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7)`,
+				 VALUES ($1, $2, $3, $4, 'book_history', $5, $6, $7, $7)`,
 				mid.UUID(), uuid.New(), s.custID, prodID, s.id.String(), now.Add(-30*24*time.Hour), now.Add(24*time.Hour)); err != nil {
 				return err
 			}
@@ -298,12 +300,9 @@ func TestWrongAccountIncidentActionsEndAndSoftDelete(t *testing.T) {
 		require.Equal(t, string(models.EndReasonProviderEnded), *endReason)
 		require.NotNil(t, readAt)
 
-		var activeAccess int
-		require.NoError(t, database.Pool().QueryRow(ctx,
-			`SELECT count(*) FROM `+schema+`.product_access
-			 WHERE merchant_id = $1 AND customer_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
-			mid.UUID(), custEnd, now).Scan(&activeAccess))
-		require.Equal(t, 0, activeAccess, "end_subscription must revoke stale access")
+		liveAccess, err := entSvc.ListLiveAccessBySubscriptions(ctx, []uuid.UUID{subEnd}, now)
+		require.NoError(t, err)
+		require.Empty(t, liveAccess, "end_subscription must revoke live subscription access")
 		return nil
 	}))
 
@@ -345,7 +344,11 @@ func TestWrongAccountIncidentActionsEndAndSoftDelete(t *testing.T) {
 			`SELECT count(*) FROM `+schema+`.product_access
 			 WHERE merchant_id = $1 AND customer_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
 			mid.UUID(), custSoftDel, now).Scan(&activeAccess))
-		require.Equal(t, 0, activeAccess, "soft_delete_subscription must revoke stale access")
+		require.Equal(t, 0, activeAccess, "soft_delete_subscription must prune stale book_history access")
+
+		liveAccess, err := entSvc.ListLiveAccessBySubscriptions(ctx, []uuid.UUID{subSoftDel}, now)
+		require.NoError(t, err)
+		require.Empty(t, liveAccess, "soft_delete_subscription must revoke live subscription access")
 		return nil
 	}))
 
