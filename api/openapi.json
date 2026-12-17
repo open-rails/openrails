@@ -21191,7 +21191,7 @@
           "metrics"
         ],
         "operationId": "QueryMetrics",
-        "description": "QueryMetrics runs one metrics query. Operator-group (ops) measures require root:metrics:read.",
+        "description": "QueryMetrics runs one metrics query. Renewal forecasts look ahead at most 12 accounting months and have a five-second budget. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -21257,7 +21257,7 @@
           "metrics"
         ],
         "operationId": "QueryMetricsBatch",
-        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none; its settlement is the first line. A query's refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
+        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none. Its settlement is the first line and names any unavailable product selections it cleared. Product-scoped queries are refused if every selected product is unavailable. Renewal forecasts share a five-second budget across the batch. A query's refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -35816,6 +35816,12 @@
               "$ref": "#/components/schemas/MetricsPageProduct"
             }
           },
+          "cleared_products": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -35829,6 +35835,7 @@
           "currencies",
           "currency",
           "products",
+          "cleared_products",
           "freshness"
         ]
       },

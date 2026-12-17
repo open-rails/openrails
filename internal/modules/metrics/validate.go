@@ -220,6 +220,14 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	}
 
 	if rangeResolved {
+		if readsRenewalForecast(measures) {
+			year, month, day := now.In(zone).Date()
+			horizon := calendarutil.DayStart(year, month+renewalForecastMonths, day, zone)
+			if to.After(horizon) {
+				add(FieldError{Code: "invalid_range", Param: "range",
+					Message: fmt.Sprintf("renewal forecasts end within %d months of today", renewalForecastMonths)})
+			}
+		}
 		earliest := from
 		switch q.Compare {
 		case "previous_year":
@@ -590,22 +598,26 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// ReadsUsage reports a plan whose measures, or their components, read usage
-// (the usage and usage_charged families): the event store's.
+// ReadsUsage reports whether the plan needs the event store.
 func (p *Plan) ReadsUsage() bool {
-	var reads func(m *Measure, depth int) bool
-	reads = func(m *Measure, depth int) bool {
-		if m == nil || depth > 8 {
-			return false
-		}
-		if m.Family == FamUsage || m.Family == FamUsageCharged {
-			return true
-		}
-		return reads(measureByName[m.Num], depth+1) || reads(measureByName[m.Den], depth+1)
-	}
 	for _, m := range p.Measures {
-		if reads(m, 0) {
-			return true
+		for _, leaf := range m.components() {
+			if storeFamily(leaf.Family) || leaf.Family == FamDepletion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const renewalForecastMonths = 12
+
+func readsRenewalForecast(measures []*Measure) bool {
+	for _, m := range measures {
+		for _, leaf := range m.components() {
+			if leaf.Family == FamRenewalsDue || leaf.Family == FamForecast {
+				return true
+			}
 		}
 	}
 	return false

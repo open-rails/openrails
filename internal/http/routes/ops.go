@@ -20,15 +20,17 @@ var opsRoutes = []Route{
 			"group.",
 		Responses: []Reply{{200, billing.AdminAccess{}}}, Bind: adminAccess},
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
-		Doc:     "QueryMetrics runs one metrics query. Operator-group (ops) measures require root:metrics:read.",
+		Doc:     "QueryMetrics runs one metrics query. Renewal forecasts look ahead at most 12 accounting months and have a five-second budget. Operator-group (ops) measures require root:metrics:read.",
 		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("authorization_unavailable", "event_store_required", "metrics_query_invalid", "permission_required", "service_unavailable", "usage_events_expired"),
 		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsQuery(e.rootMetricsCan)) }},
 	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch",
 		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
 			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +
 			"and identical ones once. A page's currency, or its range's with the most cash, is applied to each query " +
-			"whose measures all take one and whose filters name none; its settlement is the first line. A query's " +
-			"refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
+			"whose measures all take one and whose filters name none. Its settlement is the first line and names any " +
+			"unavailable product selections it cleared. Product-scoped queries are refused if every selected product " +
+			"is unavailable. Renewal forecasts share a five-second budget across the batch. A query's refusal is its own " +
+			"line. Operator-group (ops) measures require root:metrics:read.",
 		Request: billing.QueryMetricsBatchParams{}, Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson", Item: billing.MetricsBatchAnswer{}}}}, Errors: codes("authorization_unavailable", "invalid_param", "metrics_query_invalid", "permission_required", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsBatch(e.rootMetricsCan)) }},
 	{Method: GET, Path: "/v1/metrics/schema", Group: Metrics, Auth: AuthMerchant, Name: "GetMetricsSchema",
