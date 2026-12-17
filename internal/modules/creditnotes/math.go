@@ -342,7 +342,7 @@ func (a *lineComputeAccum) computeLine(i int, lp billing.CreditNoteLineParams) (
 	a.taxInclusiveTotal += lineTaxIncl
 
 	return ComputedLine{
-		Position:           int32(i),
+		Position:           int32(i), // #nosec G115 -- i < MaxLines; Compute refuses more lines
 		Type:               lineType,
 		InvoiceLineID:      ilID,
 		Description:        *descPtr,
