@@ -134,53 +134,44 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			}
 			current, err := q.GetUnresolvedSubscriptionCollection(ctx, gen.GetUnresolvedSubscriptionCollectionParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID})
 			if err == nil {
-				if _, err := subscriptions.DecodeSubscriptionCollectionPayload(current); err != nil {
-					return err
+				currentPayload, decErr := subscriptions.DecodeSubscriptionCollectionPayload(current)
+				if decErr != nil {
+					return decErr
 				}
-				if customer != uuid.Nil {
-					// If a held unsubmitted system action is parked, let the
-					// verified customer self-service retry supersede it cleanly.
-					n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-						MerchantID: mid.UUID(),
-						ID:         current.ID,
-						Reason:     "superseded by customer self-service retry",
-					})
-					if serr != nil {
-						return serr
-					}
-					if n == 0 {
-						return intents.ErrRebillInProgress
-					}
-					// Superseded cleanly; proceed to admit customer retry below.
-				} else {
-					hasSibling, sibErr := q.HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
-						MerchantID:     mid.UUID(),
-						CustomerID:     sub.CustomerID,
-						SubscriptionID: sub.ID,
-					})
-					if sibErr != nil {
-						return sibErr
-					}
-					if hasSibling {
-						reason := "engine collection skipped: customer already holds another live active sibling subscription"
-						n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-							MerchantID: mid.UUID(),
-							ID:         current.ID,
-							Reason:     reason,
+				res, cerr := intents.ResolveConflict(ctx, q, mid.UUID(), current, intents.ConflictPolicy{
+					CustomerInitiated: customer != uuid.Nil,
+					SupersedeReason:   "superseded by customer self-service retry",
+					InProgressError:   intents.ErrRebillInProgress,
+					SkipCheck: func(ctx context.Context) (string, error, error) {
+						hasSibling, sibErr := q.HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+							MerchantID:     mid.UUID(),
+							CustomerID:     sub.CustomerID,
+							SubscriptionID: sub.ID,
 						})
-						if serr != nil {
-							return serr
+						if sibErr != nil {
+							return "", nil, sibErr
 						}
-						if n == 1 {
-							duplicateSibling = true
-							return nil
+						if hasSibling {
+							return "engine collection skipped: customer already holds another live active sibling subscription", ErrEngineCollectionDuplicateSibling, nil
 						}
-					}
-					if requestedMethod != nil {
-						p, _ := subscriptions.DecodeSubscriptionCollectionPayload(current)
-						if *requestedMethod != p.PaymentMethodID {
+						return "", nil, nil
+					},
+					OnReplay: func(_ gen.BillingAction) error {
+						if requestedMethod != nil && *requestedMethod != currentPayload.PaymentMethodID {
 							return intents.ErrRebillKeyConflict
 						}
+						return nil
+					},
+				})
+				switch res {
+				case intents.ConflictSuperseded:
+					// Superseded cleanly; proceed to admit customer retry below.
+				case intents.ConflictSkipped:
+					duplicateSibling = true
+					return nil
+				default:
+					if cerr != nil {
+						return cerr
 					}
 					accepted, replayed = current, true
 					return nil
@@ -350,8 +341,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			if accepted.IntentType != subscriptions.TypeSubscriptionCollection {
 				return intents.ErrRebillKeyConflict
 			}
-			_, err = subscriptions.DecodeSubscriptionCollectionPayload(accepted)
-			return err
+			return nil
 		})
 		if errors.Is(err, tax.ErrExternalRecalcNeeded) && attempt == 0 {
 			continue

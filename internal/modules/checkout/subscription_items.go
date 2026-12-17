@@ -922,13 +922,7 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 	if err != nil {
 		return nil, err
 	}
-	var targetItem *gen.BillingSubscriptionItem
-	for i := range ic.liveItems {
-		if ic.liveItems[i].ID == req.ItemID {
-			targetItem = &ic.liveItems[i]
-			break
-		}
-	}
+	targetItem := findLiveItem(ic.liveItems, req.ItemID)
 	if targetItem == nil {
 		return nil, subscriptions.ErrSubscriptionItemNotFound
 	}
@@ -1044,47 +1038,20 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 		return s.updateProviderStripeItem(ctx, ic, *targetItem, currentPrice, req, proration)
 	}
 
-	targetPriceRef, targetPrice, targetProduct, newQty, err := s.resolveItemUpdateTarget(ctx, ic, *targetItem, currentPrice, currentQty, req.PriceID, req.Quantity)
+	plan, err := s.planSubscriptionItemUpdate(ctx, ic, *targetItem, currentPrice, currentQty, req, proration, now, true)
 	if err != nil {
 		return nil, err
 	}
-
-	// Changing back to what the item currently bills cancels a pending change.
-	sameAsCurrent := targetPrice.ID == currentPrice.ID && subscriptions.SameQuantity(newQty, currentQty)
-	if sameAsCurrent {
+	if plan.sameAsCurrent {
 		if targetItem.PendingEffectiveAt != nil || targetItem.PendingRemove {
 			return s.cancelItemPendingChange(ctx, ic, *targetItem, req, now)
 		}
 		return nil, errNothingToChange
 	}
 
-	oldRecurring, err := subscriptions.SeatAmount(currentPrice.Amount, currentQty)
-	if err != nil {
-		return nil, err
-	}
-	newRecurring, err := subscriptions.SeatAmount(targetPrice.Amount, newQty)
-	if err != nil {
-		return nil, err
-	}
-	isIncrease := newRecurring > oldRecurring
-
-	effective := req.Effective
-	if effective == "" {
-		if req.Staff {
-			if proration == "none" && isIncrease {
-				effective = "now"
-			} else {
-				effective = "period_end"
-			}
-		} else if isIncrease {
-			effective = "now"
-		} else {
-			effective = "period_end"
-		}
-	}
-	if effective == "now" && !isIncrease {
-		return nil, apperr.Invalidf("decreases and downgrades take effect at period_end").WithParam("effective")
-	}
+	targetPriceRef, targetPrice, targetProduct, newQty := plan.targetPriceRef, plan.targetPrice, plan.targetProduct, plan.newQty
+	newRecurring := plan.newRecurring
+	effective := plan.effective
 
 	if effective == "period_end" {
 		if targetItem.IsPrimary {
@@ -1163,32 +1130,8 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 	}
 
 	// Immediate increase / upgrade (effective == "now").
-	deltaRecurring := newRecurring - oldRecurring
-	var subtotal int64
-	var taxCalc *tax.Calculation
-	if proration != "none" {
-		subtotal, err = QuoteSeatIncrease(PriceAmount{Micros: deltaRecurring, Currency: targetPrice.Currency}, *ic.sub.CurrentPeriodStartsAt, *ic.sub.CurrentPeriodEndsAt, now)
-		if err != nil {
-			return nil, err
-		}
-		if subtotal > 0 {
-			taxQty := newQty
-			if targetPrice.ID == currentPrice.ID && currentQty != nil && newQty != nil && *newQty > *currentQty {
-				delta := *newQty - *currentQty
-				taxQty = &delta
-			}
-			taxCalc, err = s.computeItemAdjustmentTax(ctx, ic.sub, targetPrice, targetProduct, taxQty, subtotal)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	var taxAmount, taxInclusive int64
-	if taxCalc != nil {
-		taxAmount = taxCalc.TaxAmount
-		taxInclusive = taxCalc.TaxInclusiveAmount
-	}
-	amountDueNow := subtotal + taxAmount
+	subtotal, taxAmount, taxInclusive, taxCalc := plan.subtotal, plan.taxAmount, plan.taxInclusive, plan.taxCalc
+	amountDueNow := plan.amountDueNow
 	if req.Staff && amountDueNow > 0 {
 		return nil, errStaffImmediateCharge
 	}
@@ -1389,13 +1332,7 @@ func (s *Collector) RemoveSubscriptionItem(ctx context.Context, req Subscription
 	if err != nil {
 		return nil, err
 	}
-	var targetItem *gen.BillingSubscriptionItem
-	for i := range ic.liveItems {
-		if ic.liveItems[i].ID == req.ItemID {
-			targetItem = &ic.liveItems[i]
-			break
-		}
-	}
+	targetItem := findLiveItem(ic.liveItems, req.ItemID)
 	if targetItem == nil {
 		return nil, subscriptions.ErrSubscriptionItemNotFound
 	}
@@ -1571,13 +1508,7 @@ func (s *Collector) PreviewSubscriptionItemChange(ctx context.Context, req Subsc
 		if req.Effective != "" && req.Effective != "now" && req.Effective != "period_end" {
 			return nil, apperr.Invalidf("effective must be now or period_end").WithParam("effective")
 		}
-		var targetItem *gen.BillingSubscriptionItem
-		for i := range ic.liveItems {
-			if ic.liveItems[i].ID == req.ItemID {
-				targetItem = &ic.liveItems[i]
-				break
-			}
-		}
+		targetItem := findLiveItem(ic.liveItems, req.ItemID)
 		if targetItem == nil {
 			return nil, subscriptions.ErrSubscriptionItemNotFound
 		}
@@ -1613,76 +1544,29 @@ func (s *Collector) PreviewSubscriptionItemChange(ctx context.Context, req Subsc
 				return out, money.Err
 			}
 		}
-		_, targetPrice, targetProduct, newQty, err := s.resolveItemUpdateTarget(ctx, ic, *targetItem, currentPrice, currentQty, req.PriceID, req.Quantity)
+		plan, err := s.planSubscriptionItemUpdate(ctx, ic, *targetItem, currentPrice, currentQty, req, proration, now, false)
 		if err != nil {
 			return nil, err
 		}
-		oldRecurring, err := subscriptions.SeatAmount(currentPrice.Amount, currentQty)
-		if err != nil {
-			return nil, err
-		}
-		newRecurring, err := subscriptions.SeatAmount(targetPrice.Amount, newQty)
-		if err != nil {
-			return nil, err
-		}
-		isIncrease := newRecurring > oldRecurring
-		effective := req.Effective
-		if effective == "" {
-			if req.Staff {
-				if proration == "none" && isIncrease {
-					effective = "now"
-				} else {
-					effective = "period_end"
-				}
-			} else if isIncrease {
-				effective = "now"
-			} else {
-				effective = "period_end"
-			}
-		}
-		if effective == "now" && !isIncrease {
-			return nil, apperr.Invalidf("decreases and downgrades take effect at period_end").WithParam("effective")
-		}
-		var subtotal, taxAmount int64
-		if effective == "now" && proration != "none" && isIncrease {
-			subtotal, err = QuoteSeatIncrease(PriceAmount{Micros: newRecurring - oldRecurring, Currency: targetPrice.Currency}, *ic.sub.CurrentPeriodStartsAt, *ic.sub.CurrentPeriodEndsAt, now)
-			if err != nil {
-				return nil, err
-			}
-			if subtotal > 0 {
-				taxQty := newQty
-				if targetPrice.ID == currentPrice.ID && currentQty != nil && newQty != nil && *newQty > *currentQty {
-					delta := *newQty - *currentQty
-					taxQty = &delta
-				}
-				calc, err := s.computeItemAdjustmentTax(ctx, ic.sub, targetPrice, targetProduct, taxQty, subtotal)
-				if err != nil {
-					return nil, err
-				}
-				if calc != nil {
-					taxAmount = calc.TaxAmount
-				}
-			}
-		}
-		nextTotal, err := ic.projectedNextRenewalAmount(&targetItem.ID, false, targetPrice, newQty, nil, nil)
+		nextTotal, err := ic.projectedNextRenewalAmount(&targetItem.ID, false, plan.targetPrice, plan.newQty, nil, nil)
 		if err != nil {
 			return nil, err
 		}
 		itemIDWire := billing.SubscriptionItemID(targetItem.ID)
-		pid := targetPrice.PublicID
+		pid := plan.targetPrice.PublicID
 		out := &billing.SubscriptionItemChangePreview{
-			Effective:        effective,
+			Effective:        plan.effective,
 			ItemID:           &itemIDWire,
 			PriceID:          &pid,
-			Quantity:         subscriptions.CloneQuantity(newQty),
+			Quantity:         subscriptions.CloneQuantity(plan.newQty),
 			Rail:             billing.Rail(ic.sub.Rail),
-			Currency:         catalogwire.Currency(targetPrice.Currency),
-			AmountDueNow:     money.Amount(subtotal+taxAmount, targetPrice.Currency),
-			NextChargeAmount: money.Amount(nextTotal, targetPrice.Currency),
+			Currency:         catalogwire.Currency(plan.targetPrice.Currency),
+			AmountDueNow:     money.Amount(plan.amountDueNow, plan.targetPrice.Currency),
+			NextChargeAmount: money.Amount(nextTotal, plan.targetPrice.Currency),
 			NextChargeDate:   &end,
 		}
-		if taxAmount > 0 {
-			out.TaxAmount = money.Amount(taxAmount, targetPrice.Currency)
+		if plan.taxAmount > 0 {
+			out.TaxAmount = money.Amount(plan.taxAmount, plan.targetPrice.Currency)
 		}
 		return out, money.Err
 
@@ -1700,13 +1584,7 @@ func (s *Collector) PreviewSubscriptionItemChange(ctx context.Context, req Subsc
 		if !req.Staff && effective == "now" {
 			return nil, apperr.New(http.StatusForbidden, billing.CodeResourceAccessDenied, "only merchant staff can remove an item immediately")
 		}
-		var targetItem *gen.BillingSubscriptionItem
-		for i := range ic.liveItems {
-			if ic.liveItems[i].ID == req.ItemID {
-				targetItem = &ic.liveItems[i]
-				break
-			}
-		}
+		targetItem := findLiveItem(ic.liveItems, req.ItemID)
 		if targetItem == nil {
 			return nil, subscriptions.ErrSubscriptionItemNotFound
 		}
@@ -1821,4 +1699,117 @@ func (s *Collector) resolveItemUpdateTarget(
 		return "", nil, nil, nil, err
 	}
 	return targetPriceRef, targetPrice, targetProduct, newQty, nil
+}
+
+func findLiveItem(items []gen.BillingSubscriptionItem, id uuid.UUID) *gen.BillingSubscriptionItem {
+	for i := range items {
+		if items[i].ID == id {
+			return &items[i]
+		}
+	}
+	return nil
+}
+
+type subscriptionItemUpdatePlan struct {
+	targetPriceRef billing.PriceID
+	targetPrice    *models.Price
+	targetProduct  *models.Product
+	newQty         *int
+	sameAsCurrent  bool
+	oldRecurring   int64
+	newRecurring   int64
+	isIncrease     bool
+	effective      string
+	subtotal       int64
+	taxAmount      int64
+	taxInclusive   int64
+	taxCalc        *tax.Calculation
+	amountDueNow   int64
+}
+
+func resolveItemEffective(requested string, staff bool, proration string, isIncrease bool) (string, error) {
+	effective := requested
+	if effective == "" {
+		if staff {
+			if proration == "none" && isIncrease {
+				effective = "now"
+			} else {
+				effective = "period_end"
+			}
+		} else if isIncrease {
+			effective = "now"
+		} else {
+			effective = "period_end"
+		}
+	}
+	if effective == "now" && !isIncrease {
+		return "", apperr.Invalidf("decreases and downgrades take effect at period_end").WithParam("effective")
+	}
+	return effective, nil
+}
+
+// planSubscriptionItemUpdate unifies target resolution, effective-date rules,
+// proration, and tax calculation across PreviewSubscriptionItemChange and
+// UpdateSubscriptionItem.
+func (s *Collector) planSubscriptionItemUpdate(
+	ctx context.Context,
+	ic *itemContext,
+	targetItem gen.BillingSubscriptionItem,
+	currentPrice *models.Price,
+	currentQty *int,
+	req SubscriptionItemRequest,
+	proration string,
+	now time.Time,
+	shortCircuitSame bool,
+) (*subscriptionItemUpdatePlan, error) {
+	targetPriceRef, targetPrice, targetProduct, newQty, err := s.resolveItemUpdateTarget(ctx, ic, targetItem, currentPrice, currentQty, req.PriceID, req.Quantity)
+	if err != nil {
+		return nil, err
+	}
+	plan := &subscriptionItemUpdatePlan{
+		targetPriceRef: targetPriceRef,
+		targetPrice:    targetPrice,
+		targetProduct:  targetProduct,
+		newQty:         newQty,
+		sameAsCurrent:  targetPrice.ID == currentPrice.ID && subscriptions.SameQuantity(newQty, currentQty),
+	}
+	if shortCircuitSame && plan.sameAsCurrent {
+		return plan, nil
+	}
+	plan.oldRecurring, err = subscriptions.SeatAmount(currentPrice.Amount, currentQty)
+	if err != nil {
+		return nil, err
+	}
+	plan.newRecurring, err = subscriptions.SeatAmount(targetPrice.Amount, newQty)
+	if err != nil {
+		return nil, err
+	}
+	plan.isIncrease = plan.newRecurring > plan.oldRecurring
+	plan.effective, err = resolveItemEffective(req.Effective, req.Staff, proration, plan.isIncrease)
+	if err != nil {
+		return nil, err
+	}
+	if plan.effective == "now" && proration != "none" && plan.isIncrease {
+		plan.subtotal, err = QuoteSeatIncrease(PriceAmount{Micros: plan.newRecurring - plan.oldRecurring, Currency: targetPrice.Currency}, *ic.sub.CurrentPeriodStartsAt, *ic.sub.CurrentPeriodEndsAt, now)
+		if err != nil {
+			return nil, err
+		}
+		if plan.subtotal > 0 {
+			taxQty := newQty
+			if targetPrice.ID == currentPrice.ID && currentQty != nil && newQty != nil && *newQty > *currentQty {
+				delta := *newQty - *currentQty
+				taxQty = &delta
+			}
+			plan.taxCalc, err = s.computeItemAdjustmentTax(ctx, ic.sub, targetPrice, targetProduct, taxQty, plan.subtotal)
+			if err != nil {
+				return nil, err
+			}
+			if plan.taxCalc != nil {
+				plan.taxAmount = plan.taxCalc.TaxAmount
+				plan.taxInclusive = plan.taxCalc.TaxInclusiveAmount
+			}
+		}
+	}
+	plan.amountDueNow = plan.subtotal + plan.taxAmount
+	return plan, nil
 }

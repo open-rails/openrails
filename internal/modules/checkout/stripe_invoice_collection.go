@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -110,66 +109,10 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := h.DB.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
+		row, ready, nc, err := lockAndCheckCollectibleInvoice(ctx, q, in, p)
+		if err != nil || !ready {
+			notCollectible = nc
 			return err
-		}
-		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID})
-		if err != nil {
-			return fmt.Errorf("lock order: %w", err)
-		}
-		if row.ReopensPaymentID != nil {
-			pending, err := q.ReopenedDebtPendingRefund(ctx, gen.ReopenedDebtPendingRefundParams{MerchantID: in.MerchantID, ChargebackID: *row.ReopensPaymentID})
-			if err != nil || pending {
-				return err
-			}
-		}
-		if !collectionLive(row, in.ID) {
-			due := collectible(row)
-			if due <= 0 || due != p.Amount || (row.Status != string(billing.InvoiceOpen) && row.Status != string(billing.InvoiceUncollectible)) {
-				notCollectible = true
-				return nil
-			}
-			if row.PaymentStatus == string(billing.PaymentIntentProcessing) {
-				return nil
-			}
-			if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) && row.CollectionID != nil {
-				waiting, werr := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: in.MerchantID, ID: *row.CollectionID})
-				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
-					return werr
-				}
-				if werr == nil && waiting.Status == models.OperationRequiresAction {
-					return nil
-				}
-			}
-		}
-		method, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return payments.ErrInstrumentChanged
-		}
-		if err != nil {
-			return err
-		}
-		if method.CustomerID != p.CustomerID || !payments.Chargeable(method) || normalizeRail(method.Rail) != p.Rail {
-			return payments.ErrInstrumentChanged
-		}
-		if err := p.Instrument.Matches(method); err != nil {
-			return err
-		}
-		if err := payments.MayCharge(ctx, q, method, p.Instrument.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
-			return fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
-		} else if err != nil {
-			return err
-		}
-		if p.Initiator == charge.InitiatorMerchant {
-			if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(txdb), method, false); err != nil {
-				if errors.Is(err, payments.ErrAgreementRequired) {
-					return fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
-				}
-				return err
-			}
-		}
-		if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var reg *custodians.Registry
 		var deploymentURL string
@@ -179,13 +122,24 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 				deploymentURL = cfg.HyperSwitch.APIBaseURL
 			}
 		}
-		if err := payments.RecheckCustodianBinding(ctx, reg, q, payments.CustodyOf(txdb), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+		if _, err := ValidateAndFenceInstrument(ctx, txdb, q, instrumentFenceParams{
+			MerchantID:         in.MerchantID,
+			CustomerID:         p.CustomerID,
+			PaymentMethodID:    p.PaymentMethodID,
+			Instrument:         p.Instrument,
+			MissingAsChanged:   true,
+			ExpectedRail:       p.Rail,
+			CheckMayCharge:     true,
+			RequireAgreement:   p.Initiator == charge.InitiatorMerchant,
+			CheckCustodianBind: true,
+			Custodians:         reg,
+			DeploymentURL:      deploymentURL,
+			CustodianBinding:   p.CustodianBinding,
+		}); err != nil {
 			return err
 		}
-		if !collectionLive(row, in.ID) {
-			if err := usage.StartCollection(ctx, txdb, row, in.ID, p.Instrument.PSPID, p.PaymentMethodID, p.Amount, h.now()); err != nil {
-				return err
-			}
+		if err := bindCollectibleInvoice(ctx, txdb, row, in, p, h.now()); err != nil {
+			return err
 		}
 		owned = true
 		store := intents.NewStore(txdb)

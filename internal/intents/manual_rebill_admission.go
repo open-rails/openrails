@@ -66,9 +66,7 @@ func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clo
 func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
 	var accepted gen.BillingAction
 	replayed := false
-	nearNextBill := false
-	duplicateSibling := false
-	notRetryable := false
+	var skippedErr error
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()
 	mid, err := merchant.Require(ctx)
@@ -108,103 +106,23 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		// operator has changed the current lifecycle meanwhile.
 		active, err := d.Gen(ctx).GetUnresolvedManualRebill(ctx, gen.GetUnresolvedManualRebillParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
 		if err == nil {
-			if customer {
-				n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-					MerchantID: mid.UUID(),
-					ID:         active.ID,
-					Reason:     "superseded by customer self-service retry",
-				})
-				if serr != nil {
-					return serr
-				}
-				if n == 0 {
-					return ErrRebillInProgress
-				}
-			} else {
-				// If the customer already holds another live active sibling
-				// subscription covering the same product or tier group,
-				// supersede an unsubmitted system rebill instead of reusing it.
-				hasSibling, sibErr := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
-					MerchantID:     mid.UUID(),
-					CustomerID:     sub.CustomerID,
-					SubscriptionID: sub.ID,
-				})
-				if sibErr != nil {
-					return sibErr
-				}
-				if hasSibling {
-					reason := "manual rebill skipped: customer already holds another live active sibling subscription"
-					n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-						MerchantID: mid.UUID(),
-						ID:         active.ID,
-						Reason:     reason,
-					})
-					if serr != nil {
-						return serr
-					}
-					if n == 1 {
-						duplicateSibling = true
-						return nil
-					}
-				}
-				// If a previously parked unsubmitted system rebill aged into the
-				// 72h cutoff before NMI's next scheduled rebill, supersede it
-				// instead of reusing it.
-				if sub.CurrentPeriodEndsAt != nil {
-					if c, ok, cerr := subscriptions.LockCase(ctx, d, sub); cerr != nil {
-						return cerr
-					} else if ok {
-						nextBillingAt, nerr := subscriptions.NMINextBillingAt(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), c.PeriodEnd)
-						if nerr != nil {
-							return nerr
-						}
-						if !nextBillingAt.IsZero() && collection.WithinNMIDunningCutoff(now, nextBillingAt) {
-							reason := "nmi dunning skipped within 72h of next scheduled rebill"
-							n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-								MerchantID: mid.UUID(),
-								ID:         active.ID,
-								Reason:     reason,
-							})
-							if serr != nil {
-								return serr
-							}
-							if n == 1 {
-								nearNextBill = true
-								return nil
-							}
-						}
-					}
-				}
-				// Supersede a previously parked unsubmitted system rebill if the
-				// subscription is now canceled at period end, its provider
-				// schedule is absent/canceled/paused, or its cycle is already paid.
-				staleReason := ""
-				if sub.CancelAtPeriodEnd {
-					staleReason = "manual rebill skipped: subscription is canceled at period end"
-				} else if psStatus, psErr := providerScheduleRebillBlocked(ctx, d, mid.UUID(), sub, false); psErr != nil {
-					return psErr
-				} else if psStatus != "" {
-					staleReason = "manual rebill skipped: provider schedule is " + psStatus
-				} else if activePayload, decErr := subscriptions.DecodeManualRebillPayload(active); decErr == nil {
-					if paid, pErr := rebillPaymentAlreadyObserved(ctx, d, mid.UUID(), activePayload); pErr != nil {
-						return pErr
-					} else if paid {
-						staleReason = "manual rebill skipped: renewal cycle payment already observed"
-					}
-				}
-				if staleReason != "" {
-					n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-						MerchantID: mid.UUID(),
-						ID:         active.ID,
-						Reason:     staleReason,
-					})
-					if serr != nil {
-						return serr
-					}
-					if n == 1 {
-						notRetryable = true
-						return nil
-					}
+			res, cerr := ResolveConflict(ctx, d.Gen(ctx), mid.UUID(), active, ConflictPolicy{
+				CustomerInitiated: customer,
+				SupersedeReason:   "superseded by customer self-service retry",
+				InProgressError:   ErrRebillInProgress,
+				SkipCheck: func(ctx context.Context) (string, error, error) {
+					return manualRebillSkipReason(ctx, d, mid.UUID(), sub, active, now)
+				},
+			})
+			switch res {
+			case ConflictSuperseded:
+				// Superseded cleanly; fall through to admit customer retry.
+			case ConflictSkipped:
+				skippedErr = cerr
+				return nil
+			default:
+				if cerr != nil {
+					return cerr
 				}
 				accepted = active
 				return nil
@@ -285,16 +203,53 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		}
 		return nil
 	})
-	if err == nil && duplicateSibling {
-		return gen.BillingAction{}, false, ErrDuplicateSiblingActive
-	}
-	if err == nil && nearNextBill {
-		return gen.BillingAction{}, false, ErrRebillNearNextBill
-	}
-	if err == nil && notRetryable {
-		return gen.BillingAction{}, false, ErrRebillNotRetryable
+	if err == nil && skippedErr != nil {
+		return gen.BillingAction{}, false, skippedErr
 	}
 	return accepted, replayed, err
+}
+
+func manualRebillSkipReason(ctx context.Context, d *db.DB, merchantID uuid.UUID, sub *models.Subscription, active gen.BillingAction, now time.Time) (string, error, error) {
+	hasSibling, err := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+		MerchantID:     merchantID,
+		CustomerID:     sub.CustomerID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if hasSibling {
+		return "manual rebill skipped: customer already holds another live active sibling subscription", ErrDuplicateSiblingActive, nil
+	}
+	if sub.CurrentPeriodEndsAt != nil {
+		if c, ok, cerr := subscriptions.LockCase(ctx, d, sub); cerr != nil {
+			return "", nil, cerr
+		} else if ok {
+			nextBillingAt, nerr := subscriptions.NMINextBillingAt(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), c.PeriodEnd)
+			if nerr != nil {
+				return "", nil, nerr
+			}
+			if !nextBillingAt.IsZero() && collection.WithinNMIDunningCutoff(now, nextBillingAt) {
+				return "nmi dunning skipped within 72h of next scheduled rebill", ErrRebillNearNextBill, nil
+			}
+		}
+	}
+	if sub.CancelAtPeriodEnd {
+		return "manual rebill skipped: subscription is canceled at period end", ErrRebillNotRetryable, nil
+	}
+	if psStatus, psErr := providerScheduleRebillBlocked(ctx, d, merchantID, sub, false); psErr != nil {
+		return "", nil, psErr
+	} else if psStatus != "" {
+		return "manual rebill skipped: provider schedule is " + psStatus, ErrRebillNotRetryable, nil
+	}
+	if activePayload, decErr := subscriptions.DecodeManualRebillPayload(active); decErr == nil {
+		if paid, pErr := rebillPaymentAlreadyObserved(ctx, d, merchantID, activePayload); pErr != nil {
+			return "", nil, pErr
+		} else if paid {
+			return "manual rebill skipped: renewal cycle payment already observed", ErrRebillNotRetryable, nil
+		}
+	}
+	return "", nil, nil
 }
 
 // rebillQuote is one recovery charge of an NMI schedule's missed rebill,

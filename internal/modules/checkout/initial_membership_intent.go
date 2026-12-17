@@ -668,35 +668,31 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembershipWith(ctx context.
 	submitted := false
 	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.database().NewWithPgxTx(tx)
-		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.Terms.CustomerID}); err != nil {
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.Terms.CustomerID}); err != nil {
 			return err
-		}
-		method, err := d.Gen(ctx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: in.MerchantID, ID: p.Terms.PaymentMethodID})
-		if err != nil {
-			return err
-		}
-		if method.CustomerID != p.Terms.CustomerID || !payments.Chargeable(method) {
-			return payments.ErrInstrumentChanged
-		}
-		if err = p.Instrument.Matches(method); err != nil {
-			return err
-		}
-		if err = payments.RecheckMandate(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var deploymentURL string
+		var reg *custodians.Registry
 		if h.Collector != nil && h.Collector.deps != nil {
+			reg = h.Collector.deps.custodians
 			if cfg := h.Collector.deps.effectiveConfig(); cfg != nil {
 				deploymentURL = cfg.HyperSwitch.APIBaseURL
 			}
 		}
-		var reg *custodians.Registry
-		if h.Collector != nil && h.Collector.deps != nil {
-			reg = h.Collector.deps.custodians
-		}
-		if err := payments.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), payments.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+		if _, err := ValidateAndFenceInstrument(ctx, d, q, instrumentFenceParams{
+			MerchantID:         in.MerchantID,
+			CustomerID:         p.Terms.CustomerID,
+			PaymentMethodID:    p.Terms.PaymentMethodID,
+			Instrument:         p.Instrument,
+			CheckCustodianBind: true,
+			Custodians:         reg,
+			DeploymentURL:      deploymentURL,
+			CustodianBinding:   p.CustodianBinding,
+		}); err != nil {
 			return err
 		}
+		var err error
 		proof, submitted, err = fence(ctx, intents.NewStore(d))
 		return err
 	})

@@ -190,6 +190,17 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingAction, railReg
 	return receipt, true, receipt.Validate(in)
 }
 
+// ReceiptValidator checks a CollectedReceipt against the immutable terms of an
+// accepted operation for one rail family.
+type ReceiptValidator func(in gen.BillingAction, p collectedTerms, r CollectedReceipt) error
+
+func receiptValidatorFor(rail string) ReceiptValidator {
+	if rail == string(models.RailStripe) {
+		return validateStripeReceipt
+	}
+	return validateNMIReceipt
+}
+
 func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
@@ -199,52 +210,55 @@ func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 		return errors.New("qualified collection receipt is not bound to this accepted operation")
 	}
 	p, _ := decodeCollectedTerms(in)
-	if p.Rail == "stripe" {
-		if in.IntentType == payments.TypeCardSale && p.ZeroVerify {
-			if r.data.StripeSetup == nil || r.data.StripeEngine != nil || r.data.NMI != nil {
-				return errors.New("qualified setup receipt has wrong provider family")
-			}
-			setupParams, proxied, err := StripeSetupParams(in)
-			if err != nil {
-				return err
-			}
-			return r.data.StripeSetup.Matches(setupParams, proxied)
+	return receiptValidatorFor(p.Rail)(in, p, r)
+}
+
+func validateStripeReceipt(in gen.BillingAction, p collectedTerms, r CollectedReceipt) error {
+	if in.IntentType == payments.TypeCardSale && p.ZeroVerify {
+		if r.data.StripeSetup == nil || r.data.StripeEngine != nil || r.data.NMI != nil {
+			return errors.New("qualified setup receipt has wrong provider family")
 		}
-		if r.data.StripeEngine == nil || r.data.StripeSetup != nil || r.data.NMI != nil {
-			return errors.New("qualified engine receipt has wrong provider family")
-		}
-		params, err := StripeEngineParams(in)
+		setupParams, proxied, err := StripeSetupParams(in)
 		if err != nil {
 			return err
 		}
-		return r.data.StripeEngine.Matches(params)
-	} else {
-		if r.data.NMI == nil || r.data.StripeEngine != nil || r.data.StripeSetup != nil {
-			return errors.New("qualified collection receipt has wrong provider family")
-		}
-		facts := r.data.NMI
-		if facts.FromAnswer && (in.IntentType != payments.TypeCardSale || p.Instrument.Proxied()) {
-			return fmt.Errorf("%w: a sale answer only qualifies for a direct card sale", rails.ErrReceiptMismatch)
-		}
-		if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
-			return fmt.Errorf("%w: sale does not match frozen billing entry", rails.ErrReceiptMismatch)
-		}
+		return r.data.StripeSetup.Matches(setupParams, proxied)
+	}
+	if r.data.StripeEngine == nil || r.data.StripeSetup != nil || r.data.NMI != nil {
+		return errors.New("qualified engine receipt has wrong provider family")
+	}
+	params, err := StripeEngineParams(in)
+	if err != nil {
+		return err
+	}
+	return r.data.StripeEngine.Matches(params)
+}
 
-		if facts.TransactionID == "" || facts.OrderReference != p.OrderReference || !facts.Approved || facts.Amount != p.AmountMinor || !strings.EqualFold(facts.Currency, p.Currency) {
-			return fmt.Errorf("%w: sale does not match frozen operation", rails.ErrReceiptMismatch)
+func validateNMIReceipt(in gen.BillingAction, p collectedTerms, r CollectedReceipt) error {
+	if r.data.NMI == nil || r.data.StripeEngine != nil || r.data.StripeSetup != nil {
+		return errors.New("qualified collection receipt has wrong provider family")
+	}
+	facts := r.data.NMI
+	if facts.FromAnswer && (in.IntentType != payments.TypeCardSale || p.Instrument.Proxied()) {
+		return fmt.Errorf("%w: a sale answer only qualifies for a direct card sale", rails.ErrReceiptMismatch)
+	}
+	if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
+		return fmt.Errorf("%w: sale does not match frozen billing entry", rails.ErrReceiptMismatch)
+	}
+	if facts.TransactionID == "" || facts.OrderReference != p.OrderReference || !facts.Approved || facts.Amount != p.AmountMinor || !strings.EqualFold(facts.Currency, p.Currency) {
+		return fmt.Errorf("%w: sale does not match frozen operation", rails.ErrReceiptMismatch)
+	}
+	switch {
+	case p.NewVault:
+		if facts.CustomerVaultID == "" {
+			return fmt.Errorf("%w: the sale saved no card", rails.ErrReceiptMismatch)
 		}
-		switch {
-		case p.NewVault:
-			if facts.CustomerVaultID == "" {
-				return fmt.Errorf("%w: the sale saved no card", rails.ErrReceiptMismatch)
-			}
-		case p.NoVault:
-			if facts.CustomerVaultID != "" {
-				return fmt.Errorf("%w: a purchase-scoped sale saved its card", rails.ErrReceiptMismatch)
-			}
-		case !p.Instrument.Proxied() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
-			return fmt.Errorf("%w: sale does not match frozen vault", rails.ErrReceiptMismatch)
+	case p.NoVault:
+		if facts.CustomerVaultID != "" {
+			return fmt.Errorf("%w: a purchase-scoped sale saved its card", rails.ErrReceiptMismatch)
 		}
+	case !p.Instrument.Proxied() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
+		return fmt.Errorf("%w: sale does not match frozen vault", rails.ErrReceiptMismatch)
 	}
 	return nil
 }

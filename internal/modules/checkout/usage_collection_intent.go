@@ -205,40 +205,13 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := h.DB.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
+		row, ready, nc, err := lockAndCheckCollectibleInvoice(ctx, q, intent, p)
+		if err != nil || !ready {
+			notCollectible = nc
 			return err
 		}
-		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
-		if err != nil {
-			return fmt.Errorf("lock order: %w", err)
-		}
-		if row.ReopensPaymentID != nil {
-			pending, err := q.ReopenedDebtPendingRefund(ctx, gen.ReopenedDebtPendingRefundParams{MerchantID: intent.MerchantID, ChargebackID: *row.ReopensPaymentID})
-			if err != nil || pending {
-				return err
-			}
-		}
-		if !collectionLive(row, intent.ID) {
-			due := collectible(row)
-			if due <= 0 || due != p.Amount || (row.Status != string(billing.InvoiceOpen) && row.Status != string(billing.InvoiceUncollectible)) {
-				notCollectible = true
-				return nil
-			}
-			if row.PaymentStatus == string(billing.PaymentIntentProcessing) {
-				return nil
-			}
-			if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) && row.CollectionID != nil {
-				waiting, werr := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: intent.MerchantID, ID: *row.CollectionID})
-				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
-					return werr
-				}
-				if werr == nil && waiting.Status == models.OperationRequiresAction {
-					return nil
-				}
-			}
-			if err := usage.StartCollection(ctx, txdb, row, intent.ID, p.Instrument.PSPID, p.PaymentMethodID, p.Amount, h.now()); err != nil {
-				return err
-			}
+		if err := bindCollectibleInvoice(ctx, txdb, row, intent, p, h.now()); err != nil {
+			return err
 		}
 		owned = true
 		proof, first, err = intents.NewStore(txdb).BeginCollectedPayment(ctx, intent, h.now())

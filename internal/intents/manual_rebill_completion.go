@@ -193,7 +193,7 @@ func ValidateManualRebillTerminal(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeManualRebillPayload(in); err != nil {
 		return err
 	}
-	_, paid, err := LoadCollectedReceipt(in)
+	parsed, err := ParseActionOutcome(in)
 	if err != nil {
 		return err
 	}
@@ -205,41 +205,28 @@ func ValidateManualRebillTerminal(in gen.BillingAction) error {
 		return err
 	}
 	if in.Status == StatusSucceeded {
-		if !paid {
+		if !parsed.HasReceipt {
 			return errors.New("succeeded rebill has no qualified receipt")
 		}
 		return nil
 	}
-	if paid {
+	if parsed.HasReceipt {
 		return errors.New("collected rebill has an incompatible terminal state")
 	}
 	if in.Status != StatusFailedTerminal && in.Status != StatusExpired && in.Status != StatusSuperseded && in.Status != StatusDiscarded {
 		return errors.New("rebill archive is not terminal")
 	}
 	if in.Status == StatusFailedTerminal && declined {
-		var projection struct {
-			Declined     bool `json:"declined"`
-			ResponseCode int  `json:"response_code"`
-		}
-		if err := json.Unmarshal(in.ResultEvidence, &projection); err != nil {
-			return err
-		}
-		if !projection.Declined || projection.ResponseCode != refusal.ResponseCode {
+		if !parsed.Declined || parsed.ResponseCode != refusal.ResponseCode {
 			return errors.New("rebill refusal projection contradicts retained facts")
 		}
 	}
 	if in.Status == StatusFailedTerminal && !declined {
-		var evidence struct {
-			NotExecuted bool `json:"not_executed"`
-		}
-		if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {
-			return err
-		}
-		if !evidence.NotExecuted || EvidenceString(in, rebillSubmittedAt) != "" {
+		if !parsed.NotExecuted || parsed.SubmittedAt != "" {
 			return errors.New("failed rebill has no qualified refusal or pre-submission release")
 		}
 	}
-	if (in.Status == StatusExpired || in.Status == StatusSuperseded || in.Status == StatusDiscarded) && EvidenceString(in, rebillSubmittedAt) != "" {
+	if (in.Status == StatusExpired || in.Status == StatusSuperseded || in.Status == StatusDiscarded) && parsed.SubmittedAt != "" {
 		return errors.New("submitted rebill cannot be an expired, superseded, or discarded archive")
 	}
 	return nil
