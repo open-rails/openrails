@@ -718,13 +718,13 @@ func (r *Runtime) CheckoutOrigin() string {
 func (r *Runtime) SetCheckoutOrigin(origin string) { r.checkoutOrigin.Store(&origin) }
 
 // SetConsoleURL prefixes the links incident notices carry with the URL the
-// console serves its billing pages at. Set it before the workers start.
+// console is mounted at. Set it before the workers start.
 func (r *Runtime) SetConsoleURL(url string) {
 	url = strings.TrimRight(url, "/")
 	r.consoleURL.Store(&url)
 }
 
-// ConsoleURL is the console's URL incident notices link to; empty is a path.
+// ConsoleURL is the console mount URL. When empty, notice links are paths under that mount.
 func (r *Runtime) ConsoleURL() string {
 	if u := r.consoleURL.Load(); u != nil {
 		return *u

@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (307), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (316), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -297,7 +297,16 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/incidents/{id}/dismiss` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DismissIncidentParams` | 200 `Incident` |  |
 | POST | `/v1/incidents/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveIncidentParams` | 200 `Incident` |  |
 | POST | `/v1/incidents/{id}/actions/{action}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `IncidentActionParams` | 200 `IncidentActionResult` | person |
+| POST | `/v1/incidents/{id}/notices/{job_id}/retry` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 204 — | person |
 | POST | `/v1/provider-operations/cancel` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CancelProviderOperationsParams` | 200 `ProviderOperationCancelResult` | person |
+| GET | `/v1/deployment/incidents` | root | `root:config:read` | — | 200 `ListPage<Incident>` |  |
+| GET | `/v1/deployment/incidents/{id}` | root | `root:config:read` | — | 200 `Incident` |  |
+| GET | `/v1/deployment/incidents/{id}/items` | root | `root:config:read` | — | 200 `ListPage<IncidentItem>` |  |
+| POST | `/v1/deployment/incidents/{id}/acknowledge` | root | `root:config:manage` | — | 200 `Incident` |  |
+| POST | `/v1/deployment/incidents/{id}/snooze` | root | `root:config:manage` | `SnoozeIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/deployment/incidents/{id}/dismiss` | root | `root:config:manage` | `DismissIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/deployment/incidents/{id}/resolve` | root | `root:config:manage` | `ResolveIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/deployment/incidents/{id}/notices/{job_id}/retry` | root | `root:config:manage` | — | 204 — | person |
 | GET | `/v1/pending-actions` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `PendingActions` |  |
 | POST | `/v1/pending-actions/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `ApprovePendingActionsParams` | 200 `ApprovePendingActionsResult` |  |
 | POST | `/v1/pending-actions/discard` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `DiscardPendingActionsParams` | 200 `DiscardPendingActionsResult` |  |

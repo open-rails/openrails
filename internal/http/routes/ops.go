@@ -120,6 +120,11 @@ var opsRoutes = []Route{
 		Request: billing.IncidentActionParams{}, Responses: []Reply{{200, billing.IncidentActionResult{}}},
 		Errors: codes("authorization_unavailable", "expected_count_mismatch", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind:   func(e *Env) router.Handler { return h(handlers.ActOnIncident(e.rootCan, e.permCan, e.staffCan)) }},
+	{Method: POST, Path: "/v1/incidents/{id}/notices/{job_id}/retry", Group: MerchantConfig, Auth: AuthMerchant,
+		Name: "RetryIncidentNotice", Level: LevelUpdate, Person: true,
+		Doc:       "RetryIncidentNotice requeues the retained, failed River job for a current critical incident notice after its route is repaired. It keeps the original notice identity and audience. Repeating a retry of an active or completed job has no effect.",
+		Responses: []Reply{{204, nil}}, Errors: codes("authorization_unavailable", "invalid_param", "person_required", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Bind: func(e *Env) router.Handler { return h(handlers.RetryIncidentNotice(e.rootCan)) }},
 	{Method: POST, Path: "/v1/provider-operations/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderOperations", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderOperations cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +

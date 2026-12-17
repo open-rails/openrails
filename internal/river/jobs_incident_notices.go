@@ -70,7 +70,7 @@ func (w *IncidentNoticeWorker) Work(ctx context.Context, job *river.Job[incident
 		return err
 	}
 
-	w.Log.WarnContext(ctx, "critical incident notice delivery failed", "incident_id", billing.IncidentID(job.Args.IncidentID).String(),
+	w.Log.WarnContext(ctx, "critical incident notice delivery failed", "job_id", job.ID, "incident_id", billing.IncidentID(job.Args.IncidentID).String(),
 		"type", failure.Type, "audience", failure.Audience, "outcome", outcome, logx.Err(err))
 	if w.DeliveryFailures != nil {
 		w.DeliveryFailures.Add(ctx, 1, metric.WithAttributes(attribute.String("type", failure.Type),

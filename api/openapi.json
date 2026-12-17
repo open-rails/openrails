@@ -19062,7 +19062,7 @@
           "merchant_config"
         ],
         "operationId": "DeletePSP",
-        "description": "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, removing both its Vault document and database row. A PSP with existing billing history is refused with resource_conflict and must be archived instead. It needs merchant configuration held in Vault.",
+        "description": "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, removing both its Vault document and database row. A PSP with existing billing history is refused with resource_conflict and must be archived instead. A PSP named by payment failover settings also returns resource_conflict and names the reference to remove first. Deletion needs merchant configuration held in Vault.",
         "parameters": [
           {
             "name": "id",
@@ -22414,6 +22414,72 @@
         ]
       }
     },
+    "/v1/incidents/{id}/notices/{job_id}/retry": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "RetryIncidentNotice",
+        "description": "RetryIncidentNotice requeues the retained, failed River job for a current critical incident notice after its route is repaired. It keeps the original notice identity and audience. Repeating a retry of an active or completed job has no effect.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "authorization_unavailable",
+          "invalid_param",
+          "person_required",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/provider-operations/cancel": {
       "post": {
         "tags": [
@@ -22475,6 +22541,608 @@
         "x-openrails-error-sets": [
           "tier:merchant",
           "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListDeploymentIncidents",
+        "description": "ListDeploymentIncidents pages the deployment's own incidents, open by default, most severe first and then oldest. It rejects scope=merchant and psp_id with invalid_param.",
+        "parameters": [
+          {
+            "name": "acknowledged",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 100
+            }
+          },
+          {
+            "name": "include_snoozed",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "needs_person",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "psp_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "deployment",
+                "merchant"
+              ]
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dismissed",
+                "open",
+                "resolved"
+              ]
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Incident"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetDeploymentIncident",
+        "description": "GetDeploymentIncident returns a deployment incident with its evidence and available actions.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/items": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListDeploymentIncidentItems",
+        "description": "ListDeploymentIncidentItems pages a deployment incident's open items in key order. IncludeCleared also includes cleared items.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_cleared",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/IncidentItem"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/acknowledge": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "AcknowledgeDeploymentIncident",
+        "description": "AcknowledgeDeploymentIncident records that someone is handling an open deployment incident.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/snooze": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "SnoozeDeploymentIncident",
+        "description": "SnoozeDeploymentIncident hides an open deployment incident until Until (null wakes it), unless it grows graver or opens again.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DismissDeploymentIncident",
+        "description": "DismissDeploymentIncident accepts an open deployment incident, saying why. An item may be dismissed on its own.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "incident_not_actionable",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/resolve": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ResolveDeploymentIncident",
+        "description": "ResolveDeploymentIncident records that a person handled the cause of a deployment incident or one of its items. Resetting a deployment breaker also requires root:admin-rate-limits:unlock and a different person from the one who opened it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "authorization_unavailable",
+          "incident_not_actionable",
+          "invalid_param",
+          "permission_required",
+          "person_required",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/incidents/{id}/notices/{job_id}/retry": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "RetryDeploymentIncidentNotice",
+        "description": "RetryDeploymentIncidentNotice requeues the retained, failed River job for a current critical deployment incident notice after its route is repaired. It keeps the original notice identity and audience. Repeating a retry of an active or completed job has no effect.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "invalid_param",
+          "person_required",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root"
         ]
       }
     },

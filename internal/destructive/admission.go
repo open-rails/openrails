@@ -410,7 +410,7 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 		scope = *f.MerchantID
 	}
 	var out gen.BillingIncident
-	err := a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+	reset := func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
 		if f.Type == incidents.HoldErasures {
 			// The erasure budget admits under its merchant's lock.
 			if err := q.LockErasureAdmissions(ctx, scope); err != nil {
@@ -432,7 +432,19 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 			return QueueDrain(ctx, a.db, tx, scope)
 		}
 		return nil
-	})
+	}
+	var err error
+	if mid == uuid.Nil && scope == uuid.Nil {
+		err = a.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := a.db.NewWithPgxTx(tx).Gen(ctx)
+			if err := q.LockDestructiveAdmissions(ctx); err != nil {
+				return err
+			}
+			return reset(ctx, q, tx)
+		})
+	} else {
+		err = a.transaction(ctx, mid, reset)
+	}
 	return out, err
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,8 +15,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	customernotice "github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // NoticeKind is the job that tells an incident's audience of it.
@@ -40,6 +43,60 @@ func (NoticeArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// RetryNotice requeues a retained failure for an incident the operator can
+// manage. The existing job keeps its identity, episode and audience.
+func RetryNotice(ctx context.Context, d *db.DB, id uuid.UUID, mid *uuid.UUID, jobID int64) error {
+	return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := d.NewWithPgxTx(tx).Gen(ctx)
+		notFound := apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "incident notice job not found")
+		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{id}, MerchantID: mid}); err != nil {
+			return err
+		}
+		row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id, MerchantID: mid})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.LockNotice(ctx, noticeLockKey(row, row.Episode)); err != nil {
+			return err
+		}
+		jobs, err := db.ListRiverJobsWith(ctx, q, river.NewJobListParams().Kinds(NoticeKind).IDs(jobID).First(1))
+		if err != nil {
+			return err
+		}
+		if len(jobs.Jobs) == 0 {
+			return notFound
+		}
+		job := jobs.Jobs[0]
+		var args NoticeArgs
+		if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+			return err
+		}
+		if args.IncidentID != id || models.DerefUUID(args.MerchantID) != models.DerefUUID(mid) {
+			return notFound
+		}
+		n, err := read(ctx, q, row, args.Episode, "")
+		if err != nil {
+			return err
+		}
+		opening := args.State == StateOpen && args.Severity == string(Critical)
+		if n.withdrawn || n.severity != string(Critical) || n.supersededGroup(args) || n.group == nil && !opening {
+			return apperr.Conflictf("the job does not publish a current critical incident notice")
+		}
+		switch job.State {
+		case rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateCancelled, rivertype.JobStateDiscarded:
+			_, err := db.RetryRiverJobWith(ctx, q, jobID)
+			if errors.Is(err, rivertype.ErrNotFound) {
+				return notFound
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 // told reports an incident its audience is told of: open, needing a person.

@@ -642,6 +642,36 @@ func TestIncidentConsole(t *testing.T) {
 			"deployment": deployment.String(), "merchant": mine.String()}, nil, "console-deployment-incidents-are-roots-alone")
 		require.NotZero(t, counts["GET /v1/incidents/"+deployment.String()+"/items"], "root opened it")
 		require.Empty(t, writes(counts), "looking writes nothing")
+
+		const base = "/v1/deployment/incidents"
+		detail := base + "/" + deployment.String()
+		for _, path := range []string{base, detail, detail + "/items"} {
+			for _, token := range []string{reader, a.aliceToken} {
+				status, raw := a.request(t, http.MethodGet, path, token, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				if path != detail+"/items" {
+					require.Contains(t, string(raw), deployment.String())
+					require.NotContains(t, string(raw), mine.String())
+				}
+			}
+			for _, token := range []string{staff, a.alphaKey.Secret} {
+				status, raw := a.request(t, http.MethodGet, path, token, nil)
+				require.Equal(t, http.StatusForbidden, status, string(raw))
+			}
+		}
+		status, raw := a.request(t, http.MethodGet, base+"/"+mine.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+		for _, token := range []string{reader, staff, a.alphaKey.Secret} {
+			status, raw = a.request(t, http.MethodPost, detail+"/acknowledge", token, nil)
+			require.Equal(t, http.StatusForbidden, status, string(raw))
+			require.Contains(t, string(raw), `"code":"permission_required"`)
+		}
+		status, raw = a.request(t, http.MethodPost, detail+"/acknowledge", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var acknowledged billing.Incident
+		require.NoError(t, json.Unmarshal(raw, &acknowledged))
+		require.NotNil(t, acknowledged.AcknowledgedBy)
+		require.Equal(t, a.alice.ID, *acknowledged.AcknowledgedBy)
 	})
 
 	t.Run("OR-J38-S172/console-offers-resolve-only-where-a-hold-reset-works", func(t *testing.T) {
@@ -680,5 +710,14 @@ func TestIncidentConsole(t *testing.T) {
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"unlocker": unlocker, "rootManager": rootManager, "configOnly": configOnly},
 			"deployment": deployment.String(), "erasures": erasures.String()}, nil, "console-offers-resolve-only-where-a-hold-reset-works")
 		require.Empty(t, writes(counts), "looking writes nothing")
+		path := "/v1/deployment/incidents/" + deployment.String() + "/resolve"
+		reset := billing.ResolveIncidentParams{Reason: "reviewed the deployment breaker"}
+		status, raw := a.request(t, http.MethodPost, path, rootManager, reset)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, path, unlocker, reset)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var resolved billing.Incident
+		require.NoError(t, json.Unmarshal(raw, &resolved))
+		require.Equal(t, billing.IncidentResolved, resolved.Status)
 	})
 }
