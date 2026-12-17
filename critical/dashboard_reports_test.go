@@ -48,12 +48,18 @@ func renewalsReport(t *testing.T) {
 	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	var nextRetry time.Time
 	eventually(t, func() bool {
 		declined, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		return err == nil && declined.Dunning != nil && declined.Dunning.NextRetryAt != nil && declined.Dunning.NextRetryAt.Equal(due.Add(2*day))
-	}, 20*time.Second, 20*time.Millisecond, "the renewal is declined and retried in two days")
+		if err != nil || declined.Dunning == nil || declined.Dunning.NextRetryAt == nil {
+			return false
+		}
+		nextRetry = *declined.Dunning.NextRetryAt
+		return true
+	}, 20*time.Second, 20*time.Millisecond, "the renewal is declined and its smart retry is scheduled")
+	require.False(t, nextRetry.Before(next), "the retry lands in the next month")
 	p.core.SetDecline("4242", "")
-	a.clock.advanceTo(due.Add(2 * day))
+	a.clock.advanceTo(nextRetry)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	eventually(t, func() bool {
 		renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

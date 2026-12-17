@@ -18,8 +18,8 @@ func newMigrateStatusCmd() *cobra.Command {
 	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Compare embedded Postgres migrations with the applied ledger",
-		Long:  "Reports applied and pending migrations and every ledger discrepancy; exits non-zero unless the ledger matches the embedded chain exactly.",
+		Short: "Check only the OpenRails PostgreSQL migration ledger",
+		Long:  "Reads only the OpenRails PostgreSQL migration ledger. Reports applied and pending migrations and exits non-zero if that ledger differs from the binary's chain. AuthKit, River and ClickHouse have separate ledgers.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := hostconfig.Engine(cmd.Context())

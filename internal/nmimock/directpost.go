@@ -146,7 +146,7 @@ func (m *Mock) sale(form url.Values) string {
 	}
 	m.sales = append(m.sales, s)
 	m.remember(*charged, amount)
-	fields := []string{"response", "1", "responsetext", "SUCCESS", "authcode", "123456", "transactionid", s.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
+	fields := []string{"response", "1", "responsetext", "SUCCESS", "authcode", "123456", "transactionid", s.TransactionID, "network_transaction_id", "ntid_" + s.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
 		"orderid", order, "type", "sale", "response_code", "100", "customer_vault_id", v.ID}
 	fields = append(fields, m.partial(s, *charged, form)...)
 	if form.Get("recurring") == "add_subscription" {
@@ -189,7 +189,7 @@ func (m *Mock) tokenSale(form url.Values) string {
 	if !m.unsupportedDuplicateCheck && m.duplicateOf(c, amount) {
 		return rejected("Duplicate transaction REFID:3187654322")
 	}
-	fields := []string{"response", "1", "responsetext", "SUCCESS", "authcode", "123456", "transactionid", s.TransactionID, "avsresponse", c.AVS, "cvvresponse", c.CVV,
+	fields := []string{"response", "1", "responsetext", "SUCCESS", "authcode", "123456", "transactionid", s.TransactionID, "network_transaction_id", "ntid_" + s.TransactionID, "avsresponse", c.AVS, "cvvresponse", c.CVV,
 		"orderid", order, "type", "sale", "response_code", "100"}
 	if form.Get("customer_vault") == "add_customer" {
 		if c.Decline == "vault" {
@@ -324,7 +324,7 @@ func (m *Mock) validate(form url.Values) string {
 	if !approved {
 		return answer("response", "2", "responsetext", declineText(m.texts[c.Last4]), "authcode", "", "transactionid", id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", code)
 	}
-	return answer("response", "1", "responsetext", "VALIDATED", "authcode", "", "transactionid", id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", "100")
+	return answer("response", "1", "responsetext", "VALIDATED", "authcode", "", "transactionid", id, "network_transaction_id", "ntid_"+id, "avsresponse", c.AVS, "cvvresponse", c.CVV, "orderid", form.Get("orderid"), "type", "validate", "response_code", "100")
 }
 
 func (m *Mock) directRefund(form url.Values) string {

@@ -388,7 +388,6 @@ export const ko: BillingUiMessageBundle = {
     firstPeriod: "첫 주기",
     forCycles: "{count}주기 동안",
     thenPrice: "이후 {amount} {cadence}",
-    creditApplied: "크레딧 적용: −{amount}",
     freeFirstMonth: "첫 달 무료로 시작 · 이후 {next}",
     freeFirstCycle: "무료로 시작 · 이후 {next}",
     priceFirstPeriod: "{amount}({period}) · 이후 {next}",
@@ -468,6 +467,8 @@ export const ko: BillingUiMessageBundle = {
     loading: "보안 결제 페이지를 불러오는 중…",
     loadErrorTitle: "보안 결제 페이지를 불러오지 못했습니다.",
     loadErrorDescription: "잠시 후 다시 시도하세요.",
+    confirming: "결제를 확인하는 중…",
+    confirmFailed: "아직 결제를 확인하지 못했습니다. 청구된 경우 결제는 그대로 완료됩니다.",
   },
   payPage: {
     pageNotFound: "페이지를 찾을 수 없습니다.",

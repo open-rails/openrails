@@ -231,6 +231,8 @@ export const en = {
     loading: "Loading secure payment page…",
     loadErrorTitle: "The secure payment page didn't load.",
     loadErrorDescription: "Please try again in a moment.",
+    confirming: "Confirming your payment…",
+    confirmFailed: "We couldn't confirm your payment yet. If you were charged, it will still go through.",
   },
   payPage: {
     pageNotFound: "Not found.",
@@ -512,7 +514,6 @@ export const en = {
     firstPeriod: "first cycle",
     forCycles: "for {count} cycles",
     thenPrice: "then {amount} {cadence}",
-    creditApplied: "Credit applied: −{amount}",
     freeFirstMonth: "Start free first month · {next} after",
     freeFirstCycle: "Start free · {next} after",
     priceFirstPeriod: "{amount} {period} · {next} after",

@@ -27,7 +27,7 @@ func (s *Service) shippingProviderOps() providerConfigOps[billing.ShippingProvid
 			}
 			return keys, out
 		},
-		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.Set, error) {
+		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.WriteResult, error) {
 			return s.config.PutShippingProvider(ctx, mid, key, merchantdocs.ShippingProvider(doc.Document()), expectedRev)
 		},
 		rollbackEdit: func(key string, refusedRev int64) any {
@@ -36,16 +36,17 @@ func (s *Service) shippingProviderOps() providerConfigOps[billing.ShippingProvid
 				Revision                 int64
 			}{key, refusedRev}
 		},
-		project: func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any) billing.ShippingProviderConfig {
+		project: func(key string, doc providerkit.ProviderDoc, creds map[string]billing.PSPCredential, settings map[string]any, status billing.ConfigurationApplicationStatus) billing.ShippingProviderConfig {
 			return billing.ShippingProviderConfig{
-				Key:         key,
-				Kind:        billing.ShippingProviderKind(doc.Kind),
-				Environment: billing.Environment(doc.Environment),
-				Settings:    settings,
-				Credentials: creds,
-				Active:      doc.Active,
-				Archived:    doc.Archived,
-				Revision:    doc.Revision,
+				Key:               key,
+				Kind:              billing.ShippingProviderKind(doc.Kind),
+				Environment:       billing.Environment(doc.Environment),
+				Settings:          settings,
+				Credentials:       creds,
+				Active:            doc.Active,
+				Archived:          doc.Archived,
+				Revision:          doc.Revision,
+				ApplicationStatus: status,
 			}
 		},
 	}

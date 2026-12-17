@@ -18,23 +18,23 @@ SELECT id FROM billing.incidents
 WHERE id = sqlc.arg(id)::uuid AND state = 'open'
 FOR SHARE;
 
--- name: ReleaseHeldOperations :many
+-- name: LockHeldOperationsForRelease :many
 -- CROSS-MERCHANT: a batch of the actions a closed holding incident held,
--- each unblocked and due now, in creation order, for paced River wave release.
--- next_attempt_at stays in business-clock coordinates (LEAST with now()) so
--- wall-clock River ScheduledAt paces drain without colliding with frozen clocks.
-WITH batch AS (
-    SELECT merchant_id, id FROM billing.actions
-    WHERE blocked_by = sqlc.arg(incident_id)::uuid
-    ORDER BY merchant_id, id
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE
-)
-UPDATE billing.actions pi
-SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, now()), updated_at = now()
-FROM batch
-WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
-RETURNING pi.merchant_id, pi.id, now()::timestamptz AS released_at;
+-- in creation order. Their dispatch slots are recorded in the same transaction.
+SELECT merchant_id, id, now()::timestamptz AS released_at FROM billing.actions
+WHERE blocked_by = sqlc.arg(incident_id)::uuid
+ORDER BY merchant_id, id
+LIMIT sqlc.arg(row_limit)::int
+FOR UPDATE;
+
+-- name: ReleaseHeldOperations :exec
+-- Unblock the locked actions and record the database-clock release slots.
+UPDATE billing.actions a
+SET blocked_by = NULL, next_attempt_at = LEAST(a.next_attempt_at, now()),
+    dispatch_at = slot.dispatch_at, updated_at = now()
+FROM unnest(sqlc.arg(merchant_ids)::uuid[], sqlc.arg(ids)::uuid[], sqlc.arg(dispatch_times)::timestamptz[])
+    AS slot(merchant_id, id, dispatch_at)
+WHERE a.merchant_id = slot.merchant_id AND a.id = slot.id;
 
 -- name: ReleaseHeldReads :many
 -- The PSP reads a closed holding incident held, each due now; each PSP once,

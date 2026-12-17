@@ -298,6 +298,7 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR o.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR o.status = sqlc.narg(status)::text)
   AND (sqlc.narg(origin)::text IS NULL OR o.origin = sqlc.narg(origin)::text)
+  AND (NOT sqlc.arg(imported)::boolean OR starts_with(o.source_kind, 'import_'))
   AND (NOT sqlc.arg(exclude_merchant_drafts)::boolean OR NOT (o.origin = 'merchant' AND o.status = 'draft'))
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR o.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(overdue_at)::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.narg(overdue_at)::timestamptz))
@@ -384,6 +385,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
         AND pc.invoice_id = billing.invoices.id
         AND pc.status = 'requires_action'
   );
+
+-- name: AdvanceInvoiceActionCollection :execrows
+-- Re-points a processing invoice atomically from a terminal prior failover hop
+-- to the newly admitted next-hop action.
+UPDATE billing.invoices
+SET collection_action_id = sqlc.arg(operation_id)::uuid,
+    psp_id = sqlc.arg(psp_id)::uuid,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open'
+  AND payment_status = 'processing'
+  AND collection_action_id = sqlc.arg(prev_operation_id)::uuid;
 
 -- name: SetInvoicePending :execrows
 -- The live collection awaits the customer (the invoice stays open) or the

@@ -216,13 +216,10 @@ func grantExpired(t *testing.T, client *openrails.Client, id billing.CreditGrant
 	return parseDec(t, g.ExpiredAmount, decScale(t, client, string(g.Currency)))
 }
 
-// suspendHeld declares the built-in schedule with held renewals suspended at
-// their allowance.
+// suspendHeld declares held renewals suspended at their allowance.
 func suspendHeld(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{Tiers: []billing.DunningTier{
-		{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{24, 48}}, {RetryAfterHours: []int{48, 96, 144, 216}},
-	}, AccessWhileRenewalHeld: billing.DunningAccessSuspend}
+	m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessWhileRenewalHeld: billing.DunningAccessSuspend}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -290,7 +287,9 @@ func TestBillingPass(t *testing.T) {
 		require.False(t, grace.EndsAt.Before(due.Add(2*time.Hour)), "grace reaches two passes past the due instant")
 		require.True(t, grace.EndsAt.After(renewing), "grace %s outlasts the renewing pass %s", grace.EndsAt, renewing)
 		t.Logf("due %s, grace ends %s, renewing pass %s", due.Format(time.RFC3339), grace.EndsAt.Format(time.RFC3339), renewing.Format(time.RFC3339))
-		for _, at := range []time.Time{due, due.Add(time.Minute), renewing.Add(-time.Second)} {
+		// The midpoint, not due+1m: a due within a minute of the hour would
+		// step past the pass and the clock only moves forward.
+		for _, at := range []time.Time{due, due.Add(renewing.Sub(due) / 2), renewing.Add(-time.Second)} {
 			a.clock.advanceTo(at)
 			require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "access at %s, before the pass", at)
 		}

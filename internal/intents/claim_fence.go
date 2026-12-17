@@ -82,14 +82,13 @@ func ClaimTokenForRow(ctx context.Context, in gen.BillingAction) (int32, error) 
 // executor can claim the row until the call has returned or timed out.
 const ProviderCallHold = 30 * time.Second
 
-// LeaseLeft is how long id's lease still holds on the database's clock; zero
-// when it holds none.
-func (s *Store) LeaseLeft(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+// DispatchWait is the time until id's release slot and lease have both passed.
+func (s *Store) DispatchWait(ctx context.Context, id uuid.UUID) (time.Duration, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return 0, err
 	}
-	seconds, err := s.db.Gen(ctx).ActionLeaseLeft(ctx, gen.ActionLeaseLeftParams{MerchantID: mid.UUID(), ID: id})
+	seconds, err := s.db.Gen(ctx).ActionDispatchWait(ctx, gen.ActionDispatchWaitParams{MerchantID: mid.UUID(), ID: id})
 	if err != nil {
 		return 0, err
 	}

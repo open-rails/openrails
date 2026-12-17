@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -39,6 +40,11 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	if p.RiskReason != "" && !slices.Contains(billing.MRRRiskReasons(), p.RiskReason) {
 		return out, apperr.Invalidf("risk_reason is one of past_due, needs_payment_method, unverified, card_expiring or delinquent").WithParam("risk_reason")
 	}
+	switch p.View {
+	case "", billing.SubscriptionViewRenewingSoon, billing.SubscriptionViewAwaitingMethod:
+	default:
+		return out, apperr.Invalidf("view is one of renewing_soon or awaiting_method").WithParam("view")
+	}
 	svc, err := s.adminSubscriptions()
 	if err != nil {
 		return out, err
@@ -57,11 +63,25 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 		ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
 		IDs: uuidutil.Of(ids),
 	}
+	now := s.now()
+	switch p.View {
+	case billing.SubscriptionViewRenewingSoon:
+		today := now.UTC().Truncate(24 * time.Hour)
+		through := today.AddDate(0, 0, 7)
+		filters.RenewingFrom = &today
+		if filters.ExpiresBefore == nil || filters.ExpiresBefore.After(through) {
+			filters.ExpiresBefore = &through
+		}
+		if filters.Sort == "" {
+			filters.Sort = billing.SubscriptionSortCurrentPeriodEndsAt
+		}
+	case billing.SubscriptionViewAwaitingMethod:
+		filters.AwaitingMethod = true
+	}
 	subs, err := svc.ListSubscriptions(ctx, filters, p.PageRequest)
 	if err != nil {
 		return out, err
 	}
-	now := s.now()
 	out, err = pagination.MapErr(subs, func(sub *subscriptions.AdminSubscriptionResponse) (billing.Subscription, error) {
 		return subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, now)
 	})

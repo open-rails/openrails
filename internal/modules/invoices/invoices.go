@@ -320,6 +320,16 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 func usageView(money *moneyutil.Wire, o gen.BillingInvoice) *billing.InvoiceUsage {
 	out := &billing.InvoiceUsage{AmountPaid: money.Amount(usage.Paid(o), o.Currency), AmountDue: money.Amount(usage.Due(o), o.Currency), NextCollectionAttemptAt: o.NextCollectionAttemptAt,
 		PONumber: o.PoNumber, Memo: o.Memo, Tax: map[string]any{}, BillingContacts: []billing.InvoiceContact{}}
+	if o.NextCollectionAttemptAt != nil {
+		if o.DunningRetryReason != nil && *o.DunningRetryReason != "" {
+			r := billing.DunningRetryReason(*o.DunningRetryReason)
+			out.RetryReason = &r
+		}
+		if o.DunningScheduledWindow != nil && *o.DunningScheduledWindow != "" {
+			w := *o.DunningScheduledWindow
+			out.ScheduledWindow = &w
+		}
+	}
 	if o.PeriodStartsAt != nil && o.PeriodEndsAt != nil && o.DueAt != nil {
 		out.PeriodStartsAt, out.PeriodEndsAt, out.DueAt = *o.PeriodStartsAt, *o.PeriodEndsAt, *o.DueAt
 	}

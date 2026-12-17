@@ -219,6 +219,8 @@ SELECT
     dunning_wait,
     dunning_ends_at,
     dunning_resumed_at,
+    dunning_retry_reason,
+    dunning_scheduled_window,
     created_at,
     updated_at
 FROM billing.invoices
@@ -253,6 +255,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY subscription_id, occurred_at, id;
 
 -- name: ListSubscriptionAttemptsForDerivation :many
+-- A successor action makes its predecessor intermediate, even while the
+-- successor is pending and has not recorded a processor attempt.
 SELECT
     id,
     subscription_id,
@@ -284,9 +288,16 @@ SELECT
     renewal_due_at,
     attempted_at,
     provider_listed_at
-FROM billing.payment_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+FROM billing.payment_attempts a
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND a.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions next
+      WHERE next.merchant_id = a.merchant_id
+        AND next.failover_group_id = a.failover_group_id
+        AND next.failover_hop = a.attempt_index + 1
+        AND next.failover_from_action_id = a.action_id
+  )
 ORDER BY subscription_id, attempted_at, id;
 
 -- name: ListSubscriptionDisputesForDerivation :many
@@ -379,3 +390,29 @@ WHERE ir.merchant_id = sqlc.arg(merchant_id)::uuid
   AND ir.kind = 'subscription'
   AND ir.object_id = ANY(sqlc.arg(subscription_ids)::uuid[])
 ORDER BY ir.object_id, ir.created_at, ir.id;
+
+-- name: ListCustomerLocationHints :many
+-- Batch customer location hints (default payment method billing details,
+-- customer tax address, and default saved address) for deterministic customer
+-- timezone resolution.
+SELECT
+    c.id AS customer_id,
+    c.tax_address AS customer_tax_address,
+    ca.address AS customer_default_address,
+    c.default_payment_method_id,
+    pm.billing_details AS default_pm_billing_details
+FROM billing.customers c
+LEFT JOIN billing.customer_addresses ca
+  ON ca.merchant_id = c.merchant_id AND ca.id = c.default_address_id
+LEFT JOIN billing.payment_methods pm
+  ON pm.merchant_id = c.merchant_id AND pm.id = c.default_payment_method_id
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND c.id = ANY(sqlc.arg(customer_ids)::uuid[]);
+
+-- name: ListPaymentMethodBillingDetailsByIDs :many
+-- Batch payment method billing_details for deterministic customer timezone
+-- resolution.
+SELECT id, billing_details
+FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = ANY(sqlc.arg(ids)::uuid[]);

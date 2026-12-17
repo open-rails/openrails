@@ -143,10 +143,25 @@ export function UsagePanel({
     to: now.toISOString(),
   })
   const zoneList = React.useMemo(() => zones(zone), [zone])
+  // The chart keeps the settings its data was read under: while a new
+  // selection loads, or after it fails, the old series is never relabeled.
+  const current = !state.loading && !state.error ? state.series : null
+  const [shown, setShown] = React.useState<{
+    series: UsageSeries
+    interval: UsageInterval
+    zone: string
+  } | null>(null)
+  if (
+    current &&
+    (shown?.series !== current ||
+      shown.interval !== interval ||
+      shown.zone !== zone)
+  )
+    setShown({ series: current, interval, zone })
   const data = React.useMemo(
     () =>
-      state.series ? points(state.series, interval, zone, locale) : [],
-    [state.series, interval, zone, locale]
+      shown ? points(shown.series, shown.interval, shown.zone, locale) : [],
+    [shown, locale]
   )
   const money = (amount: string) =>
     formatMoney(amount, currency, scales, locale) ?? amount
@@ -154,15 +169,15 @@ export function UsagePanel({
     (sum, p) => addDecimals(sum, p.amount) ?? sum,
     "0"
   )
-  const discount = (state.series?.buckets ?? []).reduce(
+  const discount = (shown?.series.buckets ?? []).reduce(
     (sum, b) => addDecimals(sum, b.discount) ?? sum,
     "0"
   )
 
   let body: React.ReactNode
-  if (state.series === null && state.error) {
+  if (shown === null && state.error) {
     body = <ErrorState error={state.error} onRetry={state.refetch} />
-  } else if (state.series === null) {
+  } else if (shown === null) {
     body = <ListSkeleton rows={3} />
   } else if (data.every((p) => p.requests === 0 && p.value === 0)) {
     body = (
@@ -174,6 +189,9 @@ export function UsagePanel({
   } else {
     body = (
       <div className="grid gap-3">
+        {state.error ? (
+          <ErrorState error={state.error} onRetry={state.refetch} />
+        ) : null}
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
           <span className="text-muted-foreground">{t("usage.total")}</span>
           <span data-testid="usage-total" className="font-medium tabular-nums">

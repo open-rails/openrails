@@ -316,6 +316,7 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, ope
 	saved := c.Save(merchantID, now)
 	n, err := q.RecordUsageCollectionFailure(ctx, gen.RecordUsageCollectionFailureParams{MerchantID: merchantID, ID: invoiceID, OperationID: operation,
 		Terminal: terminal, Declines: saved.Declines, TransientDeclines: saved.TransientDeclines, DeclinedAt: c.DeclinedAt, AdvisedAt: c.AdvisedAt, Wait: saved.Wait,
+		RetryReason: saved.RetryReason, ScheduledWindow: saved.ScheduledWindow,
 		NextAttemptAt: c.NextAttemptAt, LastPaymentError: raw, Now: now})
 	if err != nil || n == 0 {
 		return err

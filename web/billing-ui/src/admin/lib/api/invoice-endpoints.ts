@@ -16,6 +16,8 @@ export interface InvoiceFilters {
   status?: string
   // overdue "true" keeps the open invoices still owed past their due date.
   overdue?: string
+  // imported "true" keeps invoices imported from a provider.
+  imported?: string
   // ids reads the invoices of these ids, comma-separated, and takes no other
   // filter or page.
   ids?: string

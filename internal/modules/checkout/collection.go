@@ -112,7 +112,11 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	if req.Initiator == charge.InitiatorMerchant {
 		// The card lost its agreement after enqueue: nothing is sent, and the
 		// next attempt stops for the customer.
-		if err := requireCollectionAgreement(ctx, c.db.Gen(ctx), payments.CustodyOf(c.db), method, false); err != nil {
+		if req.Instrument.Proxied() && req.Instrument.Mandate != nil {
+			if err := payments.RecheckMandate(ctx, c.db.Gen(ctx), merchantID, req.Instrument.Mandate); err != nil {
+				return nil, fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
+			}
+		} else if err := requireCollectionAgreement(ctx, c.db.Gen(ctx), payments.CustodyOf(c.db), method, false); err != nil {
 			if errors.Is(err, payments.ErrAgreementRequired) {
 				return nil, fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
 			}
@@ -121,6 +125,13 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	}
 
 	rail := normalizeRail(method.Rail)
+	if c.resolver != nil && req.Instrument.PSPID != uuid.Nil {
+		if svc := c.resolver.merchants(); svc != nil {
+			if sc, found, serr := svc.PSPScopeByID(ctx, tid, req.Instrument.PSPID); serr == nil && found && sc.Rail != "" {
+				rail = normalizeRail(sc.Rail)
+			}
+		}
+	}
 	if rail == "" {
 		return nil, fmt.Errorf("payment method rail required")
 	}
@@ -182,7 +193,7 @@ func (c *ScopedCharger) checkInstrumentForSubmit(ctx context.Context, req Charge
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != req.Customer.UUID() || !payments.Chargeable(method) || normalizeRail(method.Rail) != rail {
+		if method.CustomerID != req.Customer.UUID() || !payments.Chargeable(method) || (!req.Instrument.Proxied() && normalizeRail(method.Rail) != rail) {
 			return payments.ErrInstrumentChanged
 		}
 		if err := req.Instrument.Matches(method); err != nil {

@@ -40,6 +40,8 @@ type SubscriptionFilters struct {
 	CanceledAfter  *time.Time
 	CanceledBefore *time.Time
 	ExpiresBefore  *time.Time
+	RenewingFrom   *time.Time
+	AwaitingMethod bool
 	// ScheduledChangeBefore keeps the subscriptions whose MRR is scheduled to
 	// change by then.
 	ScheduledChangeBefore *time.Time
@@ -529,6 +531,7 @@ func (r *SubscriptionRepo) listPage(ctx context.Context, f SubscriptionFilters, 
 		MerchantID: mid.UUID(), CustomerID: customer, Status: status, DunningState: dunningState, EndReason: endReason, PriceID: price, Rail: rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 		CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+		RenewingFrom: f.RenewingFrom, AwaitingMethod: f.AwaitingMethod,
 		ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 		AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 	}
@@ -541,6 +544,7 @@ func (r *SubscriptionRepo) listPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: base.MerchantID, CustomerID: base.CustomerID, Status: base.Status, DunningState: base.DunningState, EndReason: base.EndReason, PriceID: base.PriceID, Rail: base.Rail,
 			CreatedAfter: base.CreatedAfter, CreatedBefore: base.CreatedBefore, CanceledAfter: base.CanceledAfter,
 			CanceledBefore: base.CanceledBefore, ExpiresBefore: base.ExpiresBefore, Dunning: base.Dunning,
+			RenewingFrom: base.RenewingFrom, AwaitingMethod: base.AwaitingMethod,
 			ProductID: base.ProductID, StartedAfter: base.StartedAfter, StartedBefore: base.StartedBefore, CancelAtPeriodEnd: base.CancelAtPeriodEnd,
 			AfterStartedAt: afterAt, AfterCreatedAt: afterCreatedAt, AfterID: base.AfterID, Ids: base.Ids, RowLimit: base.RowLimit,
 		})

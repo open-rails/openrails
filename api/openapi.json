@@ -863,7 +863,7 @@
           "admin"
         ],
         "operationId": "ListInvoices",
-        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers whether a customer bought a price.",
+        "description": "ListInvoices is one page of the merchant's invoices, newest first. Imported true matches source kinds beginning with import_. Status paid with PriceID answers whether a customer bought a price.",
         "parameters": [
           {
             "name": "cursor",
@@ -891,6 +891,13 @@
               },
               "minItems": 1,
               "maxItems": 100
+            }
+          },
+          {
+            "name": "imported",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -7274,7 +7281,7 @@
           "admin"
         ],
         "operationId": "ListSubscriptions",
-        "description": "ListSubscriptions returns one page of the merchant's subscriptions matching params, newest first.",
+        "description": "ListSubscriptions returns one page of the merchant's subscriptions. View renewing_soon selects active subscriptions renewing from UTC midnight today through UTC midnight seven days from today, soonest first by default. View awaiting_method selects past-due subscriptions waiting for a new payment method.",
         "parameters": [
           {
             "name": "at_risk",
@@ -7491,6 +7498,17 @@
                 "active",
                 "ended",
                 "past_due"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "awaiting_method",
+                "renewing_soon"
               ]
             }
           },
@@ -16545,6 +16563,13 @@
             }
           },
           {
+            "name": "failover_group_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "from",
             "in": "query",
             "schema": {
@@ -18674,6 +18699,7 @@
           "psp_exists",
           "psp_key_taken",
           "psp_probe_limited",
+          "resource_conflict",
           "revision_mismatch",
           "service_unavailable",
           "stripe_raw_card_data_not_enabled"
@@ -19020,6 +19046,7 @@
           "psp_exists",
           "psp_last_active",
           "psp_probe_limited",
+          "resource_conflict",
           "resource_not_found",
           "revision_mismatch",
           "service_unavailable",
@@ -19354,7 +19381,7 @@
           "merchant_config"
         ],
         "operationId": "UpdateMerchantConfiguration",
-        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs merchant configuration held in Vault: a configuration read from a file is read-only.",
+        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. An explicit null clears a profile field, and omission preserves it. It needs merchant configuration held in Vault: a configuration read from a file is read-only.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -19534,7 +19561,7 @@
           "merchant_config"
         ],
         "operationId": "ListChanges",
-        "description": "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, meter or limit, to the merchant, messages, PSP and custodian documents and to its operator controls, with who made it and how. A credential reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a time range.",
+        "description": "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, meter or limit, to the merchant, messages, PSP, custodian, tax and shipping provider documents and to its operator controls, with who made it and how. A credential reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a time range.",
         "parameters": [
           {
             "name": "cursor",
@@ -21182,7 +21209,7 @@
           "metrics"
         ],
         "operationId": "QueryMetrics",
-        "description": "QueryMetrics runs one metrics query. Operator-group (ops) measures require root:metrics:read.",
+        "description": "QueryMetrics runs one metrics query. Renewal forecasts look ahead at most 12 accounting months and have a five-second budget. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -21248,7 +21275,7 @@
           "metrics"
         ],
         "operationId": "QueryMetricsBatch",
-        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none; its settlement is the first line. A query's refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
+        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none. Its settlement is the first line and names any unavailable product selections it cleared. Product-scoped queries are refused if every selected product is unavailable. Renewal forecasts share a five-second budget across the batch. A query's refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -25349,6 +25376,14 @@
       "CardVault": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },
@@ -31513,18 +31548,6 @@
       "DunningPolicy": {
         "type": "object",
         "properties": {
-          "tiers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DunningTier"
-            }
-          },
-          "transient_retry_minutes": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          },
           "customer_retries": {
             "type": "integer"
           },
@@ -31542,10 +31565,7 @@
               "suspend"
             ]
           }
-        },
-        "required": [
-          "tiers"
-        ]
+        }
       },
       "DunningSummary": {
         "type": "object",
@@ -31580,20 +31600,6 @@
           "aging",
           "non_recoverable_30d"
         ]
-      },
-      "DunningTier": {
-        "type": "object",
-        "properties": {
-          "max_cycle_hours": {
-            "type": "integer"
-          },
-          "retry_after_hours": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          }
-        }
       },
       "DuplicateResolution": {
         "type": "object",
@@ -34251,6 +34257,19 @@
               }
             ]
           },
+          "retry_reason": {
+            "type": "string",
+            "enum": [
+              "business_hours_shift",
+              "daily_limit_reset",
+              "issuer_outage_backoff",
+              "network_advice",
+              "payday_window"
+            ]
+          },
+          "scheduled_window": {
+            "type": "string"
+          },
           "po_number": {
             "oneOf": [
               {
@@ -35005,6 +35024,14 @@
           "revision": {
             "type": "integer"
           },
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "refused_revision": {
             "oneOf": [
               {
@@ -35080,6 +35107,9 @@
             "items": {
               "$ref": "#/components/schemas/PSPRoutingRule"
             }
+          },
+          "payment_failover": {
+            "$ref": "#/components/schemas/PaymentFailoverSettings"
           },
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"
@@ -35234,6 +35264,91 @@
           },
           "statement_descriptor": {
             "type": "string"
+          }
+        }
+      },
+      "MerchantProfilePatch": {
+        "type": "object",
+        "properties": {
+          "logo_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_email": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "support_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscribe_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "privacy_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement_descriptor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -35804,6 +35919,12 @@
               "$ref": "#/components/schemas/MetricsPageProduct"
             }
           },
+          "cleared_products": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -35817,6 +35938,7 @@
           "currencies",
           "currency",
           "products",
+          "cleared_products",
           "freshness"
         ]
       },
@@ -36319,6 +36441,14 @@
       "PSP": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -36517,6 +36647,26 @@
           "canceled",
           "unconfirmed"
         ]
+      },
+      "PSPCircuitBreakerSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "window_seconds": {
+            "type": "integer"
+          },
+          "min_samples": {
+            "type": "integer"
+          },
+          "error_rate_percent": {
+            "type": "integer"
+          },
+          "cooldown_seconds": {
+            "type": "integer"
+          }
+        }
       },
       "PSPCredential": {
         "type": "object",
@@ -38026,6 +38176,37 @@
           },
           "sent_initial_transaction_id": {
             "type": "string"
+          },
+          "failover_group_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt_index": {
+            "type": "integer"
+          },
+          "failover_from_attempt_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome_certainty": {
+            "type": "string",
+            "enum": [
+              "definitive",
+              "pre_dispatch_refused",
+              "unknown"
+            ]
           }
         },
         "required": [
@@ -38064,7 +38245,11 @@
           "payment_method_id",
           "payment_id",
           "mandate_id",
-          "sent_initial_transaction_id"
+          "sent_initial_transaction_id",
+          "failover_group_id",
+          "attempt_index",
+          "failover_from_attempt_id",
+          "outcome_certainty"
         ]
       },
       "PaymentConfig": {
@@ -38095,6 +38280,103 @@
           "billing_fields",
           "solana"
         ]
+      },
+      "PaymentFailoverRule": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/PSPRoutingMatch"
+          },
+          "failover_psp_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "failover_psp_keys"
+        ]
+      },
+      "PaymentFailoverSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "max_hops": {
+            "type": "integer"
+          },
+          "failover_psp_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentFailoverRule"
+            }
+          },
+          "cascade_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "authentication_required",
+                "blocked_by_psp",
+                "brand_not_accepted",
+                "call_issuer",
+                "card_not_supported",
+                "communication_error",
+                "currency_not_supported",
+                "do_not_honor",
+                "duplicate_transaction",
+                "expired_card",
+                "fraudulent",
+                "gateway_rejected",
+                "generic_decline",
+                "incorrect_address",
+                "incorrect_cvc",
+                "incorrect_number",
+                "incorrect_zip",
+                "insufficient_funds",
+                "invalid_account",
+                "invalid_expiry",
+                "invalid_pin",
+                "invalid_request",
+                "issuer_unavailable",
+                "lost_card",
+                "merchant_config",
+                "no_such_issuer",
+                "over_limit",
+                "payment_page_expired",
+                "pickup_card",
+                "processing_error",
+                "restricted_card",
+                "retry_later",
+                "security_violation",
+                "stolen_card",
+                "stop_recurring",
+                "suspected_fraud",
+                "transaction_not_allowed",
+                "try_again_later",
+                "unknown",
+                "update_cardholder_data"
+              ]
+            }
+          },
+          "cascade_insufficient_funds": {
+            "type": "boolean"
+          },
+          "allow_mit": {
+            "type": "boolean"
+          },
+          "circuit_breaker": {
+            "$ref": "#/components/schemas/PSPCircuitBreakerSettings"
+          }
+        }
       },
       "PaymentFailure": {
         "type": "object",
@@ -42497,6 +42779,14 @@
       "ShippingProviderConfig": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },
@@ -43794,6 +44084,19 @@
           },
           "resumed": {
             "type": "boolean"
+          },
+          "retry_reason": {
+            "type": "string",
+            "enum": [
+              "business_hours_shift",
+              "daily_limit_reset",
+              "issuer_outage_backoff",
+              "network_advice",
+              "payday_window"
+            ]
+          },
+          "scheduled_window": {
+            "type": "string"
           }
         },
         "required": [
@@ -44818,6 +45121,14 @@
       "TaxProviderConfig": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },
@@ -45309,7 +45620,7 @@
             "$ref": "#/components/schemas/UsageBillingSettings"
           },
           "profile": {
-            "$ref": "#/components/schemas/MerchantProfile"
+            "$ref": "#/components/schemas/MerchantProfilePatch"
           },
           "billing_period_boundary": {
             "type": "string"
@@ -45337,6 +45648,9 @@
             "items": {
               "$ref": "#/components/schemas/PSPRoutingRule"
             }
+          },
+          "payment_failover": {
+            "$ref": "#/components/schemas/PaymentFailoverSettings"
           },
           "dunning_policy": {
             "$ref": "#/components/schemas/DunningPolicy"

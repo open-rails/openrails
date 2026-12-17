@@ -236,6 +236,7 @@ export function actionButtonVariant(
 ): "default" | "outline" | "destructive" {
   if (
     actionSide(action) === "match_psp" ||
+    action === "credit_and_takeover" ||
     action === "grant_access" ||
     action === "confirm_sale"
   ) {
@@ -246,7 +247,8 @@ export function actionButtonVariant(
   }
   if (
     action === "cancel_provider_schedule" &&
-    availableActions.includes("cancel_and_refund")
+    (availableActions.includes("cancel_and_refund") ||
+      availableActions.includes("credit_and_takeover"))
   ) {
     return "outline"
   }
@@ -433,8 +435,9 @@ export function parseActionOffers(
 
 // resolveRecommendedAction honors the backend's `recommended_action` hint from
 // item body or incident evidence (top-level or nested under `local`). It only
-// falls back to `cancel_and_refund` on legacy `drift.duplicate_billing` items
-// that carry no backend recommendation.
+// falls back to `credit_and_takeover` (or `cancel_and_refund` when unavailable)
+// on legacy `drift.duplicate_billing` items that carry no backend
+// recommendation.
 export function resolveRecommendedAction(
   incidentType: string,
   actions: readonly string[],
@@ -471,11 +474,13 @@ export function resolveRecommendedAction(
   if (rawRecommended) {
     return actions.includes(rawRecommended) ? rawRecommended : undefined
   }
-  if (
-    incidentType === "drift.duplicate_billing" &&
-    actions.includes("cancel_and_refund")
-  ) {
-    return "cancel_and_refund"
+  if (incidentType === "drift.duplicate_billing") {
+    if (actions.includes("credit_and_takeover")) {
+      return "credit_and_takeover"
+    }
+    if (actions.includes("cancel_and_refund")) {
+      return "cancel_and_refund"
+    }
   }
   return undefined
 }

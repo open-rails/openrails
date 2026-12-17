@@ -273,6 +273,103 @@ func (q *Queries) GetLatestProviderScheduleObservationDigest(ctx context.Context
 	return i, err
 }
 
+const listCustomerLocationHints = `-- name: ListCustomerLocationHints :many
+SELECT
+    c.id AS customer_id,
+    c.tax_address AS customer_tax_address,
+    ca.address AS customer_default_address,
+    c.default_payment_method_id,
+    pm.billing_details AS default_pm_billing_details
+FROM billing.customers c
+LEFT JOIN billing.customer_addresses ca
+  ON ca.merchant_id = c.merchant_id AND ca.id = c.default_address_id
+LEFT JOIN billing.payment_methods pm
+  ON pm.merchant_id = c.merchant_id AND pm.id = c.default_payment_method_id
+WHERE c.merchant_id = $1::uuid
+  AND c.id = ANY($2::uuid[])
+`
+
+type ListCustomerLocationHintsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerLocationHintsRow struct {
+	CustomerID              uuid.UUID
+	CustomerTaxAddress      []byte
+	CustomerDefaultAddress  []byte
+	DefaultPaymentMethodID  *uuid.UUID
+	DefaultPmBillingDetails []byte
+}
+
+// Batch customer location hints (default payment method billing details,
+// customer tax address, and default saved address) for deterministic customer
+// timezone resolution.
+func (q *Queries) ListCustomerLocationHints(ctx context.Context, arg ListCustomerLocationHintsParams) ([]ListCustomerLocationHintsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerLocationHints, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerLocationHintsRow
+	for rows.Next() {
+		var i ListCustomerLocationHintsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.CustomerTaxAddress,
+			&i.CustomerDefaultAddress,
+			&i.DefaultPaymentMethodID,
+			&i.DefaultPmBillingDetails,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPaymentMethodBillingDetailsByIDs = `-- name: ListPaymentMethodBillingDetailsByIDs :many
+SELECT id, billing_details
+FROM billing.payment_methods
+WHERE merchant_id = $1::uuid
+  AND id = ANY($2::uuid[])
+`
+
+type ListPaymentMethodBillingDetailsByIDsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+type ListPaymentMethodBillingDetailsByIDsRow struct {
+	ID             uuid.UUID
+	BillingDetails []byte
+}
+
+// Batch payment method billing_details for deterministic customer timezone
+// resolution.
+func (q *Queries) ListPaymentMethodBillingDetailsByIDs(ctx context.Context, arg ListPaymentMethodBillingDetailsByIDsParams) ([]ListPaymentMethodBillingDetailsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listPaymentMethodBillingDetailsByIDs, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPaymentMethodBillingDetailsByIDsRow
+	for rows.Next() {
+		var i ListPaymentMethodBillingDetailsByIDsRow
+		if err := rows.Scan(&i.ID, &i.BillingDetails); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProviderScheduleObservationsByKeys = `-- name: ListProviderScheduleObservationsByKeys :many
 SELECT
     id,
@@ -518,9 +615,16 @@ SELECT
     renewal_due_at,
     attempted_at,
     provider_listed_at
-FROM billing.payment_attempts
-WHERE merchant_id = $1::uuid
-  AND subscription_id = ANY($2::uuid[])
+FROM billing.payment_attempts a
+WHERE a.merchant_id = $1::uuid
+  AND a.subscription_id = ANY($2::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions next
+      WHERE next.merchant_id = a.merchant_id
+        AND next.failover_group_id = a.failover_group_id
+        AND next.failover_hop = a.attempt_index + 1
+        AND next.failover_from_action_id = a.action_id
+  )
 ORDER BY subscription_id, attempted_at, id
 `
 
@@ -562,6 +666,8 @@ type ListSubscriptionAttemptsForDerivationRow struct {
 	ProviderListedAt  *time.Time
 }
 
+// A successor action makes its predecessor intermediate, even while the
+// successor is pending and has not recorded a processor attempt.
 func (q *Queries) ListSubscriptionAttemptsForDerivation(ctx context.Context, arg ListSubscriptionAttemptsForDerivationParams) ([]ListSubscriptionAttemptsForDerivationRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionAttemptsForDerivation, arg.MerchantID, arg.SubscriptionIds)
 	if err != nil {
@@ -1017,6 +1123,8 @@ SELECT
     dunning_wait,
     dunning_ends_at,
     dunning_resumed_at,
+    dunning_retry_reason,
+    dunning_scheduled_window,
     created_at,
     updated_at
 FROM billing.invoices
@@ -1058,6 +1166,8 @@ type ListSubscriptionInvoicesForDerivationRow struct {
 	DunningWait              *string
 	DunningEndsAt            *time.Time
 	DunningResumedAt         *time.Time
+	DunningRetryReason       *string
+	DunningScheduledWindow   *string
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 }
@@ -1099,6 +1209,8 @@ func (q *Queries) ListSubscriptionInvoicesForDerivation(ctx context.Context, arg
 			&i.DunningWait,
 			&i.DunningEndsAt,
 			&i.DunningResumedAt,
+			&i.DunningRetryReason,
+			&i.DunningScheduledWindow,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

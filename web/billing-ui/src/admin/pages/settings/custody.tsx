@@ -625,8 +625,8 @@ function CustodianDialog({
         }
       )
     },
-    onSuccess: async () => {
-      services.toast.success(current ? `${current.key} saved` : "Vault added")
+    onSuccess: async (vault) => {
+      services.toastSaved(vault, current ? `${current.key} saved` : "Vault added")
       await saved()
       close()
     },

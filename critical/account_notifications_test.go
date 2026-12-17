@@ -311,9 +311,10 @@ type publishedNotice struct {
 		Label string `json:"label"`
 		URL   string `json:"url"`
 	} `json:"link"`
-	Locale   string `json:"locale"`
-	Brand    string `json:"brand"`
-	Livemode bool   `json:"livemode"`
+	Locale        string `json:"locale"`
+	Brand         string `json:"brand"`
+	Livemode      bool   `json:"livemode"`
+	EmailEligible *bool  `json:"email_eligible"`
 }
 
 func noticeContent(t *testing.T, data json.RawMessage) publishedNotice {
@@ -370,7 +371,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		require.Equal(t, item.ID, items[0].ID, "retry before the due time must not duplicate the receipt")
 		sameInstant(t, item.UpdatedAt, items[0].UpdatedAt, "a pass with no attempt changes nothing")
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 		eventually(t, func() bool { return len(accountNotices(t, inbox, a.alice.ID)) == 0 }, 20*time.Second, 20*time.Millisecond)
@@ -452,7 +453,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		// decline on an engine subscription ends locally immediately and
 		// resolves the ongoing payment-repair request.
 		p.core.SetDecline("4242", "stolen_card")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "ended")
 		noticesDelivered(t, a.world)
@@ -896,7 +897,7 @@ func TestNoticesFollowState(t *testing.T) {
 
 		// The renewal is paid: the resolution reaches the inbox first.
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(24 * time.Hour)
+		a.clock.advanceTo(scheduledRenewalRetry(t, a, sub.ID, 1))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 		var resolutions []string
@@ -968,6 +969,8 @@ func TestNoticesFollowState(t *testing.T) {
 			items := accountNotices(t, inbox, a.alice.ID)
 			return len(items) == 1 && retriesLeftOf(t, items[0]) == *last.Data.RetriesLeft && items[0].ReadAt == nil
 		}, 20*time.Second, 20*time.Millisecond, "the last update shows")
+		item := accountNotices(t, inbox, a.alice.ID)[0]
+		require.Equal(t, ptr(false), noticeContent(t, item.Data).EmailEligible, "a retry arriving first is explicitly ineligible for email")
 		gate.allow(updates[0].ID, failed[0].ID)
 		noticesRedelivered(t, fleet, a.world)
 		items := accountNotices(t, inbox, a.alice.ID)

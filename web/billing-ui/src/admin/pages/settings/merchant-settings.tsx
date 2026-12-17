@@ -56,11 +56,11 @@ function MerchantProfileForm({
         {
           display_name: value.displayName.trim(),
           profile: {
-            from_email: value.fromEmail || undefined,
-            support_url: value.supportURL || undefined,
-            subscribe_url: value.subscribeURL || undefined,
-            billing_url: value.billingURL || undefined,
-            logo_url: value.logoURL || undefined,
+            from_email: value.fromEmail || null,
+            support_url: value.supportURL || null,
+            subscribe_url: value.subscribeURL || null,
+            billing_url: value.billingURL || null,
+            logo_url: value.logoURL || null,
           },
         },
         "Profile saved",

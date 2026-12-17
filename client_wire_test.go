@@ -290,8 +290,8 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Checkouts().Update(ctx, session, billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer})
 			return err
 		}},
-		{"GET /v1/invoices", "/v1/invoices", "", billing.InvoiceListParams{CustomerID: customer}, func(c *Client) error {
-			return drain(c.Invoices().List(ctx, billing.InvoiceListParams{CustomerID: customer}))
+		{"GET /v1/invoices", "/v1/invoices", "", billing.InvoiceListParams{CustomerID: customer, Origin: billing.InvoiceOriginMerchant, Imported: true}, func(c *Client) error {
+			return drain(c.Invoices().List(ctx, billing.InvoiceListParams{CustomerID: customer, Origin: billing.InvoiceOriginMerchant, Imported: true}))
 		}},
 		{"POST /v1/invoices/preview", "/v1/invoices/preview", "", billing.PreviewParams{CustomerID: customer}, func(c *Client) error {
 			_, err := c.Invoices().Preview(ctx, billing.PreviewParams{CustomerID: customer})
@@ -662,6 +662,11 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)
 			wireValid(reflect.ValueOf(v).Elem(), 8) // as deep as mirror.Fill reaches
+			if patch, ok := v.(*billing.UpdateMerchantConfigurationParams); ok {
+				patch.MerchantSettings.Profile = nil // Profile is supplied by the patch itself.
+				patch.Profile.SupportURL = catalog.Null[string]()
+				patch.Profile.LogoURL = catalog.Field[string]{}
+			}
 			raw, err := json.Marshal(v)
 			if err != nil {
 				t.Skipf("filled values do not encode: %v", err)

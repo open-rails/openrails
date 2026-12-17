@@ -76,9 +76,9 @@ type CustomerAccount struct {
 // customers whose email, username or name contains it, or whose id it is or
 // begins with (four or more hex digits): at most limit, in one page, the one
 // whose id it is or the newest whose id begins with it, then those whose
-// username or email it is, then newest first; a search 1,000 or more people of
-// a directory match, of a merchant with more than 5,000 customers, is refused
-// (invalid_param search) unless it finds limit of them. IDs instead reads 1 to
+// username or email it is, then newest first. A search that exhausts its work
+// budget before finding enough eligible customers is refused (invalid_param
+// search). IDs instead reads 1 to
 // MaxBatchItems named customers in one page; unknown ones are absent. Members
 // keeps the customers holding access now: a live window of a product (a
 // subscription period or its renewal grace, a grant or a purchase).

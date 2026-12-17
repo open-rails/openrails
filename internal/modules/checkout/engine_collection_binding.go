@@ -33,14 +33,15 @@ func engineCollectionBinding(ctx context.Context, reg *custodians.Registry, q *g
 	if err != nil {
 		return nil, err
 	}
-	if account.Rail != method.Rail {
+	custodian, ok := custodians.Of(method.Custodian)
+	if (!ok || custodian.Bound()) && account.Rail != method.Rail {
 		return nil, errors.New("engine account is mismatched")
 	}
 	binding, err := payments.FreezeCustodianBinding(ctx, reg, q, custody, method, psp, deployment)
 	if err != nil {
 		return nil, err
 	}
-	if err := payments.ValidateEngineInstrumentWith(reg, method.Rail, payments.FreezeInstrument(method, psp), binding); err != nil {
+	if err := payments.ValidateEngineInstrumentWith(reg, account.Rail, payments.FreezeInstrument(method, psp), binding); err != nil {
 		return nil, err
 	}
 	return binding, nil

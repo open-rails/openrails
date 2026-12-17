@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -116,6 +117,9 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 		result, err = engine.CreateEnginePayment(ctx, target, params)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
+		if psphealth.IsImmediateOpenError(err) {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
+		}
 		evidence := map[string]any{"request_refused": true}
 		if err := store.RecordProgress(ctx, in.ID, evidence); err != nil {
 			return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
@@ -123,6 +127,7 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("provider refused the sale request", evidence))
 	}
 	if err != nil || result.PaymentIntentID == "" {
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe sale outcome requires provider readback")
 	}
 	if err := store.RecordProgress(ctx, in.ID, map[string]any{stripeSaleIntentKey: result.PaymentIntentID}); err != nil {
@@ -179,8 +184,14 @@ func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bi
 		}
 	}
 	if result.State == rails.EnginePaymentDeclined && result.FailureCode != "canceled" {
-		// Cancellation erases the decline reason at Stripe; retain it first.
-		if err := intents.NewStore(h.database()).RecordProgress(ctx, current.ID, map[string]any{"decline_code": result.FailureCode}); err != nil {
+		// Cancellation erases the decline reason and advice at Stripe; retain them first.
+		progress := map[string]any{"decline_code": result.FailureCode}
+		for key, value := range map[string]string{"advice_code": result.AdviceCode, "network_advice_code": result.NetworkAdviceCode, "network_decline_code": result.NetworkDeclineCode} {
+			if value != "" {
+				progress[key] = value
+			}
+		}
+		if err := intents.NewStore(h.database()).RecordProgress(ctx, current.ID, progress); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 		if _, err := engine.FinalizeEngineDecline(ctx, target, params, result.PaymentIntentID); err != nil {
@@ -277,6 +288,15 @@ func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bil
 			code = retained
 		}
 		evidence := map[string]any{"declined": true, "decline_code": code}
+		for key, fallback := range map[string]string{"advice_code": result.AdviceCode, "network_advice_code": result.NetworkAdviceCode, "network_decline_code": result.NetworkDeclineCode} {
+			val := intents.EvidenceString(in, key)
+			if val == "" {
+				val = fallback
+			}
+			if val != "" {
+				evidence[key] = val
+			}
+		}
 		if err := store.RecordProgress(ctx, in.ID, evidence); err != nil {
 			return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
 		}

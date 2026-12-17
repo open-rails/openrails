@@ -107,9 +107,18 @@ func (s *Service) viewPSP(ctx context.Context, mid billing.MerchantID, p billing
 	if err != nil {
 		return nil, err
 	}
+	if p.ApplicationStatus == billing.ConfigurationPending || p.ApplicationStatus == billing.ConfigurationRefused {
+		p.Status, p.StatusReason = s.pspStatus(p)
+		return &p, nil
+	}
 	one := []billing.PSP{p}
 	if err := s.viewPSPs(ctx, mid, one); err != nil {
-		return nil, err
+		if p.ApplicationStatus == "" {
+			return nil, err
+		}
+		s.rt.Log.WarnContext(ctx, "merchant config: enriching saved PSP view failed", "merchant_id", mid.String(), "psp_id", p.ID.String(), "err", err)
+		p.Status, p.StatusReason = s.pspStatus(p)
+		return &p, nil
 	}
 	return &one[0], nil
 }

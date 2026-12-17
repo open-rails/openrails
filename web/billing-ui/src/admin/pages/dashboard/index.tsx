@@ -474,6 +474,7 @@ function usePage(page: MetricsPage, enabled: boolean) {
     currency: data?.currency ?? undefined,
     freshness: data?.freshness,
     products: last?.products,
+    clearedProducts: data?.cleared_products,
     dates,
     timezone,
   }
@@ -503,7 +504,7 @@ function newWidget(widgets: Widget[]): Widget {
 }
 
 function MetricsDashboard() {
-  const { toastApiError, adminMutations, adminQueries } = useAdminServices()
+  const { toast, toastApiError, adminMutations, adminQueries } = useAdminServices()
   const { id: adminId } = useAdminUI()
 
   const queryClient = useQueryClient()
@@ -571,8 +572,27 @@ function MetricsDashboard() {
   // Read with the widgets: they are on the page once it is measured and
   // the schema says what they take.
   const anyMounted = leadingMounted || mounted || forecastMounted
-  const { currencies, currency, freshness, products, dates, timezone } =
-    usePage(page, !!widgets && anyMounted && registry.loaded)
+  const {
+    currencies,
+    currency,
+    freshness,
+    products,
+    clearedProducts,
+    dates,
+    timezone,
+  } = usePage(page, !!widgets && anyMounted && registry.loaded)
+  React.useEffect(() => {
+    if (!clearedProducts?.length || !view.products?.length) return
+    const remaining = view.products.filter((id) => !clearedProducts.includes(id))
+    if (remaining.length === view.products.length) return
+    toast.warning("Unavailable products removed from the dashboard filter", {
+      id: adminId("dashboard-products-cleared"),
+      description: remaining.length
+        ? "The remaining selected products are still applied."
+        : "The dashboard now shows all products.",
+    })
+    setView({ products: remaining })
+  }, [adminId, clearedProducts, setView, toast, view.products])
   const shown = React.useMemo(
     () => ({ ...view, currency, dates, timezone, offered: products }),
     [view, currency, dates, timezone, products]

@@ -126,28 +126,30 @@ func (s *Service) assembleJoined(id billing.MerchantID, set merchantdocs.Set, ps
 			scope.WebhookEndpointID = *row.WebhookEndpointID
 		}
 		if doc, ok := set.PSPs[strings.ToLower(row.Key)]; ok && row.SupersededAt == nil && pspDocNames(doc.Value, row) {
-			p := doc.Value
-			scope.Declared = true
-			scope.Environment = p.Environment
-			scope.Settings, scope.Archived, scope.secrets = p.Settings, p.Archived, normalizedKeys(p.Secrets)
-			scope.TakesNewPayments = p.TakesNewPayments && !p.Archived
-			scope.Revision = doc.Revision
-			if !doc.UpdatedAt.IsZero() {
-				scope.UpdatedAt = doc.UpdatedAt
-			}
-			if !scope.DuplicateAccount {
-				scope.WebhookSecretRing = resolveWebhookRing(p, scope.UpdatedAt)
-			}
-			if key := strings.ToLower(strings.TrimSpace(p.Custodian)); key != "" {
-				scope.Custodian = key
-				if cid, ok := custodianIDs[key]; ok {
-					scope.CustodianID = &cid
-				}
+			scope.applyDocument(doc)
+			if cid, ok := custodianIDs[scope.Custodian]; ok {
+				scope.CustodianID = &cid
 			}
 		}
 		out.psps = append(out.psps, scope)
 	}
 	return out
+}
+
+func (scope *PSPScope) applyDocument(doc merchantdocs.Doc[merchantdocs.PSP]) {
+	p := doc.Value
+	scope.Declared = true
+	scope.Environment = p.Environment
+	scope.Settings, scope.Archived, scope.secrets = p.Settings, p.Archived, normalizedKeys(p.Secrets)
+	scope.TakesNewPayments = p.TakesNewPayments && !p.Archived
+	scope.Revision = doc.Revision
+	if !doc.UpdatedAt.IsZero() {
+		scope.UpdatedAt = doc.UpdatedAt
+	}
+	if !scope.DuplicateAccount {
+		scope.WebhookSecretRing = resolveWebhookRing(p, scope.UpdatedAt)
+	}
+	scope.Custodian = strings.ToLower(strings.TrimSpace(p.Custodian))
 }
 
 // pspDocNames reports whether a document names the row's identity: its rail,

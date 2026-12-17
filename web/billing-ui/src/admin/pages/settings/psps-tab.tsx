@@ -242,7 +242,7 @@ function PSPRow({
   outboundIPsSource?: "configured" | "detected"
   solanaRebillingArmed: boolean | undefined
 }) {
-  const { toast, toastApiError, adminMutations, selectedMerchant } =
+  const { toast, toastApiError, toastSaved, adminMutations, selectedMerchant } =
     useAdminServices()
   const handleMutationError = useRevisionSafeError()
 
@@ -297,11 +297,12 @@ function PSPRow({
     )
       return
     try {
-      await updatePSP.mutateAsync({
+      const updated = await updatePSP.mutateAsync({
         id: psp.id,
         psp: { takes_new_payments: on, expected_revision: psp.revision },
       })
-      toast.success(
+      toastSaved(
+        updated,
         on
           ? `${psp.key} takes new payments`
           : `${psp.key} takes no new payments`
@@ -330,7 +331,7 @@ function PSPRow({
     )
       return
     try {
-      await updatePSP.mutateAsync({
+      const updated = await updatePSP.mutateAsync({
         id: psp.id,
         psp: {
           archived: true,
@@ -338,7 +339,7 @@ function PSPRow({
           ...(allowLast ? { allow_last: true } : {}),
         },
       })
-      toast.success("PSP archived")
+      toastSaved(updated, "PSP archived")
     } catch (err) {
       if (err instanceof ApiError && err.code === "psp_last_active") {
         if (!allowLast) setConfirmLastOpen(true)
@@ -363,8 +364,7 @@ function PSPRow({
     )
       return
     try {
-      await updatePSP.mutateAsync(req.mutation)
-      toast.success("PSP unarchived")
+      toastSaved(await updatePSP.mutateAsync(req.mutation), "PSP unarchived")
     } catch (err) {
       handleMutationError(err, {
         subject: `PSP ${psp.key}`,

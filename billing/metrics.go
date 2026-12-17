@@ -94,7 +94,9 @@ type MetricsPage struct {
 	Currency catalog.Currency `json:"currency"`
 	// Products narrows the page to these of its products (their ids): each
 	// query whose measures all take product_id and whose filters name no
-	// product reads their products alone.
+	// product reads their products alone. Unavailable IDs are reported in
+	// the settlement. If all IDs are unavailable, those queries are refused
+	// until the caller clears or replaces the selection.
 	Products []string `json:"products"`
 }
 
@@ -130,7 +132,9 @@ type MetricsPageAnswer struct {
 	Currencies []catalog.Currency   `json:"currencies"`
 	Currency   *catalog.Currency    `json:"currency"`
 	Products   []MetricsPageProduct `json:"products"`
-	Freshness  []PSPKnownThrough    `json:"freshness"`
+	// ClearedProducts lists requested picker IDs that are no longer offered.
+	ClearedProducts []string          `json:"cleared_products"`
+	Freshness       []PSPKnownThrough `json:"freshness"`
 }
 
 // MetricsPageProduct is a product a page's figures may be narrowed to, as a

@@ -56,10 +56,10 @@ func (s *Service) GetMerchantConfigurationState(ctx context.Context) (*billing.M
 	if err != nil {
 		return nil, err
 	}
-	return s.configurationState(ctx, mid, set)
+	return s.configurationState(ctx, mid, set, "")
 }
 
-func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID, set merchantdocs.Set) (*billing.MerchantConfigurationState, error) {
+func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID, set merchantdocs.Set, status billing.ConfigurationApplicationStatus) (*billing.MerchantConfigurationState, error) {
 	var dirRow gen.GetMerchantDirectoryByIDRow
 	err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var err error
@@ -70,7 +70,10 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		return err
 	})
 	if err != nil {
-		return nil, err
+		if status == "" {
+			return nil, err
+		}
+		s.rt.Log.WarnContext(ctx, "merchant config: enriching saved configuration failed", "merchant_id", mid.String(), "err", err)
 	}
 	settings := set.Merchant.Value.MerchantSettings
 	if settings.Shipping != nil && settings.Shipping.Webhook != nil && settings.Shipping.Webhook.SigningSecret != "" {
@@ -81,7 +84,7 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		settings.Shipping = &sc
 	}
 	env := billing.MerchantEnvironment(dirRow.Environment)
-	if env == "" {
+	if env == "" && err == nil {
 		env = billing.MerchantEnvironmentLive
 	}
 	var paired *billing.MerchantID
@@ -92,6 +95,7 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	outboundIPs, outboundIPsSource := resolveOutboundIPs(ctx, s.rt)
 	state := &billing.MerchantConfigurationState{
 		Revision:          set.Merchant.Revision,
+		ApplicationStatus: status,
 		Environment:       env,
 		PairedMerchantID:  paired,
 		DisplayName:       set.Merchant.Value.DisplayName,
@@ -124,6 +128,9 @@ func resolveOutboundIPs(ctx context.Context, rt *app.Runtime) ([]string, billing
 // document's newest revision is refused, only an update naming that revision
 // is written: it replaces it with the served document and params.
 func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
+	if params.MerchantSettings != nil && params.MerchantSettings.Profile != nil {
+		return nil, apperr.Invalidf("set the profile patch in UpdateMerchantConfigurationParams.Profile").WithParam("profile")
+	}
 	if params.DisplayName != nil && strings.TrimSpace(*params.DisplayName) == "" {
 		return nil, apperr.Invalidf("display_name must not be empty").WithParam("display_name")
 	}
@@ -184,6 +191,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if params.MerchantSettings != nil {
 			next.MerchantSettings = mergeMerchantSettings(next.MerchantSettings, *params.MerchantSettings)
 		}
+		if params.Profile != nil {
+			next.MerchantSettings.Profile = mergeMerchantProfile(next.MerchantSettings.Profile, *params.Profile)
+		}
 		if params.DisplayName != nil {
 			next.DisplayName = strings.TrimSpace(*params.DisplayName)
 		}
@@ -197,6 +207,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
+		}
+		if err := merchantconfig.CheckPaymentFailoverPSPs(settings.Config.PaymentFailover, set.DeclaredPSPKeys()); err != nil {
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.payment_failover")
 		}
 		if settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !s.rt.NetworkEnabled() {
 			return nil, apperr.Invalidf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared).WithParam("settings.customer_account_mode")
@@ -243,11 +256,14 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 				return nil, err
 			}
 		}
-		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
+		put := func(ctx context.Context) (merchantdocs.WriteResult, error) {
+			return cache.PutMerchant(ctx, mid, next, cas)
+		}
+		var saved merchantdocs.WriteResult
 		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.PricingUnits, settings.Currencies); len(changed) > 0 {
-			set, err = s.putUnitChange(ctx, mid, changed, put)
+			saved, err = s.putUnitChange(ctx, mid, changed, put)
 		} else {
-			set, err = put(ctx)
+			saved, err = put(ctx)
 		}
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 			if params.ExpectedRevision != nil || attempt >= 2 {
@@ -259,13 +275,13 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 			return nil, err
 		}
 		s.rt.MerchantChanged(mid)
-		if why, refused := set.Rejected[merchantdocs.MerchantDoc]; refused {
-			return nil, apperr.Conflictf("the configuration was written but is not served: %s", why)
+		if _, kept := saved.Rejected[merchantconfig.UnitsDoc]; kept && saved.Status == billing.ConfigurationApplied {
+			saved.Status = billing.ConfigurationRefused
 		}
-		if why, kept := set.Rejected[merchantconfig.UnitsDoc]; kept {
-			return nil, apperr.Conflictf("the configuration was written, but %s", why)
+		if saved.Status != billing.ConfigurationApplied {
+			saved.Merchant = merchantdocs.Doc[merchantdocs.Merchant]{Value: next, Revision: saved.Revision}
 		}
-		return s.configurationState(ctx, mid, set)
+		return s.configurationState(ctx, mid, saved.Set, saved.Status)
 	}
 }
 
@@ -292,8 +308,8 @@ func (s *Service) refuseUndeclaredLimitMeters(ctx context.Context, mid billing.M
 // putUnitChange writes settings that remove or rescale units under the
 // units lock every catalog write takes, refusing them while a balance, price,
 // credit policy counts one of changed.
-func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.Set, error)) (merchantdocs.Set, error) {
-	var set merchantdocs.Set
+func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.WriteResult, error)) (merchantdocs.WriteResult, error) {
+	var saved merchantdocs.WriteResult
 	err := s.rt.DB.MerchantTx(ctx, func(txCtx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := q.LockCatalogKey(txCtx, ledger.UnitsLock(mid.UUID())); err != nil {
@@ -308,44 +324,42 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.pricing_units")
 			}
 		}
-		set, err = put(ctx)
+		saved, err = put(ctx)
 		return err
 	})
-	return set, err
+	if err != nil && saved.Status != "" {
+		s.rt.Log.WarnContext(ctx, "merchant config: releasing pricing unit lock after a save failed", "merchant_id", mid.String(), "err", err)
+		return saved, nil
+	}
+	return saved, err
+}
+
+func mergeMerchantProfile(current *billing.MerchantProfile, patch billing.MerchantProfilePatch) *billing.MerchantProfile {
+	var profile billing.MerchantProfile
+	if current != nil {
+		profile = *current
+	}
+	apply := func(prior string, field catalog.Field[string]) string {
+		if !field.Set {
+			return prior
+		}
+		if field.Null {
+			return ""
+		}
+		return field.Value
+	}
+	profile.LogoURL = apply(profile.LogoURL, patch.LogoURL)
+	profile.FromEmail = apply(profile.FromEmail, patch.FromEmail)
+	profile.SupportURL = apply(profile.SupportURL, patch.SupportURL)
+	profile.SubscribeURL = apply(profile.SubscribeURL, patch.SubscribeURL)
+	profile.BillingURL = apply(profile.BillingURL, patch.BillingURL)
+	profile.TermsURL = apply(profile.TermsURL, patch.TermsURL)
+	profile.PrivacyURL = apply(profile.PrivacyURL, patch.PrivacyURL)
+	profile.StatementDescriptor = apply(profile.StatementDescriptor, patch.StatementDescriptor)
+	return &profile
 }
 
 func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.MerchantSettings {
-	if patch.Profile != nil {
-		p := billing.MerchantProfile{}
-		if current.Profile != nil {
-			p = *current.Profile
-		}
-		if patch.Profile.LogoURL != "" {
-			p.LogoURL = patch.Profile.LogoURL
-		}
-		if patch.Profile.FromEmail != "" {
-			p.FromEmail = patch.Profile.FromEmail
-		}
-		if patch.Profile.SupportURL != "" {
-			p.SupportURL = patch.Profile.SupportURL
-		}
-		if patch.Profile.SubscribeURL != "" {
-			p.SubscribeURL = patch.Profile.SubscribeURL
-		}
-		if patch.Profile.BillingURL != "" {
-			p.BillingURL = patch.Profile.BillingURL
-		}
-		if patch.Profile.TermsURL != "" {
-			p.TermsURL = patch.Profile.TermsURL
-		}
-		if patch.Profile.PrivacyURL != "" {
-			p.PrivacyURL = patch.Profile.PrivacyURL
-		}
-		if patch.Profile.StatementDescriptor != "" {
-			p.StatementDescriptor = patch.Profile.StatementDescriptor
-		}
-		current.Profile = &p
-	}
 	if patch.UsageBilling != nil {
 		current.UsageBilling = patch.UsageBilling
 	}
@@ -363,6 +377,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.PSPRouting != nil {
 		current.PSPRouting = patch.PSPRouting
+	}
+	if patch.PaymentFailover != nil {
+		current.PaymentFailover = patch.PaymentFailover
 	}
 	if patch.DunningPolicy != nil {
 		current.DunningPolicy = patch.DunningPolicy

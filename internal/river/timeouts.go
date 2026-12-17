@@ -38,6 +38,7 @@ const RescueAfter = 10 * time.Minute
 var kinds = map[string]time.Duration{
 	jobargs.KindBalanceDeadline:          DefaultTimeout,
 	erasure.KindUsage:                    DefaultTimeout,
+	erasure.KindCleanup:                  DefaultTimeout,
 	ledger.KindUsageInvoices:             DefaultTimeout,
 	ledger.KindUsageBalances:             DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,

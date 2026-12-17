@@ -53,7 +53,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
 -- many seats, over what cycle.
 SELECT inv.subscription_id::uuid AS subscription_id, inv.id,
        inv.period_starts_at::timestamptz AS period_starts_at,
-       inv.period_ends_at,
+       inv.period_ends_at::timestamptz AS period_ends_at,
        l.price_id::uuid AS price_id, l.quantity, l.amount, l.billing_interval_months, l.billing_interval_hours
 FROM billing.invoices inv
 JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months, x.billing_interval_hours
@@ -69,6 +69,15 @@ WHERE inv.merchant_id = sqlc.arg(merchant_id)::uuid
   AND inv.period_starts_at IS NOT NULL
   AND inv.subscription_bill_kind IS DISTINCT FROM 'adjustment'
 ORDER BY inv.subscription_id, inv.period_starts_at, inv.id;
+
+-- name: ListNMIRebillDeclinesForMRR :many
+SELECT subscription_id::uuid AS subscription_id, attempted_at
+FROM billing.payment_attempts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND owner = 'nmi_schedule' AND source = 'provider_schedule'
+  AND kind = 'rebill' AND outcome = 'declined'
+ORDER BY subscription_id, attempted_at;
 
 -- name: ListPriorPaidSubscriptionsForCustomers :many
 -- Non-deleted subscriptions of the named customers that have payment evidence,

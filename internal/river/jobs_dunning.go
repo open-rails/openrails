@@ -556,17 +556,6 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 	if !hasCase && sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Status == models.StatusPastDue {
 		return DueStep{Kind: DueAwaitCard}, nil
 	}
-	if hasCase && sub.Status == models.StatusPastDue && c.NextAttemptAt != nil && !c.NextAttemptAt.After(now) {
-		// A retry is due: under a lowered policy a case its charged declines
-		// already spend ends now, uncharged.
-		policy, err := subscriptions.DunningPolicy(ctx, d)
-		if err != nil {
-			return DueStep{}, err
-		}
-		if spent, err := c.Spent(policy); err == nil && spent {
-			return end(subscriptions.EndPolicySpent, c.NextAttemptAt), nil
-		}
-	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		if w.EngineCollections == nil {
 			return DueStep{Kind: DueSkip, Reason: "engine collections are not wired"}, nil

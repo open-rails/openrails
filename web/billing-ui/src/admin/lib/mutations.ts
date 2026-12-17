@@ -46,6 +46,7 @@ import type { ChangeSubscriptionParams, Customer } from "#orck/wire"
 import type { AdminSubscription } from "#orba/lib/api/types"
 
 const EXPORT_PAGE = 200
+export const CUSTOMER_SEARCH_EXPORT_LIMIT = 200
 
 const collectAllCursorPages = async <T>(
   listPage: (
@@ -196,10 +197,16 @@ export function createMutations(
       const customersKey = keys.customers()
       return mutationOptions({
         mutationKey: [...customersKey, "export"],
-        mutationFn: (filter: CustomerFilter) =>
-          collectAllCursorPages<Customer>((limit, cursor) =>
+        mutationFn: async (filter: CustomerFilter) => {
+          if (filter.search?.trim()) {
+            return (
+              await listCustomers(filter, CUSTOMER_SEARCH_EXPORT_LIMIT, "")
+            ).data
+          }
+          return collectAllCursorPages<Customer>((limit, cursor) =>
             listCustomers(filter, limit, cursor ?? "")
-          ),
+          )
+        },
       })
     },
     exportSubscriptions: () => {

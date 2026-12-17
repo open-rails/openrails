@@ -400,7 +400,6 @@ export const de: BillingUiMessageBundle = {
     firstPeriod: "erster Zeitraum",
     forCycles: "für {count} Zeiträume",
     thenPrice: "danach {amount} {cadence}",
-    creditApplied: "Guthaben angewendet: −{amount}",
     freeFirstMonth: "Ersten Monat kostenlos starten · danach {next}",
     freeFirstCycle: "Kostenlos starten · danach {next}",
     priceFirstPeriod: "{amount} {period} · danach {next}",
@@ -490,6 +489,8 @@ export const de: BillingUiMessageBundle = {
     loading: "Sichere Zahlungsseite wird geladen…",
     loadErrorTitle: "Die sichere Zahlungsseite konnte nicht geladen werden.",
     loadErrorDescription: "Bitte versuche es in einem Moment erneut.",
+    confirming: "Zahlung wird bestätigt…",
+    confirmFailed: "Wir konnten deine Zahlung noch nicht bestätigen. Wenn sie belastet wurde, wird sie trotzdem abgeschlossen.",
   },
   payPage: {
     pageNotFound: "Nicht gefunden.",

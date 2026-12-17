@@ -397,7 +397,6 @@ export const es: BillingUiMessageBundle = {
     firstPeriod: "primer ciclo",
     forCycles: "durante {count} ciclos",
     thenPrice: "luego {amount} {cadence}",
-    creditApplied: "Crédito aplicado: −{amount}",
     freeFirstMonth: "Empieza gratis el primer mes · luego {next}",
     freeFirstCycle: "Empieza gratis · luego {next}",
     priceFirstPeriod: "{amount} {period} · luego {next}",
@@ -483,6 +482,8 @@ export const es: BillingUiMessageBundle = {
     loading: "Cargando página de pago segura…",
     loadErrorTitle: "No se pudo cargar la página de pago segura.",
     loadErrorDescription: "Inténtalo de nuevo en un momento.",
+    confirming: "Confirmando tu pago…",
+    confirmFailed: "Aún no hemos podido confirmar tu pago. Si se realizó el cargo, se completará igualmente.",
   },
   payPage: {
     pageNotFound: "Página no encontrada.",

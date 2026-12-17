@@ -189,7 +189,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ParkUsageCollection :execrows
 -- The customer has no card that can pay the usage or merchant invoice:
 -- charging waits until it designates one.
-UPDATE billing.invoices SET next_collection_attempt_at = NULL, dunning_wait = 'payment_method', updated_at = sqlc.arg(now)::timestamptz
+UPDATE billing.invoices SET next_collection_attempt_at = NULL, dunning_wait = 'payment_method', dunning_retry_reason = NULL, dunning_scheduled_window = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant') AND status = 'open' AND payment_status <> 'processing';
 
 -- name: LockUsageInvoice :one
@@ -209,7 +209,7 @@ FOR UPDATE;
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'processing', collection_id = NULL, collection_action_id = sqlc.arg(operation_id)::uuid,
     payment_method_id = sqlc.arg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
-    next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_retry_reason = NULL, dunning_scheduled_window = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
   AND status IN ('open', 'uncollectible') AND payment_status <> 'processing' AND COALESCE(amount_paid, 0) + credited_amount < total
   AND NOT EXISTS (
@@ -225,7 +225,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- scheduled).
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
-    next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+    next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
   AND status = 'open' AND payment_status IN ('processing', 'requires_action') AND collection_action_id = sqlc.arg(operation_id)::uuid;
 
@@ -243,6 +244,8 @@ SET status = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN 'un
     dunning_declined_at = sqlc.narg(declined_at)::timestamptz,
     dunning_advised_at = sqlc.narg(advised_at)::timestamptz,
     dunning_wait = sqlc.narg(wait)::text,
+    dunning_retry_reason = sqlc.narg(retry_reason)::text,
+    dunning_scheduled_window = sqlc.narg(scheduled_window)::text,
     next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
     last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     uncollectible_at = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN sqlc.arg(now)::timestamptz END,
@@ -257,6 +260,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.invoices
 SET dunning_wait = 'payment_method',
     next_collection_attempt_at = NULL,
+    dunning_retry_reason = NULL,
+    dunning_scheduled_window = NULL,
     last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant') AND status = 'open' AND payment_status <> 'processing';
@@ -269,6 +274,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.invoices
 SET next_collection_attempt_at = GREATEST(sqlc.arg(now)::timestamptz, due_at),
     dunning_wait = NULL,
+    dunning_retry_reason = NULL,
+    dunning_scheduled_window = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
@@ -287,7 +294,7 @@ UPDATE billing.invoices
 SET collection_method = sqlc.arg(collection_method)::text,
     next_collection_attempt_at = CASE WHEN sqlc.arg(collection_method)::text = 'charge_automatically'
         THEN GREATEST(sqlc.arg(now)::timestamptz, due_at, dunning_advised_at) END,
-    dunning_wait = NULL, dunning_ends_at = NULL,
+    dunning_wait = NULL, dunning_ends_at = NULL, dunning_retry_reason = NULL, dunning_scheduled_window = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND origin = 'usage' AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
@@ -311,6 +318,8 @@ UPDATE billing.invoices
 SET amount_paid = amount_paid + sqlc.arg(amount)::bigint,
     next_collection_attempt_at = CASE WHEN amount_paid + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE next_collection_attempt_at END,
     dunning_wait = CASE WHEN amount_paid + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE dunning_wait END,
+    dunning_retry_reason = CASE WHEN amount_paid + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE dunning_retry_reason END,
+    dunning_scheduled_window = CASE WHEN amount_paid + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE dunning_scheduled_window END,
     last_payment_error = CASE WHEN amount_paid + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE last_payment_error END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
@@ -363,7 +372,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: VoidUsageInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz,
-    next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_retry_reason = NULL, dunning_scheduled_window = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible') AND payment_status NOT IN ('processing', 'requires_action')
   AND credited_amount = 0
@@ -375,6 +384,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: MarkUsageInvoiceUncollectible :execrows
 UPDATE billing.invoices
 SET status = 'uncollectible', uncollectible_at = sqlc.arg(now)::timestamptz, next_collection_attempt_at = NULL, dunning_wait = NULL,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
   AND status = 'open' AND payment_status NOT IN ('processing', 'requires_action') AND amount_paid + credited_amount < total;

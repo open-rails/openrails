@@ -122,54 +122,37 @@ var (
 // movements before each edge; by PSP the collapsed per-subscription (or
 // subscription-product) lines; by product the units' movements from the lines
 // (lineMovements); without a currency a count of customers counts each once.
-func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, error) {
+func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure, subscriberUnion bool) (stmt, error) {
 	edges := snapshotEdges(plan, leaves)
-	one := func(srcOf func(*binder, string) snapshotSource, ls []*Measure, exprOf func(*Measure) string) (stmt, error) {
-		b := &binder{}
-		m := b.arg(merchantID)
-		src, scoped := srcOf(b, m), plan
-		if byProducts(plan) {
-			scoped = withoutProducts(plan)
-		}
-		sql, err := snapshotSQL(scoped, b, m, src, ls, exprOf, edges)
-		return stmt{family: FamMRR, sql: sql, args: b.args, leaves: ls, hasTime: true, snapshot: true}, err
+	b := &binder{}
+	m := b.arg(merchantID)
+	hi := edges[len(edges)-1]
+	src, scoped := movementsSource, plan
+	expr := func(m *Measure) string { return m.Expr }
+	if byProducts(plan) || subscriberUnion {
+		scoped = withoutProducts(plan)
 	}
-	if byPSP(plan) {
-		st, err := one(func(b *binder, m string) snapshotSource { return pspLineSource(plan, b, m, edges[len(edges)-1]) }, leaves, func(m *Measure) string { return m.ByLine })
-		return []stmt{st}, err
+	switch {
+	case subscriberUnion:
+		source := subscriberMovements(plan, b, bindProducts(plan, b), m, b.arg(hi), b.arg(plan.AsOf))
+		src = snapshotSource{from: "(" + source + ") m", merchant: "m.merchant_id", at: "m.occurred_at",
+			dims: map[string]string{"product_id": "m.product", "product_group": "m.product", "psp": "m.psp"}}
+		delete(scoped.Filters, "currency")
+	case byPSP(plan):
+		src = pspLineSource(plan, b, m, hi)
+		expr = func(m *Measure) string { return m.ByLine }
+	case byProducts(plan):
+		src = lineSource(plan, b, m, hi)
 	}
-	movements := func(*binder, string) snapshotSource { return movementsSource }
-	if byProducts(plan) {
-		movements = func(b *binder, m string) snapshotSource { return lineSource(plan, b, m, edges[len(edges)-1]) }
-	}
-	perCurrency, distinct := leaves, []*Measure(nil)
-	if !byCurrency(plan) {
-		perCurrency = nil
-		for _, m := range leaves {
-			if m.ByCustomer != "" {
-				distinct = append(distinct, m)
-			} else {
-				perCurrency = append(perCurrency, m)
-			}
-		}
-	}
-	var out []stmt
-	if len(distinct) > 0 {
-		st, err := one(movements, distinct, func(m *Measure) string { return m.ByCustomer })
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, st)
-	}
-	if len(perCurrency) > 0 {
-		st, err := one(movements, perCurrency, func(m *Measure) string { return m.Expr })
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, st)
-	}
-	return out, nil
+	sql, err := snapshotSQL(scoped, b, m, src, leaves, expr, edges)
+	return stmt{family: FamMRR, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, err
 }
+
+const pspMovementKind = `CASE WHEN l.cause = 'prune' THEN 'correction'
+           WHEN l.subscriber_delta = -1
+            AND NOT (l.movement_id IS NOT NULL AND bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id)) THEN 'churn'
+           WHEN l.mrr_before > 0 AND l.delta > 0 THEN 'expansion'
+           WHEN l.mrr_before > 0 AND l.delta < 0 THEN 'contraction' END`
 
 // compileMRRBase is each period's opening base: the customers whose MRR was
 // positive at period start, evaluated customer-centrically at period end so
@@ -180,23 +163,38 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 // PSP the base is each PSP's customers from the lines, and a loss is churn only
 // when the customer's MRR on that PSP drops to zero and was not replaced on
 // another PSP.
-func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure, subscriberUnion bool) (stmt, error) {
 	b := &binder{}
 	m := b.arg(merchantID)
 	a, unit := "m", "m.customer_id"
 	cols, source := "m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ", "mrr_mv m"
 	var mvExtraCols []string
-	if byPSP(plan) {
+	before := "m.mrr_before"
+	if subscriberUnion {
+		source = "(" + subscriberMovements(plan, b, bindProducts(plan, b), m, b.arg(plan.To), b.arg(plan.AsOf)) + ") m"
+		cols = "m.currency, m.kind, m.logo_delta AS delta, m.logo_delta, m.voluntary, m.cause, "
+		before = "m.active_before"
+		if byPSP(plan) {
+			unit = "(m.customer_id, m.psp)"
+			cols += "m.psp, "
+			mvExtraCols = append(mvExtraCols, "mv1.psp")
+		}
+		if productDim(plan) != "" {
+			unit = "(m.customer_id, m.product)"
+			if byPSP(plan) {
+				unit = "(m.customer_id, m.psp, m.product)"
+			}
+			cols += "m.product, "
+			mvExtraCols = append(mvExtraCols, "mv1.product")
+		}
+	} else if byPSP(plan) {
 		sc := productScope{}
 		if byProducts(plan) {
 			sc = bindProducts(plan, b)
 		}
 		a, unit = "l", "(l.customer_id, l.psp_id)"
-		cols = `l.currency, CASE WHEN l.cause = 'prune' THEN 'correction'
-           WHEN l.subscriber_delta = -1
-            AND NOT (l.movement_id IS NOT NULL AND bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id)) THEN 'churn'
-           WHEN l.mrr_before > 0 AND l.delta > 0 THEN 'expansion'
-           WHEN l.mrr_before > 0 AND l.delta < 0 THEN 'contraction' END AS kind,
+		before = "l.mrr_before"
+		cols = `l.currency, ` + pspMovementKind + ` AS kind,
          l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,
          'psp_' || l.psp_id::text AS psp, `
 		mvExtraCols = append(mvExtraCols, "mv1.psp")
@@ -218,7 +216,10 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	spec := families[FamMRRBase]
 	spec.TimeExpr = a + ".occurred_at"
 	period, start := "", plan.From
-	mvPart := "mv0.unit, mv0.currency"
+	mvPart := "mv0.unit"
+	if !subscriberUnion {
+		mvPart += ", mv0.currency"
+	}
 	if plan.HasTime {
 		period = bucketExpr(spec, b.arg(plan.Grain), b.arg(plan.zone().String()))
 		start = plan.Buckets[0]
@@ -226,7 +227,7 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		mvExtraCols = append(mvExtraCols, "mv1.b")
 	}
 	where := []string{a + ".merchant_id = " + m, a + ".occurred_at >= " + b.arg(start), a + ".occurred_at < " + b.arg(plan.To), a + ".occurred_at <= " + b.arg(plan.AsOf)}
-	if f := plan.Filters["currency"]; f != nil {
+	if f := plan.Filters["currency"]; f != nil && !subscriberUnion {
 		where = append(where, a+".currency = ANY("+b.arg(f)+")")
 	}
 	from := b.arg(plan.From)
@@ -263,7 +264,7 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		extraSel = ", " + strings.Join(mvExtraCols, ", ")
 	}
 	sql := `WITH mv0 AS (
-  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr, ` + unit + ` AS unit, ` + a + `.occurred_at AS at, ` + a + `.id AS id, ` + a + `.mrr_before AS before
+  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr, ` + unit + ` AS unit, ` + a + `.occurred_at AS at, ` + a + `.id AS id, ` + before + ` AS before
   FROM ` + source + `
   WHERE ` + strings.Join(where, " AND ") + `
 ), mv1 AS (
@@ -800,6 +801,7 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	// By product, the units' movements from the lines; grouped, each
 	// product's cohorts apart.
 	source, sc, groupF, groupA, u := "mrr_mv", productScope{}, "1, 2, 3", "1, 2", ""
+	union := !byCurrency(plan)
 	if byProducts(plan) {
 		source, sc = "lm", bindProducts(plan, b)
 		if sc.by != "" {
@@ -814,7 +816,7 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	}
 	var filters []string
 	for _, d := range sortedFilterDims(plan.Filters) {
-		if d == "product_id" || d == "product_group" {
+		if d == "product_id" || d == "product_group" || (union && d == "currency") {
 			continue
 		}
 		col, ok := map[string]string{"currency": "g.currency", "cohort": "g.cohort_label", "months_since_start": "g.n::text", "basis": "b.basis"}[d]
@@ -843,22 +845,28 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
 		}
 	}
-	with := ""
-	if source == "lm" {
+	with, amount := "", "SUM(m.delta)::bigint"
+	startMRR := "COALESCE(SUM(m.delta) FILTER (WHERE m.occurred_at = m.cohort_at), 0)::bigint"
+	if union {
+		source = "lm"
+		with = "lm AS MATERIALIZED (\n" + subscriberMovements(plan, b, sc, merchant, to, asOf) + "\n), "
+		amount = "0::bigint"
+		startMRR = "0::bigint"
+	} else if source == "lm" {
 		with = "lm AS MATERIALIZED (\n" + lineMovements(sc, merchant, to, asOf) + "\n), "
 	}
 	part := "g.currency" + sc.unit("g") + ", g.cohort"
 	sql := `WITH ` + with + `f AS (
 	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort,
 	       GREATEST(date_trunc('month', m.occurred_at, ` + zone + `), date_trunc('month', m.cohort_at, ` + zone + `)) AS month,
-	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
+	       SUM(m.logo_delta)::bigint AS logos, ` + amount + ` AS amount
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
 	GROUP BY ` + groupF + `
 ), a AS (
 	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort,
 	       count(DISTINCT m.customer_id)::bigint AS members,
-	       COALESCE(SUM(m.delta) FILTER (WHERE m.occurred_at = m.cohort_at), 0)::bigint AS start_mrr
+	       ` + startMRR + ` AS start_mrr
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
 	GROUP BY ` + groupA + `

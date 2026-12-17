@@ -24,6 +24,9 @@ func openServer(ctx context.Context) (_ *server.Server, _ *app.App, _ *controlpl
 		return nil, nil, nil, nil, fmt.Errorf("config not loaded")
 	}
 	cfg := h.Server
+	if cfg.Engine.Network.Enabled {
+		return nil, nil, nil, nil, fmt.Errorf("network.enabled requires a Go host embedding server.New with a network authenticator")
+	}
 	if h.DevMode {
 		if err := validateDevMode(cfg.Host, cfg.Engine.PublicURL); err != nil {
 			return nil, nil, nil, nil, err

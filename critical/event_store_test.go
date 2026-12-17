@@ -75,6 +75,29 @@ func TestEventStore(t *testing.T) {
 		t.Run("usage-settings", noStoreSettings)
 		t.Run("subscriptions-credit-packs-and-running-charges", noStorePurchases)
 		t.Run("usage-invoices", noStoreUsageInvoices)
+		t.Run("depletion-metrics", func(t *testing.T) {
+			a := newAuthorityWorld(t, withoutEventStore)
+			rng := &billing.MetricsRange{Last: "7d"}
+			depletion := billing.QueryMetricsParams{Measures: []string{"customers_at_depletion_risk"}, Range: rng}
+			t.Run("direct", func(t *testing.T) {
+				_, err := invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", depletion)
+				requireNoStore(t, err)
+			})
+			t.Run("batch", func(t *testing.T) {
+				answers := map[string]billing.MetricsBatchAnswer{}
+				require.NoError(t, queryMetricsBatch(t.Context(), a.alphaRemote, billing.QueryMetricsBatchParams{Queries: []billing.MetricsBatchQuery{
+					{ID: "depletion", Query: depletion},
+					{ID: "cash", Query: billing.QueryMetricsParams{Measures: []string{"cash"}, Range: rng}},
+				}}, func(line billing.MetricsBatchAnswer) error {
+					answers[*line.ID] = line
+					return nil
+				}))
+				require.NotNil(t, answers["cash"].Result)
+				require.Nil(t, answers["depletion"].Result)
+				require.NotNil(t, answers["depletion"].Error)
+				require.Equal(t, billing.CodeEventStoreRequired, answers["depletion"].Error.Code)
+			})
+		})
 	})
 	t.Run("OR-J24-S40/new-migrates-clickhouse-idempotently-and-refuses-another-store", storeMigrationsAndIdentity)
 	t.Run("OR-J24-S66/two-engines-migrating-one-fresh-clickhouse-database-together-both-start", concurrentStoreMigrations)

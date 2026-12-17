@@ -723,6 +723,113 @@ func TestCheckout(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, decUSD(6_000_000), payment.Amount)
 		require.Equal(t, decUSD(0), balance())
+
+		checkFailoverCredit := func(t *testing.T, approveBackup bool) {
+			h := newFailoverHarness(t)
+			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"},
+			})
+			customer := customerOf(h.a.alice)
+			expires := h.a.clock.Now().Add(10 * 24 * time.Hour)
+			grants, err := h.a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+				CustomerID: customer, Currency: "USD", Amount: decUSD(4_000_000), Source: "critical", SourceID: "failover-credit",
+				FundingSource: billing.CreditGrantFundingPromotion, ExpiresAt: &expires,
+			}})
+			require.NoError(t, err)
+			require.Len(t, grants, 1)
+			original := grants[0]
+			require.NotNil(t, original.ExpiresAt)
+			var price billing.PriceID
+			if approveBackup {
+				product, err := invoke[*billing.Product](t.Context(), h.a.alpha, "CreateProduct", billing.CreateProductParams{
+					Key: "failover-membership", DisplayName: "Failover membership", Entitlements: []string{"member:failover"},
+				})
+				require.NoError(t, err)
+				monthly, err := invoke[*billing.Price](t.Context(), h.a.alpha, "CreatePrice", billing.CreatePriceParams{
+					ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(14_000_000), BillingIntervalMonths: ptr(1)},
+				})
+				require.NoError(t, err)
+				price = monthly.ID
+			} else {
+				price = oneTimePrice(t, h.a, "failover-credit", amount("14 USD"))
+			}
+			session := newCheckout(t, h.a, "failover-credit", price)
+			require.Equal(t, decUSD(4_000_000), session.CreditedAmount)
+			require.Equal(t, decUSD(10_000_000), session.AmountDue)
+			h.nmiPrimary.SetDecline("4242", "201")
+			if !approveBackup {
+				h.nmiBackup.SetDecline("4242", "201")
+			}
+			pay := billing.PayParams{ExpectedTotal: decUSD(10_000_000), Reusable: &approveBackup, Payment: billing.PaymentParams{
+				Token: h.vendor.collect(merchantBTTenant), PSPID: &h.pspPrimary.ID, BillingDetails: billedTo("US", "10001"),
+			}}
+			headers := map[string]string{"Idempotency-Key": "failover-credit-pay"}
+			path := checkoutPath(session) + "/pay"
+			status, raw := h.a.request(t, http.MethodPost, path, h.a.aliceToken, pay, headers)
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+			attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), h.a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Len(t, attempts.Items, 2)
+
+			if approveBackup {
+				require.Equal(t, http.StatusOK, status, string(raw))
+				sorted := sortedAttemptsByIndex(attempts.Items)
+				require.Equal(t, h.pspPrimary.ID, sorted[0].PSPID)
+				require.Equal(t, billing.AttemptDeclined, sorted[0].Outcome)
+				require.Equal(t, h.pspBackup.ID, sorted[1].PSPID)
+				require.Equal(t, billing.AttemptApproved, sorted[1].Outcome)
+				invoice := paidCheckoutInvoice(t, h.a, raw)
+				require.Equal(t, decUSD(4_000_000), invoice.CreditedAmount)
+				require.Len(t, invoice.Lines, 1)
+				require.NotNil(t, invoice.Lines[0].SubscriptionID)
+				armDestructive(t, h.a, true)
+				note, err := h.a.alphaRemote.CreditNotes().Create(t.Context(), billing.CreateCreditNoteParams{
+					InvoiceID: invoice.ID, Reason: billing.CreditNoteReasonOrderChange,
+					Lines:               []billing.CreditNoteLineParams{{Description: "Return membership period", Amount: ptr(decUSD(14_000_000))}},
+					CreditAmount:        ptr(decUSD(4_000_000)),
+					RefundAmount:        ptr(decUSD(10_000_000)),
+					ReturnPrepaidCredit: true,
+				}, openrails.WithIdempotencyKey("failover-credit-refund"))
+				require.NoError(t, err, "credit note must find the draw made by the primary")
+				require.NotNil(t, note.CreditGrantID)
+				require.NotNil(t, note.RefundActionID)
+				require.NotNil(t, note.RefundPaymentID)
+				runToEnd(t, h.a.world, note.RefundActionID.UUID(), intents.StatusSucceeded)
+				refund, err := h.a.alpha.Payments().Get(t.Context(), *note.RefundPaymentID)
+				require.NoError(t, err)
+				require.Equal(t, decUSD(-10_000_000), refund.Amount)
+				require.Equal(t, ptr(h.pspBackup.ID), refund.PSPID)
+			} else {
+				require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+				open, err := h.a.alpha.Checkouts().Get(t.Context(), session.ID)
+				require.NoError(t, err)
+				require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, open.Payment.Status)
+				require.Empty(t, collect(t, h.a.alpha.Payments().List(t.Context(), billing.PaymentListParams{CustomerID: customer})))
+			}
+			h.a.request(t, http.MethodPost, path, h.a.aliceToken, pay, headers)
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+			funds, err := invoke[*billing.CreditBalance](t.Context(), h.a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
+			require.NoError(t, err)
+			require.Equal(t, decUSD(4_000_000), funds.Balance, "return the original draw exactly once")
+			list, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), h.a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+			require.NoError(t, err)
+			require.Len(t, list.Items, 2)
+			for _, grant := range list.Items {
+				if grant.ID == original.ID {
+					require.Equal(t, decUSD(0), grant.RemainingAmount)
+				} else {
+					require.Equal(t, decUSD(4_000_000), grant.RemainingAmount)
+					require.Equal(t, original.FundingSource, grant.FundingSource)
+					require.NotNil(t, grant.ExpiresAt)
+					sameInstant(t, *original.ExpiresAt, *grant.ExpiresAt)
+				}
+			}
+		}
+		t.Run("both-psps-decline", func(t *testing.T) { checkFailoverCredit(t, false) })
+		t.Run("credit-note-after-backup-settles", func(t *testing.T) { checkFailoverCredit(t, true) })
 	})
 
 	t.Run("OR-J08-S147/a-one-off-paid-wholly-from-credit-opens-without-spending-and-confirms-once", func(t *testing.T) {

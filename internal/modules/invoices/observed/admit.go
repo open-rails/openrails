@@ -278,7 +278,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if err != nil {
 		return err
 	}
-	if desc, ok := custodians.DescriptorOf(custodian.Kind); !ok || !desc.PortableAcrossPSPs {
+	if desc, ok := custodians.DescriptorOf(custodian.Kind); !ok || (!desc.PortableAcrossPSPs && (desc.Bound || act.FailoverGroupID == nil)) {
 		return ErrConflict
 	}
 	return nil

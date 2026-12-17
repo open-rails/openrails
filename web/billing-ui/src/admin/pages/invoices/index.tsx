@@ -158,18 +158,19 @@ export function InvoicesPage() {
     shown.customer_id || shown.origin || shown.status || shown.overdue
   )
   const originFilter = shown.origin
-  // "imported" is distinguished by source.kind rather than a DB origin enum;
-  // "checkout" and "merchant" also filter client-side against imported rows so
-  // the Origin filter matches the displayed Origin column 1-to-1.
+  // The server filters "imported" by source kind. "checkout" and "merchant"
+  // still drop imported or provider rows here, so the Origin filter matches
+  // the displayed Origin column 1-to-1.
   const clientOriginScan =
-    originFilter === "imported" ||
-    originFilter === "checkout" ||
-    originFilter === "merchant"
+    originFilter === "checkout" || originFilter === "merchant"
   // The chip's name is the console's, not the API's.
   const apiFilters: InvoiceFilters = Object.fromEntries(
-    Object.entries(shown).filter(
-      ([key, value]) =>
-        key !== "customer" && !(key === "origin" && value === "imported")
+    Object.entries(shown).flatMap(([key, value]) =>
+      key === "customer"
+        ? []
+        : key === "origin" && value === "imported"
+          ? [["imported", "true"]]
+          : [[key, value]]
     )
   )
   const paging = useUrlCursor(25)
@@ -207,6 +208,8 @@ export function InvoicesPage() {
   const { data, isPending, isFetching, error } = clientOriginScan
     ? scannedQuery
     : directQuery
+  // A browser scan that stopped early has not checked older invoices.
+  const partial = clientOriginScan && scannedQuery.data?.partial === true
 
   const setFilters = (updates: Record<string, string>) => {
     const p = new URLSearchParams(params)
@@ -360,11 +363,22 @@ export function InvoicesPage() {
             loading={isPending}
             onRowClick={(row) => navigate(`/invoices/${row.id}`)}
             emptyMessage={
-              hasFilters
-                ? "No invoices match these filters."
-                : "No invoices yet."
+              partial
+                ? "No matches among the invoices checked so far."
+                : hasFilters
+                  ? "No invoices match these filters."
+                  : "No invoices yet."
             }
           />
+          {partial ? (
+            <p
+              data-testid="invoices-partial"
+              className="text-xs text-muted-foreground"
+            >
+              Older invoices haven't been checked yet. Next continues the
+              search.
+            </p>
+          ) : null}
           <CursorPager
             pages={paging}
             rows={data?.data?.length ?? 0}

@@ -221,6 +221,19 @@ func TestCCBillWebhookToken(t *testing.T) {
 		status, body = ccbillNoticeWithHeaders(t, a, "ccbill", ccbillToken, map[string]string{
 			"X-Forwarded-For": viaCloudflare(fromCCBill), "CF-Connecting-IP": fromCCBill}, "UserReactivationProbe", nil)
 		require.Equal(t, http.StatusOK, status, "CCBill's own delivery through Cloudflare is taken: %s", body)
+
+		for _, tc := range []struct{ cidr, diagnostic string }{
+			{"10.0.0.0/99", `trusted_proxies: invalid CIDR "10.0.0.0/99"`},
+			{"0.0.0.0/0", `trusted_proxies: CIDR "0.0.0.0/0" matches every address`},
+		} {
+			for _, role := range []string{"run-server", "run-worker"} {
+				out, err := hostCLICommand(t, a.world, map[string]any{
+					"trusted_proxies": []string{"127.0.0.1/32", tc.cidr},
+				}, role).CombinedOutput()
+				require.Error(t, err, "%s: %s", role, out)
+				require.Equal(t, 1, strings.Count(string(out), tc.diagnostic), "%s: %s", role, out)
+			}
+		}
 	})
 	t.Run("OR-J28-S23/rotating-the-webhook-token-over-the-api-keeps-the-old-one-for-its-overlap", func(t *testing.T) {
 		const (

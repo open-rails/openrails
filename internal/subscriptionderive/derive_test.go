@@ -2221,7 +2221,9 @@ func TestResumedNMICollectionRegressions(t *testing.T) {
 		require.NotNil(t, gotDay3.Dunning.ResumedAt)
 		require.True(t, gotDay3.Dunning.ResumedAt.Equal(day3))
 		require.NotNil(t, gotDay3.Dunning.NextAttemptAt)
-		require.True(t, gotDay3.Dunning.NextAttemptAt.Equal(day4))
+		require.False(t, gotDay3.Dunning.NextAttemptAt.Before(day4), "smart retry must wait at least 24h")
+		require.True(t, gotDay3.Dunning.NextAttemptAt.Before(nextBill.Add(-collection.NMIDunningCutoffBeforeNextBill)), "smart retry must stay before NMI 72h cutoff")
+		require.Equal(t, billing.DunningRetryReasonPaydayWindow, gotDay3.Dunning.RetryReason)
 
 		// Day 4 and Day 5 declines exhaust on Day 5.
 		in.Attempts = append(in.Attempts,
@@ -4353,4 +4355,135 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.NotNil(t, gotOlder.TerminalHold)
 		require.True(t, gotOlder.TerminalHold.Stale)
 	})
+}
+
+func TestDerive_SmartRetryTimingParity(t *testing.T) {
+	t.Parallel()
+
+	smartPolicy, err := collection.PolicyOf(nil)
+	require.NoError(t, err)
+
+	start := time.Date(2026, 8, 1, 18, 0, 0, 0, time.UTC)
+	due := time.Date(2026, 9, 1, 18, 0, 0, 0, time.UTC) // Tuesday 14:00 EDT
+	nextPeriodEnd := time.Date(2026, 10, 1, 18, 0, 0, 0, time.UTC)
+	invID := fixedUUID(77)
+
+	// Replay direct collection.Decline sequence: 1 transient outage + 1 insufficient_funds soft decline.
+	directCase := collection.Case{
+		InvoiceID:   invID,
+		Due:         due,
+		PeriodStart: due,
+		PeriodEnd:   nextPeriodEnd,
+		Renewal:     true,
+		Method:      collection.MethodChargeAutomatically,
+	}
+	transientRes := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "try_again_later"})
+	d1, err := collection.Decline(smartPolicy, directCase, collection.Answer{
+		Decline:    transientRes,
+		At:         due,
+		Timezone:   "America/New_York",
+		JitterSeed: invID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, collection.Transient, d1.Outcome)
+	require.Equal(t, billing.DunningRetryReasonIssuerOutageBackoff, d1.Case.RetryReason)
+
+	nsfAt := *d1.Case.NextAttemptAt
+	nsfRes := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "insufficient_funds"})
+	d2, err := collection.Decline(smartPolicy, d1.Case, collection.Answer{
+		Decline:    nsfRes,
+		At:         nsfAt,
+		Timezone:   "America/New_York",
+		JitterSeed: invID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, collection.Retry, d2.Outcome)
+	require.Equal(t, billing.DunningRetryReasonPaydayWindow, d2.Case.RetryReason)
+
+	in := baseInput(models.CollectionPolicyEngine, models.RailStripe, nsfAt.Add(time.Minute))
+	in.CreatedAt = start
+	in.Policy = smartPolicy
+	in.RetryTimezone = "America/New_York"
+	in.PriceCadence = PriceCadence{
+		PriceID:     fixedUUID(10),
+		ProductID:   fixedUUID(11),
+		CycleMonths: 1,
+	}
+	in.Facts = []Fact{
+		{
+			ID:          fixedUUID(1),
+			Type:        FactOpeningAgreement,
+			EffectiveAt: start,
+			Source:      "system",
+			Opening: &OpeningAgreementPayload{
+				CollectionPolicy: models.CollectionPolicyEngine,
+				Rail:             models.RailStripe,
+				PriceID:          fixedUUID(10),
+				ProductID:        fixedUUID(11),
+				PeriodStart:      tPtr(start),
+				PeriodEnd:        tPtr(due),
+			},
+		},
+	}
+	in.Payments = []PaymentFact{
+		{
+			ID:             fixedUUID(2),
+			OccurredAt:     start,
+			AmountCents:    20_000_000,
+			Currency:       "USD",
+			Succeeded:      true,
+			PeriodStartsAt: tPtr(start),
+			PeriodEndsAt:   tPtr(due),
+		},
+	}
+	in.Invoices = []InvoiceFact{
+		{
+			ID:               invID,
+			EffectiveAt:      due,
+			Status:           "open",
+			Origin:           "subscription",
+			BillKind:         "renewal",
+			PeriodStartsAt:   tPtr(due),
+			PeriodEndsAt:     tPtr(nextPeriodEnd),
+			DueAt:            tPtr(due),
+			CollectionMethod: collection.MethodChargeAutomatically,
+		},
+	}
+	in.Attempts = []AttemptFact{
+		{
+			ID:             fixedUUID(3),
+			InvoiceID:      &invID,
+			AttemptedAt:    due,
+			Kind:           "rebill",
+			Outcome:        "error",
+			Rail:           "stripe",
+			FailureCode:    "try_again_later",
+			PeriodStartsAt: tPtr(due),
+			PeriodEndsAt:   tPtr(nextPeriodEnd),
+		},
+		{
+			ID:             fixedUUID(4),
+			InvoiceID:      &invID,
+			AttemptedAt:    nsfAt,
+			Kind:           "rebill",
+			Outcome:        "declined",
+			Rail:           "stripe",
+			FailureCode:    "insufficient_funds",
+			PeriodStartsAt: tPtr(due),
+			PeriodEndsAt:   tPtr(nextPeriodEnd),
+		},
+	}
+
+	got := Derive(in)
+	require.NoError(t, ValidateDerivedInvariants(got))
+	require.Equal(t, models.StatusPastDue, got.Status)
+	require.NotNil(t, got.Dunning)
+	require.True(t, got.Dunning.Open)
+	require.Equal(t, d2.Case.Declines, got.Dunning.Declines)
+	require.Equal(t, d2.Case.TransientDeclines, got.Dunning.TransientDeclines)
+	require.NotNil(t, got.Dunning.NextAttemptAt)
+	require.True(t, d2.Case.NextAttemptAt.Equal(*got.Dunning.NextAttemptAt),
+		"Derive NextAttemptAt %v must match collection.Decline %v to the exact instant", got.Dunning.NextAttemptAt, d2.Case.NextAttemptAt)
+	require.Equal(t, d2.Case.RetryReason, got.Dunning.RetryReason)
+	require.Equal(t, d2.Case.ScheduledWindow, got.Dunning.ScheduledWindow)
 }

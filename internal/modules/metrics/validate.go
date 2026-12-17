@@ -91,7 +91,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 
 	measures, seenMeasure := validateMeasures(q.Measures, add)
 	dims, seenDim, hasTime := validateDimensions(q.By, measures, add)
-	grain, from, to, relative, buckets := validateRangeAndBuckets(q, now, zone, hasTime, add)
+	grain, from, to, relative, buckets := validateRangeAndBuckets(q, measures, now, zone, hasTime, add)
 	filters := validateFilters(q.Filters, measures, dims, add)
 	limit := validateOrderAndOptions(q, seenMeasure, seenDim, add)
 	dims, implicitCurrency := applyImplicitCurrency(measures, dims, seenDim, filters, add)
@@ -176,7 +176,7 @@ func validateDimensions(by []string, measures []*Measure, add func(FieldError)) 
 	return dims, seenDim, hasTime
 }
 
-func validateRangeAndBuckets(q *Query, now time.Time, zone *time.Location, hasTime bool, add func(FieldError)) (grain string, from, to time.Time, relative string, buckets []time.Time) {
+func validateRangeAndBuckets(q *Query, measures []*Measure, now time.Time, zone *time.Location, hasTime bool, add func(FieldError)) (grain string, from, to time.Time, relative string, buckets []time.Time) {
 	grain = q.Grain
 	if grain == "" {
 		grain = "day"
@@ -195,6 +195,14 @@ func validateRangeAndBuckets(q *Query, now time.Time, zone *time.Location, hasTi
 	var rangeResolved bool
 	from, to, relative, rangeResolved = resolveQueryRange(q.Range, now, zone, add)
 	if rangeResolved {
+		if readsRenewalForecast(measures) {
+			year, month, day := now.In(zone).Date()
+			horizon := calendarutil.DayStart(year, month+renewalForecastMonths, day, zone)
+			if to.After(horizon) {
+				add(FieldError{Code: "invalid_range", Param: "range",
+					Message: fmt.Sprintf("renewal forecasts end within %d months of today", renewalForecastMonths)})
+			}
+		}
 		validateRangeYears(from, to, q.Compare, zone, add)
 	}
 	if grain == "auto" && !from.IsZero() && from.Before(to) {
@@ -623,22 +631,26 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// ReadsUsage reports a plan whose measures, or their components, read usage
-// (the usage and usage_charged families): the event store's.
+// ReadsUsage reports whether the plan needs the event store.
 func (p *Plan) ReadsUsage() bool {
-	var reads func(m *Measure, depth int) bool
-	reads = func(m *Measure, depth int) bool {
-		if m == nil || depth > 8 {
-			return false
-		}
-		if m.Family == FamUsage || m.Family == FamUsageCharged {
-			return true
-		}
-		return reads(measureByName[m.Num], depth+1) || reads(measureByName[m.Den], depth+1)
-	}
 	for _, m := range p.Measures {
-		if reads(m, 0) {
-			return true
+		for _, leaf := range m.components() {
+			if storeFamily(leaf.Family) || leaf.Family == FamDepletion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const renewalForecastMonths = 12
+
+func readsRenewalForecast(measures []*Measure) bool {
+	for _, m := range measures {
+		for _, leaf := range m.components() {
+			if leaf.Family == FamRenewalsDue || leaf.Family == FamForecast {
+				return true
+			}
 		}
 	}
 	return false

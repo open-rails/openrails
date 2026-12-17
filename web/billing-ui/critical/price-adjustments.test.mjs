@@ -347,6 +347,54 @@ describe("price-adjustments BigInt math & eligibility parity", () => {
     assert.equal(fullCreditRes.finalAmount, "0")
     assert.equal(fullCreditRes.isFreeFirstCycle, true)
   })
+
+  it("never draws prepaid fiat credit for credit packs or recurring credit-grant products", () => {
+    const usdBalance = [
+      {
+        currency: "USD",
+        balance: "50",
+        available_amount: "50",
+        pending_amount: "0",
+        overdraft_amount: "0",
+        unit: null,
+      },
+    ]
+    const halfOff = makeCustomerDiscount({}, { percent_bps: 5000, duration: "once" })
+
+    // One-time credit pack: credit balance must NOT apply; <100% discount still applies.
+    const oneTimeCreditPack = adj.computePriceAdjustment(
+      {
+        productId: "prod_pack",
+        priceId: "prc_pack",
+        amount: "20",
+        currency: "USD",
+        recurring: false,
+        isCredit: true,
+      },
+      { discounts: [halfOff], creditBalances: usdBalance, nowMs: NOW }
+    )
+    assert.equal(oneTimeCreditPack.discount?.discountAmount, "10")
+    assert.equal(oneTimeCreditPack.credit, null)
+    assert.equal(oneTimeCreditPack.finalAmount, "10")
+    assert.equal(oneTimeCreditPack.isAdjusted, true)
+
+    // Recurring credit-grant product with no discount: credit balance must NOT apply.
+    const recurringCreditPlan = adj.computePriceAdjustment(
+      {
+        productId: "prod_credits_sub",
+        priceId: "prc_credits_sub",
+        amount: "25",
+        currency: "USD",
+        recurring: true,
+        isCredit: true,
+      },
+      { creditBalances: usdBalance, nowMs: NOW }
+    )
+    assert.equal(recurringCreditPlan.credit, null)
+    assert.equal(recurringCreditPlan.finalAmount, "25")
+    assert.equal(recurringCreditPlan.isAdjusted, false)
+    assert.equal(recurringCreditPlan.isFreeFirstCycle, false)
+  })
 })
 
 describe("billing-ui context invalidation and SSR surfaces for #1772", () => {

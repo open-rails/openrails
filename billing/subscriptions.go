@@ -105,6 +105,19 @@ func SubscriptionSorts() []SubscriptionSort {
 	return []SubscriptionSort{SubscriptionSortCreatedAt, SubscriptionSortCurrentPeriodEndsAt, SubscriptionSortCanceledAt, SubscriptionSortStartedAt}
 }
 
+// SubscriptionListView selects a named staff subscription filter.
+type SubscriptionListView string
+
+const (
+	// SubscriptionViewRenewingSoon selects active, renewing subscriptions whose
+	// period ends between the start of today and the start of seven days from
+	// today, inclusive in UTC. Its default sort is current_period_ends_at.
+	SubscriptionViewRenewingSoon SubscriptionListView = "renewing_soon"
+	// SubscriptionViewAwaitingMethod selects past-due subscriptions waiting
+	// for a new payment method.
+	SubscriptionViewAwaitingMethod SubscriptionListView = "awaiting_method"
+)
+
 // SubscriptionListParams filters one page of the merchant's subscriptions,
 // in Sort's order (newest first by default).
 type SubscriptionListParams struct {
@@ -122,10 +135,11 @@ type SubscriptionListParams struct {
 	ProductID         ProductID `form:"product_id"`
 	// Dunning keeps the subscriptions in dunning: past_due or
 	// awaiting_method, each with its Dunning.
-	Dunning bool             `form:"dunning"`
-	Rail    Rail             `form:"rail"`
-	PriceID PriceID          `form:"price_id"`
-	Sort    SubscriptionSort `form:"sort"`
+	Dunning bool                 `form:"dunning"`
+	Rail    Rail                 `form:"rail"`
+	PriceID PriceID              `form:"price_id"`
+	Sort    SubscriptionSort     `form:"sort"`
+	View    SubscriptionListView `form:"view"`
 	// CreatedAfter through ExpiresBefore bound the instants they name; zero
 	// bounds nothing.
 	CreatedAfter  time.Time `form:"created_after"`
@@ -558,6 +572,12 @@ type SubscriptionDunning struct {
 	// Resumed marks a renewal missed while OpenRails was not collecting: its
 	// attempts draw on the merchant's resumed_attempts_per_day.
 	Resumed bool `json:"resumed"`
+	// RetryReason explains why NextRetryAt was scheduled at its planned time;
+	// omitted when no retry is scheduled.
+	RetryReason *DunningRetryReason `json:"retry_reason,omitempty"`
+	// ScheduledWindow is a human-readable summary of the local window chosen
+	// for NextRetryAt (carrying no PII); omitted when none is scheduled.
+	ScheduledWindow *string `json:"scheduled_window,omitempty"`
 }
 
 // SubscriptionAccess is how a customer currently holds paid access: Kind
