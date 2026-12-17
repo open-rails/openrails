@@ -2439,3 +2439,50 @@ func TestGateHardCapEvictionBacksOffWhenViewsAreBusy(t *testing.T) {
 		}
 	})
 }
+
+type strictAllowanceBackend struct {
+	fakeViews
+	res *billing.Reservation
+}
+
+func (b *strictAllowanceBackend) CreateReservation(context.Context, billing.AdmitParams) (*billing.Reservation, error) {
+	return b.res, nil
+}
+
+func TestStrictTicketAllowances(t *testing.T) {
+	resetAt := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	backend := &strictAllowanceBackend{
+		res: &billing.Reservation{
+			ID: billing.ReservationID(uuid.Must(uuid.NewV7())),
+			Allowances: []billing.CustomerAllowance{{
+				Allowance: "weekly_votes",
+				Remaining: catalog.Decimal("9"),
+				ResetsAt:  &resetAt,
+			}},
+		},
+	}
+	g := New(backend, nil)
+	t.Cleanup(func() { _ = g.Close(context.Background()) })
+
+	ticket, err := g.Admit(context.Background(), billing.AdmitParams{
+		CustomerID: billing.CustomerID(uuid.Must(uuid.NewV7())),
+		RequestID:  "req-strict-allowances-1",
+		Strict:     true,
+		Usage:      &billing.UsageEstimate{EventType: "vote"},
+	})
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	if !ticket.Allowed() {
+		t.Fatalf("expected admitted ticket, got refusal %+v", ticket.Refusal())
+	}
+	got := ticket.Allowances()
+	if len(got) != 1 || got[0].Allowance != "weekly_votes" || got[0].Remaining != "9" || got[0].ResetsAt == nil || !got[0].ResetsAt.Equal(resetAt) {
+		t.Fatalf("unexpected ticket allowances: %+v", got)
+	}
+	// Mutating the returned slice must not mutate the ticket's stored copy.
+	got[0].Allowance = "mutated"
+	if again := ticket.Allowances(); again[0].Allowance != "weekly_votes" {
+		t.Fatalf("ticket allowances were not cloned: %+v", again)
+	}
+}

@@ -158,7 +158,7 @@ func (s *Service) platformIdentityRefusal(ctx context.Context, q *gen.Queries, i
 // syncPlatformCustody serves the PSPs storing their cards in the hosted vault
 // only where the deployment can, refusing the others' documents, and records
 // the merchant's identity in it.
-func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id billing.MerchantID, set merchantdocs.Set, reject func(path, why string)) error {
+func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id billing.MerchantID, set merchantdocs.Set, reject func(path, why string, code pspRejectionCode)) error {
 	held := platformCustodial(set.PSPs)
 	if len(held) == 0 {
 		return nil
@@ -168,9 +168,9 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 	for _, key := range slices.Sorted(maps.Keys(held)) {
 		switch {
 		case pv == nil:
-			reject(merchantdocs.PSPDoc(key), ErrPlatformVaultUnavailable.Message)
+			reject(merchantdocs.PSPDoc(key), ErrPlatformVaultUnavailable.Message, pspRejectPlatformVaultUnavailable)
 		case !platformReaches(held[key]):
-			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the hosted vault cannot present cards to its %s account", held[key].Rail))
+			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the hosted vault cannot present cards to its %s account", held[key].Rail), pspRejectNone)
 		default:
 			served[key] = held[key]
 		}
@@ -191,10 +191,10 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 	for _, key := range slices.Sorted(maps.Keys(served)) {
 		p := served[key]
 		if c := config.EnvironmentClass(p.Rail, p.Environment); c != class {
-			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted vault holds %s cards; this PSP is %s: %s", class, c, ErrPlatformVaultMixedClass.Message))
+			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted vault holds %s cards; this PSP is %s: %s", class, c, ErrPlatformVaultMixedClass.Message), pspRejectPlatformVaultMixedClass)
 			delete(served, key)
 		} else if err == nil && (row.Kind != models.CustodianPlatform || models.DerefStr(row.AccountID) != identity) {
-			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted-vault identity is %s; its cards stay in that vault", models.DerefStr(row.AccountID)))
+			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted-vault identity is %s; its cards stay in that vault", models.DerefStr(row.AccountID)), pspRejectPlatformVaultUnavailable)
 			delete(served, key)
 		}
 	}

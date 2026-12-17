@@ -85,7 +85,7 @@ func invoiceKey(r *httprequest.Request) string {
 }
 
 func invoiceService(r *httprequest.Request) *billingservice.Service {
-	svc, err := billingservice.New(r.Log, r.State)
+	svc, err := billingservice.For(r.Log, r.State)
 	if err != nil {
 		r.InternalError("billing service unavailable", err)
 		return nil

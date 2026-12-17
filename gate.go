@@ -178,6 +178,16 @@ func (t *Ticket) Refusal() *billing.Refusal {
 	return t.inner.Refusal()
 }
 
+// Allowances is the customer's post-consume standing on the allowances a Strict
+// admission checked, including remaining units and reset time; nil for
+// non-Strict tickets.
+func (t *Ticket) Allowances() []billing.CustomerAllowance {
+	if t == nil {
+		return nil
+	}
+	return t.inner.Allowances()
+}
+
 // Capture reports the request's usage event, sent on the next sync (with an
 // Outbox, stored before Capture returns); nil captures the usage it was
 // admitted with. Its event type is the admitted one, its source defaults to

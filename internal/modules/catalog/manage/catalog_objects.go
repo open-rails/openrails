@@ -147,13 +147,6 @@ func declaredCredit(units currency.Registry, spec *catalogwire.CreditGrantSpec) 
 	return catalogJSON(stored), nil
 }
 
-func catalogOptionalMoney(v *int64) json.RawMessage {
-	if v == nil {
-		return json.RawMessage("null")
-	}
-	return catalogMoney(*v)
-}
-
 func catalogOptionalHours(v *int32) json.RawMessage {
 	if v == nil {
 		return json.RawMessage("null")

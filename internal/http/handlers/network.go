@@ -281,7 +281,7 @@ func networkCoreCardRemover(r *httprequest.Request) func(context.Context, networ
 		if !live {
 			return nil
 		}
-		svc, err := billingservice.New(r.Log, r.State)
+		svc, err := billingservice.For(r.Log, r.State)
 		if err != nil {
 			return err
 		}

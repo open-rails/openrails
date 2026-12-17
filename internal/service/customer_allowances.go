@@ -385,7 +385,11 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Reservation
 	if err != nil {
 		return nil, err
 	}
-	var rows []gen.GetConsumptionRow
+	var (
+		rows  []gen.GetConsumptionRow
+		defs  []allowances.Definition
+		revAt *time.Time
+	)
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		found, err := q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
@@ -400,18 +404,23 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Reservation
 			return err
 		}
 		// Read under the lock: a reversal that won a race keeps its instant.
-		if rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()}); err != nil || reversedAt(rows) != nil {
+		if rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()}); err != nil {
 			return err
 		}
-		reader, err := s.allowanceReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, s.now())
+		if existing := reversedAt(rows); existing != nil {
+			revAt = existing
+			return nil
+		}
+		now := s.now().UTC()
+		reader, err := s.allowanceReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer, now)
 		if err != nil {
 			return err
 		}
-		defs, err := allowances.Definitions(ctx, q, mid.UUID())
+		loaded, err := allowances.Definitions(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
-		defs = slices.Concat(defs, reader.MerchantLimits)
+		defs = slices.Concat(loaded, reader.MerchantLimits)
 		var taken []allowances.Taken
 		for _, r := range rows {
 			taken = append(taken, allowances.Taken{Key: r.AllowanceKey, Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
@@ -419,8 +428,8 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Reservation
 		if err := reader.Reverse(ctx, defs, id.UUID(), taken); err != nil {
 			return err
 		}
-		rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
-		return err
+		revAt = ptrTime(now)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -433,7 +442,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Reservation
 		}
 	}
 	customer := rows[0].CustomerID
-	out := &billing.Reservation{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ReservedAt: &consumedAt, ReversedAt: reversedAt(rows)}
+	out := &billing.Reservation{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ReservedAt: &consumedAt, ReversedAt: revAt}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -441,11 +450,13 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Reservation
 		if err != nil {
 			return err
 		}
-		defs, err := allowances.Definitions(ctx, q, mid.UUID())
-		if err != nil {
-			return err
+		if defs == nil {
+			loaded, err := allowances.Definitions(ctx, q, mid.UUID())
+			if err != nil {
+				return err
+			}
+			defs = slices.Concat(loaded, reader.MerchantLimits)
 		}
-		defs = slices.Concat(defs, reader.MerchantLimits)
 		lines, err := meterLines(ctx, reader, defs, units)
 		if err == nil {
 			out.Allowances = lines

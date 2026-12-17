@@ -18,10 +18,6 @@ type MySubscriptionListQuery struct {
 // newest first.
 func GetMySubscriptions(r *httprequest.Request) {
 	user := r.GetUser()
-	if user == nil || user.ID == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "User authentication required")
-		return
-	}
 	var q MySubscriptionListQuery
 	if !bindList(r, &q, &q.PageRequest) {
 		return

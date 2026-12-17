@@ -70,10 +70,6 @@ func ChangeSubscription(r *httprequest.Request) {
 		return
 	}
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")
-		return
-	}
 	req, ok := changeRequest(r, body.PriceID, body.Quantity)
 	if !ok {
 		return
@@ -112,10 +108,6 @@ func ChangeSubscription(r *httprequest.Request) {
 // awaiting them, after they completed its next_action, and answers the change.
 func ConfirmSubscriptionChange(r *httprequest.Request) {
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")
-		return
-	}
 	id, err := billing.ParseSubscriptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.ErrorCode(billing.CodeInvalidParam, "invalid subscription ID")
@@ -153,10 +145,6 @@ func PreviewSubscriptionChange(r *httprequest.Request) {
 		return
 	}
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")
-		return
-	}
 	req, ok := changeRequest(r, body.PriceID, body.Quantity)
 	if !ok {
 		return
@@ -173,10 +161,6 @@ func PreviewSubscriptionChange(r *httprequest.Request) {
 // change to now, each with the change's preview.
 func SubscriptionChangeOptions(r *httprequest.Request) {
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")
-		return
-	}
 	id, err := billing.ParseSubscriptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.ErrorCode(billing.CodeInvalidParam, "invalid subscription ID")

@@ -1,7 +1,6 @@
 package embedhttp
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,16 +19,15 @@ func BuildCustomerRoutes(rt *app.Runtime, auth billingauth.Authenticator) (*rout
 	if rt == nil {
 		return nil, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
+	if rt.Config == nil {
+		return nil, fmt.Errorf("openrails HTTP: runtime configuration is missing")
+	}
 	if httproutes.IsNilAuth(auth) {
 		return nil, fmt.Errorf("openrails: the customer routes need Routes.Auth")
 	}
-	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
-	if err != nil {
-		return nil, err
-	}
 	table := &router.Table{Log: rt.Log}
 	httproutes.RegisterCustomerRoutes(router.NewMux(table, CustomerPrefix, rt), rt,
-		httproutes.CustomerMount{Auth: auth, Providers: providers})
+		httproutes.CustomerMount{Auth: auth, Providers: httproutes.AllProviderRoutes()})
 	return wrapCustomerRoutes(rt.Log, rt, table, auth), nil
 }
 
@@ -39,13 +37,12 @@ func BuildMappedCustomerRoutes(logger *slog.Logger, rt *app.Runtime, auth billin
 	if rt == nil || httproutes.IsNilAuth(auth) || resolve == nil {
 		return nil, fmt.Errorf("openrails: CustomerRoutes requires an initialized engine, Auth and Resolve")
 	}
-	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
-	if err != nil {
-		return nil, err
+	if rt.Config == nil {
+		return nil, fmt.Errorf("openrails HTTP: runtime configuration is missing")
 	}
 	table := &router.Table{Log: logger}
 	httproutes.RegisterMappedCustomerRoutes(router.NewMux(table, CustomerPrefix, rt), rt,
-		httproutes.CustomerMount{Auth: auth, Providers: providers}, resolve)
+		httproutes.CustomerMount{Auth: auth, Providers: httproutes.AllProviderRoutes()}, resolve)
 	return wrapCustomerRoutes(logger, rt, table, auth), nil
 }
 

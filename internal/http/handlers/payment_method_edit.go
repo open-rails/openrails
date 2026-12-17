@@ -18,10 +18,6 @@ const editPaymentMethodTimeout = 25 * time.Second
 // is kept for one-click buys. The card number never changes.
 func UpdatePaymentMethod(r *httprequest.Request) {
 	user := r.GetUser()
-	if user == nil {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "")
-		return
-	}
 	var body billing.UpdatePaymentMethodParams
 	if !r.BindJSON(&body) {
 		return
@@ -47,7 +43,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	customer, _ := billing.ParseCustomerID(user.ID)
-	svc, err := billingservice.New(r.Log, r.State)
+	svc, err := billingservice.For(r.Log, r.State)
 	if err != nil {
 		r.InternalError("billing service unavailable", err)
 		return

@@ -214,67 +214,48 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 	}
 	digest := creditnotes.RequestDigest(params)
 
-	// Fast-path idempotency replay/conflict check before any destructive admission or locking.
-	if existing, found, err := s.creditNoteByIdempotencyKey(ctx, s.rt.DB.Gen(ctx), mid.UUID(), key, digest); err != nil {
-		return nil, false, err
-	} else if found {
-		return existing, true, nil
-	}
-
-	// Pre-flight calculation to validate inputs and prepare durable refund admission if refund_amount > 0.
-	preState, err := s.loadCreditNoteInvoiceState(ctx, s.rt.DB.Gen(ctx), mid.UUID(), params, false)
-	if err != nil {
-		return nil, false, err
-	}
-	preComputed, err := creditnotes.Compute(params, preState)
-	if err != nil {
-		return nil, false, err
-	}
-
+	// Non-refund credit notes skip pre-flight load+compute and destructive
+	// admission entirely, doing one idempotency check and one Compute inside
+	// MerchantTx. Cash-refund candidates still run pre-flight to admit the
+	// durable refund command before taking transaction locks.
 	var (
 		refundTargetID uuid.UUID
 		refundReq      billing.RefundPaymentParams
 		refundKey      string
 		admittedAction *destructive.Action
+		preCustomerID  uuid.UUID
+		preCurrency    string
+		preCreditAmt   int64
+		preRefundAmt   int64
 	)
-	if preComputed.RefundAmount > 0 {
-		if s.rt.DestructiveAdmissions == nil {
-			return nil, false, errors.New("destructive refund admission is not wired")
+	if creditNoteMightNeedCashRefund(params) {
+		if existing, found, err := s.creditNoteByIdempotencyKey(ctx, s.rt.DB.Gen(ctx), mid.UUID(), key, digest); err != nil {
+			return nil, false, err
+		} else if found {
+			return existing, true, nil
 		}
-		refundTargetID = *preComputed.TargetRefundPaymentID
-		refundKey = "cn:" + key
-		amtStr, err := moneyutil.FormatWire(preState.Reg, preComputed.RefundAmount, preComputed.Currency)
+		preState, err := s.loadCreditNoteInvoiceState(ctx, s.rt.DB.Gen(ctx), mid.UUID(), params, false)
 		if err != nil {
 			return nil, false, err
 		}
-		refundReasonText := "credit note"
-		if preComputed.Memo != nil {
-			refundReasonText = *preComputed.Memo
-		}
-		refundReq = billing.RefundPaymentParams{
-			Amount:       amtStr,
-			RefundReason: creditnotes.MapRefundReason(params.Reason),
-			Reason:       refundReasonText,
-		}
-		cmd, err := s.RefundCommand(ctx, refundTargetID, refundReq, refundKey)
+		preComputed, err := creditnotes.Compute(params, preState)
 		if err != nil {
 			return nil, false, err
 		}
-		var admitAction destructive.Action
-		var admitErr error
-		ctx, admitAction, admitErr = destructive.AdmitCommand(ctx, s.rt.DestructiveAdmissions, cmd)
-		if errors.Is(admitErr, destructive.ErrConflict) {
-			if existing, found, err := s.creditNoteByIdempotencyKey(ctx, s.rt.DB.Gen(ctx), mid.UUID(), key, digest); err != nil {
+		preCustomerID = preComputed.CustomerID
+		preCurrency = preComputed.Currency
+		preCreditAmt = preComputed.CreditAmount
+		preRefundAmt = preComputed.RefundAmount
+		if preComputed.RefundAmount > 0 {
+			var replayed *billing.CreditNote
+			ctx, refundTargetID, refundReq, refundKey, admittedAction, replayed, err = s.admitCreditNoteRefund(ctx, mid.UUID(), key, digest, params, preState.Reg, preComputed)
+			if err != nil {
 				return nil, false, err
-			} else if found {
-				return existing, true, nil
 			}
-			return nil, false, errCreditNoteKeyReused
+			if replayed != nil {
+				return replayed, true, nil
+			}
 		}
-		if admitErr != nil {
-			return nil, false, admitErr
-		}
-		admittedAction = &admitAction
 	}
 
 	var (
@@ -290,23 +271,39 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		txDB := s.rt.DB.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
 
+		customerID := preCustomerID
+		invCurrency := preCurrency
+		needUnitScale := preCreditAmt > 0
+		if customerID == uuid.Nil {
+			invHeader, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: params.InvoiceID.UUID()})
+			if err != nil {
+				if db.IsNotFound(err) {
+					return invoices.ErrNotFound
+				}
+				return err
+			}
+			customerID = invHeader.CustomerID
+			invCurrency = invHeader.Currency
+			needUnitScale = params.ReturnPrepaidCredit || params.CreditAmount != nil
+		}
+
 		// Units lock MUST precede LockCustomerForSpend if minting a merchant unit grant.
 		book := ledger.NewBook(q, mid.UUID(), s.now)
-		if preComputed.CreditAmount > 0 && currency.IsUnitCode(preComputed.Currency) {
-			if _, err := book.UnitScale(ctx, preComputed.Currency); err != nil {
+		if needUnitScale && currency.IsUnitCode(invCurrency) {
+			if _, err := book.UnitScale(ctx, invCurrency); err != nil {
 				return err
 			}
 		}
 
 		// Strict lock order: LockCustomerForSpend -> LockInvoice -> (LockAdminRefund) -> merchant_document_sequences.
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: preComputed.CustomerID}); err != nil {
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customerID}); err != nil {
 			return err
 		}
 		state, err := s.loadCreditNoteInvoiceState(ctx, q, mid.UUID(), params, true)
 		if err != nil {
 			return err
 		}
-		if preComputed.RefundAmount > 0 {
+		if preRefundAmt > 0 {
 			if err := q.LockAdminRefund(ctx, adminRefundLockKey(refundTargetID.String())); err != nil {
 				return fmt.Errorf("lock refund: %w", err)
 			}
@@ -326,7 +323,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 			return err
 		}
 		if computed.RefundAmount > 0 {
-			if computed.TargetRefundPaymentID == nil || *computed.TargetRefundPaymentID != refundTargetID {
+			if preRefundAmt == 0 || computed.TargetRefundPaymentID == nil || *computed.TargetRefundPaymentID != refundTargetID {
 				return apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "refundable balance changed concurrently; retry")
 			}
 		}
@@ -615,6 +612,56 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		return nil, false, err
 	}
 	return &view, false, nil
+}
+
+func creditNoteMightNeedCashRefund(params billing.CreateCreditNoteParams) bool {
+	return params.RefundAmount != nil && params.RefundAmount.Valid() && params.RefundAmount.Sign() > 0
+}
+
+func (s *Service) admitCreditNoteRefund(
+	ctx context.Context,
+	merchantID uuid.UUID,
+	key string,
+	digest []byte,
+	params billing.CreateCreditNoteParams,
+	reg currency.Registry,
+	preComputed *creditnotes.ComputedCreditNote,
+) (context.Context, uuid.UUID, billing.RefundPaymentParams, string, *destructive.Action, *billing.CreditNote, error) {
+	if s.rt.DestructiveAdmissions == nil {
+		return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, errors.New("destructive refund admission is not wired")
+	}
+	refundTargetID := *preComputed.TargetRefundPaymentID
+	refundKey := "cn:" + key
+	amtStr, err := moneyutil.FormatWire(reg, preComputed.RefundAmount, preComputed.Currency)
+	if err != nil {
+		return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, err
+	}
+	refundReasonText := "credit note"
+	if preComputed.Memo != nil {
+		refundReasonText = *preComputed.Memo
+	}
+	refundReq := billing.RefundPaymentParams{
+		Amount:       amtStr,
+		RefundReason: creditnotes.MapRefundReason(params.Reason),
+		Reason:       refundReasonText,
+	}
+	cmd, err := s.RefundCommand(ctx, refundTargetID, refundReq, refundKey)
+	if err != nil {
+		return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, err
+	}
+	ctx, admitAction, admitErr := destructive.AdmitCommand(ctx, s.rt.DestructiveAdmissions, cmd)
+	if errors.Is(admitErr, destructive.ErrConflict) {
+		if existing, found, err := s.creditNoteByIdempotencyKey(ctx, s.rt.DB.Gen(ctx), merchantID, key, digest); err != nil {
+			return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, err
+		} else if found {
+			return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, existing, nil
+		}
+		return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, errCreditNoteKeyReused
+	}
+	if admitErr != nil {
+		return ctx, uuid.Nil, billing.RefundPaymentParams{}, "", nil, nil, admitErr
+	}
+	return ctx, refundTargetID, refundReq, refundKey, &admitAction, nil, nil
 }
 
 func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, params billing.CreateCreditNoteParams, lock bool) (creditnotes.InvoiceState, error) {

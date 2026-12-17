@@ -126,7 +126,8 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units curren
 	return next, validateAllowance(next)
 }
 
-// validateAllowance checks a whole declaration.
+// validateAllowance checks a whole declaration, dispatching by allowance kind
+// (credit grant, rated-spend restriction, or meter allowance).
 func validateAllowance(d allowances.Definition) error {
 	if err := syntax.ValidateAllowanceKey(d.Key); err != nil {
 		return apperr.Invalidf("%s", err).WithParam("key")
@@ -137,33 +138,89 @@ func validateAllowance(d allowances.Definition) error {
 	if err := d.Overrun.Validate(); err != nil {
 		return apperr.Invalidf("allowance %q: %s", d.Key, err).WithParam("overrun")
 	}
-	rollover := d.MaxRolloverAmount > 0 || d.PreserveOverageAtReset || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool {
+	rollover := allowanceHasRollover(d)
+	switch {
+	case d.Credit():
+		if err := validateCreditAllowance(d, rollover); err != nil {
+			return err
+		}
+	case d.Restriction():
+		if err := validateRestrictionAllowance(d, rollover); err != nil {
+			return err
+		}
+	default:
+		if err := validateMeterAllowance(d, rollover); err != nil {
+			return err
+		}
+	}
+	return validateAllowanceRolloverBounds(d)
+}
+
+func allowanceHasRollover(d allowances.Definition) bool {
+	return d.MaxRolloverAmount > 0 || d.PreserveOverageAtReset || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool {
 		return l.MaxRolloverAmount != nil && *l.MaxRolloverAmount > 0
 	})
+}
+
+func allowanceHasMinRollover(d allowances.Definition) bool {
+	return d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool {
+		return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0
+	})
+}
+
+func validateCreditAllowance(d allowances.Definition, rollover bool) error {
 	period := d.UsagePeriod
-	switch {
-	case !d.Credit() && !d.Restriction() && (period.Rolling() || period.Rate()) && period.Seconds() > catalogwire.MaxRateUsagePeriodSeconds:
-		return apperr.Invalidf("allowance %q: usage_period.interval for a %s allowance on a meter must be at most 7 days", d.Key, period.Kind).WithParam("usage_period")
-	case d.Credit() && (period.Rolling() || period.Rate() || period.BillingPeriod()):
+	if period.Rolling() || period.Rate() || period.BillingPeriod() {
 		return apperr.Invalidf("allowance %q: credit issues once per fixed window (a day, a week, a month): a rolling or rate window, or one that follows the customer's pricing period, is refused", d.Key).WithParam("usage_period")
-	case d.Credit() && (rollover || d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool { return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0 })):
+	}
+	if rollover || allowanceHasMinRollover(d) {
 		return apperr.Invalidf("allowance %q: credit lapses at its window's end and carries nothing over: declare no rollover amounts and no preserve_overage_at_reset", d.Key).WithParam("max_rollover_amount")
-	case rollover && !d.Balanced():
-		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day", d.Key).WithParam("max_rollover_amount")
-	case d.MinRolloverAmount > d.MaxRolloverAmount:
-		return apperr.Invalidf("allowance %q: min_rollover_amount cannot exceed max_rollover_amount", d.Key).WithParam("min_rollover_amount")
-	case d.Charge() && (d.Credit() || d.Restriction()):
+	}
+	if d.Charge() {
 		return apperr.Invalidf("allowance %q: overage charge includes a meter's usage, which its metered price rates past it: name a meter", d.Key).WithParam("overage")
-	case d.Charge() && (period.Rolling() || period.Rate()):
+	}
+	return nil
+}
+
+func validateRestrictionAllowance(d allowances.Definition, rollover bool) error {
+	if rollover && !d.Balanced() {
+		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day", d.Key).WithParam("max_rollover_amount")
+	}
+	if d.Charge() {
+		return apperr.Invalidf("allowance %q: overage charge includes a meter's usage, which its metered price rates past it: name a meter", d.Key).WithParam("overage")
+	}
+	return nil
+}
+
+func validateMeterAllowance(d allowances.Definition, rollover bool) error {
+	period := d.UsagePeriod
+	if (period.Rolling() || period.Rate()) && period.Seconds() > catalogwire.MaxRateUsagePeriodSeconds {
+		return apperr.Invalidf("allowance %q: usage_period.interval for a %s allowance on a meter must be at most 7 days", d.Key, period.Kind).WithParam("usage_period")
+	}
+	if rollover && !d.Balanced() {
+		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day", d.Key).WithParam("max_rollover_amount")
+	}
+	if !d.Charge() {
+		return nil
+	}
+	switch {
+	case period.Rolling() || period.Rate():
 		return apperr.Invalidf("allowance %q: an allowance with overage charge resets in fixed windows, never rolling or rate", d.Key).WithParam("usage_period")
-	case d.Charge() && d.Overrun == catalogwire.OverrunAdmitWhilePositive:
+	case d.Overrun == catalogwire.OverrunAdmitWhilePositive:
 		return apperr.Invalidf("allowance %q: overrun is how a refuse allowance admits; one with overage charge refuses nothing", d.Key).WithParam("overrun")
-	case d.Charge() && d.PreserveOverageAtReset:
+	case d.PreserveOverageAtReset:
 		return apperr.Invalidf("allowance %q: the usage past an allowance with overage charge is paid, never carried into the next period", d.Key).WithParam("preserve_overage_at_reset")
-	case d.Charge() && allowances.Never(period):
+	case allowances.Never(period):
 		return apperr.Invalidf("allowance %q: an allowance with overage charge includes usage per usage period: declare one", d.Key).WithParam("usage_period")
-	case d.Charge() && (rollover || d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool { return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0 })):
+	case rollover || allowanceHasMinRollover(d):
 		return apperr.Invalidf("allowance %q: what an allowance with overage charge includes lapses with its window: it rolls nothing over", d.Key).WithParam("max_rollover_amount")
+	}
+	return nil
+}
+
+func validateAllowanceRolloverBounds(d allowances.Definition) error {
+	if d.MinRolloverAmount > d.MaxRolloverAmount {
+		return apperr.Invalidf("allowance %q: min_rollover_amount cannot exceed max_rollover_amount", d.Key).WithParam("min_rollover_amount")
 	}
 	for i, l := range d.Levels {
 		low, high := cmp.Or(l.MinRolloverAmount, &d.MinRolloverAmount), cmp.Or(l.MaxRolloverAmount, &d.MaxRolloverAmount)

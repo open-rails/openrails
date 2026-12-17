@@ -85,8 +85,10 @@ import (
 // Runtime aggregates infrastructure clients and application services.
 type Runtime struct {
 	// Log receives everything the graph logs.
-	Log            *slog.Logger
-	solanaBalances solanaint.BalanceCache
+	Log              *slog.Logger
+	billingServiceMu sync.Mutex
+	billingService   atomic.Pointer[any]
+	solanaBalances   solanaint.BalanceCache
 	// DestructiveAdmissions owns logical command limits and persistent incidents.
 	DestructiveAdmissions *destructive.Admissions
 	// providerPosture holds the PSP credentials verified at load; Ready
@@ -725,4 +727,27 @@ func (r *Runtime) ConsoleURL() string {
 		return *u
 	}
 	return ""
+}
+
+// CachedBillingService returns the runtime's singleton billing service,
+// initializing it lazily via init on first call. Initialization errors are not
+// cached so callers see recovery if dependencies are wired later.
+func (r *Runtime) CachedBillingService(init func() (any, error)) (any, error) {
+	if r == nil {
+		return nil, fmt.Errorf("billing service: runtime is nil")
+	}
+	if cached := r.billingService.Load(); cached != nil {
+		return *cached, nil
+	}
+	r.billingServiceMu.Lock()
+	defer r.billingServiceMu.Unlock()
+	if cached := r.billingService.Load(); cached != nil {
+		return *cached, nil
+	}
+	svc, err := init()
+	if err != nil {
+		return nil, err
+	}
+	r.billingService.Store(&svc)
+	return svc, nil
 }

@@ -616,6 +616,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.
 | Method | Use it to |
 |---|---|
 | `Allowed`, `Refusal` | the verdict, and the `billing.Refusal` with its deny code, allowance and reset |
+| `Allowances` | the customer's post-consume standing on each allowance a `Strict` admission checked (remaining units and reset time) |
 | `Capture` | report what the request used as one event (its id the request id, from `admit`), sent on the next sync and priced exactly; nil captures the usage it was admitted with |
 | `Release` | give the request's take back when the work failed |
 

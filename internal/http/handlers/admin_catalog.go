@@ -14,7 +14,7 @@ import (
 // merchant the request is bound to selects the catalog they act on.
 
 func newAdminBillingService(r *httprequest.Request) (*billingservice.Service, bool) {
-	svc, err := billingservice.New(r.Log, r.State)
+	svc, err := billingservice.For(r.Log, r.State)
 	if err != nil {
 		r.ErrorCode(billing.CodeInternalError, "billing service unavailable")
 		return nil, false

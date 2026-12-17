@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -203,32 +204,43 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err := s.refuseUndeclaredLimitMeters(ctx, mid, settings.Limits); err != nil {
 			return nil, err
 		}
-		if usage := settings.Config.UsageBilling; usage != nil {
+		if usage := settings.Config.UsageBilling; usage != nil && len(usage.Currencies) > 0 {
+			codes := make([]string, 0, len(usage.Currencies))
+			byCurrency := make(map[string]models.UsageBillingCurrencyConfiguration, len(usage.Currencies))
 			for _, cur := range usage.Currencies {
-				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-					q := s.rt.DB.Gen(ctx)
-					accounts, err := q.ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: []string{string(cur.Currency)}})
-					if err != nil {
-						return err
-					}
-					for _, a := range accounts {
-						limit := cur.CreditLimit
-						if a.CreditLimit != nil {
-							limit = *a.CreditLimit
-						}
-						minimum := cur.MinimumInvoiceAmount
-						if a.UsageMinimumInvoiceAmount != nil {
-							minimum = *a.UsageMinimumInvoiceAmount
-						}
-						if limit > 0 && minimum > limit {
-							return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", a.CustomerID, cur.Currency).WithParam("settings.usage_billing")
-						}
-					}
-					return nil
+				code := string(cur.Currency)
+				codes = append(codes, code)
+				byCurrency[code] = cur
+			}
+			err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				accounts, err := s.rt.DB.Gen(ctx).ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{
+					MerchantID: mid.UUID(),
+					Currencies: codes,
 				})
 				if err != nil {
-					return nil, err
+					return err
 				}
+				for _, a := range accounts {
+					cur, ok := byCurrency[a.Currency]
+					if !ok {
+						continue
+					}
+					limit := cur.CreditLimit
+					if a.CreditLimit != nil {
+						limit = *a.CreditLimit
+					}
+					minimum := cur.MinimumInvoiceAmount
+					if a.UsageMinimumInvoiceAmount != nil {
+						minimum = *a.UsageMinimumInvoiceAmount
+					}
+					if limit > 0 && minimum > limit {
+						return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", a.CustomerID, cur.Currency).WithParam("settings.usage_billing")
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
 		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }

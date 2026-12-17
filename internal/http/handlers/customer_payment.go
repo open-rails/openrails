@@ -79,7 +79,7 @@ func RetryMySubscriptionNow(r *httprequest.Request) {
 	if refuseBlockedCardAttempt(r, customer.String(), true) {
 		return
 	}
-	svc, err := billingservice.New(r.Log, r.State)
+	svc, err := billingservice.For(r.Log, r.State)
 	if err != nil {
 		r.InternalError("billing service unavailable", err)
 		return

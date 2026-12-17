@@ -51,10 +51,6 @@ func (s *Service) shippingProviderOps() providerConfigOps[billing.ShippingProvid
 	}
 }
 
-func projectShippingProviderConfig(key string, doc merchantdocs.Doc[merchantdocs.ShippingProvider]) billing.ShippingProviderConfig {
-	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).shippingProviderOps())
-}
-
 // ShippingProviderConfigurations projects the merchant's Vault-backed external
 // shipping provider documents without returning any secret credential values.
 func (s *Service) ShippingProviderConfigurations(ctx context.Context, mid billing.MerchantID) ([]billing.ShippingProviderConfig, error) {

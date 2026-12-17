@@ -28,10 +28,6 @@ func parseSubscriptionItemRouteIDs(r *httprequest.Request, needItem bool) (billi
 
 func requireCustomerUserID(r *httprequest.Request) (billing.CustomerID, bool) {
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")
-		return billing.CustomerID{}, false
-	}
 	cid, err := billing.ParseCustomerID(user.ID)
 	if err != nil || cid.IsZero() {
 		r.ErrorCode(billing.CodeAuthenticationRequired, "authentication required")

@@ -31,11 +31,21 @@ type identityCacheEntry struct {
 	expiresAt     time.Time
 }
 
+type pspRejectionCode uint8
+
+const (
+	pspRejectNone pspRejectionCode = iota
+	pspRejectOwnership
+	pspRejectPlatformVaultMixedClass
+	pspRejectPlatformVaultUnavailable
+)
+
 type merchantCache struct {
-	mu         sync.RWMutex
-	dir        map[billing.MerchantID]directoryCacheEntry
-	identities map[billing.MerchantID]identityCacheEntry
-	now        func() time.Time
+	mu            sync.RWMutex
+	dir           map[billing.MerchantID]directoryCacheEntry
+	identities    map[billing.MerchantID]identityCacheEntry
+	pspRejections map[billing.MerchantID]map[string]pspRejectionCode
+	now           func() time.Time
 }
 
 func (c *merchantCache) currentTime() time.Time {
@@ -89,6 +99,30 @@ func (c *merchantCache) setIdentities(id billing.MerchantID, pspRows []gen.Billi
 	}
 	c.identities[id] = entry
 	c.mu.Unlock()
+}
+
+func (c *merchantCache) setPSPRejections(id billing.MerchantID, codes map[string]pspRejectionCode) {
+	c.mu.Lock()
+	if len(codes) == 0 {
+		delete(c.pspRejections, id)
+	} else {
+		if c.pspRejections == nil {
+			c.pspRejections = make(map[billing.MerchantID]map[string]pspRejectionCode)
+		}
+		cp := make(map[string]pspRejectionCode, len(codes))
+		for k, v := range codes {
+			cp[k] = v
+		}
+		c.pspRejections[id] = cp
+	}
+	c.mu.Unlock()
+}
+
+func (c *merchantCache) getPSPRejection(id billing.MerchantID, docName string) pspRejectionCode {
+	c.mu.RLock()
+	code := c.pspRejections[id][docName]
+	c.mu.RUnlock()
+	return code
 }
 
 func (c *merchantCache) invalidate(id billing.MerchantID) {

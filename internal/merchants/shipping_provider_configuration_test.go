@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/providerkit"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shippingproviders"
 )
@@ -184,10 +185,7 @@ func TestSetShippingProviderValidationProjectionAndDocs(t *testing.T) {
 	}))
 
 	// Projection exposes credential presence only (never raw secret values).
-	proj := projectShippingProviderConfig("primary", merchantdocs.Doc[merchantdocs.ShippingProvider]{
-		Value:    validDoc,
-		Revision: 1,
-	})
+	proj := projectProviderDoc("primary", providerkit.ProviderDocument(validDoc).ToDoc("primary", 1), svc.shippingProviderOps())
 	require.Equal(t, "primary", proj.Key)
 	require.Equal(t, billing.ShippingProviderKind("stub_merchant_shipping"), proj.Kind)
 	require.Equal(t, billing.EnvironmentSandbox, proj.Environment)
