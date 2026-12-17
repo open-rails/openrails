@@ -65,7 +65,7 @@ export function EditPSPDialog({
   outboundIPs?: string[]
   outboundIPsSource?: "configured" | "detected"
 }) {
-  const { toast, adminMutations, selectedMerchant } = useAdminServices()
+  const { toastSaved, adminMutations, selectedMerchant } = useAdminServices()
   const handleMutationError = useRevisionSafeError()
 
   const { id: adminId } = useAdminUI()
@@ -148,8 +148,10 @@ export function EditPSPDialog({
         }
         if (!isCCBill && value.storage !== storage)
           params.card_vault = value.storage
-        await updatePSP.mutateAsync({ id: psp.id, psp: params })
-        toast.success(`${psp.key} saved`)
+        toastSaved(
+          await updatePSP.mutateAsync({ id: psp.id, psp: params }),
+          `${psp.key} saved`
+        )
         close(false)
       } catch (err) {
         handleMutationError(err, {

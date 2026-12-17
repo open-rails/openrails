@@ -687,7 +687,8 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
     assert.equal(imp2.data[14].id, "imp_inv_40")
     assert.equal(imp2.next_cursor, null)
 
-    // 3. Invoices Origin=Purchase with 0 matching items across many server pages -> empty with null next_cursor!
+    // 3. Invoices Origin=Purchase with 0 matches in the first maxScans server
+    // pages: the page is empty, marked partial, and continues where it stopped.
     const allImportedCheckout = Array.from({ length: 10000 }, (_, i) => ({
       id: `imp_${i}`,
       isPurchase: false,
@@ -707,6 +708,7 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
       { pageSize: 25, batchLimit: 200, maxScans: 5 }
     )
     assert.equal(pur1.data.length, 0)
-    assert.equal(pur1.next_cursor, null)
+    assert.equal(pur1.partial, true)
+    assert.equal(pur1.next_cursor, "1000")
   })
 })

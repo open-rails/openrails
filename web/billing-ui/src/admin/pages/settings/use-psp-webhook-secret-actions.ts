@@ -35,7 +35,7 @@ export function usePSPWebhookSecretActions({
   onSecretRevoked: (updated: PSP) => void
   onRevisionMismatch: (pspKey: string) => void
 }) {
-  const { toast, selectedMerchant } = useAdminServices()
+  const { toastSaved, selectedMerchant } = useAdminServices()
   const handleMutationError = useRevisionSafeError()
 
   const [rotatingToken, setRotatingToken] = React.useState(false)
@@ -86,7 +86,8 @@ export function usePSPWebhookSecretActions({
       })
       if (getSession() !== session) return
       onTokenRotated(updated, token)
-      toast.success(
+      toastSaved(
+        updated,
         wasConfigured ? "Webhook token rotated" : "Webhook token generated"
       )
     } catch (err) {
@@ -136,7 +137,8 @@ export function usePSPWebhookSecretActions({
       })
       if (getSession() !== session) return
       onSecretRevoked(updated)
-      toast.success(
+      toastSaved(
+        updated,
         psp.rail === "ccbill"
           ? "Retiring webhook token revoked"
           : "Retiring webhook secret revoked"
