@@ -35,7 +35,7 @@ var meteringRoutes = []Route{
 			"buckets is refused (billing.CodeTooManyBuckets).",
 		Request: billing.QueryMeterParams{}, Responses: []Reply{{200, billing.MeterQueryResult{}}},
 		Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "too_many_buckets", "usage_events_expired"), Handler: h(handlers.QueryMeter), Service: (*service.Service).QueryMeter},
-	{Method: POST, Path: "/v1/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents",
+	{Method: POST, Path: "/v1/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents", MaxBodyBytes: billing.MaxUsageEventBytes,
 		Doc: "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most " +
 			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one " +
 			"customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw " +
@@ -47,7 +47,7 @@ var meteringRoutes = []Route{
 			"While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
 		Errors: codes("currency_unsupported", "resource_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents), Service: (*service.Service).CreateUsageEvents},
-	{Method: POST, Path: "/v1/usage/raw", EventStore: true, NoConn: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "IngestRawUsage",
+	{Method: POST, Path: "/v1/usage/raw", EventStore: true, NoConn: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "IngestRawUsage", MaxBodyBytes: billing.MaxUsageEventBytes,
 		Doc: "IngestRawUsage accepts a batch of 1 to billing.MaxUsageEvents decoupled raw usage telemetry events " +
 			"(up to billing.MaxUsageEventBytes as JSON) and writes valid rows directly to ClickHouse raw_usage_events " +
 			"with zero PostgreSQL transactions, queries, or locks at intake. Events require no active metered price or " +
@@ -77,7 +77,7 @@ var meteringRoutes = []Route{
 		Request: billing.VoidUsageEventParams{}, Responses: []Reply{{200, billing.UsageEventCorrection{}}},
 		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsagePeriodClosed),
 		Handler: h(handlers.VoidUsageEvent), Service: (*service.Service).VoidUsageEvent},
-	{Method: POST, Path: "/v1/usage/backfills", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "CreateUsageBackfill",
+	{Method: POST, Path: "/v1/usage/backfills", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "CreateUsageBackfill", MaxBodyBytes: billing.MaxUsageEventBytes,
 		Doc: "CreateUsageBackfill submits historical usage events or a closed-period re-rating window. Under the " +
 			"default closed_period_mode=\"refuse\", closed billing periods are rejected with usage_period_closed. " +
 			"Under closed_period_mode=\"preview\", closed periods compute deterministic expected-vs-billed diffs " +

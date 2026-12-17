@@ -17,7 +17,7 @@ var configRoutes = []Route{
 			"server, ready for a host's page response (billing-ui's BillingProvider config); in process, " +
 			"Engine.PublicConfig names the mount the browser reads.",
 		Responses: []Reply{{200, billing.PublicConfig{}}}, Bind: publicConfig},
-	{Method: GET, Path: "/v1/me/config", Group: Customer, Auth: AuthCustomer, PayURL: PayURLMerchant,
+	{Method: GET, Path: "/v1/me/config", Group: Customer, Auth: AuthCustomer, PayURL: PayURLMerchant, MappedAllowed: true,
 		Responses: []Reply{{200, billing.CustomerConfig{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetCustomerConfig)},
 }
 

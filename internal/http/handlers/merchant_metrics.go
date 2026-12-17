@@ -12,6 +12,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/metrics"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 var errOpsAuthUnavailable = errors.New("operator metrics authorization unavailable")
@@ -177,7 +178,7 @@ func MerchantMetricsBatch(root RootCan) func(r *httprequest.Request) {
 					details := api.Coded(billing.CodeAuthorizationUnavailable, "").ToResponse().Error
 					out.Error = &details
 				default:
-					if refusal := refusalOf(a.Err); refusal != nil {
+					if refusal := billingservice.RefusalOf(a.Err); refusal != nil {
 						details := refusal.ToResponse().Error
 						out.Error = &details
 					} else {

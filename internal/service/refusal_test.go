@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 func TestRefusalOfInsufficientCreditsUsesRegisteredType(t *testing.T) {
@@ -78,6 +80,35 @@ func TestRequireIdempotencyKeyQuery(t *testing.T) {
 			}
 			if tc.message != "" && refusal.Message != tc.message {
 				t.Fatalf("message = %q, want %q", refusal.Message, tc.message)
+			}
+		})
+	}
+}
+
+func TestRefusalOfPriceCurrencyMismatchConsistent422(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "subscription sentinel", err: subscriptions.ErrPriceCurrencyMismatch},
+		{name: "tier change cross currency", err: checkout.ErrTierChangeCrossCurrency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RefusalOf(tc.err)
+			if got == nil {
+				t.Fatalf("RefusalOf(%v) = nil", tc.err)
+			}
+			if got.HTTPStatus != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want %d", got.HTTPStatus, http.StatusUnprocessableEntity)
+			}
+			if got.Code != billing.CodePriceChangeCurrencyMismatch {
+				t.Fatalf("code = %q, want %q", got.Code, billing.CodePriceChangeCurrencyMismatch)
+			}
+			if got.Param == nil || *got.Param != "price_id" {
+				t.Fatalf("param = %v, want price_id", got.Param)
+			}
+			if v := got.Violation(); v != "" {
+				t.Fatalf("unexpected registry violation: %s", v)
 			}
 		})
 	}

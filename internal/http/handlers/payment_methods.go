@@ -32,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const createPaymentMethodTimeout = 28 * time.Second
@@ -350,34 +349,16 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			errors.Is(err, payments.ErrPaymentMethodsUnsupportedOnRail):
 			r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("psp_id"))
 			return
-		case errors.Is(err, merchants.ErrConfigUnavailable):
-			r.ErrorCode(billing.CodeServiceUnavailable, "payment rail credentials are temporarily unavailable")
-			return
-		case errors.Is(err, payments.ErrPaymentDuplicateRefused):
-			r.ErrorCode(billing.CodePaymentDuplicateRefused, err.Error())
-			return
-		case writeCardEntryError(r, err):
-			return
-		default:
-			var appErr *apperr.Error
-			if errors.As(err, &appErr) {
-				if out := Refusal(err); out != nil {
-					r.APIError(out)
-					return
-				}
-			}
-		}
-		if ambiguous := createPaymentMethodProviderError(err); ambiguous != nil {
-			r.APIError(ambiguous)
+		case rails.IsTransportAmbiguous(err):
+			r.APIError(api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the card was saved. Refresh your payment methods before trying again."))
 			return
 		}
 		// Only a card the provider refused counts toward card-testing blocks.
 		if payments.CardRefused(err) {
 			recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
 		}
-		var pmErr *payments.PaymentMethodError
-		if errors.As(err, &pmErr) {
-			writePaymentMethodError(r, pmErr)
+		if out := billingservice.RefusalOf(err); out != nil {
+			r.APIError(out)
 			return
 		}
 		r.ErrorCode(billing.CodePaymentProviderRejected, "failed to create payment method")
@@ -458,13 +439,13 @@ func writeSavedCard(r *httprequest.Request, user *checkout.CustomerIdentity, sta
 	switch {
 	case errors.As(err, &refused):
 		recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
-		writePaymentMethodError(r, refused)
+		writeRefusal(r, refused, "failed to save card")
 		return
 	case errors.Is(err, payments.ErrPaymentMethodNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return
 	case errors.Is(err, checkout.ErrPaymentMethodStale):
-		writePaymentMethodStale(r)
+		writeRefusal(r, err, "failed to save card")
 		return
 	case errors.Is(err, checkout.ErrCollectionValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid card save request").WithParam("psp_id"))
@@ -491,16 +472,6 @@ func writeSavedCard(r *httprequest.Request, user *checkout.CustomerIdentity, sta
 	out[0].NextAction = saved.NextAction
 	r.SetHeader("Cache-Control", "no-store")
 	r.JSON(status, out[0])
-}
-
-// createPaymentMethodProviderError is the refusal of a card save the provider
-// may or may not have made; nil for any other error. The provider's own text
-// is never echoed.
-func createPaymentMethodProviderError(err error) *api.APIError {
-	if !rails.IsTransportAmbiguous(err) {
-		return nil
-	}
-	return api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the card was saved. Refresh your payment methods before trying again.")
 }
 
 // DeletePaymentMethod returns 204 only after synchronous provider confirmation.
@@ -580,7 +551,11 @@ func SetDefaultPaymentMethod(r *httprequest.Request) {
 		Verify: r.State.RecurringVerifier(mid.UUID(), intents.OriginUser), Swaps: r.State.PaymentSourceUpdateIntents,
 	}
 	if err := r.State.SubscriptionLifecycleService.SetDefaultPaymentMethod(ctx, change); err != nil {
-		writeMoveRefusal(r, err, "failed to set the default payment method")
+		if db.IsNotFound(err) {
+			r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+			return
+		}
+		writeRefusal(r, err, "failed to set the default payment method")
 		return
 	}
 	r.SuccessJSON(billing.DefaultPaymentMethod{PaymentMethodID: req.PaymentMethodID})

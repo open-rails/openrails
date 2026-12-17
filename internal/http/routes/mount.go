@@ -195,7 +195,7 @@ func (e *Env) mount(rr *router.Router, base string, selected func(Route) bool) {
 		if strings.HasSuffix(path, "/") {
 			path += "{$}"
 		}
-		rr.Handle(route.Method, path, handler, e.gates(route)...)
+		rr.HandleWithMeta(route.Method, path, route.routeMeta(), handler, e.gates(route)...)
 	}
 }
 
@@ -309,11 +309,10 @@ func (e *Env) cardAttack(route Route) []router.Middleware {
 	if route.Merchant == "" && route.Auth == AuthPublic {
 		return nil
 	}
-	bucket := middleware.ClassifyBucket(strings.ToLower(route.Path), route.Method)
-	if !slices.Contains(config.CaptchaChallengeBuckets(), bucket) {
+	if route.Bucket == "" || !slices.Contains(config.CaptchaChallengeBuckets(), route.Bucket) {
 		return nil
 	}
-	if mw := middleware.CardAttackCaptcha(e.Runtime); mw != nil {
+	if mw := middleware.CardAttackCaptcha(e.Runtime, route.Bucket); mw != nil {
 		return []router.Middleware{mw}
 	}
 	return nil
@@ -321,19 +320,22 @@ func (e *Env) cardAttack(route Route) []router.Middleware {
 
 // queryMW refuses a query whose declared parameter does not parse as its
 // field (400 invalid_query), so a handler never reads a malformed one as
-// its default. A list's ids are bounded, and take no other parameter: every
-// list reads named records the same way.
+// its default. The decoded struct is pinned on the request so BindQuery
+// reuses it without decoding twice. A list's ids are bounded, and take no
+// other parameter: every list reads named records the same way.
 func queryMW(route Route) router.Middleware {
 	t := reflect.TypeOf(route.Query)
 	declared, _ := route.QueryParams()
 	ids := slices.ContainsFunc(declared, func(p wireform.Param) bool { return p.Name == "ids" })
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
-			query := r.Request.URL.Query()
-			if err := wireform.Decode(query, reflect.New(t).Interface()); err != nil {
+			query := r.URLQuery()
+			dst := reflect.New(t).Interface()
+			if err := wireform.Decode(query, dst); err != nil {
 				r.AbortAPIError(httprequest.QueryError(err))
 				return
 			}
+			r.SetDecodedQuery(dst)
 			if raw, named := query["ids"]; ids && named {
 				refuse := func(message string) {
 					r.AbortAPIError(api.Coded(billing.CodeInvalidQuery, message).WithParam("ids"))

@@ -276,12 +276,12 @@ func PrepareNetworkCheckout(r *httprequest.Request) {
 
 	addrList, err := netSvc.ListAddresses(ctx, profile.ID)
 	if err != nil {
-		writeNetworkError(r, err, "list network addresses failed")
+		writeRefusal(r, err, "list network addresses failed")
 		return
 	}
 	pmList, err := netSvc.ListPaymentMethods(ctx, profile.ID)
 	if err != nil {
-		writeNetworkError(r, err, "list network payment methods failed")
+		writeRefusal(r, err, "list network payment methods failed")
 		return
 	}
 
@@ -328,7 +328,7 @@ func PrepareNetworkCheckout(r *httprequest.Request) {
 		linkCopy := link
 		existingLink = &linkCopy
 	} else if !errors.Is(err, network.ErrNotFound) {
-		writeNetworkError(r, err, "lookup network link failed")
+		writeRefusal(r, err, "lookup network link failed")
 		return
 	}
 
@@ -461,7 +461,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 	case !body.AddressID.IsZero():
 		a, err := netSvc.GetAddress(ctx, profile.ID, body.AddressID)
 		if err != nil {
-			writeNetworkError(r, err, "load network address failed")
+			writeRefusal(r, err, "load network address failed")
 			return
 		}
 		shipAddr = networkAddressToShipping(a, profile.FullName, profile.Phone)
@@ -529,7 +529,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		TermsVersion: termsVersion,
 	})
 	if err != nil {
-		writeNetworkError(r, err, "ensure network customer link failed")
+		writeRefusal(r, err, "ensure network customer link failed")
 		return
 	}
 	if preSession.CustomerID != nil && *preSession.CustomerID != uuid.Nil && *preSession.CustomerID != link.CustomerID.UUID() {
@@ -626,7 +626,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		}
 		pm, err := netSvc.GetPaymentMethod(ctx, profile.ID, selectedPMID)
 		if err != nil {
-			writeNetworkError(r, err, "load network payment method failed")
+			writeRefusal(r, err, "load network payment method failed")
 			return
 		}
 		if pm.Status != network.PaymentMethodStatusActive || pm.VaultTokenRef == "" {
@@ -650,7 +650,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 
 		_, authRes, err := netSvc.AuthorizeCheckout(ctx, profile.ID, selectedPMID, mid, link.CustomerID, reusable, "network-checkout:"+sessionID.String()+":"+key)
 		if err != nil {
-			writeNetworkError(r, err, "network vault checkout authorization failed")
+			writeRefusal(r, err, "network vault checkout authorization failed")
 			return
 		}
 		paymentMethodID = &selectedPMID

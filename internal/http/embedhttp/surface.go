@@ -74,17 +74,23 @@ func (s SurfaceStack) WrapHandler(next http.Handler, browser func(*http.Request)
 	mw = append(mw,
 		middleware.SecurityHeadersHTTP(),
 		middleware.PermissiveCORSHTTP(browser, s.Auth),
-		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
 		credentials,
 		s.RateLimiter(),
+		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
 	)
 	return middleware.ChainHTTP(next, mw...)
 }
 
-// WrapEntry wraps a single route-table entry, pinning its canonical route path
-// ahead of the shared security chain.
+// WrapEntry wraps a single route-table entry, pinning its canonical route
+// policy ahead of the shared security chain.
 func (s SurfaceStack) WrapEntry(entry router.Entry) http.Handler {
-	return middleware.WithRoutePath(entry.Path)(s.WrapHandler(entry.Handler, func(*http.Request) bool { return entry.Browser }))
+	policy := middleware.RoutePolicy{
+		Path:          entry.Path,
+		Bucket:        entry.Meta.Bucket,
+		MaxBodyBytes:  entry.Meta.MaxBodyBytes,
+		StreamingBody: entry.Meta.StreamingBody,
+	}
+	return middleware.WithRoutePolicy(policy)(s.WrapHandler(entry.Handler, func(*http.Request) bool { return entry.Browser }))
 }
 
 // WrapTable wraps every entry in table with one shared rate limiter and adds

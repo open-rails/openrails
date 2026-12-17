@@ -30,6 +30,10 @@ import (
 
 const (
 	GET, POST, PUT, PATCH, DELETE = http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete
+
+	// bucketMaxBodyBytes caps browser rate-limited buckets (purchase,
+	// subscriptions, payment-methods).
+	bucketMaxBodyBytes int64 = 64 << 10
 )
 
 // Group is the route group a deployment publishes a route with.
@@ -250,6 +254,20 @@ type Route struct {
 	// SubmitsCheckout: the customer asks to pay the {id} checkout, which is
 	// recorded before any gate may refuse the request.
 	SubmitsCheckout bool
+	// Bucket is the rate-limit and captcha bucket ("purchase", "subscriptions",
+	// "payment-methods", "webhook"); empty when the route is not bucket-limited.
+	Bucket string
+	// MaxBodyBytes overrides the default request body cap (0 = DefaultMaxBodyBytes).
+	MaxBodyBytes int64
+	// StreamingBody keeps RequestLimitsHTTP from buffering the full body ahead
+	// of authentication (e.g. portable billing archive imports).
+	StreamingBody bool
+	// MappedAllowed reports whether a host may mount this customer route with
+	// its authenticated customer mapping (RegisterMappedCustomerRoutes).
+	MappedAllowed bool
+	// MappedSensitive requires a recent sign-in when mounted via
+	// RegisterMappedCustomerRoutes.
+	MappedSensitive bool
 
 	// Query is a zero value of the query's type, its parameters the type's
 	// `form` fields (wireform), nil for none; Request is a zero value of the
@@ -299,6 +317,14 @@ func (r Route) Staff() bool {
 // that is not listed as a read-only query route.
 func (r Route) StaffWrite() bool {
 	return r.Staff() && r.Method != GET && !queryRoutes[r.Key()]
+}
+
+func (r Route) routeMeta() router.RouteMeta {
+	return router.RouteMeta{
+		Bucket:        r.Bucket,
+		MaxBodyBytes:  r.MaxBodyBytes,
+		StreamingBody: r.StreamingBody,
+	}
 }
 
 // CatalogUpdate reports a catalog edit or document application.
@@ -472,6 +498,23 @@ func (r Route) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown pay URL access %s", r.PayURL)
+	}
+	switch r.Bucket {
+	case "", "webhook", "payment-methods", "subscriptions", "purchase":
+	default:
+		return fmt.Errorf("unknown rate-limit bucket %q", r.Bucket)
+	}
+	if r.MaxBodyBytes < 0 {
+		return fmt.Errorf("MaxBodyBytes must be non-negative")
+	}
+	if r.StreamingBody && r.MaxBodyBytes <= 0 {
+		return fmt.Errorf("StreamingBody requires an explicit MaxBodyBytes cap")
+	}
+	if r.MappedSensitive && !r.MappedAllowed {
+		return fmt.Errorf("MappedSensitive requires MappedAllowed")
+	}
+	if r.MappedAllowed && r.Auth != AuthCustomer {
+		return fmt.Errorf("only an AuthCustomer route may set MappedAllowed")
 	}
 	if err := r.validateService(); err != nil {
 		return err

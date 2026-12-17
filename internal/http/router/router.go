@@ -55,13 +55,26 @@ func NewMuxRecorded(mux Registrar, prefix string, rt *app.Runtime, record func(p
 // Handle registers h for method+path, wrapped by mw in order (mw[0] is the
 // outermost wrapper, runs first).
 func (m *Router) Handle(method, path string, h Handler, mw ...Middleware) {
+	m.HandleWithMeta(method, path, RouteMeta{}, h, mw...)
+}
+
+// HandleWithMeta registers h with static route metadata when the underlying
+// registrar supports it (router.Table).
+func (m *Router) HandleWithMeta(method, path string, meta RouteMeta, h Handler, mw ...Middleware) {
 	final := Chain(h, mw)
 	pattern := method + " " + m.prefix + path
 	if m.record != nil {
 		m.record(pattern)
 	}
 	rt := m.rt
-	m.mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		final(request.New(m.Log, w, r, rt))
-	}))
+	})
+	if withMeta, ok := m.mux.(interface {
+		HandleWithMeta(string, RouteMeta, http.Handler)
+	}); ok {
+		withMeta.HandleWithMeta(pattern, meta, httpHandler)
+		return
+	}
+	m.mux.Handle(pattern, httpHandler)
 }

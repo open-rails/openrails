@@ -1,16 +1,10 @@
 package handlers
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
-	"mime"
-	"net/http"
 	"strings"
 
 	"github.com/open-rails/openrails/billing/ops"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // GetMerchantControls handles GET /v1/controls.
@@ -30,18 +24,15 @@ func GetMerchantControls(r *httprequest.Request) {
 // UpdateMerchantControls handles PATCH /v1/controls: the person
 // deciding is who the change records.
 func UpdateMerchantControls(r *httprequest.Request) {
-	if refuseRetiredControlsField(r) {
-		return
-	}
-	var params ops.UpdateMerchantControlsParams
-	if !r.BindJSON(&params) {
+	var body updateMerchantControlsBody
+	if !r.BindJSON(&body) {
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.UpdateMerchantControls(r.Request.Context(), params)
+	out, err := svc.UpdateMerchantControls(r.Request.Context(), body.UpdateMerchantControlsParams)
 	if err != nil {
 		writeRefusal(r, err, "change merchant controls failed")
 		return
@@ -49,32 +40,32 @@ func UpdateMerchantControls(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// refuseRetiredControlsField fails loudly when a client sends retired control
-// keys such as rebills_held rather than letting them fall through as generic
-// unknown fields or be silently ignored.
-func refuseRetiredControlsField(r *httprequest.Request) bool {
-	if ct := r.Header("Content-Type"); ct != "" {
-		mediaType, _, err := mime.ParseMediaType(ct)
-		if err != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
-			return false
-		}
-	}
-	var raw map[string]json.RawMessage
-	if err := r.PeekJSON(&raw); err != nil {
-		if !errors.Is(err, io.EOF) {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				r.APIError(httprequest.BindError(err))
-				return true
+type retiredControlFieldError struct {
+	param   string
+	message string
+}
+
+func (e retiredControlFieldError) Error() string                 { return e.message }
+func (e retiredControlFieldError) ClientSafeBindMessage() string { return e.message }
+func (e retiredControlFieldError) ClientSafeBindParam() string   { return e.param }
+
+type updateMerchantControlsBody struct {
+	ops.UpdateMerchantControlsParams
+}
+
+// UnmarshalJSON rejects retired control keys such as rebills_held loudly
+// during the single strict JSON decode rather than double-decoding the body.
+func (b *updateMerchantControlsBody) UnmarshalJSON(raw []byte) error {
+	var params ops.UpdateMerchantControlsParams
+	if err := httprequest.DecodeStrict(raw, &params); err != nil {
+		if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok && strings.EqualFold(strings.Trim(field, `"`), "rebills_held") {
+			return retiredControlFieldError{
+				param:   "rebills_held",
+				message: `rebills_held was retired; use writes: "limited" to hold automated renewals and retries while allowing customer checkouts and cancellations, or writes: "full" to run them`,
 			}
 		}
-		return false
+		return err
 	}
-	for key := range raw {
-		if strings.EqualFold(key, "rebills_held") {
-			writeRefusal(r, apperr.Invalidf(`rebills_held was retired; use writes: "limited" to hold automated renewals and retries while allowing customer checkouts and cancellations, or writes: "full" to run them`).WithParam("rebills_held"), "change merchant controls failed")
-			return true
-		}
-	}
-	return false
+	b.UpdateMerchantControlsParams = params
+	return nil
 }

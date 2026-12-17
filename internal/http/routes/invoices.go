@@ -23,15 +23,15 @@ var (
 )
 
 var invoicesRoutes = []Route{
-	{Method: GET, Path: "/v1/me/invoices", Group: Customer, Auth: AuthCustomer,
+	{Method: GET, Path: "/v1/me/invoices", Group: Customer, Auth: AuthCustomer, MappedAllowed: true,
 		Query: handlers.MyInvoiceListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.Invoice]{}}}, Errors: codes("invalid_cursor", "invalid_query", "service_unavailable"), Handler: h(handlers.ListMyInvoices)},
-	{Method: GET, Path: "/v1/me/invoices/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
+	{Method: GET, Path: "/v1/me/invoices/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, MappedAllowed: true,
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoiceReadErrors, Handler: h(handlers.GetMyInvoice)},
-	{Method: GET, Path: "/v1/me/invoices/{id}/payment-intent", Group: Customer, Auth: AuthCustomer,
+	{Method: GET, Path: "/v1/me/invoices/{id}/payment-intent", Group: Customer, Auth: AuthCustomer, MappedAllowed: true,
 		Query: billing.GetPaymentIntentParams{}, Responses: []Reply{{200, billing.PaymentIntent{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetMyInvoiceCollection)},
-	{Method: POST, Path: "/v1/me/invoices/{id}/pay", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, IdempotencyKey: true,
+	{Method: POST, Path: "/v1/me/invoices/{id}/pay", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, IdempotencyKey: true, Bucket: "purchase", MaxBodyBytes: bucketMaxBodyBytes, MappedAllowed: true, MappedSensitive: true,
 		Request: billing.PayParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoicePayErrors, Handler: h(handlers.PayMyInvoice)},
-	{Method: POST, Path: "/v1/me/invoices/{id}/confirm", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
+	{Method: POST, Path: "/v1/me/invoices/{id}/confirm", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, Bucket: "purchase", MaxBodyBytes: bucketMaxBodyBytes, MappedAllowed: true, MappedSensitive: true,
 		Request: billing.ConfirmParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("card_declined", "customer_action_required", "customer_session_required", "invalid_param", "payment_failed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ConfirmMyInvoice)},
 	// A wallet's Solana Pay transaction request for an invoice awaiting it: the
 	// label, then the transaction for the wallet's account. No credential:
@@ -39,7 +39,7 @@ var invoicesRoutes = []Route{
 	// and the invoice names its merchant.
 	{Method: GET, Path: "/v1/invoices/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantInvoice, When: FeatureSolana,
 		Responses: []Reply{{200, handlers.SolanaPayGetResponse{}}}, Errors: codes("invoice_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceSolanaPay)},
-	{Method: POST, Path: "/v1/invoices/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantInvoice, When: FeatureSolana,
+	{Method: POST, Path: "/v1/invoices/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantInvoice, When: FeatureSolana, Bucket: "purchase", MaxBodyBytes: bucketMaxBodyBytes,
 		Request: handlers.SolanaPayPostRequest{}, Responses: []Reply{{200, handlers.SolanaPayPostResponse{}}}, Errors: codes("invalid_param", "invoice_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.PostInvoiceSolanaPay)},
 	{Method: POST, Path: "/v1/invoices/preview", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "PreviewInvoice", Level: LevelRead,
 		Doc: "PreviewInvoice prices lines for one customer, as a merchant invoice would freeze them: per-line " +

@@ -1,7 +1,6 @@
 package request
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 
@@ -27,7 +26,7 @@ func (r *Request) Lines(code int) func(v any) {
 			r.w.Header().Set("Cache-Control", "no-store")
 			r.w.WriteHeader(code)
 		}
-		_ = json.NewEncoder(r.w).Encode(wireform.Of(v))
+		_ = wireform.EncodeJSON(r.w, v)
 		_ = rc.Flush()
 	}
 }

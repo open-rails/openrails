@@ -1,12 +1,8 @@
 package handlers
 
 import (
-	"errors"
-
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	billingservice "github.com/open-rails/openrails/internal/service"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // ListMyMandates handles GET /v1/me/mandates: the customer's live charge
@@ -77,18 +73,9 @@ func ReconsentMyMandate(r *httprequest.Request) {
 	defer cancel()
 	out, err := svc.ReconsentMandate(ctx, billing.CustomerID(customer), id, r.Header("Idempotency-Key"))
 	if err != nil {
-		writeMandateReconsentError(r, err)
+		writeRefusal(r, err, "reconsenting the mandate failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
 	r.SuccessJSON(out)
-}
-
-func writeMandateReconsentError(r *httprequest.Request, err error) {
-	var appErr *apperr.Error
-	if errors.Is(err, billingservice.ErrMandateNotFound) || errors.As(err, &appErr) {
-		writeRefusal(r, err, "reconsenting the mandate failed")
-		return
-	}
-	writePaymentMethodChangeError(r, err)
 }

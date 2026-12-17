@@ -13,15 +13,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -429,7 +426,10 @@ func (s *Service) previewSubscriptionItemChange(
 	}
 	resp, err := s.rt.Collector.PreviewSubscriptionItemChange(ctx, req)
 	if err != nil {
-		return nil, translateSubscriptionItemError(err)
+		if db.IsNotFound(err) {
+			return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found")
+		}
+		return nil, err
 	}
 	return resp, nil
 }
@@ -466,7 +466,10 @@ func (s *Service) runIdempotentItemMutation(
 	stop()
 	if err != nil {
 		_ = claim.Fail(ctx, err)
-		return nil, translateSubscriptionItemError(err)
+		if db.IsNotFound(err) {
+			return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found")
+		}
+		return nil, err
 	}
 	// If the mutation entered processing or requires_action (3DS / async PSP),
 	// release the short-lived request idempotency claim so subsequent replays
@@ -520,109 +523,4 @@ func subscriptionItemDigest(
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-// translateSubscriptionItemError maps checkout/subscriptions/payments sentinels
-// onto *apperr.Error so embedded SDK and HTTP handlers return identical codes.
-func translateSubscriptionItemError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var ae *apperr.Error
-	if errors.As(err, &ae) {
-		return err
-	}
-	var apiErr *api.APIError
-	if errors.As(err, &apiErr) {
-		out := apperr.New(apiErr.HTTPStatus, apiErr.Code, apiErr.Message)
-		if apiErr.Param != nil && *apiErr.Param != "" {
-			out = out.WithParam(*apiErr.Param)
-		}
-		if len(apiErr.Metadata) > 0 {
-			out = out.WithMetadata(apiErr.Metadata)
-		}
-		return out
-	}
-	var inFlight *checkout.TierChangeInFlightError
-	if errors.As(err, &inFlight) {
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, inFlight.Error())
-	}
-	var tierErr *checkout.TierChangeError
-	if errors.As(err, &tierErr) {
-		status := http.StatusConflict
-		if info, ok := billing.LookupErrorCode(tierErr.Code); ok {
-			status = info.Status
-		}
-		out := apperr.New(status, tierErr.Code, tierErr.Message)
-		if tierErr.Param != "" {
-			out = out.WithParam(tierErr.Param)
-		}
-		return out
-	}
-	var declined *checkout.TierChangeDeclinedError
-	if errors.As(err, &declined) {
-		return railDeclineAppErr(declined.Rail, declined.FailureCode, declined.Reason)
-	}
-	var pmErr *payments.PaymentMethodError
-	if errors.As(err, &pmErr) {
-		return railDeclineAppErr(pmErr.Rail, strings.TrimSpace(pmErr.LocalizationID), pmErr.Reason)
-	}
-	if errors.Is(err, checkout.ErrPaymentMethodStale) {
-		return apperr.New(http.StatusPaymentRequired, billing.CodePaymentMethodStale, "This saved payment method can no longer be used. Add the card again.")
-	}
-	switch {
-	case errors.Is(err, subscriptions.ErrSubscriptionItemNotFound):
-		return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, err.Error())
-	case errors.Is(err, subscriptions.ErrSubscriptionMultiItemUnsupported):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, err.Error())
-	case errors.Is(err, subscriptions.ErrSubscriptionItemCadenceMismatch):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch, err.Error()).WithParam("price_id")
-	case errors.Is(err, subscriptions.ErrSubscriptionItemCannotRemovePrimary):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCannotRemovePrimary, err.Error())
-	case errors.Is(err, subscriptions.ErrSubscriptionItemLimitExceeded):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionItemLimitExceeded, err.Error())
-	case errors.Is(err, subscriptions.ErrSubscriptionItemCreditUnsupported):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCreditUnsupported, err.Error()).WithParam("price_id")
-	case errors.Is(err, subscriptions.ErrPriceCurrencyMismatch):
-		return apperr.New(http.StatusUnprocessableEntity, billing.CodePriceChangeCurrencyMismatch, "subscription item price must use the subscription currency").WithParam("price_id")
-	case errors.Is(err, subscriptions.ErrSubscriptionNotActive):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionNotActive, err.Error())
-	case errors.Is(err, subscriptions.ErrRebillTermsCommitted):
-		return apperr.New(http.StatusConflict, billing.CodeRebillTermsCommitted, err.Error())
-	case errors.Is(err, subscriptions.ErrUpgradeRenewalDue):
-		return apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeRenewalDue, "the subscription is due for renewal")
-	case errors.Is(err, subscriptions.ErrUpgradeReplacedChanged):
-		return apperr.New(http.StatusConflict, billing.CodeResourceConflict, "subscription changed concurrently; retry")
-	case errors.Is(err, checkout.ErrTierChangeNoSubscription):
-		return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found")
-	case errors.Is(err, checkout.ErrTierChangePending), errors.Is(err, checkout.ErrPurchaseProcessing), errors.Is(err, checkout.ErrNoChangeToConfirm):
-		return apperr.New(http.StatusConflict, billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, checkout.ErrTierChangeSameProduct):
-		return apperr.New(http.StatusConflict, billing.CodeResourceConflict, "already on this plan")
-	case errors.Is(err, checkout.ErrTierChangeDifferentGroup):
-		return apperr.Invalidf("cannot change to a different tier group")
-	case db.IsNotFound(err):
-		return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found")
-	default:
-		return err
-	}
-}
-
-func railDeclineAppErr(rail, failureCode string, reason billing.DeclineReason) *apperr.Error {
-	if rail == "" {
-		rail = "nmi"
-	}
-	if reason == "" {
-		reason = decline.Classify(rail, failureCode).Reason
-	}
-	failure := reason.Failure()
-	metadata := map[string]any{"decline_reason": string(reason), "failure": failure}
-	if failureCode != "" {
-		metadata["failure_code"] = failureCode
-	}
-	if decline.ProviderFault(reason) {
-		return apperr.New(http.StatusBadGateway, billing.CodePaymentProviderRejected,
-			"The payment processor could not complete this payment. Please try again later.").WithMetadata(metadata)
-	}
-	return apperr.New(http.StatusPaymentRequired, billing.CodeCardDeclined, failure.Message).WithMetadata(metadata)
 }

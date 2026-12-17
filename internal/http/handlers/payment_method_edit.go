@@ -1,15 +1,12 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -62,7 +59,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 			r.APIError(api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the change was made. Refresh your payment methods before trying again."))
 			return
 		}
-		writePaymentMethodChangeError(r, err)
+		writeRefusal(r, err, "Failed to change payment method")
 		return
 	}
 	writeOwnedPaymentMethod(r, customer, methodID)
@@ -74,28 +71,4 @@ func writeOwnedPaymentMethod(r *httprequest.Request, customer billing.CustomerID
 		return
 	}
 	writePaymentMethod(r, http.StatusOK, customer, pm)
-}
-
-func writePaymentMethodChangeError(r *httprequest.Request, err error) {
-	var refused *payments.PaymentMethodError
-	switch {
-	case errors.Is(err, payments.ErrPaymentMethodNotFound):
-		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
-	case errors.Is(err, billingservice.ErrPaymentMethodNotUsable):
-		r.ErrorCode(billing.CodePaymentMethodNotUsable, "This payment method is closed, replaced, removed or being deleted.")
-	case errors.Is(err, billingservice.ErrPaymentMethodEditUnsupported):
-		r.ErrorCode(billing.CodePaymentMethodUpdateUnsupported, err.Error())
-	case errors.Is(err, billingservice.ErrPaymentMethodEditRefused):
-		r.ErrorCode(billing.CodePaymentProviderRejected, "The payment provider refused the change; the card is unchanged.")
-	case errors.As(err, &refused):
-		writePaymentMethodError(r, refused)
-	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, payments.ErrPaymentMethodProviderUnavailable):
-		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")
-	default:
-		if ambiguous := createPaymentMethodProviderError(err); ambiguous != nil {
-			r.APIError(ambiguous)
-			return
-		}
-		r.InternalError("Failed to change payment method", err)
-	}
 }

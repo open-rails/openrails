@@ -55,6 +55,6 @@ var paymentsRoutes = []Route{
 	{Method: GET, Path: "/v1/renewals/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetRenewal", Level: LevelRead,
 		Doc:       "GetRenewal reads one renewal with its attempts.",
 		Responses: []Reply{{200, billing.Renewal{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetRenewal)},
-	{Method: GET, Path: "/v1/me/payments", Group: Customer, Auth: AuthCustomer,
+	{Method: GET, Path: "/v1/me/payments", Group: Customer, Auth: AuthCustomer, MappedAllowed: true,
 		Query: handlers.MyPaymentListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.Payment]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListMyPayments)},
 }

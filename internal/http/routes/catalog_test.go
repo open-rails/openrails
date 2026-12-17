@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/incidents"
 )
 
@@ -133,6 +134,18 @@ func TestAdminRoutesNeedTheCustomerPair(t *testing.T) {
 		}
 		if got := r.Needs(); got != needAdminRead && got != needAdminUpdate {
 			t.Errorf("%s checks %v, want customer support's pair", r.Key(), got.Names())
+		}
+	}
+}
+
+func TestCatalogBucketsMatchLegacyClassification(t *testing.T) {
+	for _, r := range Catalog() {
+		want := middleware.ClassifyBucket(strings.ToLower(r.Path), r.Method)
+		if r.Bucket != want {
+			t.Errorf("%s: Route.Bucket = %q, want %q", r.Key(), r.Bucket, want)
+		}
+		if wantMax, ok := middleware.BucketMaxContentLength[want]; ok && r.MaxBodyBytes != wantMax {
+			t.Errorf("%s: Route.MaxBodyBytes = %d, want %d", r.Key(), r.MaxBodyBytes, wantMax)
 		}
 	}
 }

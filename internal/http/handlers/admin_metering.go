@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
@@ -9,7 +8,6 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 func ListMeters(r *httprequest.Request) {
@@ -23,7 +21,7 @@ func ListMeters(r *httprequest.Request) {
 	}
 	out, err := r.State.LedgerService.ListUsageMeters(r.Request.Context(), page)
 	if err != nil {
-		writeMeteringError(r, err)
+		writeRefusal(r, err, "metering operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -80,12 +78,12 @@ func SetMeter(r *httprequest.Request) {
 		return
 	}
 	if err := svc.SetUsageMeter(r.Request.Context(), meter, params.ExpectedRevision); err != nil {
-		writeMeteringError(r, err)
+		writeRefusal(r, err, "metering operation failed")
 		return
 	}
 	stored, err := r.State.LedgerService.GetUsageMeter(r.Request.Context(), meter.Key)
 	if err != nil {
-		writeMeteringError(r, err)
+		writeRefusal(r, err, "metering operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, stored)
@@ -111,7 +109,7 @@ func loadMeter(r *httprequest.Request) (*billing.Meter, bool) {
 	}
 	meter, err := r.State.LedgerService.GetUsageMeter(r.Request.Context(), key)
 	if err != nil {
-		writeMeteringError(r, err)
+		writeRefusal(r, err, "metering operation failed")
 		return nil, false
 	}
 	return meter, true
@@ -119,22 +117,4 @@ func loadMeter(r *httprequest.Request) (*billing.Meter, bool) {
 
 func writeMeteringValidationError(r *httprequest.Request, code billing.ErrorCode, err error) {
 	r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, code, err.Error()))
-}
-
-func writeMeteringError(r *httprequest.Request, err error) {
-	var status int
-	var code billing.ErrorCode
-	switch {
-	case errors.Is(err, ledger.ErrUsageMeterNotFound):
-		r.APIError(api.NewAPIError(http.StatusNotFound, billing.ErrorTypeInvalidRequest, billing.CodeResourceNotFound, err.Error()).WithParam("usage_meter"))
-		return
-	case errors.Is(err, ledger.ErrMeterInUse):
-		status, code = http.StatusConflict, billing.CodeMeterInUse
-	case errors.Is(err, ledger.ErrMeterPriceConflict):
-		status, code = http.StatusConflict, billing.CodeMeterPriceConflict
-	default:
-		writeRefusal(r, err, "metering operation failed")
-		return
-	}
-	r.APIError(api.NewAPIError(status, billing.ErrorTypeInvalidRequest, code, err.Error()))
 }

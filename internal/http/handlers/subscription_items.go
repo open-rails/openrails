@@ -73,7 +73,7 @@ func AdminListSubscriptionItems(r *httprequest.Request) {
 	}
 	page, err := svc.ListSubscriptionItems(r.Request.Context(), subID)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -96,7 +96,7 @@ func AdminAddSubscriptionItem(r *httprequest.Request) {
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
 	resp, err := svc.AddSubscriptionItem(r.Request.Context(), subID, params, key)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)
@@ -119,7 +119,7 @@ func AdminPreviewSubscriptionItemChange(r *httprequest.Request) {
 	}
 	resp, err := svc.PreviewSubscriptionItemChange(r.Request.Context(), subID, params)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	r.SuccessJSON(resp)
@@ -143,7 +143,7 @@ func AdminUpdateSubscriptionItem(r *httprequest.Request) {
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
 	resp, err := svc.UpdateSubscriptionItem(r.Request.Context(), subID, itemID, params, key)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)
@@ -167,7 +167,7 @@ func AdminRemoveSubscriptionItem(r *httprequest.Request) {
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
 	resp, err := svc.RemoveSubscriptionItem(r.Request.Context(), subID, itemID, params, key)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)
@@ -192,7 +192,7 @@ func ListMySubscriptionItems(r *httprequest.Request) {
 	}
 	page, err := svc.ListCustomerSubscriptionItems(r.Request.Context(), cid, subID)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -225,7 +225,7 @@ func AddMySubscriptionItem(r *httprequest.Request) {
 	r.SetHeader("Cache-Control", "no-store")
 	resp, err := svc.AddCustomerSubscriptionItem(r.Request.Context(), cid, subID, params, key, &payer)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)
@@ -252,7 +252,7 @@ func PreviewMySubscriptionItemChange(r *httprequest.Request) {
 	}
 	resp, err := svc.PreviewCustomerSubscriptionItemChange(r.Request.Context(), cid, subID, params)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	r.SuccessJSON(resp)
@@ -285,7 +285,7 @@ func UpdateMySubscriptionItem(r *httprequest.Request) {
 	r.SetHeader("Cache-Control", "no-store")
 	resp, err := svc.UpdateCustomerSubscriptionItem(r.Request.Context(), cid, subID, itemID, params, key, &payer)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)
@@ -313,7 +313,7 @@ func RemoveMySubscriptionItem(r *httprequest.Request) {
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
 	resp, err := svc.RemoveCustomerSubscriptionItem(r.Request.Context(), cid, subID, itemID, params, key)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "subscription item request failed")
 		return
 	}
 	writeSubscriptionItemChangeResponse(r, resp)

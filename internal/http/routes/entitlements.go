@@ -55,6 +55,6 @@ var entitlementsRoutes = []Route{
 			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +
 			"refused (resource_conflict): cancel the subscription with its access revoked instead.",
 		Request: billing.RevokeEntitlementGrantParams{}, Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.RevokeProductAccess), Service: (*service.Service).RevokeProductAccess},
-	{Method: GET, Path: "/v1/me/entitlements", Group: Customer, Auth: AuthCustomer,
+	{Method: GET, Path: "/v1/me/entitlements", Group: Customer, Auth: AuthCustomer, MappedAllowed: true,
 		Query: handlers.MyEntitlementListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("authentication_required", "invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.SelfListEntitlements)},
 }

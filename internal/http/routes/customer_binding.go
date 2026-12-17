@@ -24,12 +24,11 @@ func RegisterMappedCustomerRoutes(rr *router.Router, rt *app.Runtime, m Customer
 	env := customerEnv(rt, m)
 	env.resolveCustomer = resolve
 	for _, route := range Catalog() {
-		sensitive, allowed := mappedCustomerOperation(route.Key())
-		if !allowed || !env.mounts(route) {
+		if !route.MappedAllowed || !env.mounts(route) {
 			continue
 		}
-		route.Sensitive = sensitive
-		rr.Handle(route.Method, strings.TrimPrefix(route.Path, "/v1/me"), env.Guarded(route), env.gates(route)...)
+		route.Sensitive = route.MappedSensitive
+		rr.HandleWithMeta(route.Method, strings.TrimPrefix(route.Path, "/v1/me"), route.routeMeta(), env.Guarded(route), env.gates(route)...)
 	}
 }
 

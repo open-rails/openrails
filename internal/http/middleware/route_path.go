@@ -11,6 +11,17 @@ import (
 
 type routePathKey struct{}
 
+// RoutePolicy is the static edge policy pinned by the route catalog before
+// rate-limiting and body-limit middleware run.
+type RoutePolicy struct {
+	Path          string
+	Bucket        string
+	MaxBodyBytes  int64
+	StreamingBody bool
+}
+
+type routePolicyKey struct{}
+
 // routeSlot is where WithRoutePath leaves the route template for the access
 // log, which wraps the mux and so never sees the route's context.
 type routeSlot struct{ path string }
@@ -23,16 +34,31 @@ type routeSlotKey struct{}
 // a path template, without its HTTP method. The route and the request's id
 // label what it logs.
 func WithRoutePath(canonicalPath string) HTTPMiddleware {
+	return WithRoutePolicy(RoutePolicy{Path: canonicalPath})
+}
+
+// WithRoutePolicy pins the route catalog's path, rate-limit bucket, and body
+// limit ahead of the shared HTTP middleware chain.
+func WithRoutePolicy(policy RoutePolicy) HTTPMiddleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if slot, ok := r.Context().Value(routeSlotKey{}).(*routeSlot); ok {
-				slot.path = canonicalPath
+				slot.path = policy.Path
 			}
-			ctx := logx.With(r.Context(), "route", canonicalPath, "request_id", httprequest.EnsureRequestID(r))
-			ctx = context.WithValue(ctx, routePathKey{}, canonicalPath)
+			ctx := logx.With(r.Context(), "route", policy.Path, "request_id", httprequest.EnsureRequestID(r))
+			ctx = context.WithValue(ctx, routePathKey{}, policy.Path)
+			ctx = context.WithValue(ctx, routePolicyKey{}, policy)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func routePolicyFromContext(r *http.Request) (RoutePolicy, bool) {
+	if r == nil {
+		return RoutePolicy{}, false
+	}
+	policy, ok := r.Context().Value(routePolicyKey{}).(RoutePolicy)
+	return policy, ok
 }
 
 func policyRequestPath(r *http.Request) string {
