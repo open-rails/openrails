@@ -329,6 +329,55 @@ async function renderWithServicesAsync(
 }
 
 describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
+  it("labels a customer search CSV with its limit before download", async () => {
+    const { CustomersPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/customers/index.tsx"
+    )
+    const markup = renderWithServices(React.createElement(CustomersPage), {
+      pathname: "/admin/billing/customers",
+      search: "?search=export-needle",
+    })
+    assert.match(markup, /Export CSV \(up to 200 matches\)/)
+  })
+
+  it("downloads one customer search CSV page and all unfiltered pages", async () => {
+    const firstPage = Array.from({ length: 200 }, (_, id) => ({ id: String(id) }))
+    const requests = []
+    const services = createAdminServices({
+      namespace: "customer-export-test",
+      isCurrent: () => true,
+      baseUrl: "https://example.test/v1",
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+      auth: {
+        authFetch: async (input) => {
+          const url = new URL(input)
+          const cursor = url.searchParams.get("cursor") || ""
+          requests.push([
+            url.searchParams.get("search") || "",
+            url.searchParams.get("limit"),
+            cursor,
+          ])
+          return Response.json(
+            cursor
+              ? { data: [{ id: "200" }], next_cursor: null }
+              : { data: firstPage, next_cursor: "second-page" }
+          )
+        },
+      },
+    })
+    const download = services.adminMutations.exportCustomers().mutationFn
+    const all = await download({})
+    assert.deepEqual(all, [...firstPage, { id: "200" }])
+    assert.deepEqual(requests.splice(0), [
+      ["", "200", ""],
+      ["", "200", "second-page"],
+    ])
+
+    const matches = await download({ search: "export-needle" })
+    assert.deepEqual(requests, [["export-needle", "200", ""]])
+    assert.deepEqual(matches, firstPage)
+  })
+
   it("maps admin routes to their required permission area in areaOf and computes confirm warnings", () => {
     const cases = [
       ["/ops/pending-actions", "pending_actions", "the provider outbox"],

@@ -15,6 +15,7 @@ import { Tabs, TabsList, TabsTrigger } from "#orba/components/ui/tabs"
 import type { CustomerFilter } from "#orba/lib/api/endpoints"
 import type { Customer } from "#orck/wire"
 import { downloadCsv } from "#orba/lib/csv"
+import { CUSTOMER_SEARCH_EXPORT_LIMIT } from "#orba/lib/mutations"
 import { formatDate, totalSpent } from "#orba/lib/format"
 import { TotalSpent } from "#orba/components/total-spent"
 
@@ -60,6 +61,9 @@ export function CustomersPage() {
   const search = params.get("search") ?? ""
   const members = params.get("members") === "true"
   const filter: CustomerFilter = { search, members }
+  const exportLabel = search.trim()
+    ? `Export CSV (up to ${CUSTOMER_SEARCH_EXPORT_LIMIT} matches)`
+    : "Export CSV"
   const pages = useUrlCursor()
   const [input, setInput] = React.useState(search)
   const navigate = useNavigate()
@@ -81,7 +85,6 @@ export function CustomersPage() {
     refetch,
   } = useQuery(adminQueries.customers(filter, pages.size, pages.cursor))
 
-  // Export walks every page of the current filter, not just the visible one.
   const exportCsv = async () => {
     try {
       const rows = await exportCustomers.mutateAsync(filter)
@@ -137,7 +140,7 @@ export function CustomersPage() {
             }
           >
             <HugeiconsIcon icon={Download01Icon} className="size-4" />
-            {exportCustomers.isPending ? "Exporting…" : "Export CSV"}
+            {exportCustomers.isPending ? "Exporting…" : exportLabel}
           </Button>
         </div>
       </div>
