@@ -1,6 +1,16 @@
 -- MRR projection: billing.mrr_movements and billing.mrr_movement_lines, derived
 -- deterministically from primary truth by internal/modules/mrrhistory.
 
+-- name: TryLockMRRHistoryCoverage :one
+-- Both modes precede customer locks. One rebuild can use several PSPs' marks.
+SELECT pg_try_advisory_xact_lock(hashtextextended('mrr_coverage:' || sqlc.arg(merchant_id)::uuid::text, 0)) AS acquired;
+
+-- name: LockMRRHistoryCoverage :exec
+SELECT pg_advisory_xact_lock(hashtextextended('mrr_coverage:' || sqlc.arg(merchant_id)::uuid::text, 0));
+
+-- name: LockMRRHistoryCoverageShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('mrr_coverage:' || sqlc.arg(merchant_id)::uuid::text, 0));
+
 -- name: AcquireMRRCustomerLock :exec
 -- Serializes MRR projection rebuilds per (merchant_id, customer_id) within the
 -- caller's transaction. Callers acquire in sorted customer_id order.
@@ -105,11 +115,37 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY s.customer_id, s.started_at, s.id;
 
 -- name: ListPSPHistoryMarks :many
+-- The account scan cursor covers empty windows too. The last window with
+-- rows is tracked separately and does not measure coverage.
 SELECT psp_id::uuid AS psp_id, history_watermark_at::timestamptz AS watermark_at
 FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = ANY(sqlc.arg(psp_ids)::uuid[])
   AND history_watermark_at IS NOT NULL;
+
+-- name: ListSubscriptionsWithNewlyCoveredMRRHistory :many
+SELECT s.customer_id, s.started_at::timestamptz AS started_at, s.id
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.status = 'ended' AND s.deleted_at IS NULL AND s.provider_read_at IS NOT NULL
+  AND s.started_at >= sqlc.arg(covered_from)::timestamptz
+  AND (s.started_at, s.id) < (COALESCE(sqlc.narg(before_started_at)::timestamptz, 'infinity'), sqlc.arg(before_id)::uuid)
+  AND EXISTS (
+      SELECT 1 FROM billing.mrr_movement_lines l
+      WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices inv
+      JOIN billing.invoice_lines l
+        ON l.merchant_id = inv.merchant_id AND l.invoice_id = inv.id AND l.price_id IS NOT NULL
+      WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id
+        AND inv.origin = 'subscription' AND inv.status = 'paid'
+        AND inv.period_starts_at IS NOT NULL
+        AND inv.subscription_bill_kind IS DISTINCT FROM 'adjustment'
+  )
+ORDER BY s.started_at DESC, s.id DESC
+LIMIT sqlc.arg(page_limit)::int;
 
 -- name: DeleteMRRMovementsByCustomers :exec
 DELETE FROM billing.mrr_movements
