@@ -154,7 +154,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits, erased_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -190,6 +190,7 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.TaxExempt,
 		&i.DefaultAddressID,
 		&i.Limits,
+		&i.ErasedAt,
 	)
 	return i, err
 }
@@ -338,7 +339,7 @@ func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCust
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits FROM billing.customers c
+SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits, c.erased_at FROM billing.customers c
 LEFT JOIN billing.customer_contacts cc
   ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
 LEFT JOIN billing.customers ac
@@ -412,6 +413,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.TaxExempt,
 			&i.DefaultAddressID,
 			&i.Limits,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -424,7 +426,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits, erased_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $5::int OFFSET $4::int
@@ -479,6 +481,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.TaxExempt,
 			&i.DefaultAddressID,
 			&i.Limits,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -491,7 +494,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits, erased_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -534,6 +537,7 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.TaxExempt,
 			&i.DefaultAddressID,
 			&i.Limits,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -842,7 +846,7 @@ SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at,
        c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts,
        c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at,
        c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value,
-       c.tax_exempt, c.default_address_id, c.limits
+       c.tax_exempt, c.default_address_id, c.limits, c.erased_at
 FROM params p
 JOIN billing.customers c ON c.merchant_id = p.merchant_id
 LEFT JOIN billing.customer_contacts cc
@@ -1049,6 +1053,7 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.TaxExempt,
 			&i.DefaultAddressID,
 			&i.Limits,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}

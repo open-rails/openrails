@@ -665,6 +665,8 @@ type BillingCustomer struct {
 	DefaultAddressID *uuid.UUID
 	// A customer's own amounts on the merchant's limits by limit key, in native units of each limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
 	Limits []byte
+	// First contact erasure admission that ran. Permanently suppresses customer notices.
+	ErasedAt *time.Time
 }
 
 // Merchant-scoped saved postal/shipping addresses for a customer; deleted on customer erasure.

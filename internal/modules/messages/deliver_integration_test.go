@@ -224,15 +224,10 @@ func TestOneTimeNoticePublishesRegardlessOfAgeAndNoOpsWithoutPublisher(t *testin
 func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
 	pg := newDeliverTestPG(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	months := 12
-	renewalAt := now.Add(20 * 24 * time.Hour)
 	payload, err := json.Marshal(models.NotificationData{
-		Currency:              "USD",
-		Amount:                amount(99_000_000),
-		ProductName:           "Pro Annual",
-		PeriodEndsAt:          &renewalAt,
-		BillingIntervalMonths: &months,
-		Reason:                "annual",
+		Currency:    "USD",
+		Amount:      amount(99_000_000),
+		ProductName: "Pro Annual",
 	})
 	require.NoError(t, err)
 	clock := clockwork.NewFakeClockAt(now)
@@ -240,7 +235,7 @@ func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
 	run := func(customerLocale, defaultLocale string) content {
 		t.Helper()
 		eventID := "ntf_" + uuid.NewString()
-		cid := pg.seedCustomerAndFact(t, eventID, string(models.NotificationSubscriptionRenewalUpcoming), payload, 0)
+		cid := pg.seedCustomerAndFact(t, eventID, string(models.NotificationOneOffPurchaseCompleted), payload, 0)
 		if customerLocale != "" {
 			_, err := pg.db.DataPool().Exec(t.Context(),
 				`INSERT INTO billing.checkout_sessions (merchant_id, customer_id, origin, status, draft_lines, payment_status, expires_at, language)

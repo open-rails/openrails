@@ -44,7 +44,7 @@ FOR NO KEY UPDATE;
 -- name: EraseCustomerContact :exec
 -- Empty the customer's contact, dated no earlier than its erasure so an older
 -- report cannot restore it, its invoice billing contacts and the merchant's
--- key for it.
+-- key for it. Mark the billing customer permanently erased for notices.
 WITH erased AS (
   INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, reported_at)
   SELECT c.merchant_id, c.id, sqlc.arg(erased_at)::timestamptz FROM billing.customers c
@@ -54,9 +54,10 @@ WITH erased AS (
 )
 UPDATE billing.customers
 SET invoice_billing_contacts = NULL, key = NULL,
-    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
+    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL,
+    erased_at = COALESCE(erased_at, sqlc.arg(erased_at)::timestamptz)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+  AND (erased_at IS NULL OR invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
 
 -- name: EraseCustomerPaymentMethodBillingDetails :exec
 -- Clear stored cardholder billing details for the erased customer.

@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -36,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	uinotify "github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 )
@@ -385,6 +387,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.NotNil(t, told.Link)
 		require.Equal(t, "Update your payment method", told.Link.Label)
 		require.Equal(t, "alpha", told.Brand, "rendered in the merchant's brand")
+		require.Equal(t, ptr(true), told.EmailEligible, "the first failure is eligible for email")
 		require.Equal(t, sub.ID.String(), noticeField(t, item.Data, "subscription_id"))
 		require.Equal(t, "Membership", noticeField(t, item.Data, "product_name"))
 		require.Equal(t, "Alpha", noticeField(t, item.Data, "merchant_name"))
@@ -395,9 +398,28 @@ func TestNoticeDestinations(t *testing.T) {
 		var inbox *notifypg.Store
 		var endpoint *signedEndpoint
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox), notificationsEndpoint(t, &endpoint), alphaProfile)
-		fleet := startFleet(t, a.world)
+		gate := &noticeGate{}
+		fleet := gatedFleet(t, a.world, gate)
 		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
-		noticesDelivered(t, a.world)
+		waiting := subscriptionState(t, a, sub.ID, "past_due")
+		require.NotNil(t, waiting.Dunning)
+		require.NotNil(t, waiting.Dunning.NextRetryAt)
+		a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		var update loggedFact
+		eventually(t, func() bool {
+			updates := loggedFacts(t, a.world, notice.Updated)
+			if len(updates) != 1 {
+				return false
+			}
+			update = updates[0]
+			return true
+		}, 20*time.Second, 20*time.Millisecond, "the retry records an update")
+		gate.allow(update.ID)
+		eventually(t, func() bool {
+			retryNotices(t, fleet, a.world)
+			return len(endpoint.changes(key)) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the endpoint takes the update first")
 		published := endpoint.changes(key)
 		require.Len(t, published, 1, "the merchant document's endpoint takes the notice")
 		require.Equal(t, "user", published[0].Recipient.Audience)
@@ -407,9 +429,16 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Equal(t, "Your payment to Alpha didn't go through", noticeContent(t, published[0].Data).Title)
 		require.Equal(t, "alpha", noticeContent(t, published[0].Data).Brand)
 		require.False(t, noticeContent(t, published[0].Data).Livemode, "a fact on a test PSP is published as not live")
+		require.Equal(t, update.Sequence, published[0].Sequence)
+		assert.Equal(t, ptr(false), noticeContent(t, published[0].Data).EmailEligible, "the signed retry is explicitly ineligible for email")
 		failed := loggedFacts(t, a.world, "payment_method_failed")
 		require.Len(t, failed, 1)
-		require.Equal(t, failed[0].Sequence, published[0].Sequence, "the change carries its fact's sequence")
+		gate.allow(failed[0].ID)
+		noticesRedelivered(t, fleet, a.world)
+		published = endpoint.changes(key)
+		require.Len(t, published, 2)
+		require.Equal(t, failed[0].Sequence, published[1].Sequence, "the original change carries its earlier sequence")
+		require.Equal(t, ptr(true), noticeContent(t, published[1].Data).EmailEligible, "the signed first failure is eligible for email")
 		require.NotEmpty(t, endpoint.to(a.alice.ID), "and the purchase's notices")
 		require.Zero(t, endpoint.unverified(), "every batch is signed with the endpoint's secret, to the default producer")
 		require.Empty(t, accountNotices(t, inbox, a.alice.ID), "the host's publisher is not told")
@@ -480,8 +509,9 @@ func TestNoticeDestinations(t *testing.T) {
 		var endpoint *signedEndpoint
 		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
 		erased, alice := keptCustomer(t, a, "erased-notices"), customerOf(a.alice)
-		paidExternally(t, a, erased, messageSale(t, a), "erased-notice")
-		paidExternally(t, a, alice, messageSale(t, a), "kept-notice")
+		lines := messageSale(t, a)
+		paidExternally(t, a, erased, lines, "erased-notice")
+		paidExternally(t, a, alice, lines, "kept-notice")
 		require.Len(t, messageArgs(t, a.world), 2, "each receipt queued its notice")
 
 		// The customer is erased before the notices' jobs run.
@@ -489,7 +519,7 @@ func TestNoticeDestinations(t *testing.T) {
 			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
 			require.NoError(t, err)
 		}
-		startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 1, "another customer's receipt is told")
 		require.Equal(t, "openrails."+receiptEvent, endpoint.to(alice.String())[0].Kind)
@@ -497,6 +527,23 @@ func TestNoticeDestinations(t *testing.T) {
 		for _, m := range endpoint.to(erased.String()) {
 			require.True(t, m.Withdrawn, "an erased customer is published nothing")
 		}
+
+		withdrawals := endpoint.to(erased.String())
+		paidExternally(t, a, erased, lines, "sale-after-erasure")
+		noticesDelivered(t, a.world)
+		require.Len(t, endpoint.to(erased.String()), len(withdrawals), "the first sale after erasure publishes nothing")
+
+		erasure := loggedFacts(t, a.world, erasedEvent)
+		require.Len(t, erasure, 1)
+		a.clock.advanceTo(time.UnixMicro(erasure[0].Sequence).Add(91 * 24 * time.Hour))
+		runRegistered(t, fleet, riverjobs.KindCleanupExpiredData, 1)
+		require.Empty(t, loggedFacts(t, a.world, erasedEvent), "cleanup pruned the erasure event")
+
+		paidExternally(t, a, erased, lines, "sale-after-prune")
+		paidExternally(t, a, alice, lines, "control-sale-after-prune")
+		noticesDelivered(t, a.world)
+		require.Len(t, endpoint.to(alice.String()), 2, "the control customer's new receipt is told once")
+		require.Len(t, endpoint.to(erased.String()), len(withdrawals), "the second sale after erasure publishes nothing after cleanup")
 	})
 
 	t.Run("OR-J39-S89/an-erasure-withdraws-at-its-endpoint-every-notice-the-customers-facts-made", func(t *testing.T) {

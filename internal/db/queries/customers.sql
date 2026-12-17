@@ -254,7 +254,7 @@ SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at,
        c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts,
        c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at,
        c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value,
-       c.tax_exempt, c.default_address_id, c.limits
+       c.tax_exempt, c.default_address_id, c.limits, c.erased_at
 FROM params p
 JOIN billing.customers c ON c.merchant_id = p.merchant_id
 LEFT JOIN billing.customer_contacts cc
