@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
-	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -273,7 +272,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 		}
 		var refusal *rails.CardRefusal
 		evidence := map[string]any{"request_refused": true}
-		if errors.Is(callErr, nmiint.ErrNotDispatched) {
+		if errors.Is(callErr, charge.ErrNotDispatched) {
 			evidence["not_dispatched"] = true
 		}
 		reason := "provider refused the sale request"
