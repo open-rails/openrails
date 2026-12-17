@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math/rand"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -1484,100 +1483,35 @@ func TestDeriveWithExplanationNMIDecline(t *testing.T) {
 	require.Contains(t, string(b), `"node":"desired_outbox"`)
 }
 
-func TestSessionEarlyCutoffOnUnchangedNMIPoll(t *testing.T) {
+func TestUnchangedNMIPollProducesIdenticalProjection(t *testing.T) {
 	in := nmiDeclineCaseInput()
-	sess := NewSession(in)
 
-	res1 := sess.Result()
+	res1 := Derive(in)
 	require.NoError(t, ValidateDerivedInvariants(res1))
 	require.Equal(t, models.StatusPastDue, res1.Status)
-	counts1 := sess.EvalCounts()
-	for node, n := range counts1 {
-		require.Equal(t, 1, n, "initial eval count for %s", node)
-	}
 
 	// Append an unchanged NMI poll observation (later ObservedAt, identical schedule state).
 	unchangedPoll := in.Observations[0]
 	unchangedPoll.ID = fixedUUID(29)
 	unchangedPoll.ObservedAt = unchangedPoll.ObservedAt.Add(30 * time.Minute)
-	sess.UpdateObservations(append(slices.Clone(in.Observations), unchangedPoll))
+	in2 := in
+	in2.Observations = append(slices.Clone(in.Observations), unchangedPoll)
 
-	res2 := sess.Result()
+	res2 := Derive(in2)
 	require.Equal(t, res1, res2) //openrails:testequal all timestamps are UTC literals from fixed fixtures
 
-	counts2 := sess.EvalCounts()
-	require.Equal(t, 2, counts2["canonical_inputs"], "canonical_inputs must recompute on new observation input")
-	require.Equal(t, 1, counts2["plan_spine"], "plan_spine must cut off early on unchanged poll")
-	require.Equal(t, 1, counts2["cycle_ledger"], "cycle_ledger must cut off early on unchanged poll")
-	require.Equal(t, 1, counts2["dunning_case"], "dunning_case must cut off early on unchanged poll")
-	require.Equal(t, 1, counts2["subscription_state"], "subscription_state must not recompute on unchanged poll")
-	require.Equal(t, 1, counts2["desired_outbox"], "desired_outbox must not recompute on unchanged poll")
-
-	// Adding a second decline attempt must propagate through dunning_case, subscription_state, and desired_outbox.
+	// Adding a second decline attempt must advance dunning declines and maintain invariants.
 	secondDecline := in.Attempts[0]
 	secondDecline.ID = fixedUUID(31)
 	secondDecline.AttemptedAt = in.Attempts[0].AttemptedAt.Add(48 * time.Hour)
-	sess.UpdateAttempts(append(slices.Clone(in.Attempts), secondDecline))
+	in3 := in2
+	in3.Attempts = append(slices.Clone(in2.Attempts), secondDecline)
 
-	res3 := sess.Result()
+	res3 := Derive(in3)
 	require.NoError(t, ValidateDerivedInvariants(res3))
 	require.Equal(t, models.StatusPastDue, res3.Status)
 	require.NotNil(t, res3.Dunning)
 	require.Equal(t, 2, res3.Dunning.Declines)
-
-	counts3 := sess.EvalCounts()
-	require.Equal(t, 3, counts3["canonical_inputs"])
-	require.Equal(t, 2, counts3["dunning_case"])
-	require.Equal(t, 2, counts3["subscription_state"])
-	require.Equal(t, 2, counts3["desired_outbox"])
-}
-
-func TestGraphMermaid(t *testing.T) {
-	m := GraphMermaid()
-	t.Logf("\n%s", m)
-
-	require.True(t, strings.HasPrefix(m, "flowchart TD\n"))
-	for _, node := range []string{
-		"canonical_inputs",
-		"plan_spine",
-		"cycle_ledger",
-		"dunning_case",
-		"subscription_state",
-		"desired_outbox",
-	} {
-		require.Contains(t, m, node+`["`+node+`"]:::derived`)
-	}
-	for _, leaf := range []string{
-		"identity",
-		"facts",
-		"schedule_observations",
-		"invoices",
-		"payments",
-		"attempts",
-		"disputes",
-		"import_book",
-		"actions",
-		"policy",
-		"evidence_floor",
-		"history_cursor",
-		"controls",
-		"price_catalog",
-		"now",
-	} {
-		require.Contains(t, m, leaf+`(["`+leaf+`"]):::input`)
-	}
-	for _, edge := range []string{
-		"schedule_observations --> canonical_inputs",
-		"payments --> canonical_inputs",
-		"attempts --> canonical_inputs",
-		"canonical_inputs --> plan_spine",
-		"plan_spine --> cycle_ledger",
-		"cycle_ledger --> dunning_case",
-		"dunning_case --> subscription_state",
-		"subscription_state --> desired_outbox",
-	} {
-		require.Contains(t, m, edge)
-	}
 }
 
 func TestParityCalibrationFixes(t *testing.T) {

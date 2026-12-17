@@ -10,19 +10,28 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
-// Derive computes the complete, deterministic subscription projection from
-// immutable domain facts via the compiled causal graph. Identical fact sets
-// produce byte-identical output regardless of input slice ordering or
-// Fact.ObservedAt.
-func Derive(in Input) DerivedSubscription {
-	out, _ := DeriveWithExplanation(in)
-	return out
-}
-
 const nmiDeleteSafetyMargin = 48 * time.Hour
 
 func isLiveProviderRead(source string) bool {
 	return source == "probe" || source == "roster"
+}
+
+type lcState int
+
+const (
+	lcStateActive lcState = iota
+	lcStateCAPE
+	lcStateEnded
+)
+
+func lcStateOf(out DerivedSubscription) lcState {
+	if out.Status == models.StatusActive {
+		if out.CancelAtPeriodEnd {
+			return lcStateCAPE
+		}
+		return lcStateActive
+	}
+	return lcStateEnded
 }
 
 type lcEventKind int
@@ -49,7 +58,68 @@ type lcEvent struct {
 	obs     *ObservationFact
 }
 
-func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *DerivedDunningCase) DerivedSubscription {
+type stage4EventMeta struct {
+	latestReinstateAt      time.Time
+	latestNoticeDisputedAt time.Time
+	latestNoticeDisputed   *Fact
+	latestTerminalHoldFact *Fact
+}
+
+type lcTransitionKey struct {
+	state lcState
+	kind  lcEventKind
+}
+
+type lcReplayCtx struct {
+	ci                    canonicalInput
+	st                    stage1State
+	dunning               *DerivedDunningCase
+	rp                    railPolicy
+	meta                  stage4EventMeta
+	out                   *DerivedSubscription
+	chargeAfterCancelSeen map[uuid.UUID]bool
+	providerConfirmedGone bool
+}
+
+type lcTransitionHandler func(ctx *lcReplayCtx, ev lcEvent)
+
+var lcTransitionTable = map[lcTransitionKey]lcTransitionHandler{
+	{lcStateActive, lcEvSpan}:                 handleSpanActive,
+	{lcStateCAPE, lcEvSpan}:                   handleSpanCanceledOrEnded,
+	{lcStateEnded, lcEvSpan}:                  handleSpanCanceledOrEnded,
+	{lcStateActive, lcEvCancel}:               handleCancelEvent,
+	{lcStateCAPE, lcEvCancel}:                 handleCancelEvent,
+	{lcStateEnded, lcEvCancel}:                handleCancelEvent,
+	{lcStateActive, lcEvCancelReasonOnly}:     handleCancelEvent,
+	{lcStateCAPE, lcEvCancelReasonOnly}:       handleCancelEvent,
+	{lcStateEnded, lcEvCancelReasonOnly}:      handleCancelEvent,
+	{lcStateActive, lcEvDispute}:              handleDisputeEvent,
+	{lcStateCAPE, lcEvDispute}:                handleDisputeEvent,
+	{lcStateEnded, lcEvDispute}:               handleDisputeEvent,
+	{lcStateCAPE, lcEvResume}:                 handleResumeEvent,
+	{lcStateEnded, lcEvResume}:                handleResumeEvent,
+	{lcStateActive, lcEvReinstate}:            handleReinstateActive,
+	{lcStateCAPE, lcEvReinstate}:              handleReinstateNonActive,
+	{lcStateEnded, lcEvReinstate}:             handleReinstateNonActive,
+	{lcStateActive, lcEvProviderDead}:         handleProviderDeadActive,
+	{lcStateActive, lcEvProviderDeadResolved}: handleProviderDeadActive,
+	{lcStateCAPE, lcEvProviderDead}:           handleProviderDeadCAPE,
+	{lcStateCAPE, lcEvProviderDeadResolved}:   handleProviderDeadCAPE,
+	{lcStateEnded, lcEvProviderDead}:          handleProviderDeadEnded,
+	{lcStateEnded, lcEvProviderDeadResolved}:  handleProviderDeadEnded,
+	{lcStateActive, lcEvProviderPaused}:       handleProviderPausedActive,
+}
+
+func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *DerivedDunningCase, rp railPolicy) (DerivedSubscription, bool) {
+	out := seedStage4Output(ci, st, s2)
+	events, meta := collectStage4Events(ci, st, s2)
+	providerConfirmedGone := replayLifecycleEvents(ci, st, dunning, rp, events, meta, &out)
+	finalizeStage4(ci, st, s2, dunning, rp, meta, &out)
+	return out, providerConfirmedGone
+}
+
+// Phase 1: Seed DerivedSubscription from Stage 1/2 outputs and import baseline.
+func seedStage4Output(ci canonicalInput, st stage1State, s2 stage2Result) DerivedSubscription {
 	out := DerivedSubscription{
 		SubscriptionID:                ci.in.SubscriptionID,
 		MerchantID:                    ci.in.MerchantID,
@@ -78,39 +148,46 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	// Import baseline (status / cancel_at_period_end). An imported ended
 	// subscription remains ended after provider reads settle unless explicitly
 	// reinstated or revived by a revivable post-end payment.
-	if st.hasImport {
-		if st.importStatus == models.StatusEnded {
-			out.Status = models.StatusEnded
-			out.BookOnlyEnd = true
-			r := models.EndReasonUnknown
-			if st.importReason != nil && *st.importReason != "" {
-				r = *st.importReason
-			}
-			out.EndReason = &r
+	if !st.hasImport {
+		return out
+	}
+	if st.importStatus == models.StatusEnded {
+		out.Status = models.StatusEnded
+		out.BookOnlyEnd = true
+		r := models.EndReasonUnknown
+		if st.importReason != nil && *st.importReason != "" {
+			r = *st.importReason
+		}
+		out.EndReason = &r
+		out.CanceledAt = cloneTimePtr(st.importCancelAt)
+		out.EndedAt = cloneTimePtr(st.importEndedAt)
+	} else if st.importCAPE {
+		out.Status = models.StatusActive
+		out.CancelAtPeriodEnd = true
+		out.BookOnlyEnd = true
+		r := models.EndReasonUser
+		if st.importReason != nil && *st.importReason != "" {
+			r = *st.importReason
+		}
+		out.EndReason = &r
+		if st.importCancelAt != nil {
 			out.CanceledAt = cloneTimePtr(st.importCancelAt)
-			out.EndedAt = cloneTimePtr(st.importEndedAt)
-		} else if st.importCAPE {
-			out.Status = models.StatusActive
-			out.CancelAtPeriodEnd = true
-			out.BookOnlyEnd = true
-			r := models.EndReasonUser
-			if st.importReason != nil && *st.importReason != "" {
-				r = *st.importReason
-			}
-			out.EndReason = &r
-			if st.importCancelAt != nil {
-				out.CanceledAt = cloneTimePtr(st.importCancelAt)
-			} else if !ci.in.CreatedAt.IsZero() {
-				t := ci.in.CreatedAt.UTC()
-				out.CanceledAt = &t
-			} else {
-				t := ci.now
-				out.CanceledAt = &t
-			}
+		} else if !ci.in.CreatedAt.IsZero() {
+			t := ci.in.CreatedAt.UTC()
+			out.CanceledAt = &t
+		} else {
+			t := ci.now
+			out.CanceledAt = &t
 		}
 	}
+	return out
+}
 
+// Phase 2: Collect and canonically sort all Stage 4 lifecycle events.
+func collectStage4Events(ci canonicalInput, st stage1State, s2 stage2Result) ([]lcEvent, stage4EventMeta) {
 	var events []lcEvent
+	var meta stage4EventMeta
+	var latestLocalCancelAt time.Time
 
 	for i := range s2.spans {
 		sp := s2.spans[i]
@@ -131,12 +208,6 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		events = append(events, lcEvent{at: evAt.UTC(), kind: lcEvSpan, id: id, span: &cp})
 	}
 
-	var latestReinstateAt time.Time
-	var latestLocalCancelAt time.Time
-	var latestNoticeDisputedAt time.Time
-	var latestNoticeDisputed *Fact
-	var latestTerminalHoldFact *Fact
-
 	for i := range ci.facts {
 		f := &ci.facts[i]
 		at := f.EffectiveAt.UTC()
@@ -154,18 +225,18 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 			events = append(events, lcEvent{at: at, kind: lcEvResume, id: f.ID, fact: f})
 		case FactReinstateRequested:
 			if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
-				if at.After(latestReinstateAt) {
-					latestReinstateAt = at
+				if at.After(meta.latestReinstateAt) {
+					meta.latestReinstateAt = at
 				}
 				events = append(events, lcEvent{at: at, kind: lcEvReinstate, id: f.ID, fact: f})
 			}
 		case FactNoticeDisputed:
-			if latestNoticeDisputed == nil || !at.Before(latestNoticeDisputedAt) {
-				latestNoticeDisputedAt = at
-				latestNoticeDisputed = f
+			if meta.latestNoticeDisputed == nil || !at.Before(meta.latestNoticeDisputedAt) {
+				meta.latestNoticeDisputedAt = at
+				meta.latestNoticeDisputed = f
 			}
 		case FactTerminalHoldRecorded:
-			latestTerminalHoldFact = f
+			meta.latestTerminalHoldFact = f
 		}
 	}
 
@@ -183,7 +254,7 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		if isDead {
 			at := o.ObservedAt.UTC()
 			kind := lcEvProviderDead
-			resolvesDispute := isLiveProviderRead(o.Source) && !latestNoticeDisputedAt.IsZero() && !o.ObservedAt.UTC().Before(latestNoticeDisputedAt)
+			resolvesDispute := isLiveProviderRead(o.Source) && !meta.latestNoticeDisputedAt.IsZero() && !o.ObservedAt.UTC().Before(meta.latestNoticeDisputedAt)
 			if resolvesDispute {
 				kind = lcEvProviderDeadResolved
 			} else if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
@@ -218,320 +289,358 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 		return compareUUID(a.id, b.id)
 	})
 
-	chargeAfterCancelSeen := make(map[uuid.UUID]bool)
-	var providerConfirmedGone bool
+	return events, meta
+}
 
+// Phase 3: Replay sorted lifecycle events through the declarative (state, event) transition table.
+func replayLifecycleEvents(
+	ci canonicalInput,
+	st stage1State,
+	dunning *DerivedDunningCase,
+	rp railPolicy,
+	events []lcEvent,
+	meta stage4EventMeta,
+	out *DerivedSubscription,
+) bool {
+	rctx := &lcReplayCtx{
+		ci:                    ci,
+		st:                    st,
+		dunning:               dunning,
+		rp:                    rp,
+		meta:                  meta,
+		out:                   out,
+		chargeAfterCancelSeen: make(map[uuid.UUID]bool),
+	}
 	for _, ev := range events {
-		switch ev.kind {
-		case lcEvSpan:
-			sp := ev.span
-			if out.Status == models.StatusActive && !out.CancelAtPeriodEnd {
-				adoptSpan(&out, *sp)
-				continue
-			}
-			// Subscription is Ended or CancelAtPeriodEnd.
-			cancelBoundary := out.CanceledAt
-			if cancelBoundary == nil {
-				cancelBoundary = out.EndedAt
-			}
-			if !sp.FromPayment {
-				// Non-payment spans (e.g. provider observation or reanchor) do
-				// not revive a canceled subscription, except pre-cancel spans
-				// that date the period before the cancellation.
-				if out.Status == models.StatusEnded && cancelBoundary == nil {
-					continue
-				}
-				if cancelBoundary == nil || !sp.EvidenceAt.After(*cancelBoundary) {
-					if out.CancelAtPeriodEnd || (out.EndedAt == nil || !out.EndedAt.Before(sp.End)) {
-						adoptSpan(&out, *sp)
-					}
-				}
-				continue
-			}
-			// Undated imported end: historical charges date ended_at at the
-			// last settled payment in clampInvariants rather than extending a
-			// paid period or raising charge-after-cancel.
-			if out.Status == models.StatusEnded && cancelBoundary == nil {
-				continue
-			}
-			var curReason models.EndReason
-			if out.EndReason != nil {
-				curReason = *out.EndReason
-			}
-			// KeepCanceled: in-flight engine payment accepted before non-revoking user/merchant cancel.
-			if sp.KeepCanceled && st.collectionPolicy == models.CollectionPolicyEngine &&
-				(curReason == models.EndReasonUser || curReason == models.EndReasonMerchant) &&
-				(out.CancelAtPeriodEnd || (out.EndedAt != nil && (out.CurrentPeriodEndsAt == nil || !out.EndedAt.Before(*out.CurrentPeriodEndsAt)))) {
-				adoptSpan(&out, *sp)
-				if out.Status == models.StatusEnded && (out.EndedAt == nil || sp.End.After(*out.EndedAt)) {
-					e := sp.End
-					out.EndedAt = &e
-				}
-				continue
-			}
-			// Payment occurred before or at cancellation/end: pre-cancel paid period.
-			if cancelBoundary != nil && !sp.EvidenceAt.After(*cancelBoundary) {
-				if out.CancelAtPeriodEnd || out.EndedAt == nil || !out.EndedAt.Before(sp.End) {
-					adoptSpan(&out, *sp)
-				}
-				continue
-			}
-			// Revivable end: later settled payment restores Active!
-			if isRevivableEnd(st.collectionPolicy, curReason) {
-				out.Status = models.StatusActive
-				out.CancelAtPeriodEnd = false
-				out.EndReason = nil
-				out.CancelReason = ""
-				out.CanceledAt = nil
-				out.EndedAt = nil
-				out.DeletionScheduledAt = nil
-				providerConfirmedGone = false
-				out.BookOnlyEnd = false
-				adoptSpan(&out, *sp)
-				continue
-			}
-			// Non-revivable terminal end: keep ended/canceling, emit ChargeAfterCancelIDs.
-			if sp.PaymentID != nil && !chargeAfterCancelSeen[*sp.PaymentID] {
-				chargeAfterCancelSeen[*sp.PaymentID] = true
-				out.ChargeAfterCancelIDs = append(out.ChargeAfterCancelIDs, *sp.PaymentID)
-			}
+		if handler := lcTransitionTable[lcTransitionKey{lcStateOf(*out), ev.kind}]; handler != nil {
+			handler(rctx, ev)
+		}
+	}
+	return rctx.providerConfirmedGone
+}
 
-		case lcEvCancel, lcEvCancelReasonOnly:
-			reason := models.EndReasonUser
-			immediate := false
-			reasonOnly := false
-			overwriteImport := false
-			var providerPaidThrough *time.Time
-			var canceledAt *time.Time
-			var explicitEndedAt *time.Time
-			if ev.fact.Cancel != nil {
-				if ev.fact.Cancel.Reason != "" {
-					reason = ev.fact.Cancel.Reason
-				}
-				immediate = ev.fact.Cancel.Immediate
-				reasonOnly = ev.fact.Cancel.ReasonOnly
-				overwriteImport = ev.fact.Cancel.OverwriteImport
-				providerPaidThrough = cloneTimePtr(ev.fact.Cancel.ProviderPaidThrough)
-				canceledAt = cloneTimePtr(ev.fact.Cancel.CanceledAt)
-				explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
-			}
-			applyCancel(&out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough, reasonOnly, overwriteImport)
-			if !reasonOnly && ev.fact.Source != "import" && ev.fact.Source != "provider" {
-				out.BookOnlyEnd = false
-			}
+func resetToActive(ctx *lcReplayCtx) {
+	ctx.out.Status = models.StatusActive
+	ctx.out.CancelAtPeriodEnd = false
+	ctx.out.EndReason = nil
+	ctx.out.CancelReason = ""
+	ctx.out.CanceledAt = nil
+	ctx.out.EndedAt = nil
+	ctx.out.DeletionScheduledAt = nil
+	ctx.providerConfirmedGone = false
+	ctx.out.BookOnlyEnd = false
+}
 
-		case lcEvDispute:
-			applyCancel(&out, ev.at, nil, nil, models.EndReasonChargeback, true, nil, false, false)
-			out.BookOnlyEnd = false
+func handleSpanActive(ctx *lcReplayCtx, ev lcEvent) {
+	adoptSpan(ctx.out, *ev.span)
+}
 
-		case lcEvResume:
-			if canResume(out, ev.at) {
-				out.Status = models.StatusActive
-				out.CancelAtPeriodEnd = false
-				out.EndReason = nil
-				out.CancelReason = ""
-				out.CanceledAt = nil
-				out.EndedAt = nil
-				out.DeletionScheduledAt = nil
-				providerConfirmedGone = false
-				out.BookOnlyEnd = false
+func handleSpanCanceledOrEnded(ctx *lcReplayCtx, ev lcEvent) {
+	out := ctx.out
+	sp := ev.span
+	cancelBoundary := out.CanceledAt
+	if cancelBoundary == nil {
+		cancelBoundary = out.EndedAt
+	}
+	if !sp.FromPayment {
+		// Non-payment spans (e.g. provider observation or reanchor) do not
+		// revive a canceled subscription, except pre-cancel spans that date
+		// the period before the cancellation.
+		if out.Status == models.StatusEnded && cancelBoundary == nil {
+			return
+		}
+		if cancelBoundary == nil || !sp.EvidenceAt.After(*cancelBoundary) {
+			if out.CancelAtPeriodEnd || (out.EndedAt == nil || !out.EndedAt.Before(sp.End)) {
+				adoptSpan(out, *sp)
 			}
+		}
+		return
+	}
+	// Undated imported end: historical charges date ended_at at the last
+	// settled payment in clampInvariants rather than extending a paid period
+	// or raising charge-after-cancel.
+	if out.Status == models.StatusEnded && cancelBoundary == nil {
+		return
+	}
+	var curReason models.EndReason
+	if out.EndReason != nil {
+		curReason = *out.EndReason
+	}
+	// KeepCanceled: in-flight engine payment accepted before non-revoking user/merchant cancel.
+	if sp.KeepCanceled && ctx.rp.isEngine() &&
+		(curReason == models.EndReasonUser || curReason == models.EndReasonMerchant) &&
+		(out.CancelAtPeriodEnd || (out.EndedAt != nil && (out.CurrentPeriodEndsAt == nil || !out.EndedAt.Before(*out.CurrentPeriodEndsAt)))) {
+		adoptSpan(out, *sp)
+		if out.Status == models.StatusEnded && (out.EndedAt == nil || sp.End.After(*out.EndedAt)) {
+			e := sp.End
+			out.EndedAt = &e
+		}
+		return
+	}
+	// Payment occurred before or at cancellation/end: pre-cancel paid period.
+	if cancelBoundary != nil && !sp.EvidenceAt.After(*cancelBoundary) {
+		if out.CancelAtPeriodEnd || out.EndedAt == nil || !out.EndedAt.Before(sp.End) {
+			adoptSpan(out, *sp)
+		}
+		return
+	}
+	// Revivable end: later settled payment restores Active.
+	if ctx.rp.isRevivableEnd(curReason) {
+		resetToActive(ctx)
+		adoptSpan(out, *sp)
+		return
+	}
+	// Non-revivable terminal end: keep ended/canceling, emit ChargeAfterCancelIDs.
+	if sp.PaymentID != nil && !ctx.chargeAfterCancelSeen[*sp.PaymentID] {
+		ctx.chargeAfterCancelSeen[*sp.PaymentID] = true
+		out.ChargeAfterCancelIDs = append(out.ChargeAfterCancelIDs, *sp.PaymentID)
+	}
+}
 
-		case lcEvReinstate:
-			p := ev.fact.Reinstate
-			wasActive := out.Status == models.StatusActive && !out.CancelAtPeriodEnd
-			out.Status = models.StatusActive
-			out.CancelAtPeriodEnd = false
-			out.EndReason = nil
-			out.CancelReason = ""
-			out.CanceledAt = nil
-			out.EndedAt = nil
-			out.DeletionScheduledAt = nil
-			providerConfirmedGone = false
-			out.BookOnlyEnd = false
-			s := p.PeriodStart.UTC()
-			e := p.PeriodEnd.UTC()
-			if wasActive {
-				adoptSpan(&out, PaidSpan{Start: &s, End: e})
-			} else {
-				out.CurrentPeriodStartsAt = &s
-				out.CurrentPeriodEndsAt = &e
-			}
+func handleCancelEvent(ctx *lcReplayCtx, ev lcEvent) {
+	reason := models.EndReasonUser
+	immediate := false
+	reasonOnly := false
+	overwriteImport := false
+	var providerPaidThrough, canceledAt, explicitEndedAt *time.Time
+	if ev.fact.Cancel != nil {
+		if ev.fact.Cancel.Reason != "" {
+			reason = ev.fact.Cancel.Reason
+		}
+		immediate = ev.fact.Cancel.Immediate
+		reasonOnly = ev.fact.Cancel.ReasonOnly
+		overwriteImport = ev.fact.Cancel.OverwriteImport
+		providerPaidThrough = cloneTimePtr(ev.fact.Cancel.ProviderPaidThrough)
+		canceledAt = cloneTimePtr(ev.fact.Cancel.CanceledAt)
+		explicitEndedAt = cloneTimePtr(ev.fact.Cancel.EndedAt)
+	}
+	applyCancel(ctx.out, ev.at, canceledAt, explicitEndedAt, reason, immediate, providerPaidThrough, reasonOnly, overwriteImport)
+	if !reasonOnly && ev.fact.Source != "import" && ev.fact.Source != "provider" {
+		ctx.out.BookOnlyEnd = false
+	}
+}
 
-		case lcEvProviderDead, lcEvProviderDeadResolved:
-			obs := ev.obs
-			providerImmediateEnd := !obs.KeepsPaidTime && st.collectionPolicy == models.CollectionPolicyProvider && st.rail != models.RailCCBill
-			// While a scheduled period-end cancel is in effect, a provider
-			// reporting canceled/absent confirms it without moving CanceledAt
-			// or cutting EndedAt short of CurrentPeriodEndsAt (except chargeback).
-			if out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil && obs.EndReason != models.EndReasonChargeback {
-				providerConfirmedGone = true
-				if !out.CurrentPeriodEndsAt.After(ci.now) {
-					end := *out.CurrentPeriodEndsAt
-					out.Status = models.StatusEnded
-					out.CancelAtPeriodEnd = false
-					out.EndedAt = &end
-				}
-				continue
-			}
-			if !out.Status.Live() {
-				providerConfirmedGone = true
-				continue
-			}
-			// Gate by certainty + EvidenceFloor + !Controls.PSPStale (unless a direct
-			// provider read already settled this live observation).
-			settledByRead := obsSettledByProviderRead(obs, st.settledProviderReadAt)
-			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC(), settledByRead)
-			if !ok {
-				out.UnverifiedRisk = true
-				if floored {
-					out.EvidenceFloored = true
-				}
-				if ci.in.Controls.PSPStale && !settledByRead {
-					out.TerminalHold = &DerivedTerminalHold{
-						Held:      true,
-						Reason:    "psp_stale",
-						Certainty: collection.CertaintyProviderConfirmedDead,
-						Stale:     true,
-					}
-				}
-				continue
-			}
+func handleDisputeEvent(ctx *lcReplayCtx, ev lcEvent) {
+	applyCancel(ctx.out, ev.at, nil, nil, models.EndReasonChargeback, true, nil, false, false)
+	ctx.out.BookOnlyEnd = false
+}
 
-			providerConfirmedGone = true
-			reason := models.EndReasonProviderEnded
-			if obs.EndReason != "" {
-				reason = obs.EndReason
-			} else if out.CancelAtPeriodEnd && out.EndReason != nil && out.EndReason.Reasoned() {
-				reason = *out.EndReason
-			}
+func handleResumeEvent(ctx *lcReplayCtx, ev lcEvent) {
+	if canResume(*ctx.out, ev.at) {
+		resetToActive(ctx)
+	}
+}
 
-			decisionAt := obs.ObservedAt.UTC()
-			if obs.CanceledAt != nil && !obs.CanceledAt.IsZero() {
-				decisionAt = obs.CanceledAt.UTC()
-			}
-			if !reason.Reasoned() {
-				if latestNoticeDisputed != nil && latestNoticeDisputed.NoticeDisputed != nil &&
-					latestNoticeDisputed.NoticeDisputed.EndReason.Reasoned() {
-					reason = latestNoticeDisputed.NoticeDisputed.EndReason
-					out.CancelReason = latestNoticeDisputed.NoticeDisputed.Reason
-				} else if st.importReason != nil && st.importReason.Reasoned() {
-					reason = *st.importReason
-					if (obs.CanceledAt == nil || obs.CanceledAt.IsZero()) && st.importCancelAt != nil && !st.importCancelAt.IsZero() {
-						decisionAt = st.importCancelAt.UTC()
-					}
-				}
-			}
-			canceledAt := decisionAt
+func handleReinstateActive(ctx *lcReplayCtx, ev lcEvent) {
+	resetToActive(ctx)
+	s := ev.fact.Reinstate.PeriodStart.UTC()
+	e := ev.fact.Reinstate.PeriodEnd.UTC()
+	adoptSpan(ctx.out, PaidSpan{Start: &s, End: e})
+}
 
-			if obs.KeepsPaidTime {
-				if obs.NextBillingAt != nil {
-					pt := obs.NextBillingAt.UTC()
-					if out.CurrentPeriodEndsAt == nil || pt.After(*out.CurrentPeriodEndsAt) {
-						var start *time.Time
-						if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.Before(pt) {
-							s := *out.CurrentPeriodEndsAt
-							start = &s
-						} else if st.cycle.known() {
-							s := st.cycle.add(pt, -1)
-							if s.Before(pt) {
-								start = &s
-							}
-						}
-						out.CurrentPeriodStartsAt = start
-						out.CurrentPeriodEndsAt = &pt
-					}
-				}
-				end := decisionAt
-				if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
-					end = *out.CurrentPeriodEndsAt
-				}
-				out.Status = models.StatusEnded
-				out.CancelAtPeriodEnd = false
-				out.EndReason = &reason
-				out.CanceledAt = &canceledAt
-				out.EndedAt = &end
-			} else {
-				end := decisionAt
-				if reason == models.EndReasonChargeback {
-					end = canceledAt
-					if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
-						t := end
-						out.CurrentPeriodEndsAt = &t
-						if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(end) {
-							out.CurrentPeriodStartsAt = nil
-						}
-					}
-				} else if providerImmediateEnd {
-					end = canceledAt
-				} else if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
-					end = *out.CurrentPeriodEndsAt
-				}
-				out.Status = models.StatusEnded
-				out.CancelAtPeriodEnd = false
-				out.EndReason = &reason
-				out.CanceledAt = &canceledAt
-				out.EndedAt = &end
-			}
+func handleReinstateNonActive(ctx *lcReplayCtx, ev lcEvent) {
+	resetToActive(ctx)
+	s := ev.fact.Reinstate.PeriodStart.UTC()
+	e := ev.fact.Reinstate.PeriodEnd.UTC()
+	ctx.out.CurrentPeriodStartsAt = &s
+	ctx.out.CurrentPeriodEndsAt = &e
+}
 
-		case lcEvProviderPaused:
-			obs := ev.obs
-			if !out.Status.Live() || out.CancelAtPeriodEnd {
-				continue
-			}
-			// Keep OpenRails's own dunning (awaiting_method), pending card-replacement
-			// wakeups, or updater card-advice pauses untouched.
-			if isIntentionallyPaused(ci, st, dunning, obs) {
-				continue
-			}
-			settledByRead := obsSettledByProviderRead(obs, st.settledProviderReadAt)
-			ok, floored := gateProviderTerminal(ci.in.Controls, obs.ObservedAt.UTC(), settledByRead)
-			if !ok {
-				out.UnverifiedRisk = true
-				if floored {
-					out.EvidenceFloored = true
-				}
-				if ci.in.Controls.PSPStale && !settledByRead {
-					out.TerminalHold = &DerivedTerminalHold{
-						Held:      true,
-						Reason:    "psp_stale",
-						Certainty: collection.CertaintyProviderPaused,
-						Stale:     true,
-					}
-				}
-				continue
-			}
-			at := obs.ObservedAt.UTC()
-			reason := models.EndReasonProviderEnded
-			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(ci.now) {
-				// Paid time remains: active + cancel_at_period_end through PaidThrough.
-				out.Status = models.StatusActive
-				out.CancelAtPeriodEnd = true
-				out.EndReason = &reason
-				out.CanceledAt = &at
-				out.EndedAt = nil
-			} else {
-				// Paid time elapsed or never paid: requires transaction coverage to prove dead.
-				if !pausedHasTxnCoverage(obs, st.providerReadAt, st.providerReadHasTxnCoverage, st.providerReadTxnWindowSince, st.cycle, out.StartedAt, out.CurrentPeriodStartsAt, out.CurrentPeriodEndsAt, ci.now) {
-					out.UnverifiedRisk = true
-					continue
-				}
-				end := at
-				if out.CurrentPeriodEndsAt != nil {
-					end = *out.CurrentPeriodEndsAt
-				} else if out.StartedAt != nil && out.StartedAt.Before(at) {
-					end = *out.StartedAt
-				}
-				canceledAt := end
-				out.Status = models.StatusEnded
-				out.CancelAtPeriodEnd = false
-				out.EndReason = &reason
-				out.CanceledAt = &canceledAt
-				out.EndedAt = &end
+func handleProviderDeadCAPE(ctx *lcReplayCtx, ev lcEvent) {
+	// While a scheduled period-end cancel is in effect, a provider reporting
+	// canceled/absent confirms it without moving CanceledAt or cutting EndedAt
+	// short of CurrentPeriodEndsAt (except chargeback).
+	if ctx.out.CurrentPeriodEndsAt != nil && ev.obs.EndReason != models.EndReasonChargeback {
+		ctx.providerConfirmedGone = true
+		if !ctx.out.CurrentPeriodEndsAt.After(ctx.ci.now) {
+			end := *ctx.out.CurrentPeriodEndsAt
+			ctx.out.Status = models.StatusEnded
+			ctx.out.CancelAtPeriodEnd = false
+			ctx.out.EndedAt = &end
+		}
+		return
+	}
+	handleProviderDeadActive(ctx, ev)
+}
+
+func handleProviderDeadEnded(ctx *lcReplayCtx, _ lcEvent) {
+	ctx.providerConfirmedGone = true
+}
+
+func handleProviderDeadActive(ctx *lcReplayCtx, ev lcEvent) {
+	obs := ev.obs
+	out := ctx.out
+	if !gateProviderObsTerminal(ctx.ci.in.Controls, obs, ctx.st.settledProviderReadAt, collection.CertaintyProviderConfirmedDead, out) {
+		return
+	}
+
+	ctx.providerConfirmedGone = true
+	reason, decisionAt := resolveProviderDeadReason(ctx, obs)
+	canceledAt := decisionAt
+
+	if obs.KeepsPaidTime {
+		adoptProviderDeadPaidThrough(ctx.st, obs, out)
+		end := decisionAt
+		if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+			end = *out.CurrentPeriodEndsAt
+		}
+		setEnded(out, reason, canceledAt, end)
+		return
+	}
+
+	end := decisionAt
+	if reason == models.EndReasonChargeback {
+		end = canceledAt
+		clampPeriodEndAt(out, end)
+	} else if ctx.rp.providerImmediateEnd(obs) {
+		end = canceledAt
+	} else if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
+		end = *out.CurrentPeriodEndsAt
+	}
+	setEnded(out, reason, canceledAt, end)
+}
+
+func resolveProviderDeadReason(ctx *lcReplayCtx, obs *ObservationFact) (models.EndReason, time.Time) {
+	reason := models.EndReasonProviderEnded
+	if obs.EndReason != "" {
+		reason = obs.EndReason
+	} else if ctx.out.CancelAtPeriodEnd && ctx.out.EndReason != nil && ctx.out.EndReason.Reasoned() {
+		reason = *ctx.out.EndReason
+	}
+
+	decisionAt := obs.ObservedAt.UTC()
+	if obs.CanceledAt != nil && !obs.CanceledAt.IsZero() {
+		decisionAt = obs.CanceledAt.UTC()
+	}
+	if !reason.Reasoned() {
+		if f := ctx.meta.latestNoticeDisputed; f != nil && f.NoticeDisputed != nil && f.NoticeDisputed.EndReason.Reasoned() {
+			reason = f.NoticeDisputed.EndReason
+			ctx.out.CancelReason = f.NoticeDisputed.Reason
+		} else if ctx.st.importReason != nil && ctx.st.importReason.Reasoned() {
+			reason = *ctx.st.importReason
+			if (obs.CanceledAt == nil || obs.CanceledAt.IsZero()) && ctx.st.importCancelAt != nil && !ctx.st.importCancelAt.IsZero() {
+				decisionAt = ctx.st.importCancelAt.UTC()
 			}
 		}
 	}
+	return reason, decisionAt
+}
 
+func adoptProviderDeadPaidThrough(st stage1State, obs *ObservationFact, out *DerivedSubscription) {
+	if obs.NextBillingAt == nil {
+		return
+	}
+	pt := obs.NextBillingAt.UTC()
+	if out.CurrentPeriodEndsAt != nil && !pt.After(*out.CurrentPeriodEndsAt) {
+		return
+	}
+	var start *time.Time
+	if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.Before(pt) {
+		s := *out.CurrentPeriodEndsAt
+		start = &s
+	} else if st.cycle.known() {
+		if s := st.cycle.add(pt, -1); s.Before(pt) {
+			start = &s
+		}
+	}
+	out.CurrentPeriodStartsAt = start
+	out.CurrentPeriodEndsAt = &pt
+}
+
+func handleProviderPausedActive(ctx *lcReplayCtx, ev lcEvent) {
+	obs := ev.obs
+	out := ctx.out
+	// Keep OpenRails's own dunning (awaiting_method), pending card-replacement
+	// wakeups, or updater card-advice pauses untouched.
+	if isIntentionallyPaused(ctx.ci, ctx.st, ctx.dunning, obs) {
+		return
+	}
+	if !gateProviderObsTerminal(ctx.ci.in.Controls, obs, ctx.st.settledProviderReadAt, collection.CertaintyProviderPaused, out) {
+		return
+	}
+	at := obs.ObservedAt.UTC()
+	reason := models.EndReasonProviderEnded
+	if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(ctx.ci.now) {
+		// Paid time remains: active + cancel_at_period_end through PaidThrough.
+		out.Status = models.StatusActive
+		out.CancelAtPeriodEnd = true
+		out.EndReason = &reason
+		out.CanceledAt = &at
+		out.EndedAt = nil
+		return
+	}
+	// Paid time elapsed or never paid: requires transaction coverage to prove dead.
+	if !pausedHasTxnCoverage(obs, ctx.st.providerReadAt, ctx.st.providerReadHasTxnCoverage, ctx.st.providerReadTxnWindowSince, ctx.st.cycle, out.StartedAt, out.CurrentPeriodStartsAt, out.CurrentPeriodEndsAt, ctx.ci.now) {
+		out.UnverifiedRisk = true
+		return
+	}
+	end := at
+	if out.CurrentPeriodEndsAt != nil {
+		end = *out.CurrentPeriodEndsAt
+	} else if out.StartedAt != nil && out.StartedAt.Before(at) {
+		end = *out.StartedAt
+	}
+	setEnded(out, reason, end, end)
+}
+
+func setEnded(out *DerivedSubscription, reason models.EndReason, canceledAt, endedAt time.Time) {
+	out.Status = models.StatusEnded
+	out.CancelAtPeriodEnd = false
+	out.EndReason = &reason
+	out.CanceledAt = &canceledAt
+	out.EndedAt = &endedAt
+}
+
+func clampPeriodEndAt(out *DerivedSubscription, at time.Time) {
+	if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
+		t := at
+		out.CurrentPeriodEndsAt = &t
+		if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
+			out.CurrentPeriodStartsAt = nil
+		}
+	}
+}
+
+// gateProviderObsTerminal is the single gate for provider observation terminal
+// transitions, eliminating duplicated EvidenceFloor / PSPStale hold handling.
+func gateProviderObsTerminal(
+	ctrl MerchantControls,
+	obs *ObservationFact,
+	settledReadAt *time.Time,
+	certainty string,
+	out *DerivedSubscription,
+) bool {
+	settledByRead := obsSettledByProviderRead(obs, settledReadAt)
+	ok, floored := gateProviderTerminal(ctrl, obs.ObservedAt.UTC(), settledByRead)
+	if ok {
+		return true
+	}
+	out.UnverifiedRisk = true
+	if floored {
+		out.EvidenceFloored = true
+	}
+	if ctrl.PSPStale && !settledByRead {
+		out.TerminalHold = &DerivedTerminalHold{
+			Held:      true,
+			Reason:    "psp_stale",
+			Certainty: certainty,
+			Stale:     true,
+		}
+	}
+	return false
+}
+
+// Phase 4: Apply period-end finalization, disputes, book grace cutoff, Stage 3
+// dunning, overdue probe flags, and final invariant clamps.
+func finalizeStage4(
+	ci canonicalInput,
+	st stage1State,
+	s2 stage2Result,
+	dunning *DerivedDunningCase,
+	rp railPolicy,
+	meta stage4EventMeta,
+	out *DerivedSubscription,
+) {
 	// Period-end auto-finalization: once Now >= PaidThrough, active + cancel_at_period_end -> ended.
 	if out.Status == models.StatusActive && out.CancelAtPeriodEnd &&
 		out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodEndsAt.After(ci.now) {
@@ -543,56 +652,34 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 
 	// Disputed provider notice (e.g. CCBill cancel contradicting newer reactivation):
 	// never revokes access; marks UnverifiedRisk so a provider probe resolves it.
-	if out.Status.Live() && !out.CancelAtPeriodEnd && st.collectionPolicy != models.CollectionPolicyEngine &&
-		!latestNoticeDisputedAt.IsZero() {
-		resolved := false
-		for i := len(st.activeObs) - 1; i >= 0; i-- {
-			o := st.activeObs[i]
-			if o.ObservedAt.UTC().Before(latestNoticeDisputedAt) {
-				break
-			}
-			if isLiveProviderRead(o.Source) {
-				resolved = true
-				break
-			}
-		}
-		if !resolved {
+	if out.Status.Live() && !out.CancelAtPeriodEnd && !rp.isEngine() && !meta.latestNoticeDisputedAt.IsZero() {
+		if !disputeResolvedByLiveRead(st.activeObs, meta.latestNoticeDisputedAt) {
 			out.UnverifiedRisk = true
 		}
 	}
 
-	if st.collectionPolicy != models.CollectionPolicyEngine &&
+	if !rp.isEngine() &&
 		st.providerReadAt != nil && !st.providerReadAt.Before(st.bookCutover) &&
 		st.bookAccessEnd != nil && st.bookAccessEnd.Before(st.bookCutover) {
-		paidThrough := *st.bookAccessEnd
-		for _, span := range s2.spans {
-			// An NMI schedule date alone cannot establish paid coverage.
-			if (span.FromPayment || span.Source == "ccbill_active_span" || span.Source == "stripe_live_span" ||
-				span.Source == "reinstate_requested") && span.End.After(paidThrough) {
-				paidThrough = span.End
-			}
-		}
-		if !paidThrough.After(st.bookCutover) {
-			out.GraceCutoffAt = &paidThrough
-		}
+		applyBookGraceCutoff(st, s2, out)
 	}
 
 	// Apply Stage 3 dunning state only while live and not cancel_at_period_end,
 	// and never let declines predating a reinstatement re-end or mark past_due.
 	if out.Status.Live() && !out.CancelAtPeriodEnd && dunning != nil && dunning.Open {
-		supersededByReinstate := !latestReinstateAt.IsZero() &&
-			((dunning.TerminalAt != nil && !dunning.TerminalAt.After(latestReinstateAt)) ||
-				(dunning.DeclinedAt != nil && !dunning.DeclinedAt.After(latestReinstateAt)) ||
-				!dunning.Due.After(latestReinstateAt))
+		supersededByReinstate := !meta.latestReinstateAt.IsZero() &&
+			((dunning.TerminalAt != nil && !dunning.TerminalAt.After(meta.latestReinstateAt)) ||
+				(dunning.DeclinedAt != nil && !dunning.DeclinedAt.After(meta.latestReinstateAt)) ||
+				!dunning.Due.After(meta.latestReinstateAt))
 		if !supersededByReinstate {
-			applyDunningStage4(ci, st, dunning, latestTerminalHoldFact, &out)
+			applyDunningStage4(ci, st, dunning, meta.latestTerminalHoldFact, out)
 		}
 	}
 
 	// Paid engine enrollment awaiting initial card storage stays past_due /
 	// awaiting_method until a payment method is stored or a dunning case takes over.
 	if out.Status == models.StatusActive && !out.CancelAtPeriodEnd && out.Dunning == nil &&
-		st.awaitingMethodOpening && st.collectionPolicy == models.CollectionPolicyEngine {
+		st.awaitingMethodOpening && rp.isEngine() {
 		out.Status = models.StatusPastDue
 		ds := models.DunningStateAwaitingMethod
 		out.DunningState = &ds
@@ -601,28 +688,57 @@ func resolveStage4(ci canonicalInput, st stage1State, s2 stage2Result, dunning *
 	// Ended-book shortening: once provider history has been read, shorten an
 	// ended or period-end-canceled subscription whose recorded end exceeds its
 	// proven paid-through (settled payments/invoices or provider-stated expiry).
-	shortenEndedBookPeriod(ci, st, s2, &out)
+	shortenEndedBookPeriod(ci, st, s2, out)
 
 	// Clock-only overdue check on non-engine subscriptions (LIFE law):
 	// stays active, sets UnverifiedRisk = true so Stage 5 emits a provider probe.
-	if out.Status == models.StatusActive && !out.CancelAtPeriodEnd &&
-		st.collectionPolicy != models.CollectionPolicyEngine &&
-		out.ProviderReadAt != nil && out.CurrentPeriodEndsAt != nil &&
-		ci.now.Sub(*out.CurrentPeriodEndsAt) > PeriodGrace {
-		out.UnverifiedRisk = true
-	}
-	if out.Status == models.StatusPastDue &&
-		st.collectionPolicy != models.CollectionPolicyEngine &&
-		out.Dunning != nil && out.Dunning.Wait == collection.WaitNone &&
-		out.Dunning.NextAttemptAt == nil && out.Dunning.EndsAt != nil &&
-		out.Dunning.EndsAt.Before(ci.now) {
-		out.UnverifiedRisk = true
+	if !rp.isEngine() {
+		applyNonEngineOverdueRisk(ci.now, out)
 	}
 
 	// Final invariant clamps so ValidateDerivedInvariants holds by construction.
-	clampInvariants(ci, st, &out, s2.latestSettledPaymentAt, providerConfirmedGone)
+	clampInvariants(ci, st, out, s2.latestSettledPaymentAt)
+}
 
-	return out
+func disputeResolvedByLiveRead(activeObs []ObservationFact, disputedAt time.Time) bool {
+	for i := len(activeObs) - 1; i >= 0; i-- {
+		o := activeObs[i]
+		if o.ObservedAt.UTC().Before(disputedAt) {
+			return false
+		}
+		if isLiveProviderRead(o.Source) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyBookGraceCutoff(st stage1State, s2 stage2Result, out *DerivedSubscription) {
+	paidThrough := *st.bookAccessEnd
+	for _, span := range s2.spans {
+		// An NMI schedule date alone cannot establish paid coverage.
+		if (span.FromPayment || span.Source == "ccbill_active_span" || span.Source == "stripe_live_span" ||
+			span.Source == "reinstate_requested") && span.End.After(paidThrough) {
+			paidThrough = span.End
+		}
+	}
+	if !paidThrough.After(st.bookCutover) {
+		out.GraceCutoffAt = &paidThrough
+	}
+}
+
+func applyNonEngineOverdueRisk(now time.Time, out *DerivedSubscription) {
+	if out.Status == models.StatusActive && !out.CancelAtPeriodEnd &&
+		out.ProviderReadAt != nil && out.CurrentPeriodEndsAt != nil &&
+		now.Sub(*out.CurrentPeriodEndsAt) > PeriodGrace {
+		out.UnverifiedRisk = true
+	}
+	if out.Status == models.StatusPastDue &&
+		out.Dunning != nil && out.Dunning.Wait == collection.WaitNone &&
+		out.Dunning.NextAttemptAt == nil && out.Dunning.EndsAt != nil &&
+		out.Dunning.EndsAt.Before(now) {
+		out.UnverifiedRisk = true
+	}
 }
 
 func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunningCase, holdFact *Fact, out *DerivedSubscription) {
@@ -681,11 +797,7 @@ func applyDunningStage4(ci canonicalInput, st stage1State, dunning *DerivedDunni
 		if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(end) {
 			end = *out.CurrentPeriodEndsAt
 		}
-		out.Status = models.StatusEnded
-		out.CancelAtPeriodEnd = false
-		out.EndReason = &reason
-		out.CanceledAt = &at
-		out.EndedAt = &end
+		setEnded(out, reason, at, end)
 		dc.Open = false
 		dc.State = nil
 		out.Dunning = &dc
@@ -788,13 +900,7 @@ func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEnd
 				t := at
 				out.EndedAt = &t
 			}
-			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
-				t := at
-				out.CurrentPeriodEndsAt = &t
-				if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
-					out.CurrentPeriodStartsAt = nil
-				}
-			}
+			clampPeriodEndAt(out, at)
 		}
 		return
 	}
@@ -809,13 +915,7 @@ func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEnd
 			out.CancelAtPeriodEnd = false
 			t := at
 			out.EndedAt = &t
-			if out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
-				pt := at
-				out.CurrentPeriodEndsAt = &pt
-				if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
-					out.CurrentPeriodStartsAt = nil
-				}
-			}
+			clampPeriodEndAt(out, at)
 		} else if explicitEndedAt != nil && !explicitEndedAt.IsZero() {
 			if out.EndReason == nil || !out.EndReason.Reasoned() {
 				r := reason
@@ -861,12 +961,8 @@ func applyCancel(out *DerivedSubscription, at time.Time, canceledAt, explicitEnd
 			end = *out.CurrentPeriodEndsAt
 		}
 	}
-	if isImmediate && out.CurrentPeriodEndsAt != nil && out.CurrentPeriodEndsAt.After(at) {
-		pt := at
-		out.CurrentPeriodEndsAt = &pt
-		if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.Before(at) {
-			out.CurrentPeriodStartsAt = nil
-		}
+	if isImmediate {
+		clampPeriodEndAt(out, at)
 	}
 	out.Status = models.StatusEnded
 	out.CancelAtPeriodEnd = false
@@ -941,18 +1037,6 @@ func canResume(out DerivedSubscription, at time.Time) bool {
 		return true
 	}
 	if out.Status == models.StatusEnded && out.EndedAt != nil && !out.EndedAt.Before(*out.CurrentPeriodEndsAt) {
-		return true
-	}
-	return false
-}
-
-func isRevivableEnd(policy models.CollectionPolicy, reason models.EndReason) bool {
-	if policy == models.CollectionPolicyNMISchedule {
-		// Ended NMI schedules that continue billing stay ended for operator
-		// drift resolution and revive only via explicit reinstatement.
-		return false
-	}
-	if reason == models.EndReasonDunningExhausted || reason == models.EndReasonUnpaidCutoff || reason == models.EndReasonUnknown {
 		return true
 	}
 	return false
@@ -1121,12 +1205,8 @@ func shortenEndedBookPeriod(ci canonicalInput, st stage1State, s2 stage2Result, 
 				shortened = true
 			}
 		}
-		if shortened && out.CurrentPeriodEndsAt != nil && newEnd.Before(out.CurrentPeriodEndsAt.UTC()) {
-			pe := newEnd
-			out.CurrentPeriodEndsAt = &pe
-			if out.CurrentPeriodStartsAt != nil && !out.CurrentPeriodStartsAt.UTC().Before(newEnd) {
-				out.CurrentPeriodStartsAt = nil
-			}
+		if shortened {
+			clampPeriodEndAt(out, newEnd)
 		}
 		return
 	}
@@ -1167,7 +1247,7 @@ func adoptSpan(out *DerivedSubscription, sp PaidSpan) {
 	}
 }
 
-func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, latestSettledPaymentAt time.Time, providerConfirmedGone bool) {
+func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription, latestSettledPaymentAt time.Time) {
 	// Ensure valid period (Start < End).
 	if out.CurrentPeriodStartsAt != nil && out.CurrentPeriodEndsAt != nil && !out.CurrentPeriodStartsAt.Before(*out.CurrentPeriodEndsAt) {
 		out.CurrentPeriodStartsAt = nil
@@ -1289,56 +1369,21 @@ func clampInvariants(ci canonicalInput, st stage1State, out *DerivedSubscription
 	if out.Status != models.StatusPastDue {
 		out.DunningState = nil
 	}
-
-	// Compute deterministic DeletionScheduledAt for NMI schedules that still need remote deletion.
-	if (out.Status == models.StatusEnded || out.CancelAtPeriodEnd) &&
-		out.Rail == models.RailNMI &&
-		out.RailSubscriptionID != "" &&
-		out.CollectionPolicy != models.CollectionPolicyEngine &&
-		!providerConfirmedGone &&
-		!out.BookOnlyEnd &&
-		!isHistoricalBackfillEnd(ci, st, *out) {
-		coolingOff := ci.in.Controls.DeferredDeleteCoolingOff
-		if out.EndReason != nil {
-			switch *out.EndReason {
-			case models.EndReasonChargeback, models.EndReasonMerchant, models.EndReasonRefund, models.EndReasonUser:
-				coolingOff = 0
-			}
-		}
-		var anchor time.Time
-		switch {
-		case out.CancelAtPeriodEnd && out.CurrentPeriodEndsAt != nil:
-			if out.EndReason != nil && *out.EndReason == models.EndReasonMerchant {
-				if out.CanceledAt != nil {
-					anchor = out.CanceledAt.UTC()
-				} else {
-					anchor = ci.now
-				}
-			} else {
-				anchor = out.CurrentPeriodEndsAt.UTC().Add(-nmiDeleteSafetyMargin)
-				if out.CanceledAt != nil && !anchor.After(out.CanceledAt.UTC()) {
-					anchor = out.CanceledAt.UTC()
-				}
-			}
-		case out.CanceledAt != nil:
-			anchor = out.CanceledAt.UTC().Add(coolingOff)
-		case out.EndedAt != nil:
-			anchor = out.EndedAt.UTC().Add(coolingOff)
-		default:
-			anchor = ci.now.Add(coolingOff)
-		}
-		out.DeletionScheduledAt = &anchor
-	} else {
-		out.DeletionScheduledAt = nil
-	}
 }
 
-func reconcileDeletionScheduledAt(ci canonicalInput, st stage1State, out *DerivedSubscription) {
+// computeDeletionScheduledAt computes DeletionScheduledAt once after Stage 5
+// intents from active/settled provider_cancel actions and Stage 5 intents.
+func computeDeletionScheduledAt(
+	ci canonicalInput,
+	st stage1State,
+	out DerivedSubscription,
+	rp railPolicy,
+	providerConfirmedGone bool,
+) *time.Time {
 	if (out.Status != models.StatusEnded && !out.CancelAtPeriodEnd) ||
-		out.CollectionPolicy == models.CollectionPolicyEngine ||
+		rp.isEngine() ||
 		out.RailSubscriptionID == "" {
-		out.DeletionScheduledAt = nil
-		return
+		return nil
 	}
 	var (
 		hasCancelAction bool
@@ -1362,40 +1407,29 @@ func reconcileDeletionScheduledAt(ci canonicalInput, st stage1State, out *Derive
 	}
 	if activeCancel != nil {
 		if providerAlreadyGone(st) && st.latestObs != nil && !st.latestObs.ObservedAt.UTC().Before(activeCancel.CreatedAt.UTC()) {
-			out.DeletionScheduledAt = nil
-			return
+			return nil
 		}
-		if out.DeletionScheduledAt == nil || activeCancel.Status == "pending" {
-			if activeCancel.NextAttemptAt != nil && !activeCancel.NextAttemptAt.IsZero() {
-				t := activeCancel.NextAttemptAt.UTC()
-				out.DeletionScheduledAt = &t
-			} else {
-				t := activeCancel.CreatedAt.UTC()
-				out.DeletionScheduledAt = &t
+		if activeCancel.Status != "pending" {
+			if anchor := rp.deletionAnchor(ci, st, out, providerConfirmedGone); anchor != nil {
+				return anchor
 			}
 		}
-		return
+		if activeCancel.NextAttemptAt != nil && !activeCancel.NextAttemptAt.IsZero() {
+			t := activeCancel.NextAttemptAt.UTC()
+			return &t
+		}
+		t := activeCancel.CreatedAt.UTC()
+		return &t
 	}
-	if settledCancel || providerAlreadyGone(st) {
-		out.DeletionScheduledAt = nil
-		return
+	if settledCancel || providerAlreadyGone(st) || hasCancelAction {
+		return nil
 	}
-	if hasCancelAction || out.DeletionScheduledAt == nil {
-		out.DeletionScheduledAt = nil
-		return
-	}
-	// If no provider_cancel action exists yet and Stage 5 did not emit one, no
-	// deletion is pending.
-	hasCancelIntent := false
 	for _, intent := range out.DesiredIntents {
 		if intent.Kind == IntentProviderCancel {
-			hasCancelIntent = true
-			break
+			return rp.deletionAnchor(ci, st, out, providerConfirmedGone)
 		}
 	}
-	if !hasCancelIntent {
-		out.DeletionScheduledAt = nil
-	}
+	return nil
 }
 
 func dunningToCollectionCase(dc DerivedDunningCase) collection.Case {

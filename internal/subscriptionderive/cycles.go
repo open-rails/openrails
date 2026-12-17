@@ -169,7 +169,12 @@ func canonicalizeInput(in Input) canonicalInput {
 	})
 
 	ci.facts = dedupeByNonNilID(ci.facts, func(v Fact) uuid.UUID { return v.ID })
+	// Fact.ObservedAt is diagnostic only and never influences derivation.
+	for i := range ci.facts {
+		ci.facts[i].ObservedAt = time.Time{}
+	}
 	ci.observations = dedupeByNonNilID(ci.observations, func(v ObservationFact) uuid.UUID { return v.ID })
+	ci.observations = collapseUnchangedObservations(ci.observations, ci.facts)
 	ci.invoices = dedupeByNonNilID(ci.invoices, func(v InvoiceFact) uuid.UUID { return v.ID })
 	ci.payments = dedupeByNonNilID(ci.payments, func(v PaymentFact) uuid.UUID { return v.ID })
 	ci.attempts = dedupeByNonNilID(ci.attempts, func(v AttemptFact) uuid.UUID { return v.ID })
@@ -178,6 +183,64 @@ func canonicalizeInput(in Input) canonicalInput {
 	ci.actions = dedupeByNonNilID(ci.actions, func(v ActionFact) uuid.UUID { return v.ID })
 
 	return ci
+}
+
+// collapseUnchangedObservations deduplicates consecutive live, unpaused poll
+// observations whose schedule state is unchanged (and that do not straddle a
+// FactNoticeDisputed boundary) as well as identical-timestamp duplicates.
+// Distinct paused observations keep their IDs because a card swap can cite one.
+func collapseUnchangedObservations(obs []ObservationFact, facts []Fact) []ObservationFact {
+	if len(obs) <= 1 {
+		return obs
+	}
+	var latestDisputedAt time.Time
+	for i := range facts {
+		if facts[i].Type == FactNoticeDisputed && facts[i].EffectiveAt.UTC().After(latestDisputedAt) {
+			latestDisputedAt = facts[i].EffectiveAt.UTC()
+		}
+	}
+
+	out := make([]ObservationFact, 0, len(obs))
+	for _, cur := range obs {
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if obsSemanticEq(prev, cur) {
+				if prev.ObservedAt.Equal(cur.ObservedAt) && (!cur.Paused || prev.ID == cur.ID) {
+					continue
+				}
+				liveSteady := (prev.Status == ObsStatusActive || prev.Status == ObsStatusTrialing) && !prev.Paused
+				crossesDispute := !latestDisputedAt.IsZero() &&
+					isLiveProviderRead(cur.Source) &&
+					prev.ObservedAt.UTC().Before(latestDisputedAt) &&
+					!cur.ObservedAt.UTC().Before(latestDisputedAt)
+				if liveSteady && !crossesDispute {
+					continue
+				}
+			}
+		}
+		out = append(out, cur)
+	}
+	return out
+}
+
+func obsSemanticEq(a, b ObservationFact) bool {
+	return a.Status == b.Status &&
+		a.Paused == b.Paused &&
+		equalTimePtr(a.NextBillingAt, b.NextBillingAt) &&
+		equalTimePtr(a.PeriodStartsAt, b.PeriodStartsAt) &&
+		equalTimePtr(a.StartedAt, b.StartedAt) &&
+		equalTimePtr(a.CanceledAt, b.CanceledAt) &&
+		a.EndReason == b.EndReason &&
+		a.KeepsPaidTime == b.KeepsPaidTime &&
+		a.IntervalDays == b.IntervalDays &&
+		a.IntervalMonths == b.IntervalMonths &&
+		a.Amount == b.Amount &&
+		a.Currency == b.Currency &&
+		a.Source == b.Source &&
+		a.ExhaustiveRoster == b.ExhaustiveRoster &&
+		a.HasTransactionCoverage == b.HasTransactionCoverage &&
+		equalTimePtr(a.TransactionWindowSince, b.TransactionWindowSince) &&
+		a.RailSubscriptionID == b.RailSubscriptionID
 }
 
 // dedupeByNonNilID removes duplicate entries carrying the same non-nil UUID
@@ -392,346 +455,404 @@ func resolveStage1(ci canonicalInput) stage1State {
 	var latestOpeningAt time.Time
 
 	for _, f := range ci.facts {
-		switch f.Type {
-		case FactOpeningAgreement:
-			latestOpeningAt = f.EffectiveAt.UTC()
-			st.hasImport = false
-			st.importStatus = ""
-			st.importPeriodEnd = nil
-			st.importCancelAt = nil
-			st.importEndedAt = nil
-			st.importReason = nil
-			st.importCAPE = false
-			if p := f.Opening; p != nil {
-				if p.CollectionPolicy != "" {
-					st.collectionPolicy = p.CollectionPolicy
-				}
-				if p.Rail != "" {
-					st.rail = p.Rail
-				}
-				if p.RailSubscriptionID != "" {
-					st.railSubscriptionID = p.RailSubscriptionID
-				}
-				if p.PriceID != uuid.Nil {
-					st.priceID = p.PriceID
-				}
-				if p.ProductID != uuid.Nil {
-					st.productID = p.ProductID
-				}
-				st.quantity = cloneIntPtr(p.Quantity)
-				st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
-				st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
-				st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
-				st.awaitingMethodOpening = p.AwaitingMethod
-				if p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
-					st.hasOpeningPeriodEnd = true
-				}
-				if p.PaymentMethodID != nil {
-					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
-				}
-			}
-		case FactImportDeclared:
-			if p := f.ImportDecl; p != nil {
-				st.hasImport = true
-				if p.CollectionPolicy != "" {
-					st.collectionPolicy = p.CollectionPolicy
-				}
-				if p.Rail != "" {
-					st.rail = p.Rail
-				}
-				if p.RailSubscriptionID != "" {
-					st.railSubscriptionID = p.RailSubscriptionID
-				}
-				if p.PriceID != uuid.Nil {
-					st.priceID = p.PriceID
-				}
-				if p.ProductID != uuid.Nil {
-					st.productID = p.ProductID
-				}
-				if p.ProviderAccessDefaultSnapshot != nil {
-					st.providerAccessDefaultSnapshot = *p.ProviderAccessDefaultSnapshot
-					if *p.ProviderAccessDefaultSnapshot {
-						st.accessDurationHoursSnapshot = nil
-					} else {
-						st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
-					}
-				} else if p.AccessDurationHoursSnapshot != nil {
-					st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
-					st.providerAccessDefaultSnapshot = false
-				}
-				if p.Status != "" {
-					st.importStatus = p.Status
-				}
-				st.importPeriodEnd = cloneTimePtr(p.PeriodEnd)
-				st.importCancelAt = cloneTimePtr(p.CanceledAt)
-				st.importEndedAt = cloneTimePtr(p.EndedAt)
-				st.importReason = cloneEndReasonPtr(p.EndReason)
-				st.importCAPE = p.CancelAtPeriodEnd
-			}
-		case FactScheduleBound:
-			if p := f.ScheduleBound; p != nil {
-				if p.RailSubscriptionID != "" && !st.takeoverCompleted {
-					st.railSubscriptionID = p.RailSubscriptionID
-				}
-				if p.PspID != uuid.Nil {
-					st.pspID = p.PspID
-				}
-			}
-		case FactTakeoverCompleted:
-			if p := f.Takeover; p != nil {
-				st.takeoverActive = true
-				if p.OldRailSubscriptionID != "" {
-					st.oldRailSubIDs[p.OldRailSubscriptionID] = true
-				}
-				if st.railSubscriptionID != "" {
-					st.oldRailSubIDs[st.railSubscriptionID] = true
-				}
-				if !p.Open {
-					st.takeoverCompleted = true
-					at := f.EffectiveAt.UTC()
-					st.takeoverCompletedAt = &at
-					if p.NewCollectionPolicy != "" {
-						st.collectionPolicy = p.NewCollectionPolicy
-					} else {
-						st.collectionPolicy = models.CollectionPolicyEngine
-					}
-					if st.rail == models.RailNMI || st.rail == models.RailStripe {
-						st.railSubscriptionID = ""
-					}
-					if p.PaymentMethodID != nil {
-						st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
-					}
-				}
-			} else {
-				st.takeoverActive = true
-				st.takeoverCompleted = true
-				at := f.EffectiveAt.UTC()
-				st.takeoverCompletedAt = &at
-				if st.railSubscriptionID != "" {
-					st.oldRailSubIDs[st.railSubscriptionID] = true
-				}
-				st.collectionPolicy = models.CollectionPolicyEngine
-				if st.rail == models.RailNMI || st.rail == models.RailStripe {
-					st.railSubscriptionID = ""
-				}
-			}
-		case FactProviderReadSettled:
-			if f.ProviderRead != nil && f.ProviderRead.StartOnly {
-				continue
-			}
-			at := f.EffectiveAt.UTC()
-			if f.ProviderRead != nil && !f.ProviderRead.ReadAt.IsZero() {
-				at = f.ProviderRead.ReadAt.UTC()
-			}
-			if !at.IsZero() && (st.providerReadAt == nil || at.After(*st.providerReadAt)) {
-				t := at
-				st.providerReadAt = &t
-			}
-			if !at.IsZero() && (st.settledProviderReadAt == nil || at.After(*st.settledProviderReadAt)) {
-				t := at
-				st.settledProviderReadAt = &t
-			}
-			if f.ProviderRead != nil && f.ProviderRead.HasTransactionCoverage {
-				if !st.providerReadHasTxnCoverage {
-					st.providerReadHasTxnCoverage = true
-					st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
-				} else if f.ProviderRead.TransactionWindowSince == nil {
-					st.providerReadTxnWindowSince = nil
-				} else if st.providerReadTxnWindowSince != nil && f.ProviderRead.TransactionWindowSince.UTC().Before(*st.providerReadTxnWindowSince) {
-					st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
-				}
-			}
-		case FactProviderTermsObserved:
-			if p := f.Terms; p != nil {
-				st.providerTerms = &models.ProviderTerms{
-					Source:   p.Source,
-					PriceID:  p.PriceID,
-					Amount:   p.Amount,
-					Currency: p.Currency,
-					Hours:    p.Hours,
-					Months:   p.Months,
-				}
-				if st.priceID == uuid.Nil && p.PriceID != uuid.Nil {
-					st.priceID = p.PriceID
-				}
-				if !p.AnchorAt.IsZero() {
-					a := p.AnchorAt.UTC()
-					st.termsAnchorAt = &a
-				}
-				if !p.DueAt.IsZero() {
-					d := p.DueAt.UTC()
-					if st.termsDueAt == nil || d.After(*st.termsDueAt) {
-						st.termsDueAt = &d
-					}
-				}
-			}
-		case FactPlanChanged:
-			if p := f.PlanChange; p != nil {
-				if p.PriceID != uuid.Nil {
-					st.priceID = p.PriceID
-				}
-				if p.ProductID != uuid.Nil {
-					st.productID = p.ProductID
-				}
-				if p.Quantity != nil {
-					st.quantity = cloneIntPtr(p.Quantity)
-				}
-				if p.CalendarAnchorAt != nil {
-					st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
-				}
-				st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
-				st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
-				if st.pending != nil && st.pending.FromPriceID != uuid.Nil && st.pending.FromPriceID != st.priceID {
-					st.pending = nil
-					pMeta = nil
-				}
-			}
-		case FactScheduledChangeSet:
-			if p := f.ScheduledChange; p != nil {
-				createdAt := p.CreatedAt
-				if createdAt.IsZero() {
-					createdAt = f.EffectiveAt
-				}
-				fromPrice := p.FromPriceID
-				if fromPrice == uuid.Nil {
-					fromPrice = st.priceID
-				}
-				st.pending = &models.ScheduledChange{
-					FromPriceID:      fromPrice,
-					PriceID:          p.PriceID,
-					PublicPriceID:    p.PublicPriceID,
-					Quantity:         cloneIntPtr(p.Quantity),
-					EffectiveAt:      p.EffectiveAt.UTC(),
-					Source:           p.Source,
-					PriceMigrationID: cloneUUIDPtr(p.PriceMigrationID),
-					CreatedAt:        createdAt.UTC(),
-				}
-				pMeta = &pendingMeta{
-					productID:             p.ProductID,
-					calendarAnchorAt:      cloneTimePtr(p.CalendarAnchorAt),
-					accessDurationHours:   cloneIntPtr(p.AccessDurationHoursSnapshot),
-					providerAccessDefault: p.ProviderAccessDefaultSnapshot,
-				}
-			}
-		case FactScheduledChangeCanceled:
-			st.pending = nil
-			pMeta = nil
-		case FactScheduledChangeApplied:
-			if p := f.ScheduledChange; p != nil {
-				if p.PriceID != uuid.Nil {
-					st.priceID = p.PriceID
-				}
-				if p.ProductID != uuid.Nil {
-					st.productID = p.ProductID
-				} else if pMeta != nil && pMeta.productID != uuid.Nil {
-					st.productID = pMeta.productID
-				}
-				if p.Quantity != nil {
-					st.quantity = cloneIntPtr(p.Quantity)
-				}
-				if p.CalendarAnchorAt != nil {
-					st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
-				} else if pMeta != nil && pMeta.calendarAnchorAt != nil {
-					st.calendarAnchorAt = cloneTimePtr(pMeta.calendarAnchorAt)
-				}
-				if p.AccessDurationHoursSnapshot != nil || p.ProviderAccessDefaultSnapshot {
-					st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
-					st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
-				} else if pMeta != nil {
-					st.accessDurationHoursSnapshot = cloneIntPtr(pMeta.accessDurationHours)
-					st.providerAccessDefaultSnapshot = pMeta.providerAccessDefault
-				}
-			} else if st.pending != nil {
-				st.priceID = st.pending.PriceID
-				if st.pending.Quantity != nil {
-					st.quantity = cloneIntPtr(st.pending.Quantity)
-				}
-				if pMeta != nil {
-					if pMeta.productID != uuid.Nil {
-						st.productID = pMeta.productID
-					}
-					if pMeta.calendarAnchorAt != nil {
-						st.calendarAnchorAt = cloneTimePtr(pMeta.calendarAnchorAt)
-					}
-					st.accessDurationHoursSnapshot = cloneIntPtr(pMeta.accessDurationHours)
-					st.providerAccessDefaultSnapshot = pMeta.providerAccessDefault
-				}
-			}
-			st.pending = nil
-			pMeta = nil
-		case FactPaymentMethodUpdated:
-			if p := f.PaymentMethod; p != nil {
-				if p.PaymentMethodID != nil {
-					st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
-					st.awaitingMethodOpening = false
-				} else if p.Clear {
-					st.paymentMethodID = nil
-				}
-				if p.Replaced {
-					st.activeAdvice = ""
-					st.activeAdviceAt = time.Time{}
-					st.awaitingMethodOpening = false
-				}
-			}
-		case FactRecurringAgreementRestored:
-			st.awaitingMethodOpening = false
-		case FactCardAdviceObserved:
-			if p := f.CardAdvice; p != nil {
-				st.activeAdvice = p.Reason
-				if p.Reason == "" {
-					st.activeAdviceAt = time.Time{}
-				} else {
-					st.activeAdviceAt = f.EffectiveAt.UTC()
-				}
-			}
-		case FactRenewalReanchored:
-			if p := f.RenewalReanchored; p != nil && (p.CalendarAnchor || st.calendarAnchorAt != nil) && st.collectionPolicy == models.CollectionPolicyEngine {
-				at := p.At
-				if at.IsZero() {
-					at = f.EffectiveAt
-				}
-				t := at.UTC()
-				st.calendarAnchorAt = &t
-			}
-		case FactPruned:
-			at := f.EffectiveAt.UTC()
-			if f.Pruned != nil && !f.Pruned.DeletedAt.IsZero() {
-				at = f.Pruned.DeletedAt.UTC()
-			}
-			st.deletedAt = &at
-		}
+		applyStage1Fact(&st, &pMeta, &latestOpeningAt, f)
 	}
 
-	// If a scheduled change was never explicitly marked applied via FactScheduledChangeApplied
-	// but a paid renewal invoice billed the target price at/after EffectiveAt, reflect it.
-	if st.pending != nil {
-		for _, inv := range ci.invoices {
-			if inv.Status != "paid" || inv.Reversed {
-				continue
-			}
-			if inv.PriceID != uuid.Nil && inv.PriceID == st.pending.PriceID &&
-				inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.UTC().Before(st.pending.EffectiveAt) {
-				st.priceID = st.pending.PriceID
-				if inv.ProductID != uuid.Nil {
-					st.productID = inv.ProductID
-				} else if pMeta != nil && pMeta.productID != uuid.Nil {
-					st.productID = pMeta.productID
-				}
-				if inv.Quantity != nil {
-					st.quantity = cloneIntPtr(inv.Quantity)
-				} else if st.pending.Quantity != nil {
-					st.quantity = cloneIntPtr(st.pending.Quantity)
-				}
-				st.pending = nil
-				pMeta = nil
+	applyPaidScheduledChange(&st, &pMeta, ci.invoices)
+	applyImportBooksStage1(&st, ci.importBooks, latestOpeningAt)
+
+	rp := railPolicyFor(st.collectionPolicy, st.rail)
+
+	// Non-engine calendar anchor is disallowed by DB invariant.
+	if !rp.isEngine() {
+		st.calendarAnchorAt = nil
+	}
+	if st.providerAccessDefaultSnapshot {
+		st.accessDurationHoursSnapshot = nil
+	}
+
+	// Filter provider observations (suppressing old NMI schedule death during/after takeover).
+	rp.filterObservations(&st, ci.observations)
+	if len(st.activeObs) > 0 {
+		last := st.activeObs[len(st.activeObs)-1]
+		st.latestObs = &last
+		for i := len(st.activeObs) - 1; i >= 0; i-- {
+			o := st.activeObs[i]
+			if (o.Status == ObsStatusActive || o.Status == ObsStatusTrialing) && !o.Paused {
+				cp := o
+				st.latestLiveObs = &cp
 				break
 			}
 		}
 	}
 
+	// Resolve known billing cycle: active price cadence -> ProviderTerms -> Observation interval.
+	st.cycle = resolveCycle(ci, st, rp)
+
+	// Resolve StartedAt as min valid evidence <= Now (never future).
+	st.statedStartedAt, st.startedAt = resolveStartedAt(ci, st, rp)
+
+	return st
+}
+
+func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time.Time, f Fact) {
+	switch f.Type {
+	case FactOpeningAgreement:
+		*latestOpeningAt = f.EffectiveAt.UTC()
+		st.hasImport = false
+		st.importStatus = ""
+		st.importPeriodEnd = nil
+		st.importCancelAt = nil
+		st.importEndedAt = nil
+		st.importReason = nil
+		st.importCAPE = false
+		if p := f.Opening; p != nil {
+			if p.CollectionPolicy != "" {
+				st.collectionPolicy = p.CollectionPolicy
+			}
+			if p.Rail != "" {
+				st.rail = p.Rail
+			}
+			if p.RailSubscriptionID != "" {
+				st.railSubscriptionID = p.RailSubscriptionID
+			}
+			if p.PriceID != uuid.Nil {
+				st.priceID = p.PriceID
+			}
+			if p.ProductID != uuid.Nil {
+				st.productID = p.ProductID
+			}
+			st.quantity = cloneIntPtr(p.Quantity)
+			st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
+			st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+			st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
+			st.awaitingMethodOpening = p.AwaitingMethod
+			if p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
+				st.hasOpeningPeriodEnd = true
+			}
+			if p.PaymentMethodID != nil {
+				st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+			}
+		}
+	case FactImportDeclared:
+		if p := f.ImportDecl; p != nil {
+			st.hasImport = true
+			if p.CollectionPolicy != "" {
+				st.collectionPolicy = p.CollectionPolicy
+			}
+			if p.Rail != "" {
+				st.rail = p.Rail
+			}
+			if p.RailSubscriptionID != "" {
+				st.railSubscriptionID = p.RailSubscriptionID
+			}
+			if p.PriceID != uuid.Nil {
+				st.priceID = p.PriceID
+			}
+			if p.ProductID != uuid.Nil {
+				st.productID = p.ProductID
+			}
+			if p.ProviderAccessDefaultSnapshot != nil {
+				st.providerAccessDefaultSnapshot = *p.ProviderAccessDefaultSnapshot
+				if *p.ProviderAccessDefaultSnapshot {
+					st.accessDurationHoursSnapshot = nil
+				} else {
+					st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+				}
+			} else if p.AccessDurationHoursSnapshot != nil {
+				st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+				st.providerAccessDefaultSnapshot = false
+			}
+			if p.Status != "" {
+				st.importStatus = p.Status
+			}
+			st.importPeriodEnd = cloneTimePtr(p.PeriodEnd)
+			st.importCancelAt = cloneTimePtr(p.CanceledAt)
+			st.importEndedAt = cloneTimePtr(p.EndedAt)
+			st.importReason = cloneEndReasonPtr(p.EndReason)
+			st.importCAPE = p.CancelAtPeriodEnd
+		}
+	case FactScheduleBound:
+		if p := f.ScheduleBound; p != nil {
+			if p.RailSubscriptionID != "" && !st.takeoverCompleted {
+				st.railSubscriptionID = p.RailSubscriptionID
+			}
+			if p.PspID != uuid.Nil {
+				st.pspID = p.PspID
+			}
+		}
+	case FactTakeoverCompleted:
+		applyTakeoverFact(st, f)
+	case FactProviderReadSettled:
+		applyProviderReadSettledFact(st, f)
+	case FactProviderTermsObserved:
+		if p := f.Terms; p != nil {
+			st.providerTerms = &models.ProviderTerms{
+				Source:   p.Source,
+				PriceID:  p.PriceID,
+				Amount:   p.Amount,
+				Currency: p.Currency,
+				Hours:    p.Hours,
+				Months:   p.Months,
+			}
+			if st.priceID == uuid.Nil && p.PriceID != uuid.Nil {
+				st.priceID = p.PriceID
+			}
+			if !p.AnchorAt.IsZero() {
+				a := p.AnchorAt.UTC()
+				st.termsAnchorAt = &a
+			}
+			if !p.DueAt.IsZero() {
+				d := p.DueAt.UTC()
+				if st.termsDueAt == nil || d.After(*st.termsDueAt) {
+					st.termsDueAt = &d
+				}
+			}
+		}
+	case FactPlanChanged:
+		if p := f.PlanChange; p != nil {
+			if p.PriceID != uuid.Nil {
+				st.priceID = p.PriceID
+			}
+			if p.ProductID != uuid.Nil {
+				st.productID = p.ProductID
+			}
+			if p.Quantity != nil {
+				st.quantity = cloneIntPtr(p.Quantity)
+			}
+			if p.CalendarAnchorAt != nil {
+				st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
+			}
+			st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+			st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
+			if st.pending != nil && st.pending.FromPriceID != uuid.Nil && st.pending.FromPriceID != st.priceID {
+				st.pending = nil
+				*pMeta = nil
+			}
+		}
+	case FactScheduledChangeSet:
+		if p := f.ScheduledChange; p != nil {
+			createdAt := p.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = f.EffectiveAt
+			}
+			fromPrice := p.FromPriceID
+			if fromPrice == uuid.Nil {
+				fromPrice = st.priceID
+			}
+			st.pending = &models.ScheduledChange{
+				FromPriceID:      fromPrice,
+				PriceID:          p.PriceID,
+				PublicPriceID:    p.PublicPriceID,
+				Quantity:         cloneIntPtr(p.Quantity),
+				EffectiveAt:      p.EffectiveAt.UTC(),
+				Source:           p.Source,
+				PriceMigrationID: cloneUUIDPtr(p.PriceMigrationID),
+				CreatedAt:        createdAt.UTC(),
+			}
+			*pMeta = &pendingMeta{
+				productID:             p.ProductID,
+				calendarAnchorAt:      cloneTimePtr(p.CalendarAnchorAt),
+				accessDurationHours:   cloneIntPtr(p.AccessDurationHoursSnapshot),
+				providerAccessDefault: p.ProviderAccessDefaultSnapshot,
+			}
+		}
+	case FactScheduledChangeCanceled:
+		st.pending = nil
+		*pMeta = nil
+	case FactScheduledChangeApplied:
+		applyScheduledChangeAppliedFact(st, *pMeta, f.ScheduledChange)
+		st.pending = nil
+		*pMeta = nil
+	case FactPaymentMethodUpdated:
+		if p := f.PaymentMethod; p != nil {
+			if p.PaymentMethodID != nil {
+				st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+				st.awaitingMethodOpening = false
+			} else if p.Clear {
+				st.paymentMethodID = nil
+			}
+			if p.Replaced {
+				st.activeAdvice = ""
+				st.activeAdviceAt = time.Time{}
+				st.awaitingMethodOpening = false
+			}
+		}
+	case FactRecurringAgreementRestored:
+		st.awaitingMethodOpening = false
+	case FactCardAdviceObserved:
+		if p := f.CardAdvice; p != nil {
+			st.activeAdvice = p.Reason
+			if p.Reason == "" {
+				st.activeAdviceAt = time.Time{}
+			} else {
+				st.activeAdviceAt = f.EffectiveAt.UTC()
+			}
+		}
+	case FactRenewalReanchored:
+		if p := f.RenewalReanchored; p != nil && (p.CalendarAnchor || st.calendarAnchorAt != nil) && st.collectionPolicy == models.CollectionPolicyEngine {
+			at := p.At
+			if at.IsZero() {
+				at = f.EffectiveAt
+			}
+			t := at.UTC()
+			st.calendarAnchorAt = &t
+		}
+	case FactPruned:
+		at := f.EffectiveAt.UTC()
+		if f.Pruned != nil && !f.Pruned.DeletedAt.IsZero() {
+			at = f.Pruned.DeletedAt.UTC()
+		}
+		st.deletedAt = &at
+	}
+}
+
+func applyTakeoverFact(st *stage1State, f Fact) {
+	st.takeoverActive = true
+	if p := f.Takeover; p != nil {
+		if p.OldRailSubscriptionID != "" {
+			st.oldRailSubIDs[p.OldRailSubscriptionID] = true
+		}
+		if st.railSubscriptionID != "" {
+			st.oldRailSubIDs[st.railSubscriptionID] = true
+		}
+		if p.Open {
+			return
+		}
+		st.takeoverCompleted = true
+		at := f.EffectiveAt.UTC()
+		st.takeoverCompletedAt = &at
+		if p.NewCollectionPolicy != "" {
+			st.collectionPolicy = p.NewCollectionPolicy
+		} else {
+			st.collectionPolicy = models.CollectionPolicyEngine
+		}
+		if st.rail == models.RailNMI || st.rail == models.RailStripe {
+			st.railSubscriptionID = ""
+		}
+		if p.PaymentMethodID != nil {
+			st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+		}
+		return
+	}
+	st.takeoverCompleted = true
+	at := f.EffectiveAt.UTC()
+	st.takeoverCompletedAt = &at
+	if st.railSubscriptionID != "" {
+		st.oldRailSubIDs[st.railSubscriptionID] = true
+	}
+	st.collectionPolicy = models.CollectionPolicyEngine
+	if st.rail == models.RailNMI || st.rail == models.RailStripe {
+		st.railSubscriptionID = ""
+	}
+}
+
+func applyProviderReadSettledFact(st *stage1State, f Fact) {
+	if f.ProviderRead != nil && f.ProviderRead.StartOnly {
+		return
+	}
+	at := f.EffectiveAt.UTC()
+	if f.ProviderRead != nil && !f.ProviderRead.ReadAt.IsZero() {
+		at = f.ProviderRead.ReadAt.UTC()
+	}
+	if !at.IsZero() && (st.providerReadAt == nil || at.After(*st.providerReadAt)) {
+		t := at
+		st.providerReadAt = &t
+	}
+	if !at.IsZero() && (st.settledProviderReadAt == nil || at.After(*st.settledProviderReadAt)) {
+		t := at
+		st.settledProviderReadAt = &t
+	}
+	if f.ProviderRead != nil && f.ProviderRead.HasTransactionCoverage {
+		if !st.providerReadHasTxnCoverage {
+			st.providerReadHasTxnCoverage = true
+			st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
+		} else if f.ProviderRead.TransactionWindowSince == nil {
+			st.providerReadTxnWindowSince = nil
+		} else if st.providerReadTxnWindowSince != nil && f.ProviderRead.TransactionWindowSince.UTC().Before(*st.providerReadTxnWindowSince) {
+			st.providerReadTxnWindowSince = cloneTimePtr(f.ProviderRead.TransactionWindowSince)
+		}
+	}
+}
+
+func applyScheduledChangeAppliedFact(st *stage1State, pMeta *pendingMeta, p *ScheduledChangePayload) {
+	if p != nil {
+		if p.PriceID != uuid.Nil {
+			st.priceID = p.PriceID
+		}
+		if p.ProductID != uuid.Nil {
+			st.productID = p.ProductID
+		} else if pMeta != nil && pMeta.productID != uuid.Nil {
+			st.productID = pMeta.productID
+		}
+		if p.Quantity != nil {
+			st.quantity = cloneIntPtr(p.Quantity)
+		}
+		if p.CalendarAnchorAt != nil {
+			st.calendarAnchorAt = cloneTimePtr(p.CalendarAnchorAt)
+		} else if pMeta != nil && pMeta.calendarAnchorAt != nil {
+			st.calendarAnchorAt = cloneTimePtr(pMeta.calendarAnchorAt)
+		}
+		if p.AccessDurationHoursSnapshot != nil || p.ProviderAccessDefaultSnapshot {
+			st.accessDurationHoursSnapshot = cloneIntPtr(p.AccessDurationHoursSnapshot)
+			st.providerAccessDefaultSnapshot = p.ProviderAccessDefaultSnapshot
+		} else if pMeta != nil {
+			st.accessDurationHoursSnapshot = cloneIntPtr(pMeta.accessDurationHours)
+			st.providerAccessDefaultSnapshot = pMeta.providerAccessDefault
+		}
+		return
+	}
+	if st.pending == nil {
+		return
+	}
+	st.priceID = st.pending.PriceID
+	if st.pending.Quantity != nil {
+		st.quantity = cloneIntPtr(st.pending.Quantity)
+	}
+	if pMeta != nil {
+		if pMeta.productID != uuid.Nil {
+			st.productID = pMeta.productID
+		}
+		if pMeta.calendarAnchorAt != nil {
+			st.calendarAnchorAt = cloneTimePtr(pMeta.calendarAnchorAt)
+		}
+		st.accessDurationHoursSnapshot = cloneIntPtr(pMeta.accessDurationHours)
+		st.providerAccessDefaultSnapshot = pMeta.providerAccessDefault
+	}
+}
+
+func applyPaidScheduledChange(st *stage1State, pMeta **pendingMeta, invoices []InvoiceFact) {
+	if st.pending == nil {
+		return
+	}
+	for _, inv := range invoices {
+		if inv.Status != "paid" || inv.Reversed {
+			continue
+		}
+		if inv.PriceID != uuid.Nil && inv.PriceID == st.pending.PriceID &&
+			inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.UTC().Before(st.pending.EffectiveAt) {
+			st.priceID = st.pending.PriceID
+			if inv.ProductID != uuid.Nil {
+				st.productID = inv.ProductID
+			} else if *pMeta != nil && (*pMeta).productID != uuid.Nil {
+				st.productID = (*pMeta).productID
+			}
+			if inv.Quantity != nil {
+				st.quantity = cloneIntPtr(inv.Quantity)
+			} else if st.pending.Quantity != nil {
+				st.quantity = cloneIntPtr(st.pending.Quantity)
+			}
+			st.pending = nil
+			*pMeta = nil
+			return
+		}
+	}
+}
+
+func applyImportBooksStage1(st *stage1State, importBooks []ImportBookFact, latestOpeningAt time.Time) {
 	// The latest book fills gaps in the import baseline unless a later opening supersedes it.
-	if n := len(ci.importBooks); n > 0 && !ci.importBooks[n-1].DeclaredAt.Before(latestOpeningAt) {
-		ib := ci.importBooks[n-1]
+	if n := len(importBooks); n > 0 && !importBooks[n-1].DeclaredAt.Before(latestOpeningAt) {
+		ib := importBooks[n-1]
 		st.hasImport = true
 		if st.importStatus == "" {
 			st.importStatus = ib.Status
@@ -755,8 +876,8 @@ func resolveStage1(ci canonicalInput) stage1State {
 
 	// Use the first active book, or the latest declaration for ended imports.
 	var earliestActive *ImportBookFact
-	for i := range ci.importBooks {
-		book := &ci.importBooks[i]
+	for i := range importBooks {
+		book := &importBooks[i]
 		if book.FirstActiveAsOf != nil && (earliestActive == nil || book.FirstActiveAsOf.Before(*earliestActive.FirstActiveAsOf)) {
 			earliestActive = book
 		}
@@ -764,67 +885,18 @@ func resolveStage1(ci canonicalInput) stage1State {
 	if earliestActive != nil {
 		st.bookCutover = earliestActive.FirstActiveAsOf.UTC()
 		st.bookAccessEnd = cloneTimePtr(earliestActive.BookAccessEnd)
-	} else if len(ci.importBooks) > 0 {
-		book := ci.importBooks[len(ci.importBooks)-1]
+	} else if len(importBooks) > 0 {
+		book := importBooks[len(importBooks)-1]
 		st.bookCutover = book.DeclaredAt.UTC()
 		st.bookAccessEnd = cloneTimePtr(book.BookAccessEnd)
 	}
-
-	// Non-engine calendar anchor is disallowed by DB invariant.
-	if st.collectionPolicy != models.CollectionPolicyEngine {
-		st.calendarAnchorAt = nil
-	}
-	if st.providerAccessDefaultSnapshot {
-		st.accessDurationHoursSnapshot = nil
-	}
-
-	// Filter provider observations (suppressing old NMI schedule death during/after takeover).
-	for _, obs := range ci.observations {
-		if st.takeoverActive && st.rail == models.RailNMI {
-			isOldSchedule := obs.RailSubscriptionID != "" && st.oldRailSubIDs[obs.RailSubscriptionID]
-			isDeadObs := obs.Status == ObsStatusCanceled || obs.Status == ObsStatusExpired || obs.Status == ObsStatusAbsent
-			if isOldSchedule || isDeadObs {
-				continue
-			}
-		}
-		if st.takeoverCompleted && st.collectionPolicy == models.CollectionPolicyEngine {
-			// After takeover to engine, provider schedule observations no longer govern.
-			continue
-		}
-		st.activeObs = append(st.activeObs, obs)
-		isReadSnapshot := obs.Source != "webhook" && obs.Source != "action" && obs.Source != "history"
-		if isReadSnapshot && !obs.ObservedAt.IsZero() && (st.providerReadAt == nil || obs.ObservedAt.UTC().After(*st.providerReadAt)) {
-			t := obs.ObservedAt.UTC()
-			st.providerReadAt = &t
-		}
-	}
-	if len(st.activeObs) > 0 {
-		last := st.activeObs[len(st.activeObs)-1]
-		st.latestObs = &last
-		for i := len(st.activeObs) - 1; i >= 0; i-- {
-			o := st.activeObs[i]
-			if (o.Status == ObsStatusActive || o.Status == ObsStatusTrialing) && !o.Paused {
-				cp := o
-				st.latestLiveObs = &cp
-				break
-			}
-		}
-	}
-
-	// Resolve known billing cycle: active price cadence -> ProviderTerms -> Observation interval.
-	st.cycle = resolveCycle(ci, st)
-
-	// Resolve StartedAt as min valid evidence <= Now (never future).
-	st.statedStartedAt, st.startedAt = resolveStartedAt(ci, st)
-
-	return st
 }
 
-func resolveCycle(ci canonicalInput, st stage1State) billingCycle {
+func resolveCycle(ci canonicalInput, st stage1State, rp railPolicy) billingCycle {
 	// Accepted provider terms govern recurring cadence on provider-billed
 	// schedules even when catalog price metadata still reflects an older or
 	// introductory interval.
-	if st.collectionPolicy != models.CollectionPolicyEngine && st.providerTerms != nil &&
+	if rp.preferProviderTermsCycle() && st.providerTerms != nil &&
 		(st.providerTerms.PriceID == uuid.Nil || st.priceID == uuid.Nil || st.providerTerms.PriceID == st.priceID) {
 		c := billingCycle{hours: st.providerTerms.Hours, months: st.providerTerms.Months}
 		if c.known() {
@@ -862,13 +934,10 @@ func resolveCycle(ci canonicalInput, st stage1State) billingCycle {
 }
 
 func cycleAnchorOf(st stage1State) *time.Time {
-	if st.collectionPolicy == models.CollectionPolicyEngine {
-		return st.calendarAnchorAt
-	}
-	return st.termsAnchorAt
+	return railPolicyFor(st.collectionPolicy, st.rail).cycleAnchor(st)
 }
 
-func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, effective *time.Time) {
+func resolveStartedAt(ci canonicalInput, st stage1State, rp railPolicy) (stated *time.Time, effective *time.Time) {
 	now := ci.now
 	var best *time.Time
 	consider := func(t *time.Time) {
@@ -885,7 +954,7 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 		}
 	}
 
-	unreadProviderImport := st.hasImport && st.providerReadAt == nil && st.collectionPolicy != models.CollectionPolicyEngine
+	unreadProviderImport := st.hasImport && st.providerReadAt == nil && !rp.isEngine()
 	for _, f := range ci.facts {
 		switch f.Type {
 		case FactOpeningAgreement:
@@ -944,7 +1013,7 @@ func resolveStartedAt(ci canonicalInput, st stage1State) (stated *time.Time, eff
 	// Ensure engine subscriptions fall back to CreatedAt; provider-managed
 	// subscriptions with ProviderReadAt != nil fall through to clampInvariants
 	// so earlier derived period/cancel/end timestamps take precedence.
-	if best == nil && st.collectionPolicy == models.CollectionPolicyEngine {
+	if best == nil && rp.isEngine() {
 		if !ci.in.CreatedAt.IsZero() {
 			t := ci.in.CreatedAt
 			consider(&t)
@@ -973,7 +1042,7 @@ type stage2Result struct {
 // computes UnpaidCycleDue explicitly separate from PaidThrough.
 //
 // Ironclad invariant: NMI next_billing_at alone NEVER creates a PaidSpan.
-func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
+func resolveStage2(ci canonicalInput, st stage1State, rp railPolicy) stage2Result {
 	res := stage2Result{
 		reversedPaymentIDs: make(map[uuid.UUID]bool),
 	}
@@ -1022,6 +1091,48 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 	isUndatedImport := st.hasImport && st.importPeriodEnd == nil && !st.hasOpeningPeriodEnd
 
 	// 1. Paid unreversed invoices (all policies; covers $0 and full prepaid credit).
+	paidInvoiceIDs, paidInvoiceByID := addPaidInvoiceSpans(ci, st, rp, settledPayments, failedAttempts, isUndatedImport, &res.latestSettledPaymentAt, addSpan)
+
+	// 2. Settled unreversed payments (all policies).
+	addSettledPaymentSpans(st, rp, settledPayments, paidInvoiceByID, failedAttempts, isUndatedImport, addSpan)
+
+	// 3. Common fact-sourced PaidSpans (all policies).
+	addCommonFactSpans(ci.facts, addSpan)
+
+	// 4. Policy- and rail-specific PaidSpans.
+	rp.addPolicySpans(ci, st, stage2PolicyCtx{
+		hasSettledPayment: len(settledPayments) > 0,
+		hasPaidInvoice:    len(paidInvoiceIDs) > 0,
+		hasDeclines:       len(failedAttempts) > 0,
+		currentSpanCount:  len(res.spans),
+	}, addSpan)
+
+	// Canonical sort of PaidSpans.
+	slices.SortFunc(res.spans, comparePaidSpan)
+
+	// Select latest valid PaidSpan -> CurrentPeriodStartsAt, CurrentPeriodEndsAt.
+	if _, latest := latestValidSpan(res.spans); latest != nil {
+		e := latest.End
+		res.paidThrough = &e
+		res.periodStart = cloneTimePtr(latest.Start)
+	}
+
+	// Compute UnpaidCycleDue explicitly separate from PaidThrough.
+	res.unpaidCycleDue = computeUnpaidCycleDue(ci, st, rp, res, failedAttempts)
+
+	return res
+}
+
+func addPaidInvoiceSpans(
+	ci canonicalInput,
+	st stage1State,
+	rp railPolicy,
+	settledPayments []PaymentFact,
+	failedAttempts []AttemptFact,
+	isUndatedImport bool,
+	latestSettledPaymentAt *time.Time,
+	addSpan func(PaidSpan),
+) (map[uuid.UUID]bool, map[uuid.UUID]InvoiceFact) {
 	paidInvoiceCount := 0
 	latestPaidInvoiceIdx := -1
 	for i := range ci.invoices {
@@ -1039,8 +1150,8 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		evAt := invoiceEffectiveAt(inv)
 		if inv.PaidAt != nil && !inv.PaidAt.IsZero() {
 			evAt = inv.PaidAt.UTC()
-			if evAt.After(res.latestSettledPaymentAt) {
-				res.latestSettledPaymentAt = evAt
+			if evAt.After(*latestSettledPaymentAt) {
+				*latestSettledPaymentAt = evAt
 			}
 		}
 		isLatestInv := i == latestPaidInvoiceIdx
@@ -1056,12 +1167,12 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 		}
 		if inv.PeriodEndsAt != nil && !inv.PeriodEndsAt.IsZero() {
 			end := inv.PeriodEndsAt.UTC()
-			if st.collectionPolicy == models.CollectionPolicyNMISchedule && inv.SourceKind == "provider_pre_schedule" {
+			if inv.SourceKind == "provider_pre_schedule" {
 				start := evAt
 				if inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {
 					start = inv.PeriodStartsAt.UTC()
 				}
-				aligned := alignNMIPaidSpanEnd(st, start, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
+				aligned := rp.alignPaidSpanEnd(st, start, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
 				if !aligned.Equal(end) {
 					end = aligned
 					inv.PeriodEndsAt = &aligned
@@ -1081,11 +1192,14 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			})
 		} else if !evAt.IsZero() && st.cycle.known() {
 			s := evAt
-			end := st.cycle.addAnchored(cycleAnchorOf(st), s, 1)
-			if st.collectionPolicy == models.CollectionPolicyNMISchedule && inv.SourceKind == "provider_pre_schedule" {
-				end = alignNMIPaidSpanEnd(st, s, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
-				inv.PeriodStartsAt = &s
-				inv.PeriodEndsAt = &end
+			end := st.cycle.addAnchored(rp.cycleAnchor(st), s, 1)
+			if inv.SourceKind == "provider_pre_schedule" {
+				aligned := rp.alignPaidSpanEnd(st, s, end, isLatestInv, isInitialInv, isUndatedImport, failedAttempts)
+				if !aligned.Equal(end) || st.collectionPolicy == models.CollectionPolicyNMISchedule {
+					end = aligned
+					inv.PeriodStartsAt = &s
+					inv.PeriodEndsAt = &end
+				}
 			}
 			id := inv.ID
 			paidInvoiceIDs[id] = true
@@ -1101,8 +1215,18 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			})
 		}
 	}
+	return paidInvoiceIDs, paidInvoiceByID
+}
 
-	// 2. Settled unreversed payments (all policies).
+func addSettledPaymentSpans(
+	st stage1State,
+	rp railPolicy,
+	settledPayments []PaymentFact,
+	paidInvoiceByID map[uuid.UUID]InvoiceFact,
+	failedAttempts []AttemptFact,
+	isUndatedImport bool,
+	addSpan func(PaidSpan),
+) {
 	for idx, p := range settledPayments {
 		pid := p.ID
 		if p.InvoiceID != nil {
@@ -1137,12 +1261,10 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			continue
 		}
 		s := p.OccurredAt.UTC()
-		e := st.cycle.addAnchored(cycleAnchorOf(st), s, 1)
-		if st.collectionPolicy == models.CollectionPolicyNMISchedule {
-			isLatest := idx == len(settledPayments)-1
-			isInitial := len(settledPayments) <= 1
-			e = alignNMIPaidSpanEnd(st, s, e, isLatest, isInitial, isUndatedImport, failedAttempts)
-		}
+		e := st.cycle.addAnchored(rp.cycleAnchor(st), s, 1)
+		isLatest := idx == len(settledPayments)-1
+		isInitial := len(settledPayments) <= 1
+		e = rp.alignPaidSpanEnd(st, s, e, isLatest, isInitial, isUndatedImport, failedAttempts)
 
 		addSpan(PaidSpan{
 			Start:        &s,
@@ -1155,268 +1277,32 @@ func resolveStage2(ci canonicalInput, st stage1State) stage2Result {
 			FromPayment:  true,
 		})
 	}
+}
 
-	// 3. Policy-specific PaidSpans.
-	switch st.collectionPolicy {
-	case models.CollectionPolicyEngine:
-		for _, f := range ci.facts {
-			switch f.Type {
-			case FactOpeningAgreement:
-				if p := f.Opening; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
-					addSpan(PaidSpan{
-						Start:      cloneTimePtr(p.PeriodStart),
-						End:        p.PeriodEnd.UTC(),
-						Source:     "opening_agreement",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			case FactPlanChanged:
-				if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
-					addSpan(PaidSpan{
-						Start:      cloneTimePtr(p.PeriodStart),
-						End:        p.PeriodEnd.UTC(),
-						Source:     "plan_changed",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			case FactRenewalReanchored:
-				if p := f.RenewalReanchored; p != nil {
-					at := p.At
-					if at.IsZero() {
-						at = f.EffectiveAt
-					}
-					at = at.UTC()
-					start := cloneTimePtr(p.NewPeriodStart)
-					if start == nil && st.cycle.known() {
-						s := st.cycle.add(at, -1)
-						start = &s
-					}
-					addSpan(PaidSpan{
-						Start:      start,
-						End:        at,
-						Source:     "renewal_reanchored",
-						EvidenceAt: at,
-					})
-				}
-			case FactReinstateRequested:
-				if p := f.Reinstate; p != nil && p.PeriodEnd.After(p.PeriodStart) {
-					s := p.PeriodStart.UTC()
-					addSpan(PaidSpan{
-						Start:      &s,
-						End:        p.PeriodEnd.UTC(),
-						Source:     "reinstate_requested",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			}
-		}
-
-	case models.CollectionPolicyNMISchedule:
-		for _, f := range ci.facts {
-			switch f.Type {
-			case FactPlanChanged:
-				if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
-					addSpan(PaidSpan{
-						Start:      cloneTimePtr(p.PeriodStart),
-						End:        p.PeriodEnd.UTC(),
-						Source:     "plan_changed",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			case FactReinstateRequested:
-				if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
-					s := f.Reinstate.PeriodStart.UTC()
-					addSpan(PaidSpan{
-						Start:      &s,
-						End:        f.Reinstate.PeriodEnd.UTC(),
-						Source:     "reinstate_requested",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			}
-		}
-
-		// Unread import provisional baseline: dropped automatically once ProviderReadAt != nil,
-		// except imported cancel_at_period_end rows that have no other proven spans yet.
-		if st.providerReadAt == nil || (st.hasImport && st.importCAPE && len(res.spans) == 0) {
-			addUnreadImportSpans(ci, addSpan)
-		}
-		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
-
-		// Delayed-start NMI schedule: zero payments + zero declines + start_date >= truncDay(Now) + next > Now.
-		if len(settledPayments) == 0 && len(failedAttempts) == 0 && st.latestLiveObs != nil &&
-			st.latestLiveObs.NextBillingAt != nil && st.latestLiveObs.NextBillingAt.UTC().After(ci.now) {
-			next := st.latestLiveObs.NextBillingAt.UTC()
-			today := ci.now.Truncate(24 * time.Hour)
-			if st.latestLiveObs.StartedAt != nil && !st.latestLiveObs.StartedAt.UTC().Before(today) {
-				start := ci.now
-				if st.cycle.known() {
-					if cs := st.cycle.add(next, -1); cs.Before(next) && !cs.After(ci.now) {
-						start = cs
-					}
-				}
-				if st.statedStartedAt != nil {
-					s := st.statedStartedAt.UTC()
-					if !s.After(ci.now) && s.Before(next) && s.After(start) {
-						start = s
-					}
-				}
-				if st.latestLiveObs.StartedAt != nil {
-					s := st.latestLiveObs.StartedAt.UTC()
-					if !s.After(ci.now) && s.Before(next) && s.After(start) {
-						start = s
-					}
-				}
+func addCommonFactSpans(facts []Fact, addSpan func(PaidSpan)) {
+	for _, f := range facts {
+		switch f.Type {
+		case FactPlanChanged:
+			if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
 				addSpan(PaidSpan{
-					Start:      &start,
-					End:        next,
-					Source:     "nmi_delayed_start",
-					EvidenceAt: st.latestLiveObs.ObservedAt.UTC(),
+					Start:      cloneTimePtr(p.PeriodStart),
+					End:        p.PeriodEnd.UTC(),
+					Source:     "plan_changed",
+					EvidenceAt: f.EffectiveAt.UTC(),
+				})
+			}
+		case FactReinstateRequested:
+			if p := f.Reinstate; p != nil && p.PeriodEnd.After(p.PeriodStart) {
+				s := p.PeriodStart.UTC()
+				addSpan(PaidSpan{
+					Start:      &s,
+					End:        p.PeriodEnd.UTC(),
+					Source:     "reinstate_requested",
+					EvidenceAt: f.EffectiveAt.UTC(),
 				})
 			}
 		}
-
-		// Long-cycle NMI schedule: zero declines + cycleStart < Now - 35d + HistoryCursor <= cycleStart.
-		if len(failedAttempts) == 0 && st.cycle.known() {
-			if nextPtr := liveScheduleNextBilling(st); nextPtr != nil && nextPtr.UTC().After(ci.now) {
-				next := nextPtr.UTC()
-				cycleStart := st.cycle.add(next, -1)
-				if st.statedStartedAt != nil && st.statedStartedAt.After(cycleStart) && st.statedStartedAt.Before(next) {
-					cycleStart = *st.statedStartedAt
-				}
-				hotCutoff := ci.now.Add(-LongCycleLookback)
-				if cycleStart.Before(hotCutoff) && ci.in.Controls.HistoryCursor != nil && !ci.in.Controls.HistoryCursor.UTC().After(cycleStart) {
-					evAt := ci.now
-					if st.latestLiveObs != nil && !st.latestLiveObs.ObservedAt.IsZero() {
-						evAt = st.latestLiveObs.ObservedAt.UTC()
-					} else if st.providerReadAt != nil {
-						evAt = st.providerReadAt.UTC()
-					}
-					addSpan(PaidSpan{
-						Start:      &cycleStart,
-						End:        next,
-						Source:     "nmi_long_cycle",
-						EvidenceAt: evAt,
-					})
-				}
-			}
-		}
-
-	case models.CollectionPolicyProvider:
-		for _, f := range ci.facts {
-			switch f.Type {
-			case FactPlanChanged:
-				if p := f.PlanChange; p != nil && p.PeriodEnd != nil && !p.PeriodEnd.IsZero() {
-					addSpan(PaidSpan{
-						Start:      cloneTimePtr(p.PeriodStart),
-						End:        p.PeriodEnd.UTC(),
-						Source:     "plan_changed",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			case FactReinstateRequested:
-				if f.Reinstate != nil && f.Reinstate.PeriodEnd.After(f.Reinstate.PeriodStart) {
-					s := f.Reinstate.PeriodStart.UTC()
-					addSpan(PaidSpan{
-						Start:      &s,
-						End:        f.Reinstate.PeriodEnd.UTC(),
-						Source:     "reinstate_requested",
-						EvidenceAt: f.EffectiveAt.UTC(),
-					})
-				}
-			}
-		}
-
-		if st.providerReadAt == nil || (st.hasImport && st.importCAPE && len(res.spans) == 0) {
-			addUnreadImportSpans(ci, addSpan)
-		}
-		addOpeningAgreementBaselineSpans(ci, st, len(settledPayments) > 0 || len(paidInvoiceIDs) > 0, len(failedAttempts) > 0, addSpan)
-
-		switch st.rail {
-		case models.RailStripe:
-			if st.latestObs != nil {
-				obs := st.latestObs
-				switch {
-				case (obs.Status == ObsStatusActive || obs.Status == ObsStatusTrialing) && !obs.Paused && obs.NextBillingAt != nil:
-					addSpan(PaidSpan{
-						Start:      cloneTimePtr(obs.PeriodStartsAt),
-						End:        obs.NextBillingAt.UTC(),
-						Source:     "stripe_live_span",
-						EvidenceAt: obs.ObservedAt.UTC(),
-					})
-				case obs.Status == ObsStatusPastDue && obs.PeriodStartsAt != nil:
-					// Stripe past_due caps the paid span at PeriodStartsAt (the unpaid renewal start).
-					end := obs.PeriodStartsAt.UTC()
-					var start *time.Time
-					if st.cycle.known() {
-						s := st.cycle.add(end, -1)
-						start = &s
-					}
-					addSpan(PaidSpan{
-						Start:      start,
-						End:        end,
-						Source:     "stripe_past_due_cap",
-						EvidenceAt: obs.ObservedAt.UTC(),
-					})
-				}
-			}
-
-		case models.RailCCBill:
-			// CCBill ACTIVEMEMBERS live span & CANCEL keeps_paid_time ProviderPaidThrough.
-			if st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil {
-				obs := st.latestLiveObs
-				to := obs.NextBillingAt.UTC()
-				start := cloneTimePtr(obs.PeriodStartsAt)
-				if start == nil && st.cycle.known() {
-					s := st.cycle.add(to, -1)
-					start = &s
-				}
-				addSpan(PaidSpan{
-					Start:      start,
-					End:        to,
-					Source:     "ccbill_active_span",
-					EvidenceAt: obs.ObservedAt.UTC(),
-				})
-			}
-			for _, obs := range st.activeObs {
-				if (obs.Status == ObsStatusCanceled || obs.Status == ObsStatusExpired) && obs.KeepsPaidTime && obs.NextBillingAt != nil {
-					to := obs.NextBillingAt.UTC()
-					start := cloneTimePtr(obs.PeriodStartsAt)
-					if start == nil && st.cycle.known() {
-						s := st.cycle.add(to, -1)
-						start = &s
-					}
-					evAt := obs.ObservedAt.UTC()
-					if start != nil && start.Before(evAt) {
-						evAt = *start
-					} else if obs.CanceledAt != nil && obs.CanceledAt.UTC().Before(evAt) {
-						evAt = obs.CanceledAt.UTC()
-					}
-					addSpan(PaidSpan{
-						Start:      start,
-						End:        to,
-						Source:     "ccbill_cancel_paid_through",
-						EvidenceAt: evAt,
-					})
-				}
-			}
-		}
 	}
-
-	// Canonical sort of PaidSpans.
-	slices.SortFunc(res.spans, comparePaidSpan)
-
-	// Select latest valid PaidSpan -> CurrentPeriodStartsAt, CurrentPeriodEndsAt.
-	if _, latest := latestValidSpan(res.spans); latest != nil {
-		e := latest.End
-		res.paidThrough = &e
-		res.periodStart = cloneTimePtr(latest.Start)
-	}
-
-	// Compute UnpaidCycleDue explicitly separate from PaidThrough.
-	res.unpaidCycleDue = computeUnpaidCycleDue(ci, st, res, failedAttempts)
-
-	return res
 }
 
 func addUnreadImportSpans(ci canonicalInput, addSpan func(PaidSpan)) {
@@ -1588,7 +1474,7 @@ func liveScheduleNextBilling(st stage1State) *time.Time {
 	return nil
 }
 
-func computeUnpaidCycleDue(ci canonicalInput, st stage1State, res stage2Result, failedAttempts []AttemptFact) *time.Time {
+func computeUnpaidCycleDue(ci canonicalInput, st stage1State, rp railPolicy, res stage2Result, failedAttempts []AttemptFact) *time.Time {
 	// Check latest FactCollectionResumed after latestSettledPaymentAt.
 	var resumedDue *time.Time
 	for i := len(ci.facts) - 1; i >= 0; i-- {
@@ -1665,12 +1551,7 @@ func computeUnpaidCycleDue(ci canonicalInput, st stage1State, res stage2Result, 
 			return &d
 		}
 	}
-	if st.collectionPolicy == models.CollectionPolicyProvider && st.latestObs != nil &&
-		st.latestObs.Status == ObsStatusPastDue && st.latestObs.PeriodStartsAt != nil && !st.latestObs.PeriodStartsAt.UTC().After(ci.now) {
-		d := st.latestObs.PeriodStartsAt.UTC()
-		return &d
-	}
-	return nil
+	return rp.fallbackUnpaidCycleDue(ci, st)
 }
 
 func hasDeclineAfter(failedAttempts []AttemptFact, t time.Time) bool {

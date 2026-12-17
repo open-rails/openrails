@@ -543,14 +543,6 @@ type DesiredIntent struct {
 	RailSubscriptionID string
 }
 
-// DesiredNotification is a causal customer notification derived from facts.
-type DesiredNotification struct {
-	EventType      models.NotificationEventType
-	IdempotencyKey string
-	OccurredAt     time.Time
-	Reason         string
-}
-
 // DerivedSubscription is the complete projection derived from Input.
 type DerivedSubscription struct {
 	SubscriptionID                uuid.UUID
@@ -593,6 +585,5 @@ type DerivedSubscription struct {
 	PaidSpans            []PaidSpan
 	ChargeAfterCancelIDs []uuid.UUID
 	DesiredIntents       []DesiredIntent
-	DesiredNotifications []DesiredNotification
 	BookOnlyEnd          bool // The current end comes from the import book.
 }
