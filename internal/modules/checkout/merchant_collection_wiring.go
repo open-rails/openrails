@@ -125,11 +125,11 @@ func (a *railCollectionAdapter) Prepare(ctx context.Context, method gen.BillingP
 			Rail:           res.Rail,
 			TransactionID:  res.TransactionID,
 			Declined:       res.Declined,
-			FailureCode:       res.FailureCode,
-			FailureMessage:    res.FailureMessage,
-			Advice:            res.Advice,
-			NetworkAdvice:     res.NetworkAdvice,
-			IssuerCode:        res.IssuerCode,
+			FailureCode:    res.FailureCode,
+			FailureMessage: res.FailureMessage,
+			Advice:         res.Advice,
+			NetworkAdvice:  res.NetworkAdvice,
+			IssuerCode:     res.IssuerCode,
 		}, nil
 	}, nil
 }
