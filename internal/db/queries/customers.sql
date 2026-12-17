@@ -69,7 +69,7 @@ ORDER BY created_at DESC, id DESC;
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id BETWEEN sqlc.arg(lo)::uuid AND sqlc.arg(hi)::uuid
 ORDER BY created_at DESC, id DESC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
 
 -- name: ListMemberCustomerIDs :many
 -- The customers among ids holding access at at: a live window of a product
