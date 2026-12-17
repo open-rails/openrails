@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,9 +19,14 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -231,6 +237,278 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 	})
 
 	t.Run("OR-J26-S89", func(t *testing.T) {
+		stage := func(t *testing.T) (*failoverHarness, *checkout.InvoiceCollectionHandler, gen.BillingAction, context.Context) {
+			t.Helper()
+			h := newFailoverHarness(t, func(w *world) {
+				w.clock.advanceTo(dayOfMonth(w.clock.Now(), 24).Add(12 * time.Hour))
+			})
+			a := h.a
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
+				MerchantSettings: &billing.MerchantSettings{
+					UsageBilling: &billing.UsageBillingSettings{
+						BillingDay: 25,
+						Currencies: []billing.UsageBillingCurrency{{
+							Currency: "USD", CreditLimit: money("30 USD"), MinimumInvoiceAmount: money("1 USD"),
+							DelinquencyGraceDays: ptr(0), DelinquencyFloor: ptr(catalog.Decimal("0")),
+						}},
+					},
+					PSPRouting: &[]billing.PSPRoutingRule{{Prefer: []string{"nmi-primary", "nmi-backup"}}},
+					PaymentFailover: &billing.PaymentFailoverSettings{
+						Enabled: true, MaxHops: ptr(1), AllowMIT: true, FailoverPSPKeys: []string{"nmi-backup"},
+						CircuitBreaker: &billing.PSPCircuitBreakerSettings{Enabled: true},
+					},
+				},
+			})
+			require.NoError(t, err)
+			for _, psp := range []*billing.PSP{h.pspPrimary, h.pspBackup} {
+				key := "usage-card-" + psp.Key
+				price := oneTimePrice(t, a, key, amount("5 USD"))
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+					Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(5_000_000)), Reusable: ptr(true),
+					Payment: &billing.PaymentParams{Token: h.vendor.collect(merchantBTTenant), PSPID: &psp.ID, BillingDetails: billedTo("US", "10001")},
+				}, map[string]string{"Idempotency-Key": key})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+			}
+			status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var methods billing.ListPage[billing.PaymentMethod]
+			require.NoError(t, json.Unmarshal(raw, &methods))
+			require.Len(t, methods.Items, 1)
+			setDefaultCard(t, a, a.aliceToken, methods.Items[0].ID)
+
+			usageMeter(t, a.alpha, 10_000_000)
+			setControl(t, a.world, "writes", "readonly", a.alpha.MerchantID())
+			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+			oneUsage(t, a.alpha, usageInput(customer, "unavailable-psp", 3))
+			a.clock.Advance(time.Second)
+			fleet := quietFleet(t, a.world)
+			runUsageDue(t, fleet)
+			var opID uuid.UUID
+			eventually(t, func() bool {
+				err := a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "actions")+
+					" WHERE merchant_id=$1 AND intent_type=$2 AND status=$3",
+					a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection, intents.StatusPending).Scan(&opID)
+				return err == nil
+			}, 20*time.Second, 20*time.Millisecond, "readonly must stage an unsubmitted invoice collection")
+			require.NoError(t, fleet.StopAndCancel(t.Context()))
+			setControl(t, a.world, "writes", "full", a.alpha.MerchantID())
+
+			runtime := internalengine.Graph(a.engine).Runtime
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+			claimed, ok, err := intents.NewStore(runtime.DB).ClaimNowByID(ctx, opID, a.clock.Now(), time.Minute)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, ptr(h.pspPrimary.ID.UUID()), claimed.PspID)
+			require.NotNil(t, claimed.FailoverGroupID)
+			payload, err := intents.DecodeInvoiceCollectionPayload(claimed)
+			require.NoError(t, err)
+			require.True(t, payload.Instrument.Proxied())
+			handler := checkout.NewInvoiceCollectionHandler(runtime.DB, runtime.MoneyCharger, runtime.CollectionResolver, runtime.Invoices, runtime.Posture(), a.clock)
+			handler.Breaker = runtime.Collector.Breaker()
+			handler.PSPDisarmed = runtime.PSPPostureDisarmed
+			relevance, err := handler.CheckRelevance(ctx, claimed)
+			require.NoError(t, err)
+			require.True(t, relevance.Applicable)
+			return h, handler, claimed, ctx
+		}
+
+		t.Run("unavailable-psp-cannot-cascade-after-invoice-amount-changes", func(t *testing.T) {
+			h, handler, claimed, ctx := stage(t)
+			handler.Breaker.RecordFailure(ctx, claimed.MerchantID, *claimed.PspID, psphealth.DefaultBreakerConfig(), 0, true)
+			// A partial payment lands after relevance was checked.
+			_, err := h.a.pool.Exec(ctx, "UPDATE "+booksTable(h.a.world, "invoices")+" SET amount_paid=amount_paid+$2 WHERE id=$1", *claimed.InvoiceID, usd)
+			require.NoError(t, err)
+
+			outcome := handler.Execute(ctx, claimed)
+			group, err := intents.NewStore(handler.DB).ListByFailoverGroup(ctx, *claimed.FailoverGroupID)
+			require.NoError(t, err)
+			require.Len(t, group, 1, "the old amount cannot be handed to the backup PSP")
+			require.Equal(t, intents.OutcomeTerminal, outcome.Class, outcome.Reason)
+			require.Equal(t, intents.NonexecutionPSPUnavailable, outcome.Evidence["not_executed_code"])
+			replay := handler.Verify(ctx, claimed)
+			require.Equal(t, outcome.Class, replay.Class)
+			require.Equal(t, outcome.Reason, replay.Reason)
+			require.Equal(t, outcome.Evidence, replay.Evidence)
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+		})
+
+		t.Run("unavailable-psp-parks-behind-another-live-payment", func(t *testing.T) {
+			h, handler, claimed, ctx := stage(t)
+			store := intents.NewStore(handler.DB)
+			p, err := intents.DecodeInvoiceCollectionPayload(claimed)
+			require.NoError(t, err)
+			p.PaymentID = uuid.New()
+			owner, err := store.Enqueue(ctx, intents.EnqueueParams{
+				MerchantID: claimed.MerchantID, Provider: claimed.Rail, IntentType: claimed.IntentType,
+				CustomerID: claimed.CustomerID, InvoiceID: claimed.InvoiceID, PaymentMethodID: claimed.PaymentMethodID,
+				Amount: claimed.Amount, Currency: p.Currency, PspID: *claimed.PspID, Payload: p,
+				IdempotencyKey: "concurrent-invoice-payment", NextAttemptAt: h.a.clock.Now(), Origin: intents.OriginSystem,
+			})
+			require.NoError(t, err)
+			require.NoError(t, handler.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				d := handler.DB.NewWithPgxTx(tx)
+				row, err := d.Gen(ctx).LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: claimed.MerchantID, ID: p.InvoiceID})
+				if err != nil {
+					return err
+				}
+				return usage.StartCollection(ctx, d, row, owner.ID, *claimed.PspID, p.PaymentMethodID, p.Amount, h.a.clock.Now())
+			}))
+			handler.Breaker.RecordFailure(ctx, claimed.MerchantID, *claimed.PspID, psphealth.DefaultBreakerConfig(), 0, true)
+
+			outcome := handler.Execute(ctx, claimed)
+			group, err := store.ListByFailoverGroup(ctx, *claimed.FailoverGroupID)
+			require.NoError(t, err)
+			require.Len(t, group, 1, "the invoice already has a live payment")
+			require.Equal(t, intents.OutcomeParked, outcome.Class, outcome.Reason)
+			require.Equal(t, intents.StatusInFlight, group[0].Status)
+			row, err := handler.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: claimed.MerchantID, ID: p.InvoiceID})
+			require.NoError(t, err)
+			require.Equal(t, &owner.ID, row.CollectionActionID)
+			require.Equal(t, string(billing.PaymentIntentProcessing), row.PaymentStatus)
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+
+			evidence := map[string]any{"not_executed": true, "declined": false, "not_executed_code": "instrument_changed", "failure_message": "frozen instrument changed"}
+			terminal := intents.TerminalWithEvidence("frozen instrument changed", evidence)
+			require.NoError(t, handler.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return intents.NewStore(handler.DB.NewWithPgxTx(tx)).CompleteInvoiceCollection(ctx, claimed, terminal, h.a.clock.Now())
+			}))
+			replay := handler.Execute(ctx, claimed)
+			require.Equal(t, intents.OutcomeTerminal, replay.Class)
+			require.Equal(t, "frozen instrument changed", replay.Reason)
+			require.Equal(t, evidence, replay.Evidence)
+		})
+
+		t.Run("unavailable-psp-verifies-a-concurrent-submission", func(t *testing.T) {
+			h, handler, claimed, ctx := stage(t)
+			breaker := handler.Breaker
+			breaker.RecordFailure(ctx, claimed.MerchantID, *claimed.PspID, psphealth.DefaultBreakerConfig(), 0, true)
+			h.a.clock.advanceTo(breaker.Status(ctx, claimed.MerchantID, *claimed.PspID).OpenUntil)
+
+			// Pause the first worker after it loads its unsubmitted snapshot.
+			reading, resume := make(chan struct{}), make(chan struct{})
+			resumeRead := sync.OnceFunc(func() { close(resume) })
+			var firstRead atomic.Bool
+			h.nmiPrimary.Intercept(func(r *http.Request) bool {
+				return strings.HasSuffix(r.URL.Path, "/query.php")
+			}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				if firstRead.CompareAndSwap(false, true) {
+					close(reading)
+					select {
+					case <-resume:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				}
+				return serve(), nil
+			})
+			send := h.nmiPrimary.Hold(func(r *http.Request) bool {
+				return strings.HasSuffix(r.URL.Path, "/transact.php")
+			}, nmimock.HoldRequest)
+			var workers sync.WaitGroup
+			defer workers.Wait()
+			defer send.Release()
+			defer resumeRead()
+			stale, active := make(chan intents.Outcome, 1), make(chan intents.Outcome, 1)
+			workers.Go(func() { stale <- handler.Execute(ctx, claimed) })
+			select {
+			case <-reading:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first worker did not reach the history read")
+			}
+			// Recovery found the action still unsent and made it claimable again.
+			store := intents.NewStore(handler.DB)
+			require.NoError(t, store.MarkFailedRetryable(ctx, claimed, h.a.clock.Now(), "unsubmitted action recovered"))
+			reclaimed, ok, err := store.ClaimNowByID(ctx, claimed.ID, h.a.clock.Now(), time.Minute)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Greater(t, reclaimed.ClaimToken, claimed.ClaimToken)
+			workers.Go(func() { active <- handler.Execute(ctx, reclaimed) })
+			select {
+			case <-send.Arrived():
+			case <-time.After(10 * time.Second):
+				t.Fatal("second worker did not fence and dispatch")
+			}
+
+			fenced, err := store.Get(ctx, claimed.ID)
+			require.NoError(t, err)
+			require.NotEmpty(t, intents.EvidenceString(fenced, "submitted_at"))
+			resumeRead()
+			outcome := <-stale
+			require.Equal(t, intents.OutcomeAmbiguous, outcome.Class)
+			require.Equal(t, "no exact provider receipt; no automatic resend", outcome.Reason)
+			group, err := store.ListByFailoverGroup(ctx, *claimed.FailoverGroupID)
+			require.NoError(t, err)
+			require.Len(t, group, 1)
+			require.Equal(t, intents.StatusInFlight, group[0].Status)
+			send.Release()
+			outcome = <-active
+			require.Equal(t, intents.OutcomeSucceeded, outcome.Class, outcome.Reason)
+			require.Equal(t, 2, saleAttemptCount(h.nmiPrimary), "only the original provider received the invoice payment")
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+		})
+
+		t.Run("unavailable-psp-leaves-a-reclaimed-action-to-its-new-owner", func(t *testing.T) {
+			h, handler, claimed, ctx := stage(t)
+			breaker := handler.Breaker
+			breaker.RecordFailure(ctx, claimed.MerchantID, *claimed.PspID, psphealth.DefaultBreakerConfig(), 0, true)
+			h.a.clock.advanceTo(breaker.Status(ctx, claimed.MerchantID, *claimed.PspID).OpenUntil)
+
+			// Pause the first worker after it loads its unsubmitted snapshot.
+			reading, resume := make(chan struct{}), make(chan struct{})
+			resumeRead := sync.OnceFunc(func() { close(resume) })
+			var firstRead atomic.Bool
+			h.nmiPrimary.Intercept(func(r *http.Request) bool {
+				return strings.HasSuffix(r.URL.Path, "/query.php")
+			}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				if firstRead.CompareAndSwap(false, true) {
+					close(reading)
+					select {
+					case <-resume:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				}
+				return serve(), nil
+			})
+			var workers sync.WaitGroup
+			defer workers.Wait()
+			defer resumeRead()
+			stale := make(chan intents.Outcome, 1)
+			workers.Go(func() { stale <- handler.Execute(ctx, claimed) })
+			select {
+			case <-reading:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first worker did not reach the history read")
+			}
+			// Recovery made the unsent action claimable and another worker
+			// claimed it; it has not fenced yet. The breaker reopens before the
+			// first worker resumes, so that worker sees the PSP unavailable.
+			store := intents.NewStore(handler.DB)
+			require.NoError(t, store.MarkFailedRetryable(ctx, claimed, h.a.clock.Now(), "unsubmitted action recovered"))
+			reclaimed, ok, err := store.ClaimNowByID(ctx, claimed.ID, h.a.clock.Now(), time.Minute)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Greater(t, reclaimed.ClaimToken, claimed.ClaimToken)
+			breaker.RecordFailure(ctx, claimed.MerchantID, *claimed.PspID, psphealth.DefaultBreakerConfig(), 0, true)
+			require.False(t, breaker.Status(ctx, claimed.MerchantID, *claimed.PspID).OpenUntil.Before(h.a.clock.Now()))
+
+			resumeRead()
+			outcome := <-stale
+			// The claim-fenced completion refuses the stale worker, rolling back
+			// its backup choice with it.
+			require.NotEqual(t, intents.OutcomeTerminal, outcome.Class, outcome.Reason)
+			require.NotEqual(t, intents.OutcomeSucceeded, outcome.Class, outcome.Reason)
+			group, err := store.ListByFailoverGroup(ctx, *claimed.FailoverGroupID)
+			require.NoError(t, err)
+			require.Len(t, group, 1, "a stale worker must not queue a backup payment")
+			require.Equal(t, intents.StatusInFlight, group[0].Status)
+			require.Equal(t, reclaimed.ClaimToken, group[0].ClaimToken)
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+		})
 		t.Run("spent-budget-rolls-back-the-first-submission-fence", func(t *testing.T) {
 			profile := newStatementProfile()
 			a, p, customer, method := stripeUsageBillingWorld(t, profile.traced(t))

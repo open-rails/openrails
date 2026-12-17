@@ -338,7 +338,7 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 	if outcome, done := h.finalizeFromEvidence(ctx, intent, p); done {
 		return outcome
 	}
-	if intents.EvidenceString(intent, collectionEvidenceSubmittedAt) == "" {
+	if intent.SentAttempt == nil && intents.EvidenceString(intent, collectionEvidenceSubmittedAt) == "" {
 		// An older book can retain the accepted operation but predate its
 		// submission marker. Positive same-invoice evidence still belongs to the
 		// canonical writer; an empty read grants no nonexecution authority.
@@ -497,9 +497,11 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 		return h.qualifyAndSettle(ctx, intent, candidate.TransactionID), true
 	}
 
-	if intent.Status == intents.StatusFailedTerminal && intents.EvidenceString(intent, collectionEvidenceNotExecuted) != "" {
+	if intent.Status == intents.StatusFailedTerminal {
 		code := intents.EvidenceString(intent, collectionEvidenceFailureCodeNotExecuted)
-		return h.finalizeNotExecuted(ctx, intent, p, code, intents.EvidenceString(intent, collectionEvidenceFailureMsg)), true
+		if code == intents.NonexecutionPSPUnavailable || intents.EvidenceString(intent, collectionEvidenceNotExecuted) != "" {
+			return h.finalizeNotExecuted(ctx, intent, p, code, intents.EvidenceString(intent, collectionEvidenceFailureMsg)), true
+		}
 	}
 	if code := intents.EvidenceString(intent, collectionEvidenceFailureCode); code != "" {
 		answer := decline.Evidence{Rail: rail, Code: code, Text: intents.EvidenceString(intent, collectionEvidenceFailureMsg), Advice: intents.EvidenceString(intent, collectionEvidenceAdvice),
@@ -811,6 +813,7 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 	now := h.now()
 	var nextHop *invoiceFailoverNext
 	var nextActionID uuid.UUID
+	var observed *gen.BillingAction
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := h.DB.NewWithPgxTx(tx)
 		q := gen.New(tx)
@@ -820,18 +823,38 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		complete := func() error {
 			return intents.NewStore(txdb).CompleteInvoiceCollection(ctx, intent, intents.TerminalWithEvidence(reason, evidence), now)
 		}
+		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+		if err != nil {
+			return err
+		}
+		if code == intents.NonexecutionPSPUnavailable {
+			current, err := intents.NewStore(txdb).LockForFailover(ctx, intent.ID)
+			if err != nil {
+				return err
+			}
+			if (current.Status != intents.StatusPending && current.Status != intents.StatusInFlight) ||
+				current.SentAttempt != nil || intents.EvidenceString(current, collectionEvidenceSubmittedAt) != "" {
+				observed = &current
+				return nil
+			}
+		}
 		if settled, err := invoicePaymentRecorded(ctx, q, intent, p); err != nil {
 			return err
 		} else if settled {
 			return fmt.Errorf("payment %s already settled; non-execution contradicts a recorded charge", p.PaymentID)
 		}
-		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
-		if err != nil {
-			return err
-		}
 		owned := collectionLive(row, intent.ID)
-		if !owned && code != intents.NonexecutionPSPUnavailable {
-			return complete()
+		if !owned {
+			if code != intents.NonexecutionPSPUnavailable {
+				return complete()
+			}
+			if row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
+				return errNoPSPFailover
+			}
+			if collectible(row) != p.Amount || (row.Status != string(billing.InvoiceOpen) &&
+				(row.Status != string(billing.InvoiceUncollectible) || p.Initiator != charge.InitiatorCustomer)) {
+				return complete()
+			}
 		}
 		var retryAt time.Time
 		if code == "not_dispatched" || code == intents.NonexecutionPSPUnavailable {
@@ -874,6 +897,24 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		// Only sealed custody can survive a failed local transaction. Never
 		// promote an arbitrary or stale outcome map to replayable proof.
 		return intents.Ambiguous("collection nonexecution could not commit: " + err.Error())
+	}
+	if observed != nil {
+		if intents.OperationTerminal(observed.Status) {
+			var stored map[string]any
+			if len(observed.ResultEvidence) > 0 {
+				if err := json.Unmarshal(observed.ResultEvidence, &stored); err != nil {
+					return intents.Ambiguous("read terminal collection evidence: " + err.Error())
+				}
+			}
+			if observed.Status == intents.StatusSucceeded {
+				return intents.Succeeded(stored)
+			}
+			return intents.TerminalWithEvidence(derefStr(observed.LastFailureReason), stored)
+		}
+		if observed.SentAttempt != nil || intents.EvidenceString(*observed, collectionEvidenceSubmittedAt) != "" {
+			return h.Verify(ctx, *observed)
+		}
+		return intents.Parked("invoice collection is already " + observed.Status)
 	}
 	if nextHop != nil && nextActionID != uuid.Nil {
 		if len(nextHop.skipped) > 0 {
