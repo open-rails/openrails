@@ -15,7 +15,7 @@ import (
 // greets no one: the receiver holds the customer's.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	m := alpha(models.NotificationPaymentMethodFailed, models.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
-	raw, err := json.Marshal(contentOf(m, "alpha", false))
+	raw, err := json.Marshal(contentOf(m, "alpha", false, true))
 	if err != nil {
 		t.Fatal(err)
 	}

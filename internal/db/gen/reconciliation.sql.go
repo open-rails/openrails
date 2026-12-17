@@ -770,9 +770,9 @@ WHERE NOT EXISTS (
       )
   ))
   AND NOT EXISTS (
-      SELECT 1 FROM billing.eventlog_events erased
-      WHERE erased.merchant_id = $1::uuid AND erased.subject_id = e.customer_id::text
-        AND erased.event_type = 'customer.erased' AND erased.source = 'host' AND erased.subject_type = 'customer'
+      SELECT 1 FROM billing.customers erased
+      WHERE erased.merchant_id = $1::uuid AND erased.id = e.customer_id
+        AND erased.erased_at IS NOT NULL
   )
 ORDER BY e.customer_id, e.product_id, e.closed_at DESC
 `
