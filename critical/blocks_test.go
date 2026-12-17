@@ -593,6 +593,20 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2))
 		schedulesLive(t, c.p, schedules)
 		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil), "nothing of the held PSP reaches NMI")
+
+		defer incidents.SetDrainInterval(4 * time.Second)()
+		h.putPSP(t, true)
+		h.announce(t)
+		eventually(t, func() bool { return incidentClosed(t, c.a.alpha, held) }, 20*time.Second, 50*time.Millisecond, "the original PSP's credentials release its deletes")
+		settleOperations(t, fleet)
+		for _, schedule := range schedules {
+			require.False(t, c.p.core.ScheduleLive(schedule))
+			require.Equal(t, 1, c.p.core.ScheduleDeletes(schedule))
+		}
+		var slot *time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT dispatch_at FROM "+pgx.Identifier{c.a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", c.a.alpha.MerchantID().UUID(), removed[0].ID).Scan(&slot))
+		require.Nil(t, slot, "a removal that never waited on a hold has no dispatch slot")
 	})
 
 	t.Run("OR-J62-S22/a-refused-key-holds-an-nmi-cancel-until-a-new-key-runs-it", func(t *testing.T) {

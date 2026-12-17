@@ -47,6 +47,7 @@ func drainPendingMethodDeletes(t *testing.T, a *authorityWorld) int {
 	rt := internalengine.Graph(a.engine).Runtime
 	runner := rt.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	waitForOperationSlots(t, rt.DB.DataPool(), rt.Clock, a.alpha.MerchantID().UUID())
 	rows, err := a.pool.Query(t.Context(),
 		"SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify') ORDER BY created_at, id",
