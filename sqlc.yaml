@@ -19,6 +19,7 @@ sql:
       - "internal/migrate/postgres/0014_payment_failover.up.sql"
       - "internal/migrate/postgres/0015_shipping_provider_history.up.sql"
       - "internal/migrate/postgres/0016_eventlog_checkout_attribution.up.sql"
+      - "internal/migrate/postgres/0017_customer_erasure.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
