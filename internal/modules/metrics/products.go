@@ -152,18 +152,14 @@ func lineMovements(sc productScope, merchant, hi, asOf string) string {
 			key = ", " + group + " AS product"
 		}
 	}
-	return `SELECT y.merchant_id, y.id, y.customer_id` + sc.unit("y") + `, y.currency, y.occurred_at, y.delta, y.mrr_before, y.logo_delta, y.cause, y.cohort_at,
-       (y.active > 0)::int - (y.active - y.logo_delta > 0)::int AS customer_logo_delta,
+	return `SELECT y.merchant_id, y.id, y.customer_id` + sc.unit("y") + `, y.currency, y.occurred_at, y.delta, y.mrr_before,
+       (y.mrr_before + y.delta > 0)::int - (y.mrr_before > 0)::int AS logo_delta, y.cause, y.cohort_at,
        CASE WHEN y.cause = 'prune' THEN 'correction'
             WHEN y.mrr_before = 0 THEN CASE WHEN y.n > 1 OR y.returned THEN 'reactivation' ELSE 'new' END
             WHEN y.mrr_before + y.delta = 0 THEN 'churn' WHEN y.delta > 0 THEN 'expansion' ELSE 'contraction' END AS kind,
        CASE WHEN y.mrr_before > 0 AND y.mrr_before + y.delta = 0 AND y.cause <> 'prune'
             THEN y.cause IN ('canceled', 'merchant_canceled') END AS voluntary
   FROM (
-    SELECT x.*, sum(x.logo_delta) OVER (PARTITION BY ` + unit + ` ORDER BY x.occurred_at, x.currency ROWS UNBOUNDED PRECEDING) AS active
-    FROM (
-      SELECT x.*, (x.mrr_before + x.delta > 0)::int - (x.mrr_before > 0)::int AS logo_delta
-      FROM (
         SELECT x.*, COALESCE(sum(x.delta) OVER w, 0) AS mrr_before, row_number() OVER w AS n,
                min(x.occurred_at) OVER (PARTITION BY ` + unit + `, x.currency) AS cohort_at
         FROM (
@@ -187,8 +183,6 @@ func lineMovements(sc productScope, merchant, hi, asOf string) string {
           HAVING sum(l.delta) <> 0
         ) x
         WINDOW w AS (PARTITION BY ` + unit + `, x.currency ORDER BY x.occurred_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-      ) x
-    ) x
   ) y`
 }
 

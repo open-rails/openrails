@@ -58,12 +58,13 @@ type BatchAnswer struct {
 // activity in its range, the most cash first, the one applied, the products
 // its figures may be narrowed to, and the PSPs' known-through at the read.
 type Page struct {
-	Range      RangeOut
-	Timezone   string
-	Currencies []string
-	Currency   string
-	Products   []billing.MetricsPageProduct
-	Freshness  []billing.PSPKnownThrough
+	Range           RangeOut
+	Timezone        string
+	ClearedProducts []string
+	Currencies      []string
+	Currency        string
+	Products        []billing.MetricsPageProduct
+	Freshness       []billing.PSPKnownThrough
 }
 
 // Batch answers queries, each as soon as it is computed (answer is called
@@ -176,8 +177,15 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		if picked != nil {
 			inView = len(picked)
 		}
+		p.ClearedProducts = make([]string, 0)
+		for _, id := range page.Products {
+			if !slices.Contains(picked, id) {
+				p.ClearedProducts = append(p.ClearedProducts, id)
+			}
+		}
 		settled(p)
 	}
+	selectionCleared := page != nil && len(page.Products) > 0 && len(picked) == 0
 	var jobs []*batchJob
 	byKey := map[string]*batchJob{}
 	for _, q := range queries {
@@ -190,9 +198,18 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		if inView > 1 && splitsProducts(&query) {
 			query.By, split = append(slices.Clone(query.By), "product_group"), true
 		}
-		if productIDs != nil && takesProducts(&query) {
-			query.Filters = withFilter(query.Filters, "product_id", productIDs...)
-			products = picked
+		if takesProducts(&query) {
+			if selectionCleared {
+				answer(BatchAnswer{ID: q.ID, Currency: applied, Invalid: singleError(FieldError{
+					Code: "invalid_filter", Param: "page.products",
+					Message: "the selected products are unavailable. Select other products or retry with the selection cleared.",
+				})})
+				continue
+			}
+			if productIDs != nil {
+				query.Filters = withFilter(query.Filters, "product_id", productIDs...)
+				products = picked
+			}
 		}
 		plan, invalid := ValidateIn(&query, now, zone)
 		if invalid == nil {
@@ -240,6 +257,8 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		}
 	}
 
+	forecastCtx, cancelForecast := context.WithTimeoutCause(ctx, renewalForecastBudget, errRenewalForecastBudget)
+	defer cancelForecast()
 	var wg sync.WaitGroup
 	workers := s.batchWorkers()
 	queue := make(chan *batchJob)
@@ -248,7 +267,18 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		go func() {
 			defer wg.Done()
 			for j := range queue {
-				res, err := memo.execute(ctx, j.plan)
+				queryCtx := ctx
+				if readsRenewalForecast(j.plan.Measures) {
+					queryCtx = forecastCtx
+				}
+				if context.Cause(queryCtx) == errRenewalForecastBudget {
+					emit(j, nil, errRenewalForecastBudget)
+					continue
+				}
+				res, err := memo.execute(queryCtx, j.plan)
+				if context.Cause(queryCtx) == errRenewalForecastBudget {
+					res, err = nil, errRenewalForecastBudget
+				}
 				emit(j, res, err)
 			}
 		}()

@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -832,6 +833,83 @@ func TestRecordedRenewals(t *testing.T) {
 		late.payments = renewed.payments
 		same(t, renewed, late, "and renews nothing")
 		require.Empty(t, p.charges(), "nothing is charged")
+
+		// These receipts predate every accepted term. A contiguous handoff
+		// keeps MRR, but the next cycle declined and NMI left the schedule live.
+		week := 7 * 24 * time.Hour
+		first := started.UTC().Truncate(24 * time.Hour).Add(-6 * week)
+		gap := first.Add(2 * week)
+		recovered := gap.Add(week)
+		p.core.AddScheduleSale(schedule, first)
+		p.core.AddScheduleSale(schedule, first.Add(week))
+		decline := p.core.AddScheduleSale(schedule, gap)
+		p.core.EditSale(decline.TransactionID, func(s *nmimock.Sale) { s.Declined = "200" })
+		p.core.AddScheduleSale(schedule, recovered)
+		require.NoError(t, p.persist(t.Context()))
+		readWindow := func(from, to time.Time) {
+			t.Helper()
+			require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, from, to))
+		}
+		readWindow(first.Add(-time.Hour), gap)
+		readWindow(gap, recovered.Add(week))
+
+		bills, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{
+			SubscriptionID: sub.ID, Status: billing.InvoicePaid,
+		})
+		require.NoError(t, err)
+		windowsByStart := map[string]string{}
+		for _, bill := range bills.Items {
+			if bill.Renewal != nil && bill.Renewal.PeriodStartsAt.Before(recovered.Add(week)) {
+				windowsByStart[bill.Renewal.PeriodStartsAt.UTC().Format(time.RFC3339)] = bill.Renewal.PeriodEndsAt.UTC().Format(time.RFC3339)
+			}
+		}
+		wantWindows := map[string]string{}
+		for _, start := range []time.Time{first, first.Add(week), recovered} {
+			wantWindows[start.Format(time.RFC3339)] = start.Add(week).Format(time.RFC3339)
+		}
+		require.Equal(t, wantWindows, windowsByStart)
+		require.Equal(t, billing.SubscriptionActive, readStateOf(t, a, sub.ID).status)
+
+		metrics := func() []map[string]any {
+			return metricTable(t, a.alpha, billing.QueryMetricsParams{
+				Measures: []string{"mrr", "subscribers", "subscribers_gained", "subscribers_lost"},
+				By:       []string{"time"}, Grain: "day", Filters: map[string][]string{"currency": {"USD"}},
+				Range: &billing.MetricsRange{From: first.Format(time.DateOnly), To: recovered.AddDate(0, 0, 1).Format(time.DateOnly)},
+			})
+		}
+		rows := metrics()
+		require.Len(t, rows, 23)
+		for _, point := range []struct {
+			day                            int
+			mrr, subscribers, gained, lost int64
+		}{
+			{0, 43_333_333, 1, 1, 0},
+			{7, 43_333_333, 1, 0, 0},
+			{14, 0, 0, 0, 1},
+			{21, 43_333_333, 1, 1, 0},
+		} {
+			row := rows[point.day]
+			assert.EqualValues(t, point.mrr, whole(t, row["mrr"]), "MRR on day %d", point.day)
+			assert.EqualValues(t, point.subscribers, whole(t, row["subscribers"]), "subscribers on day %d", point.day)
+			assert.EqualValues(t, point.gained, whole(t, row["subscribers_gained"]), "gains on day %d", point.day)
+			assert.EqualValues(t, point.lost, whole(t, row["subscribers_lost"]), "losses on day %d", point.day)
+		}
+		readWindow(first.Add(-time.Hour), a.clock.Now())
+		same(t, rows, metrics(), "replaying the history produces the same report")
+
+		// A confirmed decline also stops the last paid window while the
+		// provider retries, without a subsequent receipt to bound the gap.
+		decline = p.core.AddScheduleSale(schedule, next)
+		p.core.EditSale(decline.TransactionID, func(s *nmimock.Sale) { s.Declined = "200" })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(next.Add(2 * time.Hour))
+		readWindow(next.Add(-time.Hour), a.clock.Now())
+		row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"mrr", "subscribers_lost"}, Filters: map[string][]string{"currency": {"USD"}},
+			Range: &billing.MetricsRange{From: next.Format(time.DateOnly), To: next.Format(time.DateOnly)},
+		}))
+		assert.Zero(t, whole(t, row["mrr"]), "the last paid window has expired")
+		assert.EqualValues(t, 1, whole(t, row["subscribers_lost"]), "the decline counts while retries continue")
 	})
 
 	t.Run("OR-J60-S57/a-refund-of-an-nmi-renewal-keeps-its-cycle-and-refund-policy-decides-access", func(t *testing.T) {
