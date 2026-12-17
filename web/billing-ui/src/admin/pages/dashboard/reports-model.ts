@@ -403,6 +403,8 @@ export interface RevenueTotalRow {
   deferred_revenue_closing: string
   credit_closing: string
   credits_sold: string
+  usage_owed_opening: string
+  usage_owed_closing: string
 }
 
 // revenueTotals sums revenueRows per currency using exact decimal arithmetic.
@@ -424,6 +426,8 @@ export function revenueTotals(rows: RevenueRow[]): RevenueTotalRow[] {
         deferred_revenue_closing: "0",
         credit_closing: "0",
         credits_sold: "0",
+        usage_owed_opening: "0",
+        usage_owed_closing: "0",
       }
       byCurrency.set(r.currency, t)
     }
@@ -444,6 +448,16 @@ export function revenueTotals(rows: RevenueRow[]): RevenueTotalRow[] {
       r.figures.credit_closing
     )
     t.credits_sold = sum(r.currency, t.credits_sold, r.figures.credits_sold)
+    t.usage_owed_opening = sum(
+      r.currency,
+      t.usage_owed_opening,
+      r.figures.usage_owed_opening
+    )
+    t.usage_owed_closing = sum(
+      r.currency,
+      t.usage_owed_closing,
+      r.figures.usage_owed_closing
+    )
   }
   return [...byCurrency.values()]
 }

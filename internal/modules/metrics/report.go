@@ -11,9 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -61,7 +59,7 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 	if err != nil {
 		return nil, err
 	}
-	zone, err := s.Zone(ctx)
+	zone, reg, err := s.zoneAndRegistry(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +78,7 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 		figure            billing.RevenueFigure
 	}
 	sums := map[key]int64{}
-	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.readSnapshotTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		lines, err := loadRevenueLines(ctx, tx, r)
 		if err != nil {
 			return err
@@ -92,7 +90,7 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 		if err := r.foldGrants(ctx, tx, groups); err != nil {
 			return err
 		}
-		if err := r.foldHeld(ctx, tx, groups); err != nil {
+		if err := r.foldReceivable(ctx, tx, groups); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, reportCreditsSoldSQL, mid.UUID(), from, to)
@@ -128,16 +126,6 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 				figure = figures[0]
 			}
 			sums[key{currency, product, figure}] += v.n
-		}
-	}
-	var reg currency.Registry
-	for k := range sums {
-		if currency.IsUnitCode(k.currency) {
-			reg, err = merchantconfig.NewStore(s.db).Registry(ctx)
-			if err != nil {
-				return nil, err
-			}
-			break
 		}
 	}
 	out := &billing.RevenueReport{Month: start.Format("2006-01"), Timezone: zone.String(), From: from.UTC(), To: to.UTC(), Lines: []billing.RevenueReportLine{}}

@@ -14,10 +14,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
-// Usage measures read the event store's usage history by day of the
-// merchant's accounting zone, at the prices intake took (less a volume
-// tier's discount), so the days and the months they fold into sum to what
-// posts. History names no invoker: a plan grouped or filtered by invoker
+// Usage measures read quarter hours for hourly charts and local days for
+// coarser reads, at the prices intake took (less a volume tier's discount).
+// History names no invoker: a plan grouped or filtered by invoker
 // reads raw usage events, and one whose range starts before what the store
 // keeps is refused (usage_events_expired).
 // They compile to no SQL; their groups are folded here.
@@ -75,6 +74,10 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	if currencies := plan.Filters["currency"]; len(currencies) == 1 {
 		filter.Currency = currencies[0]
 	}
+	hourly := plan.HasTime && plan.Grain == calendarutil.Hour
+	if hourly {
+		filter.Zone = nil
+	}
 	if plan.byInvoker() {
 		// History names no invoker: raw events do, for as long as the store
 		// keeps them.
@@ -85,6 +88,8 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 			}
 		}
 		rows, err = svc.UsageEvents(storeCtx, filter)
+	} else if hourly {
+		rows, err = svc.UsageBuckets(storeCtx, filter)
 	} else {
 		rows, err = svc.UsageHistory(storeCtx, filter)
 	}
@@ -176,7 +181,7 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 			}
 		}
 	}
-	if len(leaves) == 0 || s.db.EventStore() == nil {
+	if len(leaves) == 0 {
 		return nil, nil
 	}
 	edges := snapshotEdges(plan, leaves)
