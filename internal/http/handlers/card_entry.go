@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
@@ -108,20 +107,4 @@ func noLivePSP(r *httprequest.Request) bool {
 	}
 	presence, err := r.State.Merchants.ProbeLiveCardPSP(ctx, id)
 	return err == nil && presence == merchants.LiveRailAbsent
-}
-
-// writeCardEntryError renders the refusals of a card OpenRails received
-// itself; false means err is not one.
-func writeCardEntryError(r *httprequest.Request, err error) bool {
-	switch {
-	case errors.Is(err, payments.ErrDirectCardNotEnabled):
-		r.APIError(api.Coded(billing.CodeDirectCardNotEnabled, payments.ErrDirectCardNotEnabled.Error()))
-	case errors.Is(err, payments.ErrCardWithToken):
-		r.ErrorCode(billing.CodeInvalidParam, payments.ErrCardWithToken.Error())
-	case errors.Is(err, payments.ErrCardNotSaved):
-		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeAPI, billing.CodeCardNotSaved, "The card was not saved. Enter it again."))
-	default:
-		return false
-	}
-	return true
 }

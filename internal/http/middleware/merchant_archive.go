@@ -20,17 +20,30 @@ func isMerchantArchiveImport(r *http.Request) bool {
 	return IsMerchantBillingArchive(r) && r.Method == http.MethodPost
 }
 
-func requestBodyLimit(r *http.Request, ordinary int64) int64 {
+func requestBodyLimit(r *http.Request, ordinary int64) (limit int64, streaming bool) {
+	if policy, ok := routePolicyFromContext(r); ok && policy.Path != "" {
+		if policy.MaxBodyBytes > 0 {
+			return policy.MaxBodyBytes, policy.StreamingBody
+		}
+		return ordinary, policy.StreamingBody
+	}
 	if isMerchantArchiveImport(r) && ordinary == DefaultMaxBodyBytes {
-		return archivewire.MaxBytes
+		return archivewire.MaxBytes, true
 	}
 	if isUsagePost(r, "/v1/usage/sync") && ordinary == DefaultMaxBodyBytes {
-		return billing.MaxSyncBodyBytes
+		return billing.MaxSyncBodyBytes, false
 	}
 	if (isUsagePost(r, "/v1/usage/events") || isUsagePost(r, "/v1/usage/raw") || isUsagePost(r, "/v1/usage/backfills")) && ordinary == DefaultMaxBodyBytes {
-		return billing.MaxUsageEventBytes
+		return billing.MaxUsageEventBytes, false
 	}
-	return ordinary
+	if r != nil && ordinary == DefaultMaxBodyBytes {
+		if bucket := ClassifyBucket(strings.ToLower(policyRequestPath(r)), r.Method); bucket != "" {
+			if capBytes, ok := BucketMaxContentLength[bucket]; ok && capBytes < ordinary {
+				return capBytes, false
+			}
+		}
+	}
+	return ordinary, false
 }
 
 // isUsagePost is a POST to a usage intake route: a stream's sync, which

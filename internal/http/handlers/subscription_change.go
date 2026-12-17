@@ -1,18 +1,14 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
-
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/modules/checkout"
-	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // ChangeSubscriptionRequest is the staff change and its preview.
@@ -106,7 +102,7 @@ func ChangeSubscription(r *httprequest.Request) {
 	r.SetHeader("Cache-Control", "no-store") // next_action may carry a client secret
 	resp, err := r.State.Collector.ChangeSubscription(r.Request.Context(), req, user)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	writeTierChangeResponse(r, resp)
@@ -132,7 +128,7 @@ func ConfirmSubscriptionChange(r *httprequest.Request) {
 	r.SetHeader("Cache-Control", "no-store")
 	resp, err := r.State.Collector.ConfirmSubscriptionChange(r.Request.Context(), id.UUID(), user, verifiedPrincipal(r))
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	writeTierChangeResponse(r, resp)
@@ -167,7 +163,7 @@ func PreviewSubscriptionChange(r *httprequest.Request) {
 	}
 	resp, err := r.State.Collector.PreviewSubscriptionChange(r.Request.Context(), req, user)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	r.SuccessJSON(resp)
@@ -192,60 +188,8 @@ func SubscriptionChangeOptions(r *httprequest.Request) {
 	}
 	options, err := r.State.Collector.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, false)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	r.SuccessJSON(billing.ListPage[billing.SubscriptionChangeOption]{Items: options})
-}
-
-func writeChangeTierError(r *httprequest.Request, err error) {
-	var refusal *api.APIError
-	if errors.As(err, &refusal) {
-		r.APIError(refusal)
-		return
-	}
-	var inFlight *checkout.TierChangeInFlightError
-	if errors.As(err, &inFlight) {
-		r.ErrorCode(billing.CodeSubscriptionChangeInFlight, inFlight.Error())
-		return
-	}
-	var tierErr *checkout.TierChangeError
-	if errors.As(err, &tierErr) {
-		apiErr := api.Coded(tierErr.Code, tierErr.Message)
-		if tierErr.Param != "" {
-			apiErr = apiErr.WithParam(tierErr.Param)
-		}
-		r.APIError(apiErr)
-		return
-	}
-	var declined *checkout.TierChangeDeclinedError
-	if errors.As(err, &declined) {
-		r.APIError(railPaymentRefusalError(declined.Rail, declined.FailureCode, declined.Reason))
-		return
-	}
-
-	var pmErr *payments.PaymentMethodError
-	if errors.As(err, &pmErr) {
-		writePaymentMethodError(r, pmErr)
-		return
-	}
-	if errors.Is(err, checkout.ErrPaymentMethodStale) {
-		writePaymentMethodStale(r)
-		return
-	}
-
-	switch {
-	case errors.Is(err, checkout.ErrTierChangeNoSubscription):
-		r.ErrorCode(billing.CodeResourceNotFound, "no active subscription found")
-	case errors.Is(err, checkout.ErrTierChangePending), errors.Is(err, checkout.ErrPurchaseProcessing), errors.Is(err, checkout.ErrNoChangeToConfirm):
-		r.ErrorCode(billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, checkout.ErrTierChangeSameProduct):
-		r.ErrorCode(billing.CodeResourceConflict, "already on this plan")
-	case errors.Is(err, checkout.ErrTierChangeDifferentGroup):
-		r.ErrorCode(billing.CodeInvalidParam, "cannot change to a different tier group")
-	case errors.Is(err, subscriptions.ErrPriceCurrencyMismatch):
-		r.ErrorCode(billing.CodeInvalidParam, "cannot change to a plan in a different currency")
-	default:
-		writeRefusal(r, err, "tier change request failed")
-	}
 }

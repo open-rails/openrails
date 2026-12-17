@@ -1,17 +1,15 @@
 package handlers
 
 import (
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // Every card save, purchase and confirmation consults the failure ledger
@@ -48,14 +46,7 @@ func refuseBlockedCardAttempt(r *httprequest.Request, customerID string, saved b
 }
 
 func writeCardAttemptsBlocked(r *httprequest.Request, wait time.Duration) {
-	r.APIError(cardAttemptsBlocked(wait))
-}
-
-func cardAttemptsBlocked(wait time.Duration) *api.APIError {
-	out := api.NewAPIError(http.StatusTooManyRequests, billing.ErrorTypeRateLimit, billing.CodeCardAttemptsBlocked,
-		"Too many declined card attempts. Try again later.")
-	out.RetryAfter = max(wait, time.Second)
-	return out
+	r.APIError(billingservice.CardAttemptsBlockedError(wait))
 }
 
 // noteCardDecline counts a customer's refused card in the failure ledger; the

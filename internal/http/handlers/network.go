@@ -260,35 +260,10 @@ func resolveNetworkProfile(r *httprequest.Request) (network.Profile, *network.Se
 		Email:    email,
 	})
 	if err != nil {
-		writeNetworkError(r, err, "network profile lookup failed")
+		writeRefusal(r, err, "network profile lookup failed")
 		return network.Profile{}, nil, false
 	}
 	return p, svc, true
-}
-
-func writeNetworkError(r *httprequest.Request, err error, internalMsg string) {
-	switch {
-	case err == nil:
-		return
-	case errors.Is(err, network.ErrInvalid):
-		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
-	case errors.Is(err, network.ErrNotFound):
-		r.APIError(api.Coded(billing.CodeResourceNotFound, err.Error()))
-	case errors.Is(err, network.ErrConflict), errors.Is(err, network.ErrDuplicatePaymentMethod), errors.Is(err, network.ErrPaymentMethodNotActive):
-		r.APIError(api.Coded(billing.CodeResourceConflict, err.Error()))
-	case errors.Is(err, network.ErrAddressLimitReached):
-		r.APIError(api.Coded(billing.CodeAddressLimitExceeded, err.Error()))
-	case errors.Is(err, network.ErrProfileUnclaimed):
-		r.APIError(api.Coded(billing.CodeNetworkProfileUnclaimed, err.Error()))
-	case errors.Is(err, network.ErrProfileDeleting), errors.Is(err, network.ErrProfileDeleted):
-		r.APIError(api.Coded(billing.CodeNetworkProfileDeleting, err.Error()))
-	case errors.Is(err, network.ErrTermsNotAccepted):
-		r.APIError(api.Coded(billing.CodeNetworkTermsRequired, err.Error()))
-	case errors.Is(err, network.ErrVaultRequired):
-		r.APIError(api.Coded(billing.CodeNetworkVaultUnavailable, err.Error()))
-	default:
-		writeRefusal(r, err, internalMsg)
-	}
 }
 
 // networkCoreCardRemover returns a safe callback that deletes a provisioned
@@ -362,26 +337,26 @@ func UpdateNetworkProfile(r *httprequest.Request) {
 			TermsVersion: body.TermsVersion,
 		})
 		if err != nil {
-			writeNetworkError(r, err, "update network profile failed")
+			writeRefusal(r, err, "update network profile failed")
 			return
 		}
 		p = updated
 	}
 	if body.DefaultAddressID != nil && !body.DefaultAddressID.IsZero() {
 		if err := svc.SetDefaultAddress(ctx, p.ID, *body.DefaultAddressID); err != nil {
-			writeNetworkError(r, err, "set default network address failed")
+			writeRefusal(r, err, "set default network address failed")
 			return
 		}
 	}
 	if body.DefaultPaymentMethodID != nil && !body.DefaultPaymentMethodID.IsZero() {
 		if err := svc.SetDefaultPaymentMethod(ctx, p.ID, *body.DefaultPaymentMethodID); err != nil {
-			writeNetworkError(r, err, "set default network payment method failed")
+			writeRefusal(r, err, "set default network payment method failed")
 			return
 		}
 	}
 	final, err := svc.GetProfile(ctx, p.ID)
 	if err != nil {
-		writeNetworkError(r, err, "reload network profile failed")
+		writeRefusal(r, err, "reload network profile failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -398,7 +373,7 @@ func DeleteNetworkProfile(r *httprequest.Request) {
 		deletedAt = r.State.Clock.Now().UTC()
 	}
 	if err := svc.PurgeProfile(r.Request.Context(), p.ID, deletedAt, networkCoreCardRemover(r)); err != nil {
-		writeNetworkError(r, err, "purge network profile failed")
+		writeRefusal(r, err, "purge network profile failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -412,7 +387,7 @@ func ListNetworkAddresses(r *httprequest.Request) {
 	}
 	list, err := svc.ListAddresses(r.Request.Context(), p.ID)
 	if err != nil {
-		writeNetworkError(r, err, "list network addresses failed")
+		writeRefusal(r, err, "list network addresses failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -439,7 +414,7 @@ func CreateNetworkAddress(r *httprequest.Request) {
 		SetDefault:    body.SetDefault,
 	})
 	if err != nil {
-		writeNetworkError(r, err, "create network address failed")
+		writeRefusal(r, err, "create network address failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -466,7 +441,7 @@ func GetNetworkAddress(r *httprequest.Request) {
 	}
 	addr, err := svc.GetAddress(r.Request.Context(), p.ID, addrID)
 	if err != nil {
-		writeNetworkError(r, err, "get network address failed")
+		writeRefusal(r, err, "get network address failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -497,7 +472,7 @@ func UpdateNetworkAddress(r *httprequest.Request) {
 		SetDefault:    body.SetDefault,
 	})
 	if err != nil {
-		writeNetworkError(r, err, "update network address failed")
+		writeRefusal(r, err, "update network address failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -514,7 +489,7 @@ func DeleteNetworkAddress(r *httprequest.Request) {
 		return
 	}
 	if err := svc.DeleteAddress(r.Request.Context(), p.ID, addrID); err != nil {
-		writeNetworkError(r, err, "delete network address failed")
+		writeRefusal(r, err, "delete network address failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -528,7 +503,7 @@ func ListNetworkPaymentMethods(r *httprequest.Request) {
 	}
 	list, err := svc.ListPaymentMethods(r.Request.Context(), p.ID)
 	if err != nil {
-		writeNetworkError(r, err, "list network payment methods failed")
+		writeRefusal(r, err, "list network payment methods failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -560,7 +535,7 @@ func SaveNetworkPaymentMethod(r *httprequest.Request) {
 		SetDefault:     body.SetDefault,
 	})
 	if err != nil {
-		writeNetworkError(r, err, "save network payment method failed")
+		writeRefusal(r, err, "save network payment method failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -587,7 +562,7 @@ func DeleteNetworkPaymentMethod(r *httprequest.Request) {
 	}
 	removed, err := svc.RemovePaymentMethod(r.Request.Context(), p.ID, pmID, networkCoreCardRemover(r))
 	if err != nil {
-		writeNetworkError(r, err, "remove network payment method failed")
+		writeRefusal(r, err, "remove network payment method failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -604,12 +579,12 @@ func SetDefaultNetworkPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	if err := svc.SetDefaultPaymentMethod(r.Request.Context(), p.ID, pmID); err != nil {
-		writeNetworkError(r, err, "set default network payment method failed")
+		writeRefusal(r, err, "set default network payment method failed")
 		return
 	}
 	pm, err := svc.GetPaymentMethod(r.Request.Context(), p.ID, pmID)
 	if err != nil {
-		writeNetworkError(r, err, "get default network payment method failed")
+		writeRefusal(r, err, "get default network payment method failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -623,7 +598,7 @@ func ListNetworkLinks(r *httprequest.Request) {
 	}
 	links, err := svc.ListActiveLinks(r.Request.Context(), p.ID)
 	if err != nil {
-		writeNetworkError(r, err, "list network links failed")
+		writeRefusal(r, err, "list network links failed")
 		return
 	}
 	items := make([]NetworkCustomerLink, len(links))
@@ -646,7 +621,7 @@ func DeleteNetworkLink(r *httprequest.Request) {
 	}
 	revoked, err := svc.RevokeLink(r.Request.Context(), p.ID, linkID, network.LinkRevokedByCustomer)
 	if err != nil {
-		writeNetworkError(r, err, "revoke network link failed")
+		writeRefusal(r, err, "revoke network link failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")

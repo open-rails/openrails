@@ -146,7 +146,10 @@ func AdminResumeSubscription(r *httprequest.Request) {
 	}
 	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
-		writeSubscriptionLoadError(r, err)
+		if db.IsNotFound(err) {
+			err = subscriptions.ErrSubscriptionNotFound
+		}
+		writeRefusal(r, err, "failed to load subscription")
 		return
 	}
 	if !resume(r, sub, intents.OriginAdmin) {
@@ -399,7 +402,10 @@ func ownSubscription(r *httprequest.Request) (string, *models.Subscription, bool
 	}
 	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
-		writeSubscriptionLoadError(r, err)
+		if db.IsNotFound(err) {
+			err = subscriptions.ErrSubscriptionNotFound
+		}
+		writeRefusal(r, err, "failed to load subscription")
 		return "", nil, false
 	}
 	if sub.CustomerID.String() != user.ID {
@@ -407,13 +413,6 @@ func ownSubscription(r *httprequest.Request) (string, *models.Subscription, bool
 		return "", nil, false
 	}
 	return user.ID, sub, true
-}
-
-func writeSubscriptionLoadError(r *httprequest.Request, err error) {
-	if db.IsNotFound(err) {
-		err = subscriptions.ErrSubscriptionNotFound
-	}
-	writeRefusal(r, err, "failed to load subscription")
 }
 
 // writeMySubscription answers the customer's subscription as GET

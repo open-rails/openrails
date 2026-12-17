@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -111,31 +112,24 @@ type RateLimitDeps struct {
 	Verifier       *captcha.Verifier
 }
 
-// EvaluateRateLimit decides rate limit and captcha for a request. It may wrap
-// r.Body (http.MaxBytesReader needs w) and read the captcha token header, but
-// never writes the response.
-func EvaluateRateLimit(logger *slog.Logger, w http.ResponseWriter, r *http.Request, subjects []RateLimitSubject, deps RateLimitDeps) RateLimitDecision {
+// EvaluateRateLimit decides rate limit and captcha for a request. It reads the
+// declared Content-Length and captcha token header, and never writes the
+// response. Actual stream capping is enforced once by RequestLimitsHTTP.
+func EvaluateRateLimit(logger *slog.Logger, _ http.ResponseWriter, r *http.Request, subjects []RateLimitSubject, deps RateLimitDeps) RateLimitDecision {
 	limit, bucket := resolveRateLimitPolicy(deps.Limits, r)
 	if limit == nil {
 		return RateLimitDecision{Outcome: RateLimitAllow, Bucket: bucket}
 	}
 
-	// Payload-size throttling: enforce per-bucket caps for both declared and
-	// streaming/chunked payloads. The body wrap happens for every bucket with a
-	// cap (so chunked bodies are capped on read); a declared Content-Length over
-	// the cap is rejected here, before any rate-limit counting.
-	if maxBytes, ok := BucketMaxContentLength[bucket]; ok && r != nil {
-		maxBytes = requestBodyLimit(r, maxBytes)
-		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-		}
-		if r.ContentLength > maxBytes {
-			logger.Log(r.Context(), refusedNoted.level("too large", strings.Join(SubjectKeys(subjects), ","), bucket), "Request rejected: Content-Length exceeds route threshold", "bucket", bucket, "content_length", r.ContentLength, "max", maxBytes)
-			return RateLimitDecision{
-				Outcome: RateLimitTooLarge,
-				Bucket:  bucket,
-				Headers: map[string]string{"Retry-After": "60"},
-			}
+	// Payload-size throttling: reject an oversized declared Content-Length here
+	// before counting against the rate-limit bucket; RequestLimitsHTTP enforces
+	// the single MaxBytesReader wrap for streaming/chunked bodies.
+	if maxBytes := bucketMaxBytes(r, bucket); maxBytes > 0 && r != nil && r.ContentLength > maxBytes {
+		logger.Log(r.Context(), refusedNoted.level("too large", strings.Join(SubjectKeys(subjects), ","), bucket), "Request rejected: Content-Length exceeds route threshold", "bucket", bucket, "content_length", r.ContentLength, "max", maxBytes)
+		return RateLimitDecision{
+			Outcome: RateLimitTooLarge,
+			Bucket:  bucket,
+			Headers: map[string]string{"Retry-After": "60"},
 		}
 	}
 
@@ -295,6 +289,32 @@ func RateLimitHTTP(logger *slog.Logger, limits billing.RateLimitsConfig, captcha
 	return RateLimitHTTPDynamic(logger, func() *billing.Config { return static }, state, challengeStore, resolver)
 }
 
+type cachedVerifier struct {
+	cfg      billing.CaptchaAccount
+	verifier *captcha.Verifier
+}
+
+// verifierCache caches captcha.Verifier per CaptchaAccount configuration value
+// so dynamic config hot-reloads take effect immediately without per-request
+// verifier allocations.
+type verifierCache struct {
+	client *http.Client
+	cur    atomic.Pointer[cachedVerifier]
+}
+
+func newVerifierCache() *verifierCache {
+	return &verifierCache{client: &http.Client{Timeout: 5 * time.Second}}
+}
+
+func (c *verifierCache) get(cfg billing.CaptchaAccount) *captcha.Verifier {
+	if cur := c.cur.Load(); cur != nil && cur.cfg == cfg {
+		return cur.verifier
+	}
+	v := captcha.NewVerifier(cfg, c.client)
+	c.cur.Store(&cachedVerifier{cfg: cfg, verifier: v})
+	return v
+}
+
 // RateLimitHTTPDynamic is RateLimitHTTP reading rate limits and captcha
 // configuration live from cfgFn on every request so deployment configuration
 // edits in Vault take effect without restart.
@@ -309,7 +329,7 @@ func RateLimitHTTPDynamic(logger *slog.Logger, cfgFn func() *billing.Config, sta
 		challengeStore = captcha.NewChallengeStore(logger, state)
 	}
 	addresses := &addressSubjects{state: state}
-	captchaClient := &http.Client{Timeout: 5 * time.Second}
+	verifiers := newVerifierCache()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cfg := cfgFn()
@@ -322,7 +342,7 @@ func RateLimitHTTPDynamic(logger *slog.Logger, cfgFn func() *billing.Config, sta
 				Captcha:        cfg.Captcha,
 				State:          state,
 				ChallengeStore: challengeStore,
-				Verifier:       captcha.NewVerifier(cfg.Captcha, captchaClient),
+				Verifier:       verifiers.get(cfg.Captcha),
 			}
 			subjects := rateLimitSubjectsHTTP(r, resolver, addresses)
 			decision := EvaluateRateLimit(logger, w, r, subjects, deps)
@@ -524,13 +544,29 @@ func bucketKeys(subjectKeys []string, buckets []string) []string {
 	return keys
 }
 
+func bucketMaxBytes(r *http.Request, bucket string) int64 {
+	if policy, ok := routePolicyFromContext(r); ok && policy.Path != "" {
+		return policy.MaxBodyBytes
+	}
+	return BucketMaxContentLength[bucket]
+}
+
 // resolveRateLimitPolicy is the limit of req's bucket, nil when it is not
 // limited.
 func resolveRateLimitPolicy(cfg billing.RateLimitsConfig, req *http.Request) (*billing.RateLimit, string) {
 	if req == nil {
 		return nil, ""
 	}
-	bucket := ClassifyBucket(strings.ToLower(policyRequestPath(req)), req.Method)
+	var bucket string
+	if policy, ok := routePolicyFromContext(req); ok && policy.Path != "" {
+		bucket = policy.Bucket
+	} else {
+		bucket = ClassifyBucket(strings.ToLower(policyRequestPath(req)), req.Method)
+	}
+	return limitForBucket(cfg, bucket), bucket
+}
+
+func limitForBucket(cfg billing.RateLimitsConfig, bucket string) *billing.RateLimit {
 	var limit *billing.RateLimit
 	switch bucket {
 	case "webhook":
@@ -544,9 +580,9 @@ func resolveRateLimitPolicy(cfg billing.RateLimitsConfig, req *http.Request) (*b
 	}
 	// Generic per-address ceilings belong to the proxy in front of OpenRails.
 	if limit == nil || limit.RequestsPerMinute <= 0 {
-		return nil, bucket
+		return nil
 	}
-	return limit, bucket
+	return limit
 }
 
 // unlimited reports limits that limit no bucket: a host fronting billing
@@ -597,15 +633,28 @@ func isPurchasePath(path string) bool {
 // the address. A captcha the address limiter verified on this request is not
 // asked for again. Reads live deployment configuration on every request so
 // enabling or changing captcha in Vault takes effect immediately.
-func CardAttackCaptcha(rt *app.Runtime) router.Middleware {
+func CardAttackCaptcha(rt *app.Runtime, bucket string) router.Middleware {
 	if rt == nil || rt.CaptchaStore == nil || rt.AbuseState == nil {
 		return nil
 	}
-	captchaClient := &http.Client{Timeout: 5 * time.Second}
+	verifiers := newVerifierCache()
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
 			cfg := rt.EffectiveConfig()
 			if cfg == nil || unlimited(cfg.RateLimits) || !config.CaptchaEnabled(cfg.Captcha) {
+				next(r)
+				return
+			}
+			b := bucket
+			if b == "" {
+				_, b = resolveRateLimitPolicy(cfg.RateLimits, r.Request)
+			}
+			limit := limitForBucket(cfg.RateLimits, b)
+			ctx := r.Request.Context()
+			mid, bound := merchant.FromContext(ctx)
+			solved, _ := ctx.Value(captchaSolvedKey{}).(bool)
+			if !bound || limit == nil || solved || !captcha.ShouldApply(cfg.Captcha, b) ||
+				!rt.CaptchaStore.IsChallenged(ctx, captcha.CardAttackModeSubject(mid.UUID())) {
 				next(r)
 				return
 			}
@@ -614,23 +663,14 @@ func CardAttackCaptcha(rt *app.Runtime) router.Middleware {
 				Captcha:        cfg.Captcha,
 				State:          rt.AbuseState,
 				ChallengeStore: rt.CaptchaStore,
-				Verifier:       captcha.NewVerifier(cfg.Captcha, captchaClient),
+				Verifier:       verifiers.get(cfg.Captcha),
 			}
-			ctx := r.Request.Context()
-			limit, bucket := resolveRateLimitPolicy(deps.Limits, r.Request)
-			mid, bound := merchant.FromContext(ctx)
-			solved, _ := ctx.Value(captchaSolvedKey{}).(bool)
-			if !bound || limit == nil || solved || !captcha.ShouldApply(deps.Captcha, bucket) ||
-				!deps.ChallengeStore.IsChallenged(ctx, captcha.CardAttackModeSubject(mid.UUID())) {
-				next(r)
-				return
-			}
-			verdict := evaluateCaptchaVerify(r.Log, r.Request, deps, bucket, r.ClientIP(), SubjectKeysFromContext(ctx))
+			verdict := evaluateCaptchaVerify(r.Log, r.Request, deps, b, r.ClientIP(), SubjectKeysFromContext(ctx))
 			if verdict.Outcome == RateLimitAllow {
 				next(r)
 				return
 			}
-			verdict.Bucket = bucket
+			verdict.Bucket = b
 			r.Through(func(http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					applyRateLimitDecisionHTTP(w, req, nil, verdict, deps.Captcha)
@@ -658,11 +698,14 @@ const (
 // PayURLRateLimit limits the requests under one pay URL, keyed by the
 // document it pays (key; "" passes), whatever address presents it.
 func PayURLRateLimit(rt *app.Runtime, bucket string, perMinute int, key func(*request.Request) string) router.Middleware {
+	if rt == nil || rt.AbuseState == nil {
+		return func(next router.Handler) router.Handler { return next }
+	}
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
 			document := key(r)
 			cfg := rt.EffectiveConfig()
-			if rt == nil || cfg == nil || unlimited(cfg.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
+			if cfg == nil || unlimited(cfg.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
 				next(r)
 			}
 		}

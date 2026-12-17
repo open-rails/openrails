@@ -3,6 +3,7 @@ package routes
 import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/service"
@@ -55,7 +56,7 @@ var merchantRoutes = []Route{
 			"success. The Client verifies the archive's integrity footer, and uses the same credential, merchant " +
 			"binding and timeout as other methods.",
 		Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson"}}}, Errors: codes("billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state"), Handler: h(handlers.ExportBillingArchive)},
-	{Method: POST, Path: "/v1/billing-archive", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ImportBillingArchive", NoConn: true,
+	{Method: POST, Path: "/v1/billing-archive", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ImportBillingArchive", NoConn: true, MaxBodyBytes: archivewire.MaxBytes, StreamingBody: true,
 		Doc: "ImportBillingArchive atomically restores an archive into an empty destination with the same merchant " +
 			"UUID. Provision destination authority separately and keep destination workers stopped through " +
 			"restoration and reconfiguration. No provider call is made. A lost response can be retried with the " +

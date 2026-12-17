@@ -53,7 +53,7 @@ var allowancesRoutes = []Route{
 			"to each balance whose window they were taken in still lasts, and, once it commits, to each fixed-window counter the take recorded while that window lasts. Reversing it again answers it reversed. " +
 			"The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
 		Responses: []Reply{{200, billing.Reservation{}}}, Errors: codes("invalid_param", billing.CodeResourceNotFound), Handler: h(handlers.ReverseConsumption), Service: (*service.Service).ReverseConsumption},
-	{Method: POST, Path: "/v1/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",
+	{Method: POST, Path: "/v1/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage", MaxBodyBytes: billing.MaxSyncBodyBytes,
 		Doc: "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters " +
 			"call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it " +
 			"has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, " +

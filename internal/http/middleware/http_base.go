@@ -68,9 +68,9 @@ func RequestLimitsHTTP(maxBytes int64) HTTPMiddleware {
 				return
 			}
 			if maxBytes > 0 && r.Body != nil {
-				limit := requestBodyLimit(r, maxBytes)
+				limit, streaming := requestBodyLimit(r, maxBytes)
 				body := http.MaxBytesReader(w, r.Body, limit)
-				if isMerchantArchiveImport(r) && limit != maxBytes {
+				if streaming {
 					if r.ContentLength > limit {
 						w.Header().Set("X-Request-ID", httprequest.EnsureRequestID(r))
 						billingauth.WriteJSONError(w, http.StatusRequestEntityTooLarge, billing.CodeRequestBodyTooLarge, "billing archive exceeds its size limit")
@@ -97,6 +97,7 @@ func RequestLimitsHTTP(maxBytes int64) HTTPMiddleware {
 					}
 					return
 				}
+				r = r.WithContext(httprequest.WithBodyBuffer(r.Context(), raw))
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}
 			next.ServeHTTP(w, r)

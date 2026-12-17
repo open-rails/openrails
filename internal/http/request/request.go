@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -45,10 +46,12 @@ type Request struct {
 	Request *http.Request
 	Clock   clockwork.Clock
 
-	w         http.ResponseWriter
-	wrote     bool
-	requestID string
-	Log       *slog.Logger
+	w            http.ResponseWriter
+	wrote        bool
+	requestID    string
+	queryValues  url.Values
+	decodedQuery any
+	Log          *slog.Logger
 }
 
 // New builds the Request a route handler answers.
@@ -283,9 +286,31 @@ func (r *Request) BindOptionalJSON(data any) bool {
 	return false
 }
 
+type bodyBufferKey struct{}
+
+// WithBodyBuffer pins a single-read request body buffer onto ctx so PeekJSON
+// and BindJSON decode from it without additional io.ReadAll copies.
+func WithBodyBuffer(ctx context.Context, raw []byte) context.Context {
+	return context.WithValue(ctx, bodyBufferKey{}, raw)
+}
+
+func bodyBuffer(ctx context.Context) ([]byte, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	raw, ok := ctx.Value(bodyBufferKey{}).([]byte)
+	return raw, ok
+}
+
 // PeekJSON decodes the JSON body into data and leaves the body for the
 // handler's BindJSON. Middleware uses it to size a request before it runs.
 func (r *Request) PeekJSON(data any) error {
+	if raw, ok := bodyBuffer(r.Request.Context()); ok {
+		if len(raw) == 0 {
+			return io.EOF
+		}
+		return json.Unmarshal(raw, data)
+	}
 	if r.Request.Body == nil {
 		return io.EOF
 	}
@@ -293,6 +318,7 @@ func (r *Request) PeekJSON(data any) error {
 	if err != nil {
 		return err
 	}
+	r.Request = r.Request.WithContext(WithBodyBuffer(r.Request.Context(), raw))
 	r.Request.Body = io.NopCloser(bytes.NewReader(raw))
 	return json.Unmarshal(raw, data)
 }
@@ -317,11 +343,33 @@ func (r *Request) PageOf(size pagination.Size) (billing.PageRequest, bool) {
 	return page, true
 }
 
+// URLQuery parses and caches the request's URL query values once per request.
+func (r *Request) URLQuery() url.Values {
+	if r.queryValues == nil {
+		r.queryValues = r.Request.URL.Query()
+	}
+	return r.queryValues
+}
+
+// SetDecodedQuery stores the query struct decoded by queryMW so a subsequent
+// BindQuery into the same type reuses it without decoding twice.
+func (r *Request) SetDecodedQuery(v any) {
+	r.decodedQuery = v
+}
+
 // BindQuery reads the query string into data's `form` fields, as the route
 // declares them (wireform). A value that does not parse as its field's type
 // is 400 invalid_query on that parameter.
 func (r *Request) BindQuery(data any) bool {
-	if err := wireform.Decode(r.Request.URL.Query(), data); err != nil {
+	if r.decodedQuery != nil && data != nil {
+		dst := reflect.ValueOf(data)
+		src := reflect.ValueOf(r.decodedQuery)
+		if dst.Kind() == reflect.Pointer && !dst.IsNil() && src.Type() == dst.Type() {
+			dst.Elem().Set(src.Elem())
+			return true
+		}
+	}
+	if err := wireform.Decode(r.URLQuery(), data); err != nil {
 		r.APIError(QueryError(err))
 		return false
 	}
@@ -352,7 +400,7 @@ func (r *Request) ShouldBindURI(data any) error {
 
 func (r *Request) Param(key string) string { return r.Request.PathValue(key) }
 
-func (r *Request) Query(key string) string { return r.Request.URL.Query().Get(key) }
+func (r *Request) Query(key string) string { return r.URLQuery().Get(key) }
 
 // Header returns a request header value.
 func (r *Request) Header(key string) string { return r.Request.Header.Get(key) }
@@ -527,7 +575,11 @@ func BindError(err error) *api.APIError {
 	case errors.Is(err, errMediaType):
 		return api.Coded(billing.CodeUnsupportedMediaType, "")
 	case errors.As(err, &safe):
-		return api.Coded(billing.CodeInvalidParam, safe.ClientSafeBindMessage())
+		out := api.Coded(billing.CodeInvalidParam, safe.ClientSafeBindMessage())
+		if withParam, ok := safe.(interface{ ClientSafeBindParam() string }); ok && withParam.ClientSafeBindParam() != "" {
+			out = out.WithParam(withParam.ClientSafeBindParam())
+		}
+		return out
 	case errors.Is(err, errTrailingJSON):
 		return api.Coded(billing.CodeInvalidParam, errTrailingJSON.Error())
 	case errors.As(err, &typeErr) && typeErr.Field != "":
@@ -605,18 +657,22 @@ func (r *Request) writeJSON(code int, body any) {
 	}
 	r.w.Header().Set("Content-Type", "application/json")
 	r.w.WriteHeader(code)
-	_ = json.NewEncoder(r.w).Encode(wireform.Of(body))
+	_ = wireform.EncodeJSON(r.w, body)
 }
 
 // decodeBody is BindJSON's decoder, returning the refusal's cause.
 func (r *Request) decodeBody(data any) error {
-	raw, err := io.ReadAll(r.Request.Body)
-	// The body may carry a card; decoded values are copies, so the full
-	// backing buffer read from the wire is wiped once decoding is done
-	// (even if ReadAll returned a partial body with an error).
-	defer func() { clear(raw[:cap(raw)]) }()
-	if err != nil {
-		return err
+	raw, cached := bodyBuffer(r.Request.Context())
+	if !cached {
+		var err error
+		raw, err = io.ReadAll(r.Request.Body)
+		// The body may carry a card; decoded values are copies, so the full
+		// backing buffer read from the wire is wiped once decoding is done
+		// (even if ReadAll returned a partial body with an error).
+		defer func() { clear(raw[:cap(raw)]) }()
+		if err != nil {
+			return err
+		}
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return io.EOF

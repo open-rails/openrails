@@ -10,11 +10,13 @@ import (
 	"strconv"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/archivewire"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // ExportBillingArchive completes the bounded snapshot before publishing HTTP
@@ -92,49 +94,26 @@ func ImportBillingArchive(r *httprequest.Request) {
 }
 
 func writeMerchantArchiveError(r *httprequest.Request, err error) {
-	status := http.StatusInternalServerError
-	detail := billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeBillingArchiveUnavailable, Message: "billing archive operation failed"}
-	var oversized *http.MaxBytesError
-	var failure *merchantarchive.Error
-	switch {
-	case errors.As(err, &oversized):
-		status = http.StatusRequestEntityTooLarge
-		detail = billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeRequestBodyTooLarge, Message: "billing archive exceeds its size limit"}
-	case errors.As(err, &failure):
-		detail.Type = billing.ErrorTypeInvalidRequest
-		switch failure.Code {
-		case "invalid_artifact":
-			status, detail.Code, detail.Message = http.StatusBadRequest, billing.CodeBillingArchiveInvalidArtifact, "invalid, incomplete or unsupported billing archive"
-		case "merchant_mismatch":
-			status, detail.Code, detail.Message = http.StatusConflict, billing.CodeBillingArchiveMerchantMismatch, "archive merchant does not match the destination binding"
-		case "not_empty":
-			status, detail.Code, detail.Message = http.StatusConflict, billing.CodeBillingArchiveNotEmpty, "destination billing state must be empty"
-		case "unsupported_state":
-			status, detail.Code, detail.Message = http.StatusConflict, billing.CodeBillingArchiveUnsupportedState, "merchant has state that cannot safely be moved"
-		case "platform_cards":
-			status, detail.Code, detail.Message = http.StatusConflict, billing.CodeBillingArchivePlatformCards, "the merchant holds cards in the platform vault; export or remove them first"
-		case "integrity":
-			status, detail.Code, detail.Message = http.StatusUnprocessableEntity, billing.CodeBillingArchiveIntegrity, "billing archive integrity validation failed"
-		default:
-			detail.Type, detail.Code, detail.Message = billing.ErrorTypeAPI, billing.CodeBillingArchiveUnavailable, "billing archive operation failed"
-		}
-		if failure.Table != "" && status < 500 {
-			detail.Metadata = map[string]any{"table": failure.Table, "count": failure.Count}
-		}
+	out := billingservice.RefusalOf(err)
+	if out == nil {
+		out = api.Coded(billing.CodeBillingArchiveUnavailable, "billing archive operation failed")
+	} else if out.Code == billing.CodeRequestBodyTooLarge {
+		out = api.Coded(billing.CodeRequestBodyTooLarge, "billing archive exceeds its size limit")
 	}
 	// Do not expose PostgreSQL failing-row details or archive/provider bytes;
 	// the operator's log keeps the cause.
 	if err != nil {
 		cause := err
-		if failure != nil && failure.Err != nil {
+		var failure *merchantarchive.Error
+		if errors.As(err, &failure) && failure.Err != nil {
 			cause = failure.Err
 		}
 		level, msg := slog.LevelWarn, "billing archive refused"
-		if status >= http.StatusInternalServerError {
+		if out.HTTPStatus >= http.StatusInternalServerError {
 			level, msg = slog.LevelError, "billing archive failed"
 		}
-		r.Log.Log(r.Request.Context(), level, msg, logx.Err(err), "cause", logx.Redact(cause.Error()), "code", detail.Code)
+		r.Log.Log(r.Request.Context(), level, msg, logx.Err(err), "cause", logx.Redact(cause.Error()), "code", out.Code)
 	}
-	detail.RequestID = r.RequestID()
-	r.JSON(status, map[string]any{"error": detail})
+	out.WithRequestID(r.RequestID())
+	r.JSON(out.HTTPStatus, out.ToResponse())
 }

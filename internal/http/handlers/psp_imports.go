@@ -1,12 +1,10 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/db"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pspimport"
 )
@@ -33,20 +31,10 @@ func CreatePSPImport(r *httprequest.Request) {
 	}
 	out, err := im.Create(r.Request.Context(), params)
 	if err != nil {
-		writePSPImportRefusal(r, err, "PSP import failed")
+		writeRefusal(r, err, "PSP import failed")
 		return
 	}
 	r.JSON(http.StatusAccepted, out)
-}
-
-// writePSPImportRefusal answers a step that could not be queued as
-// unavailable: nothing of it was kept.
-func writePSPImportRefusal(r *httprequest.Request, err error, internalMessage string) {
-	if errors.Is(err, db.ErrNoRiverProducer) {
-		r.ErrorCode(billing.CodeServiceUnavailable, "PSP import unavailable: no job runner")
-		return
-	}
-	writeRefusal(r, err, internalMessage)
 }
 
 func ListPSPImports(r *httprequest.Request) {
@@ -168,7 +156,7 @@ func LinkPSPImport(r *httprequest.Request) {
 	}
 	out, err := im.Link(r.Request.Context(), id, params)
 	if err != nil {
-		writePSPImportRefusal(r, err, "PSP import link failed")
+		writeRefusal(r, err, "PSP import link failed")
 		return
 	}
 	r.JSON(http.StatusAccepted, out)
@@ -189,7 +177,7 @@ func ApplyPSPImport(r *httprequest.Request) {
 	}
 	out, err := im.RequestApply(r.Request.Context(), id, personActor(r))
 	if err != nil {
-		writePSPImportRefusal(r, err, "PSP import apply failed")
+		writeRefusal(r, err, "PSP import apply failed")
 		return
 	}
 	r.JSON(http.StatusAccepted, out)

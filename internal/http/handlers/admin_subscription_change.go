@@ -41,7 +41,7 @@ func AdminChangeSubscription(r *httprequest.Request) {
 	}
 	if err != nil {
 		logAdminTierChange(r, req, nil, err)
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 
@@ -59,7 +59,7 @@ func AdminPreviewSubscriptionChange(r *httprequest.Request) {
 
 	resp, err := r.State.Collector.PreviewSubscriptionChange(r.Request.Context(), req, customer)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 
@@ -138,7 +138,7 @@ func AdminSubscriptionChangeOptions(r *httprequest.Request) {
 	}
 	options, err := r.State.Collector.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, true)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	r.SuccessJSON(billing.ListPage[billing.SubscriptionChangeOption]{Items: options})

@@ -357,7 +357,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 	}
 	oldSub, err := authorizeSolanaTierChange(r, subscriptionID)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	changes := r.State.SolanaPlanChanges(r.State.Clock)
@@ -370,7 +370,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		}
 		targetPrice, err := r.State.PriceService.GetByPublicID(r.Request.Context(), target)
 		if err != nil {
-			writeChangeTierError(r, err)
+			writeRefusal(r, err, "tier change request failed")
 			return
 		}
 		// The chain may have been read already: the recorded change answers.
@@ -412,7 +412,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 	}
 	resolved, err := resolveSolanaTierChange(r, oldSub, priceID)
 	if err != nil {
-		writeChangeTierError(r, err)
+		writeRefusal(r, err, "tier change request failed")
 		return
 	}
 	now := nowOrDefault(r).UTC()

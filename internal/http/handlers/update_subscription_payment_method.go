@@ -97,7 +97,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 			selectMethod = r.State.SubscriptionLifecycleService.UpdateEnginePaymentMethodForStaff
 		}
 		if err := selectMethod(ctx, subscription.ID, subscription.CustomerID, methodID, verify); err != nil {
-			writeMoveRefusal(r, err, "Failed to select payment method")
+			if db.IsNotFound(err) {
+				r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+				return
+			}
+			writeRefusal(r, err, "Failed to select payment method")
 			return
 		}
 		writeUpdatedSubscription(r, authenticatedUserID, enforceOwnership, subscription.ID)
@@ -116,7 +120,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	if enforceOwnership {
 		accepted, err := intents.EnqueueNMIRecurringConfirmation(ctx, r.State.DB, r.State.Clock, subscription.ID, subscription.CustomerID, methodID)
 		if err != nil {
-			writeMoveRefusal(r, err, "Failed to confirm payment method")
+			if db.IsNotFound(err) {
+				r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+				return
+			}
+			writeRefusal(r, err, "Failed to confirm payment method")
 			return
 		}
 		if accepted != nil {
@@ -127,7 +135,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 				result, err = r.State.IntentRunner().ExecuteFirstByID(ctx, accepted.ID)
 			}
 			if err != nil {
-				writeMoveRefusal(r, err, "Failed to confirm payment method")
+				if db.IsNotFound(err) {
+					r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+					return
+				}
+				writeRefusal(r, err, "Failed to confirm payment method")
 				return
 			}
 			switch result.Status {
@@ -153,7 +165,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	// follows. Onto the card it already bills, nothing reaches the provider.
 	move, err := r.State.SubscriptionLifecycleService.PlanNMIScheduleMove(ctx, subscription.ID, methodID)
 	if err != nil {
-		writeMoveRefusal(r, err, "Failed to update payment method")
+		if db.IsNotFound(err) {
+			r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+			return
+		}
+		writeRefusal(r, err, "Failed to update payment method")
 		return
 	}
 	if move == nil {
@@ -221,7 +237,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	// The schedule's recurring agreement moves to the card: a card without a
 	// recurring lineage on this account is verified first, customer present.
 	if err := r.State.SubscriptionLifecycleService.VerifyNMIScheduleMove(ctx, subscription, move, verify); err != nil {
-		writeMoveRefusal(r, err, "Failed to update payment method")
+		if db.IsNotFound(err) {
+			r.ErrorCode(billing.CodeResourceNotFound, "Not found")
+			return
+		}
+		writeRefusal(r, err, "Failed to update payment method")
 		return
 	}
 
@@ -260,21 +280,6 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 		r.Log.WarnContext(ctx, "Payment-source update unresolved inline; intent ledger will converge", "subscription_id", subscription.ID, "payment_method_id", paymentMethodID, "reason", out.Reason)
 		r.ErrorCode(billing.CodeResourceConflict, intents.ErrPaymentSourceUpdateProcessing.Error())
 	}
-}
-
-// writeMoveRefusal answers a refused card move: a declined verification, or
-// a typed refusal.
-func writeMoveRefusal(r *httprequest.Request, err error, internalMessage string) {
-	var refused *payments.PaymentMethodError
-	if errors.As(err, &refused) {
-		writePaymentMethodError(r, refused)
-		return
-	}
-	if db.IsNotFound(err) {
-		r.ErrorCode(billing.CodeResourceNotFound, "Not found")
-		return
-	}
-	writeRefusal(r, err, internalMessage)
 }
 
 // writeUpdatedSubscription answers the subscription after its payment method

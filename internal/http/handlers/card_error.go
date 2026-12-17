@@ -1,64 +1,12 @@
 package handlers
 
 import (
-	"net/http"
-	"strings"
-
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/decline"
-	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/service"
 )
 
-// writePaymentMethodError renders a provider refusal as the shared payment
-// refusal contract (billing.CodeCardDeclined / CodePaymentProviderRejected).
-// Classification uses the provider's code and AVS/CVV results; processor text
-// stays in server-side logs and the caller receives safe actionable copy.
-func writePaymentMethodError(r *httprequest.Request, pmErr *payments.PaymentMethodError) {
-	r.APIError(railPaymentRefusalError(pmErr.Rail, strings.TrimSpace(pmErr.LocalizationID), pmErr.Reason))
-}
-
-// writePaymentMethodStale renders billing.CodePaymentMethodStale: the saved
-// instrument the request named can no longer be charged; collect it again.
-func writePaymentMethodStale(r *httprequest.Request) {
-	r.APIError(paymentMethodStale())
-}
-
-func paymentMethodStale() *api.APIError {
-	return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodePaymentMethodStale,
-		"This saved payment method can no longer be used. Add the card again.")
-}
-
 // paymentRefusalError maps an NMI failure code (localization id or numeric
-// response code) onto the refusal envelope. Card categories are a 402
-// card_declined the customer can answer with another card; gateway and
-// merchant-configuration categories are a 502 payment_provider_rejected.
+// response code) onto the shared payment refusal envelope.
 func paymentRefusalError(failureCode string) *api.APIError {
-	return railPaymentRefusalError("nmi", failureCode, "")
-}
-
-// railPaymentRefusalError renders a refusal: reason, when set, was classified
-// with the refusal's full evidence; otherwise failureCode is classified in
-// rail's vocabulary.
-func railPaymentRefusalError(rail, failureCode string, reason billing.DeclineReason) *api.APIError {
-	if rail == "" {
-		rail = "nmi"
-	}
-	if reason == "" {
-		reason = decline.Classify(rail, failureCode).Reason
-	}
-	failure := reason.Failure()
-	metadata := map[string]any{"decline_reason": string(reason), "failure": failure}
-	if failureCode != "" {
-		metadata["failure_code"] = failureCode
-	}
-	switch {
-	case decline.ProviderFault(reason):
-		return api.NewAPIError(http.StatusBadGateway, billing.ErrorTypeAPI, billing.CodePaymentProviderRejected,
-			"The payment processor could not complete this payment. Please try again later.").WithMetadata(metadata)
-	default:
-		return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodeCardDeclined,
-			failure.Message).WithMetadata(metadata)
-	}
+	return service.RailPaymentRefusalError("nmi", failureCode, "")
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/deploymentdocs"
 	"github.com/open-rails/openrails/internal/history"
@@ -24,7 +23,7 @@ func GetDeploymentConfiguration(r *httprequest.Request) {
 	}
 	state, err := r.State.DeploymentConfig.State(r.Request.Context())
 	if err != nil {
-		writeDeploymentConfigError(r, err, "read deployment configuration failed")
+		writeRefusal(r, err, "read deployment configuration failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -43,7 +42,7 @@ func UpdateDeploymentConfiguration(r *httprequest.Request) {
 	}
 	state, err := r.State.DeploymentConfig.Update(r.Request.Context(), params, deploymentConfigAudit(r, params.Reason))
 	if err != nil {
-		writeDeploymentConfigError(r, err, "update deployment configuration failed")
+		writeRefusal(r, err, "update deployment configuration failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -62,7 +61,7 @@ func GenerateSolanaCranker(r *httprequest.Request) {
 	}
 	state, err := r.State.DeploymentConfig.GenerateSolanaCranker(r.Request.Context(), params, deploymentConfigAudit(r, params.Reason))
 	if err != nil {
-		writeDeploymentConfigError(r, err, "generate Solana cranker key failed")
+		writeRefusal(r, err, "generate Solana cranker key failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -81,7 +80,7 @@ func ListDeploymentConfigurationHistory(r *httprequest.Request) {
 	}
 	page, err := r.State.DeploymentConfig.History(r.Request.Context(), params.Limit)
 	if err != nil {
-		writeDeploymentConfigError(r, err, "read deployment configuration history failed")
+		writeRefusal(r, err, "read deployment configuration history failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -105,7 +104,7 @@ func ExportDeploymentConfiguration(r *httprequest.Request) {
 			r.ErrorCode(billing.CodeServiceUnavailable, "deployment configuration in Vault is invalid: "+val.Message)
 			return
 		}
-		writeDeploymentConfigError(r, err, "export deployment configuration failed")
+		writeRefusal(r, err, "export deployment configuration failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -134,33 +133,5 @@ func deploymentConfigAudit(r *httprequest.Request, reason string) billing.Deploy
 		Source:     source,
 		Reason:     strings.TrimSpace(reason),
 		RequestID:  r.RequestID(),
-	}
-}
-
-func writeDeploymentConfigError(r *httprequest.Request, err error, fallback string) {
-	var locked *deploymentdocs.LockedError
-	var cas *deploymentdocs.CASMismatchError
-	var val *deploymentdocs.ValidationError
-	switch {
-	case errors.Is(err, deploymentdocs.ErrReadOnly):
-		r.APIError(api.Coded(billing.CodeDeploymentConfigReadOnly, err.Error()))
-	case errors.As(err, &locked):
-		r.APIError(api.Coded(billing.CodeConfigFieldLocked, locked.Error()).WithMetadata(map[string]any{
-			"locked_fields": locked.Fields,
-		}))
-	case errors.As(err, &cas):
-		r.APIError(api.Coded(billing.CodeRevisionMismatch, cas.Error()).WithMetadata(map[string]any{
-			"revision": cas.Current,
-		}))
-	case errors.As(err, &val):
-		apiErr := api.Coded(billing.CodeInvalidParam, val.Message)
-		if val.Param != "" {
-			apiErr = apiErr.WithParam(val.Param)
-		}
-		r.APIError(apiErr)
-	case errors.Is(err, deploymentdocs.ErrUnavailable):
-		r.APIError(api.Coded(billing.CodeServiceUnavailable, err.Error()))
-	default:
-		r.InternalError(fallback, err)
 	}
 }
