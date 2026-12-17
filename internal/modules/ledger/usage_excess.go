@@ -213,6 +213,10 @@ func (s *Service) ChargeStandingsFromSnapshot(ctx context.Context, q *gen.Querie
 }
 
 func (s *Service) resolveChargeWalk(ctx context.Context, q *gen.Queries, snap *ChargeSnapshot, customers []uuid.UUID, standings bool) (*excess, error) {
+	return s.runChargeWalk(ctx, q, snap, customers, standings, time.Time{})
+}
+
+func (s *Service) runChargeWalk(ctx context.Context, q *gen.Queries, snap *ChargeSnapshot, customers []uuid.UUID, standings bool, stop time.Time) (*excess, error) {
 	out := &excess{charged: map[string]bool{}, lines: map[uuid.UUID][]excessLine{},
 		standings: map[uuid.UUID]map[string]allowances.ChargeStanding{}, states: map[uuid.UUID]map[string]allowances.ChargeState{}}
 	if snap == nil || len(snap.charged) == 0 || len(customers) == 0 {
@@ -276,7 +280,7 @@ func (s *Service) resolveChargeWalk(ctx context.Context, q *gen.Queries, snap *C
 				}
 			}
 			walk := allowances.NewWalk(charging, grid, snap.now, state)
-			left, err := walk.Take(uses[c][meter], time.Time{})
+			left, err := walk.Take(uses[c][meter], stop)
 			if err != nil {
 				return nil, err
 			}
@@ -296,6 +300,12 @@ func (s *Service) resolveChargeWalk(ctx context.Context, q *gen.Queries, snap *C
 					out.standings[c][item.Allowance] = item
 				}
 			}
+			if !stop.IsZero() {
+				if out.states[c] == nil {
+					out.states[c] = map[string]allowances.ChargeState{}
+				}
+				out.states[c][meter] = walk.State(stop)
+			}
 		}
 	}
 	return out, nil
@@ -309,10 +319,10 @@ func (s *Service) resolveChargeWalk(ctx context.Context, q *gen.Queries, snap *C
 // a fold or a posting ran never changes them. Without an allowance with
 // overage charge it reads nothing more.
 func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now time.Time, r chargeRead) (*excess, error) {
-	out := &excess{charged: map[string]bool{}, lines: map[uuid.UUID][]excessLine{},
+	empty := &excess{charged: map[string]bool{}, lines: map[uuid.UUID][]excessLine{},
 		standings: map[uuid.UUID]map[string]allowances.ChargeStanding{}, states: map[uuid.UUID]map[string]allowances.ChargeState{}}
 	if len(customers) == 0 {
-		return out, nil
+		return empty, nil
 	}
 	defs, err := allowances.Definitions(ctx, q, merchantID)
 	if err != nil {
@@ -320,16 +330,15 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 	}
 	charged := chargeAllowances(defs)
 	if len(charged) == 0 {
-		return out, nil
+		return empty, nil
 	}
 	keys := make([]string, 0, len(charged))
 	for _, d := range charged {
-		out.charged[d.Meter] = true
+		empty.charged[d.Meter] = true
 		keys = append(keys, d.Key)
 	}
-	store := s.eventStore(q)
-	if store == nil {
-		return out, nil
+	if s.eventStore(q) == nil {
+		return empty, nil
 	}
 	meters := chargedMeters(charged)
 	points := map[uuid.UUID]map[string]chargeCheckpoint{}
@@ -354,10 +363,6 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 		}
 		floors[billing.CustomerID(c)] = f
 	}
-	readers, err := s.allowanceReaders(ctx, q, merchantID, customers, charged, now)
-	if err != nil {
-		return nil, err
-	}
 	history, err := s.levelHistory(ctx, q, merchantID, customers, from)
 	if err != nil {
 		return nil, err
@@ -366,72 +371,18 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 	if err != nil {
 		return nil, err
 	}
-	rows, err := store.ChargeUsage(merchant.WithID(ctx, billing.MerchantID(merchantID)), floors)
-	if err != nil {
-		return nil, err
+	snap := &ChargeSnapshot{
+		merchant: merchantID,
+		now:      now,
+		defs:     defs,
+		charged:  charged,
+		meters:   meters,
+		points:   points,
+		floors:   floors,
+		history:  history,
+		versions: versions,
 	}
-	uses := map[uuid.UUID]map[string][]allowances.ChargeUse{}
-	for _, row := range rows {
-		c := row.CustomerID.UUID()
-		if uses[c] == nil {
-			uses[c] = map[string][]allowances.ChargeUse{}
-		}
-		uses[c][row.Meter] = append(uses[c][row.Meter], allowances.ChargeUse{At: row.At, Line: row.Line, Units: row.Units})
-	}
-	for _, c := range customers {
-		reader, ok := readers[c]
-		if !ok {
-			continue
-		}
-		for _, meter := range meters {
-			floor := floors[billing.CustomerID(c)][meter]
-			var charging []allowances.Charging
-			for _, d := range charged {
-				if d.Meter != meter {
-					continue
-				}
-				charging = append(charging, allowances.Charging{Def: d, Anchors: reader.Anchors(ctx, d), Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now),
-					Declared: allowances.Declared(d, versions[d.Key])})
-			}
-			grid := allowances.ChargeGrid(defs, meter)
-			var state *allowances.ChargeState
-			if p, ok := points[c][meter]; ok {
-				state = &allowances.ChargeState{Through: p.at, Windows: p.windows}
-				for _, l := range p.excess {
-					out.lines[c] = append(out.lines[c], excessLine{currency: l.Currency, end: p.at,
-						line: periodLine{l.PeriodStartsAt.UTC(), lineKey{meter, l.Cell, l.PriceID}}, units: l.Units})
-				}
-			}
-			walk := allowances.NewWalk(charging, grid, now, state)
-			left, err := walk.Take(uses[c][meter], r.stop)
-			if err != nil {
-				return nil, err
-			}
-			for _, e := range left {
-				out.lines[c] = append(out.lines[c], excessLine{currency: e.Line.Currency, end: e.At.Add(grid),
-					line: periodLine{e.Line.PeriodStartsAt.UTC(), lineKey{meter, e.Line.Cell, e.Line.PriceID}}, units: e.Units})
-			}
-			if r.standings {
-				standings, err := walk.Standings(now)
-				if err != nil {
-					return nil, err
-				}
-				if out.standings[c] == nil {
-					out.standings[c] = map[string]allowances.ChargeStanding{}
-				}
-				for _, st := range standings {
-					out.standings[c][st.Allowance] = st
-				}
-			}
-			if !r.stop.IsZero() {
-				if out.states[c] == nil {
-					out.states[c] = map[string]allowances.ChargeState{}
-				}
-				out.states[c][meter] = walk.State(r.stop)
-			}
-		}
-	}
-	return out, nil
+	return s.runChargeWalk(ctx, q, snap, customers, r.standings, r.stop)
 }
 
 // levelHistory is what customers' levels read over time, from from on: the

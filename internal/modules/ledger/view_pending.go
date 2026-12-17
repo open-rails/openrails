@@ -64,7 +64,8 @@ type viewPending struct {
 		merchantWide bool, preloaded map[uuid.UUID][]gen.ListUsagePositionsRow, chargeSnap *ChargeSnapshot) (map[uuid.UUID]*customerUsage, error)
 
 	mu       sync.Mutex
-	accounts map[pendingKey]*pendingEntry
+	cache    singleflightCache[pendingKey, pendingEntry]
+	accounts map[pendingKey]*pendingEntry // aliases cache.entries
 	// reading counts the reads in flight of each account; adds are what
 	// committed meanwhile, numbered so a read applies those after it began.
 	reading  map[pendingKey]int
@@ -77,8 +78,6 @@ type viewPending struct {
 	stop     chan struct{}
 	// refreshing are the merchants and currencies being read again.
 	refreshing map[pendingKey]bool
-	// fetching coalesces concurrent foreground cold reads per account.
-	fetching map[pendingKey]chan struct{}
 	// postedGen tracks per-key posting generations incremented whenever
 	// posted(k) commits, preventing a pre-posting cold read from polluting
 	// the cache or pairing pre-posting balance with post-posting positions.
@@ -112,16 +111,17 @@ func (a pendingAdd) apply(u *customerUsage) {
 }
 
 func newViewPending(root *Service) *viewPending {
+	cache := newSingleflightCache[pendingKey, pendingEntry]()
 	return &viewPending{
 		root:       root,
 		now:        time.Now, //openrails:clock ages the replica's in-memory copy (freshness, last use) by wall time
-		accounts:   map[pendingKey]*pendingEntry{},
+		cache:      cache,
+		accounts:   cache.entries,
 		reading:    map[pendingKey]int{},
 		adds:       map[pendingKey][]pendingAdd{},
 		versions:   priceVersions{},
 		stop:       make(chan struct{}),
 		refreshing: map[pendingKey]bool{},
-		fetching:   map[pendingKey]chan struct{}{},
 		postedGen:  map[pendingKey]uint64{},
 	}
 }
@@ -230,14 +230,11 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 	var direct []uuid.UUID
 	for len(remaining) > 0 {
 		now := vp.clockNow()
-		var mine, wait []uuid.UUID
-		var waitChs []chan struct{}
-		var done chan struct{}
 		var seq, readID uint64
-		mineGens := map[uuid.UUID]uint64{}
-		seenWait := map[chan struct{}]bool{}
+		mineGens := map[pendingKey]uint64{}
 
 		vp.mu.Lock()
+		candidates := make([]pendingKey, 0, len(remaining))
 		for _, c := range remaining {
 			if _, ok := usages[c]; ok {
 				continue
@@ -251,25 +248,18 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 				direct = append(direct, c)
 				continue
 			}
-			if e := vp.accounts[k]; vp.isFresh(e, g, now) {
-				e.usedAt = now
-				usages[c] = e.usage.clone()
-				continue
-			}
-			if ch := vp.fetching[k]; ch != nil {
-				wait = append(wait, c)
-				if !seenWait[ch] {
-					seenWait[ch] = true
-					waitChs = append(waitChs, ch)
-				}
-				continue
-			}
-			if done == nil {
-				done = make(chan struct{})
-			}
-			vp.fetching[k] = done
-			mine = append(mine, c)
-			mineGens[c] = curGen
+			candidates = append(candidates, k)
+			mineGens[k] = curGen
+		}
+		claim := vp.cache.claimLocked(candidates, func(_ pendingKey, e *pendingEntry) bool {
+			return vp.isFresh(e, g, now)
+		}, func(k pendingKey, e *pendingEntry) {
+			e.usedAt = now
+			usages[k.customer] = e.usage.clone()
+		})
+		mine := make([]uuid.UUID, len(claim.mine))
+		for i, k := range claim.mine {
+			mine[i] = k.customer
 		}
 		if len(mine) > 0 {
 			seq, readID = vp.startReading(merchantID, currency, mine)
@@ -289,7 +279,7 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 						installedAny := false
 						for c, u := range read {
 							k := pendingKey{merchantID, c, currency}
-							if vp.postedGenOfLocked(k) == mineGens[c] {
+							if vp.postedGenOfLocked(k) == mineGens[k] {
 								usages[c] = vp.install(k, u, seq, readID, readAt, doneAt).clone()
 								installedAny = true
 							} else {
@@ -304,13 +294,7 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 						}
 					}
 					vp.stopReading(merchantID, currency, mine)
-					for _, c := range mine {
-						k := pendingKey{merchantID, c, currency}
-						if vp.fetching[k] == done {
-							delete(vp.fetching, k)
-						}
-					}
-					close(done)
+					vp.cache.releaseLocked(claim.mine, claim.done)
 					vp.mu.Unlock()
 				}()
 				if vp.readFn != nil {
@@ -323,17 +307,16 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 				return nil, err
 			}
 		}
-		if len(wait) == 0 {
+		if len(claim.wait) == 0 {
 			break
 		}
-		for _, ch := range waitChs {
-			select {
-			case <-ch:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		if err := waitChannels(ctx, claim.waitChs); err != nil {
+			return nil, err
 		}
-		remaining = wait
+		remaining = make([]uuid.UUID, len(claim.wait))
+		for i, k := range claim.wait {
+			remaining[i] = k.customer
+		}
 	}
 	if len(direct) > 0 {
 		var read map[uuid.UUID]*customerUsage

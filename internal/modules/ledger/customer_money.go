@@ -215,7 +215,7 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 	for _, c := range accounts[customer] {
 		currencies = append(currencies, c)
 	}
-	defs, err := allowances.Definitions(ctx, q, mid.UUID())
+	defs, err := reads.allowanceDefs(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +230,9 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 		if h > 0 {
 			currencies = append(currencies, d.Currency)
 		}
+	}
+	if len(currencies) == 0 {
+		return []billing.CustomerAllowance{}, nil
 	}
 	slices.Sort(currencies)
 	currencies = slices.Compact(currencies)

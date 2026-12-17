@@ -292,40 +292,11 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if err != nil {
 		return false, err
 	}
-	// What each allowance owes: its stamped windows, and the current one;
-	// and the stamped windows that have ended.
-	type owed struct {
-		def    allowances.Definition
-		window allowances.Window
+	plan, err := planAllowanceWindows(b, customer, stamps, kept, now, current)
+	if err != nil {
+		return false, err
 	}
-	var dues, ended []owed
-	for _, d := range b.defs {
-		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], stamps[d.Key])
-		if err != nil {
-			return false, err
-		}
-		for _, w := range used {
-			// A window before the stamps kept was settled when they were.
-			if w.EndsAt != nil && w.EndsAt.Before(kept) {
-				continue
-			}
-			dues = append(dues, owed{d, w})
-			if w.EndsAt != nil && !w.EndsAt.After(now) {
-				ended = append(ended, owed{d, w})
-			}
-		}
-		if current {
-			w, err := b.current(customer, d)
-			if err != nil {
-				return false, err
-			}
-			if !slices.ContainsFunc(used, func(u allowances.Window) bool { return u.StartsAt.Equal(w.StartsAt) }) {
-				dues = append(dues, owed{d, w})
-			}
-		}
-	}
-	slices.SortStableFunc(dues, func(a, b owed) int { return a.window.StartsAt.Compare(b.window.StartsAt) })
-	slices.SortStableFunc(ended, func(a, b owed) int { return a.window.EndsAt.Compare(*b.window.EndsAt) })
+	dues, ended := plan.dues, plan.ended
 	// The usage before an instant posts once per issue: before a window's
 	// first grant (its grants pay for none of it), and at a stamped window's
 	// end. An idle account posts nothing; the grants that lapsed by then
@@ -351,7 +322,7 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if queued {
 		postFrom = due.UTC().Add(-AllowanceFoldDelay)
 	}
-	settles := func(e owed) bool {
+	settles := func(e owedWindow) bool {
 		if !e.window.EndsAt.Before(postFrom) {
 			return true
 		}
@@ -403,6 +374,62 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 		}
 	}
 	return !queued, settleThrough(now)
+}
+
+// owedWindow is one allowance definition and window planned for credit
+// issuance or read-time owed-credit evaluation.
+type owedWindow struct {
+	def    allowances.Definition
+	window allowances.Window
+}
+
+// allowanceWindowPlan is the pure window-planning result shared by
+// IssueAllowanceCredit (write path) and allowanceCreditDefs (read path).
+type allowanceWindowPlan struct {
+	dues    []owedWindow // stamped windows + current window (if requested), sorted by StartsAt
+	ended   []owedWindow // stamped windows ended by now (and >= kept), sorted by EndsAt
+	current []owedWindow // current window for each definition (when includeCurrent)
+}
+
+func planAllowanceWindows(
+	b *creditBook,
+	customer uuid.UUID,
+	stamps map[string][]time.Time,
+	kept, now time.Time,
+	includeCurrent bool,
+) (allowanceWindowPlan, error) {
+	var plan allowanceWindowPlan
+	for _, d := range b.defs {
+		used, err := allowances.CreditUsed(d, b.anchors[customer][d.Key], stamps[d.Key])
+		if err != nil {
+			return allowanceWindowPlan{}, err
+		}
+		for _, w := range used {
+			// A window before the stamps kept was settled when they were.
+			if w.EndsAt != nil && w.EndsAt.Before(kept) {
+				continue
+			}
+			ow := owedWindow{def: d, window: w}
+			plan.dues = append(plan.dues, ow)
+			if w.EndsAt != nil && !w.EndsAt.After(now) {
+				plan.ended = append(plan.ended, ow)
+			}
+		}
+		if includeCurrent {
+			w, err := b.current(customer, d)
+			if err != nil {
+				return allowanceWindowPlan{}, err
+			}
+			ow := owedWindow{def: d, window: w}
+			plan.current = append(plan.current, ow)
+			if !slices.ContainsFunc(used, func(u allowances.Window) bool { return u.StartsAt.Equal(w.StartsAt) }) {
+				plan.dues = append(plan.dues, ow)
+			}
+		}
+	}
+	slices.SortStableFunc(plan.dues, func(a, b owedWindow) int { return a.window.StartsAt.Compare(b.window.StartsAt) })
+	slices.SortStableFunc(plan.ended, func(a, b owedWindow) int { return a.window.EndsAt.Compare(*b.window.EndsAt) })
+	return plan, nil
 }
 
 // issueCreditGrant writes one grant of a credit allowance's window, once at
@@ -652,28 +679,21 @@ func (s *Service) allowanceCreditDefs(ctx context.Context, q *gen.Queries, merch
 		addEnded(g.CustomerID, g.EffectiveAt, g.ExpiresAt, 0, g.Remaining)
 	}
 	for _, c := range customers {
-		for _, d := range b.defs {
-			w, err := b.current(c, d)
-			if err != nil {
-				return nil, err
-			}
-			o := out[c]
-			o.owed = satAdd(o.owed, max(b.level(c, d, w).Amount-issuedLevel(inWindow(b.grants[c][d.Key], w.StartsAt)), 0))
-			out[c] = o
-			if len(stamps[c][d.Key]) == 0 || allowances.Never(d.UsagePeriod) {
+		plan, err := planAllowanceWindows(b, c, stamps[c], kept, now, true)
+		if err != nil {
+			return nil, err
+		}
+		o := out[c]
+		for _, cur := range plan.current {
+			o.owed = satAdd(o.owed, max(b.level(c, cur.def, cur.window).Amount-issuedLevel(inWindow(b.grants[c][cur.def.Key], cur.window.StartsAt)), 0))
+		}
+		out[c] = o
+		for _, ew := range plan.ended {
+			if allowances.Never(ew.def.UsagePeriod) {
 				continue
 			}
-			used, err := allowances.CreditUsed(d, b.anchors[c][d.Key], stamps[c][d.Key])
-			if err != nil {
-				return nil, err
-			}
-			for _, uw := range used {
-				if uw.EndsAt == nil || uw.EndsAt.After(now) || uw.EndsAt.Before(kept) {
-					continue
-				}
-				if unissued := max(b.level(c, d, uw).Amount-issuedLevel(inWindow(b.grants[c][d.Key], uw.StartsAt)), 0); unissued > 0 {
-					addEnded(c, uw.StartsAt, *uw.EndsAt, unissued, 0)
-				}
+			if unissued := max(b.level(c, ew.def, ew.window).Amount-issuedLevel(inWindow(b.grants[c][ew.def.Key], ew.window.StartsAt)), 0); unissued > 0 {
+				addEnded(c, ew.window.StartsAt, *ew.window.EndsAt, unissued, 0)
 			}
 		}
 	}

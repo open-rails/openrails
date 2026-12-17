@@ -293,6 +293,83 @@ func (s *Service) standings(ctx context.Context, q *gen.Queries, merchantID uuid
 	return out, queued, nil
 }
 
+type currencyCheckScope struct {
+	armed []uuid.UUID
+	read  []uuid.UUID
+	terms *models.UsageBillingCurrencyConfiguration
+}
+
+func normalizeUsageAccounts(accounts []UsageAccount) ([]UsageAccount, map[string][]uuid.UUID) {
+	sorted := slices.Clone(accounts)
+	slices.SortFunc(sorted, compareAccounts)
+	sorted = slices.Compact(sorted)
+	byCurrency := map[string][]uuid.UUID{}
+	for _, a := range sorted {
+		byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
+	}
+	return sorted, byCurrency
+}
+
+func (s *Service) resolveCurrencyCheckScope(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, usageOnly bool) (currencyCheckScope, error) {
+	scope := currencyCheckScope{armed: customers, read: customers}
+	if !usageOnly {
+		return scope, nil
+	}
+	armed, err := q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
+		MerchantID: merchantID, Currency: currency, CustomerIds: customers,
+	})
+	if err != nil {
+		return currencyCheckScope{}, err
+	}
+	_, terms, err := s.usageBillingConfig(ctx, currency)
+	if err != nil {
+		return currencyCheckScope{}, err
+	}
+	scope.armed = armed
+	scope.terms = terms
+	if terms != nil {
+		scope.read = customers
+	} else {
+		scope.read = armed
+	}
+	return scope, nil
+}
+
+func (s *Service) applyUsageBalanceActions(
+	ctx context.Context,
+	txDB *db.DB,
+	merchantID uuid.UUID,
+	expired bool,
+	accounts []UsageAccount,
+	alertAccounts map[UsageAccount]bool,
+	billingAccounts map[UsageAccount]bool,
+	balances map[UsageAccount]AdmissionCapacity,
+) error {
+	svc, txQ := s.WithDatabase(txDB), txDB.Gen(ctx)
+	svc.known = make(map[UsageAccount]int64, len(balances))
+	for a, b := range balances {
+		svc.known[a] = b.Pending
+	}
+	for _, a := range accounts {
+		if alertAccounts[a] {
+			if err := svc.applyBalanceAction(ctx, txQ, db.BalanceChange{
+				MerchantID: merchantID,
+				CustomerID: a.Customer,
+				Currency:   a.Currency,
+				Expired:    expired,
+			}); err != nil {
+				return err
+			}
+		}
+		if b := balances[a]; billingAccounts[a] && b.Pending > 0 {
+			if err := svc.requestUsageBilling(ctx, txQ, a.Customer, a.Currency, max(b.Pending-max(b.Balance, 0), 0)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // CheckUsageBalances checks balances in txDB's transaction, pending usage
 // read from the event store once per currency: each one's alerts and next
 // balance deadline, and for usage the collection threshold, account by
@@ -303,67 +380,36 @@ func (s *Service) CheckUsageBalances(ctx context.Context, txDB *db.DB, args Usag
 	merchantID := args.MerchantID
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	svc, q := s.WithDatabase(txDB), txDB.Gen(ctx)
-	accounts := slices.Clone(args.Accounts)
-	slices.SortFunc(accounts, compareAccounts)
-	accounts = slices.Compact(accounts)
-	byCurrency := map[string][]uuid.UUID{}
-	for _, a := range accounts {
-		byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
-	}
+	accounts, byCurrency := normalizeUsageAccounts(args.Accounts)
 	balances := make(map[UsageAccount]AdmissionCapacity, len(accounts))
-	alerted, billed := map[UsageAccount]bool{}, map[string]bool{}
-	for currency, customers := range byCurrency {
-		armed := customers
-		if args.Usage {
-			var err error
-			if armed, err = q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
-				MerchantID: merchantID, Currency: currency, CustomerIds: customers,
-			}); err != nil {
-				return err
-			}
-			_, terms, err := svc.usageBillingConfig(ctx, currency)
-			if err != nil {
-				return err
-			}
-			billed[currency] = terms != nil
-		}
-		// Only what can cross reads pending usage: armed alerts, and every
-		// account of a currency billed for usage.
-		read := armed
-		if billed[currency] {
-			read = customers
-		}
-		if len(read) == 0 {
-			continue
-		}
-		capacities, err := svc.capacities(ctx, q, merchantID, read, currency)
+	alerted, billingAccounts := map[UsageAccount]bool{}, map[UsageAccount]bool{}
+	for _, currency := range slices.Sorted(maps.Keys(byCurrency)) {
+		customers := byCurrency[currency]
+		scope, err := svc.resolveCurrencyCheckScope(ctx, q, merchantID, currency, customers, args.Usage)
 		if err != nil {
 			return err
 		}
-		for _, c := range read {
-			balances[UsageAccount{Customer: c, Currency: currency}] = capacities[c]
+		// Only what can cross reads pending usage: armed alerts, and every
+		// account of a currency billed for usage.
+		if len(scope.read) == 0 {
+			continue
 		}
-		for _, c := range armed {
+		capacities, err := svc.capacities(ctx, q, merchantID, scope.read, currency)
+		if err != nil {
+			return err
+		}
+		for _, c := range scope.read {
+			a := UsageAccount{Customer: c, Currency: currency}
+			balances[a] = capacities[c]
+			if scope.terms != nil {
+				billingAccounts[a] = true
+			}
+		}
+		for _, c := range scope.armed {
 			alerted[UsageAccount{Customer: c, Currency: currency}] = true
 		}
 	}
-	svc.known = make(map[UsageAccount]int64, len(balances))
-	for a, b := range balances {
-		svc.known[a] = b.Pending
-	}
-	for _, a := range accounts {
-		if alerted[a] {
-			if err := svc.applyBalanceAction(ctx, q, db.BalanceChange{MerchantID: merchantID, CustomerID: a.Customer, Currency: a.Currency, Expired: args.Expired}); err != nil {
-				return err
-			}
-		}
-		if b := balances[a]; billed[a.Currency] && b.Pending > 0 {
-			if err := svc.requestUsageBilling(ctx, q, a.Customer, a.Currency, max(b.Pending-max(b.Balance, 0), 0)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return svc.applyUsageBalanceActions(ctx, txDB, merchantID, args.Expired, accounts, alerted, billingAccounts, balances)
 }
 
 // CheckUsageBalancesScreened checks usage-triggered balances in two stages so
@@ -389,18 +435,12 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 			return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
 		})
 	}
-	accounts := slices.Clone(args.Accounts)
-	slices.SortFunc(accounts, compareAccounts)
-	accounts = slices.Compact(accounts)
+	accounts, byCurrency := normalizeUsageAccounts(args.Accounts)
 	if len(accounts) == 0 {
 		return nil
 	}
 	return s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := s.db.Gen(ctx)
-		byCurrency := map[string][]uuid.UUID{}
-		for _, a := range accounts {
-			byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
-		}
 
 		var notices models.BalanceNoticeConfiguration
 		noticesLoaded := false
@@ -409,27 +449,16 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 
 		for _, currency := range slices.Sorted(maps.Keys(byCurrency)) {
 			customers := byCurrency[currency]
-			armed, err := q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
-				MerchantID: merchantID, Currency: currency, CustomerIds: customers,
-			})
+			scope, err := s.resolveCurrencyCheckScope(ctx, q, merchantID, currency, customers, true)
 			if err != nil {
 				return err
-			}
-			_, curTerms, err := s.usageBillingConfig(ctx, currency)
-			if err != nil {
-				return err
-			}
-			billed := curTerms != nil
-			read := armed
-			if billed {
-				read = customers
 			}
 			// Preserve zero-ClickHouse-read invariant when no account can alert
 			// or trigger usage billing.
-			if len(read) == 0 {
+			if len(scope.read) == 0 {
 				continue
 			}
-			caps, queued, err := s.standings(ctx, q, merchantID, read, currency)
+			caps, queued, err := s.standings(ctx, q, merchantID, scope.read, currency)
 			if err != nil {
 				return err
 			}
@@ -447,7 +476,7 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 				}
 			}
 
-			if len(armed) > 0 {
+			if len(scope.armed) > 0 {
 				if !noticesLoaded {
 					if notices, err = balanceNotices(ctx, s.db); err != nil {
 						return err
@@ -455,7 +484,7 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 					noticesLoaded = true
 				}
 				alertRows, err := q.ListUsageBalanceAlertState(ctx, gen.ListUsageBalanceAlertStateParams{
-					MerchantID: merchantID, Currency: currency, CustomerIds: armed,
+					MerchantID: merchantID, Currency: currency, CustomerIds: scope.armed,
 				})
 				if err != nil {
 					return err
@@ -465,7 +494,7 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 					alertByCustomer[r.CustomerID] = r
 				}
 				defaultLow := notices.LowAmounts[currency]
-				for _, c := range armed {
+				for _, c := range scope.armed {
 					if forceVerify[c] {
 						alertCandidates[UsageAccount{Customer: c, Currency: currency}] = true
 						continue
@@ -477,7 +506,7 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 				}
 			}
 
-			if billed {
+			if scope.terms != nil {
 				var withPending []uuid.UUID
 				for _, c := range customers {
 					if forceVerify[c] {
@@ -505,7 +534,7 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 					}
 					for _, c := range withPending {
 						row, found := recByCustomer[c]
-						if needsBillingVerification(caps[c], row, found, curTerms) {
+						if needsBillingVerification(caps[c], row, found, scope.terms) {
 							billingCandidates[UsageAccount{Customer: c, Currency: currency}] = true
 						}
 					}
@@ -529,7 +558,6 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 			}
 		}
 		exactBalances := make(map[UsageAccount]AdmissionCapacity, len(candidates))
-		known := make(map[UsageAccount]int64, len(candidates))
 		for _, currency := range slices.Sorted(maps.Keys(candByCurrency)) {
 			candCustomers := candByCurrency[currency]
 			caps, err := s.capacities(ctx, q, merchantID, candCustomers, currency)
@@ -537,33 +565,11 @@ func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBala
 				return err
 			}
 			for _, c := range candCustomers {
-				a := UsageAccount{Customer: c, Currency: currency}
-				exactBalances[a] = caps[c]
-				known[a] = caps[c].Pending
+				exactBalances[UsageAccount{Customer: c, Currency: currency}] = caps[c]
 			}
 		}
 		return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txDB := s.db.NewWithPgxTx(tx)
-			svc, txQ := s.WithDatabase(txDB), txDB.Gen(ctx)
-			svc.known = known
-			for _, a := range candidates {
-				if alertCandidates[a] {
-					if err := svc.applyBalanceAction(ctx, txQ, db.BalanceChange{
-						MerchantID: merchantID,
-						CustomerID: a.Customer,
-						Currency:   a.Currency,
-						Expired:    args.Expired,
-					}); err != nil {
-						return err
-					}
-				}
-				if b := exactBalances[a]; billingCandidates[a] && b.Pending > 0 {
-					if err := svc.requestUsageBilling(ctx, txQ, a.Customer, a.Currency, max(b.Pending-max(b.Balance, 0), 0)); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
+			return s.applyUsageBalanceActions(ctx, s.db.NewWithPgxTx(tx), merchantID, args.Expired, candidates, alertCandidates, billingCandidates, exactBalances)
 		})
 	})
 }
