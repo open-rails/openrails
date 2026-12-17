@@ -46,7 +46,7 @@ var pspsRoutes = []Route{
 	{Method: POST, Path: "/v1/psps", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSP", When: FeatureMerchantConfigManages,
 		Doc: "CreatePSP arms a PSP. Credentials are write-only and are checked with the provider before anything " +
 			"is stored. It needs merchant configuration held in Vault.",
-		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken"), Handler: h(handlers.CreatePSP)},
+		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken", "resource_conflict"), Handler: h(handlers.CreatePSP)},
 	{Method: GET, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSP",
 		Doc:       "GetPSP reads one PSP.",
 		Responses: []Reply{{200, billing.PSP{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetPSP)},
@@ -59,7 +59,7 @@ var pspsRoutes = []Route{
 		Doc: "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials " +
 			"(checked with the provider first), clears stored credentials without archiving it, or archives/restores it. " +
 			"It needs merchant configuration held in Vault.",
-		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_environment_refused", "psp_exists", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
+		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_environment_refused", "psp_exists", "psp_last_active", "resource_conflict", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
 	{Method: DELETE, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeletePSP", When: FeatureMerchantConfigManages,
 		Doc: "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, " +
 			"removing both its Vault document and database row. A PSP with existing billing history is refused with " +

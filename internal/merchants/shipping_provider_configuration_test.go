@@ -21,6 +21,7 @@ import (
 )
 
 type fakeShippingProviderSource struct {
+	merchantdocs.FileSource
 	mu   sync.Mutex
 	docs map[string]merchantdocs.Doc[merchantdocs.ShippingProvider]
 }

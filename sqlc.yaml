@@ -17,6 +17,7 @@ sql:
       - "internal/migrate/postgres/0012_drop_global_invoice_cycle_uniqueness.up.sql"
       - "internal/migrate/postgres/0013_dunning_retry_metadata.up.sql"
       - "internal/migrate/postgres/0014_payment_failover.up.sql"
+      - "internal/migrate/postgres/0015_shipping_provider_history.up.sql"
       - "internal/migrate/postgres/0016_eventlog_checkout_attribution.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"

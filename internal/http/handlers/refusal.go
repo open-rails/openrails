@@ -54,9 +54,15 @@ func Refusal(err error) *api.APIError {
 		out.CatalogReceipt = catalogFailed.Receipt
 		return out
 	case errors.Is(err, merchantdocs.ErrUnavailable):
-		out := api.Coded(billing.CodeServiceUnavailable, "merchant configuration is unavailable").WithCause(err)
+		message := "merchant configuration is unavailable"
+		if errors.Is(err, merchantdocs.ErrWriteUncertain) {
+			message = merchantdocs.ErrWriteUncertain.Error()
+		}
+		out := api.Coded(billing.CodeServiceUnavailable, message).WithCause(err)
 		out.RetryAfter = merchantdocs.UnavailableRetryAfter
 		return out
+	case errors.Is(err, merchantdocs.ErrWriteUncertain):
+		return api.Coded(billing.CodeResourceConflict, merchantdocs.ErrWriteUncertain.Error())
 	case errors.As(err, &line):
 		out := api.Coded(line.Code(), line.Refusal.Message).WithParam(lineParam(line.Index))
 		out.Metadata = map[string]any{"code": line.Refusal.Code}

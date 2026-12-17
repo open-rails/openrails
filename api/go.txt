@@ -514,6 +514,9 @@ pkg openrails/billing, const CommitStatusActive CommitStatus = "active"
 pkg openrails/billing, const CommitStatusCanceled CommitStatus = "canceled"
 pkg openrails/billing, const CommitStatusCompleted CommitStatus = "completed"
 pkg openrails/billing, const CommitStatusScheduled CommitStatus = "scheduled"
+pkg openrails/billing, const ConfigurationApplied ConfigurationApplicationStatus = "applied"
+pkg openrails/billing, const ConfigurationPending ConfigurationApplicationStatus = "pending"
+pkg openrails/billing, const ConfigurationRefused ConfigurationApplicationStatus = "refused"
 pkg openrails/billing, const CountrySourceBillingAddress CountrySource = "billing_address"
 pkg openrails/billing, const CountrySourceIP CountrySource = "ip"
 pkg openrails/billing, const CreditFundingGrant CreditFundingSource = "grant"
@@ -1823,6 +1826,7 @@ pkg openrails/billing, type CardField string
 pkg openrails/billing, type CardNetwork string
 pkg openrails/billing, type CardVault struct
 pkg openrails/billing, type CardVault struct, AccountID string `json:"account_id"`
+pkg openrails/billing, type CardVault struct, ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
 pkg openrails/billing, type CardVault struct, Archived bool `json:"archived"`
 pkg openrails/billing, type CardVault struct, Credentials map[string]PSPCredential `json:"credentials"`
 pkg openrails/billing, type CardVault struct, Environment Environment `json:"environment"`
@@ -2099,6 +2103,7 @@ pkg openrails/billing, type Config struct, ReadCache ReadCache `yaml:"-"`
 pkg openrails/billing, type Config struct, Solana SolanaConfig `yaml:"solana"`
 pkg openrails/billing, type Config struct, TrustedProxies []string `yaml:"trusted_proxies"`
 pkg openrails/billing, type Config struct, Vault VaultConfig `yaml:"vault"`
+pkg openrails/billing, type ConfigurationApplicationStatus string
 pkg openrails/billing, type ConfirmParams struct
 pkg openrails/billing, type ConfirmParams struct, Signature *string `json:"signature,omitempty"`
 pkg openrails/billing, type ConfirmPaymentMethodParams struct
@@ -3748,6 +3753,7 @@ pkg openrails/billing, type MerchantCheckoutSettings struct, BillingFields *Bill
 pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []string `json:"embed_origins,omitempty"`
 pkg openrails/billing, type MerchantCheckoutSettings struct, Fallbacks map[string]CheckoutFallback `json:"fallbacks,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct
+pkg openrails/billing, type MerchantConfigurationState struct, ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type MerchantConfigurationState struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type MerchantConfigurationState struct, OutboundIPs []string `json:"outbound_ips,omitempty"`
@@ -4082,6 +4088,7 @@ pkg openrails/billing, type OutboxItem struct, Event UsageEvent `json:"event"`
 pkg openrails/billing, type OutboxItem struct, SessionID GateSessionID `json:"session_id"`
 pkg openrails/billing, type PCICompliance string
 pkg openrails/billing, type PSP struct
+pkg openrails/billing, type PSP struct, ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
 pkg openrails/billing, type PSP struct, Archived bool `json:"archived"`
 pkg openrails/billing, type PSP struct, Armed bool `json:"armed"`
 pkg openrails/billing, type PSP struct, CardStorageOptions []string `json:"card_storage_options"`
@@ -5242,6 +5249,7 @@ pkg openrails/billing, type ShippingMode string
 pkg openrails/billing, type ShippingProvider string
 pkg openrails/billing, type ShippingProviderConfig struct
 pkg openrails/billing, type ShippingProviderConfig struct, Active bool `json:"active"`
+pkg openrails/billing, type ShippingProviderConfig struct, ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
 pkg openrails/billing, type ShippingProviderConfig struct, Archived bool `json:"archived"`
 pkg openrails/billing, type ShippingProviderConfig struct, Credentials map[string]PSPCredential `json:"credentials"`
 pkg openrails/billing, type ShippingProviderConfig struct, Environment Environment `json:"environment"`
@@ -5853,6 +5861,7 @@ pkg openrails/billing, type TaxMode string
 pkg openrails/billing, type TaxProvider string
 pkg openrails/billing, type TaxProviderConfig struct
 pkg openrails/billing, type TaxProviderConfig struct, Active bool `json:"active"`
+pkg openrails/billing, type TaxProviderConfig struct, ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
 pkg openrails/billing, type TaxProviderConfig struct, Archived bool `json:"archived"`
 pkg openrails/billing, type TaxProviderConfig struct, Credentials map[string]PSPCredential `json:"credentials"`
 pkg openrails/billing, type TaxProviderConfig struct, Environment Environment `json:"environment"`

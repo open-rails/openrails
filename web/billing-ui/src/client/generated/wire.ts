@@ -338,6 +338,7 @@ export type CardEntry = {
 }
 
 export type CardVault = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "basis_theory" | "hyperswitch"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -2283,6 +2284,7 @@ export type MerchantCheckoutSettings = {
 
 export type MerchantConfigurationState = {
   revision: number
+  application_status?: "applied" | "pending" | "refused"
   refused_revision: number | null
   environment: "live" | "test"
   paired_merchant_id: string | null
@@ -2582,6 +2584,7 @@ export type NextAction = {
 }
 
 export type PSP = {
+  application_status?: "applied" | "pending" | "refused"
   id: string
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
@@ -3828,6 +3831,7 @@ export type ShippingAddress = {
 }
 
 export type ShippingProviderConfig = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "easypost"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -4325,6 +4329,7 @@ export type TaxLine = {
 }
 
 export type TaxProviderConfig = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "anrok" | "avalara" | "http" | "numeral" | "sphere"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"

@@ -26,6 +26,11 @@ func (d *DB) LockMerchantConfiguration(ctx context.Context, merchant billing.Mer
 	return d.lockMerchant(ctx, merchant, "merchant configuration")
 }
 
+// LockPSPArchive serializes archive and restore decisions across replicas.
+func (d *DB) LockPSPArchive(ctx context.Context, merchant billing.MerchantID) (func(), error) {
+	return d.lockMerchant(ctx, merchant, "PSP archive")
+}
+
 // lockMerchant holds the merchant's advisory lock named name on its own session.
 func (d *DB) lockMerchant(ctx context.Context, merchant billing.MerchantID, name string) (func(), error) {
 	if d == nil || d.pool == nil || merchant.IsZero() {

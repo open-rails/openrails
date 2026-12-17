@@ -26,6 +26,7 @@ import (
 )
 
 type fakeTaxProviderSource struct {
+	merchantdocs.FileSource
 	mu   sync.Mutex
 	docs map[string]merchantdocs.Doc[merchantdocs.TaxProvider]
 }
@@ -309,9 +310,9 @@ func TestSetTaxProviderRollsBackRejectedConcurrentActiveWrite(t *testing.T) {
 	activeTrue := true
 	activeFalse := false
 
-	// H5: When SyncConfig rejects a newly written active:true doc, compensating
-	// rollback must deactivate it in Vault so the key is not stranded/bricked.
-	_, err = svc.SetTaxProviderConfiguration(writeCtx, mid, "secondary", billing.SetTaxProviderParams{
+	// If application refuses a saved active revision, the caller gets its receipt
+	// and the compensating write makes the key usable again.
+	saved, err := svc.SetTaxProviderConfiguration(writeCtx, mid, "secondary", billing.SetTaxProviderParams{
 		ExpectedRevision: 0,
 		Kind:             billing.TaxProviderHTTP,
 		Environment:      billing.EnvironmentTest,
@@ -319,10 +320,9 @@ func TestSetTaxProviderRollsBackRejectedConcurrentActiveWrite(t *testing.T) {
 		Credentials:      map[string]string{"api_key": "sk_test_sec"},
 		Active:           &activeTrue,
 	})
-	require.Error(t, err)
-	var ae *apperr.Error
-	require.ErrorAs(t, err, &ae)
-	require.Equal(t, http.StatusConflict, ae.Status)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, saved.Revision)
+	require.Equal(t, billing.ConfigurationRefused, saved.ApplicationStatus)
 
 	// Verify compensating rollback wrote rev 2 with Active=false, making key usable via API!
 	src.mu.Lock()

@@ -277,6 +277,54 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"secrets.secret_key":"changed"`)
 		assertNoPSPSecrets(t, json.RawMessage(raw))
+
+		t.Run("tax and shipping providers", func(t *testing.T) {
+			a, _ := newPSPWorld(t)
+			tax := "/v1/tax-providers/history"
+			shipping := "/v1/shipping-providers/history"
+			edit := func(path string, body map[string]any) int64 {
+				status, raw := a.request(t, http.MethodPut, path, a.alphaKey.Secret, body)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				var saved struct{ Revision int64 }
+				require.NoError(t, json.Unmarshal(raw, &saved))
+				return saved.Revision
+			}
+			taxBody := map[string]any{"expected_revision": 0, "kind": "http", "environment": "test",
+				"settings": map[string]any{"endpoint_url": "https://tax.example/old"}, "credentials": map[string]any{"api_key": "tax-history-key"}}
+			taxBody["expected_revision"] = edit(tax, taxBody)
+			taxBody["settings"] = map[string]any{"endpoint_url": "https://tax.example/new"}
+			require.EqualValues(t, 2, edit(tax, taxBody))
+			shippingBody := map[string]any{"expected_revision": 0, "kind": "easypost", "environment": "test",
+				"credentials": map[string]any{"api_key": "EZTK-old-history-key"}}
+			shippingBody["expected_revision"] = edit(shipping, shippingBody)
+			shippingBody["credentials"] = map[string]any{"api_key": "EZTK-new-history-key"}
+			require.EqualValues(t, 2, edit(shipping, shippingBody))
+
+			checkHistory := func() {
+				taxRows := objectHistory(t, a.alphaRemote, billing.LogObjectTaxProvider, "history")
+				require.Equal(t, []billing.LogAction{billing.LogActionUpdate, billing.LogActionCreate}, actions(taxRows))
+				before, after := fieldSides(t, changeOf(t, taxRows[0]), "endpoint_url")
+				require.Equal(t, "https://tax.example/old", before)
+				require.Equal(t, "https://tax.example/new", after)
+				shippingRows := objectHistory(t, a.alphaRemote, billing.LogObjectShippingProvider, "history")
+				require.Equal(t, []billing.LogAction{billing.LogActionUpdate, billing.LogActionCreate}, actions(shippingRows))
+				require.Equal(t, map[string]json.RawMessage{"secrets.api_key": json.RawMessage(`"changed"`)}, changeOf(t, shippingRows[0]).Fields)
+				for _, entry := range append(taxRows, shippingRows...) {
+					require.True(t, strings.HasPrefix(string(entry.Actor), "staff:"), entry.Actor)
+					require.Equal(t, billing.LogSourceAPI, entry.Source)
+					require.NotContains(t, string(entry.Changes), "history-key")
+				}
+			}
+			checkHistory()
+			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 1)
+			checkHistory()
+			_, err := a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "tax_providers/history"))
+			require.NoError(t, err)
+			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 1)
+			taxRows := objectHistory(t, a.alphaRemote, billing.LogObjectTaxProvider, "history")
+			require.Equal(t, []billing.LogAction{billing.LogActionDelete, billing.LogActionUpdate, billing.LogActionCreate}, actions(taxRows))
+			require.Equal(t, billing.LogActorVault, taxRows[0].Actor)
+		})
 	})
 
 	t.Run("OR-J43-S04/a-change-made-outside-openrails-is-recorded-once-on-reload", func(t *testing.T) {
