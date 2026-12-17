@@ -664,8 +664,8 @@ func (s *Service) runPSPUpdate(
 
 // DeletePSP permanently deletes a PSP that has no tied billing history,
 // removing both its Vault document (when one belongs to it) and its database
-// row plus operational scaffolding. A PSP with any billing history is refused
-// with ErrPSPNotDeletable (409 resource_conflict) and must be archived instead.
+// row plus operational scaffolding. Payment failover references must first be
+// removed. A PSP with billing history must be archived.
 func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID) error {
 	if !s.config.Writable() {
 		return ErrConfigReadOnly
@@ -673,6 +673,11 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	if pspID.IsZero() {
 		return ErrPSPNotFound
 	}
+	unlock, err := s.database.LockMerchantConfiguration(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct {
 		Delete billing.PSPID
 	}{pspID})
@@ -681,13 +686,24 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	}
 	defer finishEdit()
 	for attempt := 0; ; attempt++ {
-		j, err := s.load(ctx, id)
+		set, err := s.config.Reload(ctx, id)
+		if err != nil {
+			return err
+		}
+		j, err := s.join(ctx, id, set)
 		if err != nil {
 			return err
 		}
 		scope, ok := j.byID(pspID.UUID())
 		if !ok {
 			return ErrPSPNotFound
+		}
+		key := strings.ToLower(scope.Key)
+		held, ownsVaultDoc := ownsPSPVaultDoc(scope, set.PSPs)
+		if ownsVaultDoc {
+			if path := failoverReference(set.Merchant.Value.PaymentFailover, key); path != "" {
+				return apperr.Conflictf("PSP %q is referenced by %s; remove the reference before deleting it", key, path)
+			}
 		}
 		deletable, err := s.pspDeletable(ctx, id, pspID.UUID())
 		if err != nil {
@@ -696,8 +712,6 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		if !deletable {
 			return ErrPSPNotDeletable
 		}
-		key := strings.ToLower(scope.Key)
-		held, ownsVaultDoc := ownsPSPVaultDoc(scope, j.set.PSPs)
 		if ownsVaultDoc {
 			if _, err := s.config.DeletePSP(ctx, id, key, held.Revision); err != nil {
 				if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
@@ -723,6 +737,24 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		}
 		return nil
 	}
+}
+
+func failoverReference(settings *billing.PaymentFailoverSettings, key string) string {
+	if settings == nil {
+		return ""
+	}
+	referencesKey := func(keys []string) bool {
+		return slices.ContainsFunc(keys, func(k string) bool { return strings.EqualFold(strings.TrimSpace(k), key) })
+	}
+	if referencesKey(settings.FailoverPSPKeys) {
+		return "payment_failover.failover_psp_keys"
+	}
+	for i, rule := range settings.Rules {
+		if referencesKey(rule.FailoverPSPKeys) {
+			return fmt.Sprintf("payment_failover.rules[%d].failover_psp_keys", i)
+		}
+	}
+	return ""
 }
 
 func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) error {

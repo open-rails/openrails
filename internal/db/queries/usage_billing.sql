@@ -113,6 +113,9 @@ ORDER BY customer_id, currency;
 -- name: LockUsagePolicy :exec
 SELECT pg_advisory_lock(hashtext(current_database()),hashtext(sqlc.arg(policy_key)::text));
 
+-- name: LockMerchantConfigurationShared :exec
+SELECT pg_advisory_lock_shared(hashtext(current_database()),hashtext(sqlc.arg(lock_key)::text));
+
 -- name: GetUsagePriorPeriod :one
 -- The latest pricing period the account recorded usage in that started
 -- before before: where usage dated before its current period belongs.

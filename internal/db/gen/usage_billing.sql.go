@@ -328,6 +328,15 @@ func (q *Queries) ListDueUsageAccounts(ctx context.Context, arg ListDueUsageAcco
 	return items, nil
 }
 
+const lockMerchantConfigurationShared = `-- name: LockMerchantConfigurationShared :exec
+SELECT pg_advisory_lock_shared(hashtext(current_database()),hashtext($1::text))
+`
+
+func (q *Queries) LockMerchantConfigurationShared(ctx context.Context, lockKey string) error {
+	_, err := q.db.Exec(ctx, lockMerchantConfigurationShared, lockKey)
+	return err
+}
+
 const lockUsagePolicy = `-- name: LockUsagePolicy :exec
 SELECT pg_advisory_lock(hashtext(current_database()),hashtext($1::text))
 `
