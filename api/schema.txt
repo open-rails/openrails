@@ -13,6 +13,7 @@ migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b91192
 migration 0010_commits.up.sql sha256:8a66f49b20bc072aa1ff23dc8d5f0957d8d64e8ed11a59261423002818b6fcbf
 migration 0011_backfill_diffs_and_hybrid_invoices.up.sql sha256:18069c2f5097f8d8225842498a5b096d76f8006fb9b409806ca09889ece2184f
 migration 0012_drop_global_invoice_cycle_uniqueness.up.sql sha256:b6c7d0bef1dbf88a6a1f9ec54cac9c0145554435f16d94bae22e26d9485dfa24
+migration 0013_materialize_book_access_projection.up.sql sha256:41e668bf782402dbfa9324d2877bf49dda2d3cb4b676b1f5532aa79d1aebc069
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3410,6 +3411,8 @@ table billing.subscriptions
   column end_reason text
   column grace_cutoff_at timestamp with time zone
   column consolidate_with_usage boolean NOT NULL DEFAULT false
+  column book_access_as_of timestamp with time zone
+  column book_access_keeps_grace boolean NOT NULL DEFAULT true
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_calendar_anchor_check CHECK (((calendar_anchor_at IS NULL) OR (collection_policy = 'engine'::text)))
   constraint subscriptions_cancel_at_period_end_check CHECK (((NOT cancel_at_period_end) OR ((status = 'active'::text) AND (canceled_at IS NOT NULL) AND (end_reason IS NOT NULL) AND (ended_at IS NULL) AND (current_period_ends_at IS NOT NULL))))
@@ -4721,6 +4724,171 @@ function billing.preserve_subscription_collection_policy()
    END IF;
    RETURN NEW;
   END;
+  $function$
+
+function billing.project_sub_item_windows(text,text,boolean,timestamp with time zone,text,timestamp with time zone,timestamp with time zone,timestamp with time zone,boolean,integer,timestamp with time zone,boolean,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,integer,integer,timestamp with time zone,boolean,timestamp with time zone,timestamp with time zone,boolean,boolean,boolean,boolean,timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.project_sub_item_windows(sub_status text, collection_policy text, cancel_at_period_end boolean, canceled_at timestamp with time zone, end_reason text, ended_at timestamp with time zone, provider_read_at timestamp with time zone, grace_cutoff_at timestamp with time zone, provider_access_default boolean, access_duration_hours integer, calendar_anchor_at timestamp with time zone, is_primary boolean, period_starts_at timestamp with time zone, period_ends_at timestamp with time zone, started_at timestamp with time zone, created_at timestamp with time zone, billing_interval_months integer, billing_interval_hours integer, book_access_as_of timestamp with time zone, book_access_keeps_grace boolean, upgraded_to_at timestamp with time zone, latest_paid_end timestamp with time zone, has_in_flight_collection boolean, period_refund_revoked boolean, suspend_during_dunning boolean, suspend_when_held boolean, as_of timestamp with time zone)
+   RETURNS TABLE(period_start timestamp with time zone, period_end timestamp with time zone, grace_start timestamp with time zone, grace_end timestamp with time zone, w_start timestamp with time zone, w_end timestamp with time zone)
+   LANGUAGE sql
+   IMMUTABLE PARALLEL SAFE
+  AS $function$
+      WITH calc AS (
+          SELECT
+              billing.derive_sub_period_span(
+                  provider_access_default, access_duration_hours,
+                  period_starts_at, period_ends_at,
+                  billing_interval_months, billing_interval_hours
+              ) AS p_span,
+              billing.derive_sub_period_end(
+                  provider_access_default, access_duration_hours, calendar_anchor_at,
+                  period_starts_at, period_ends_at
+              ) AS p_end,
+              billing.derive_sub_matches_period(
+                  provider_access_default, access_duration_hours, calendar_anchor_at,
+                  is_primary, collection_policy, billing_interval_hours,
+                  period_starts_at, period_ends_at
+              ) AS matches_period
+      ),
+      base AS (
+          SELECT
+              calc.p_span,
+              calc.p_end,
+              calc.matches_period,
+              CASE
+                  WHEN period_starts_at IS NOT NULL THEN
+                      CASE
+                          WHEN upgraded_to_at IS NOT NULL
+                               AND upgraded_to_at > period_starts_at
+                               AND (period_ends_at IS NULL OR upgraded_to_at < period_ends_at)
+                              THEN upgraded_to_at
+                          ELSE period_starts_at
+                      END
+                  WHEN collection_policy <> 'engine' AND book_access_as_of IS NOT NULL THEN
+                      GREATEST(book_access_as_of, started_at)
+                  ELSE
+                      billing.derive_sub_period_start(
+                          period_starts_at, period_ends_at, started_at, created_at, calc.p_span, as_of
+                      )
+              END AS p_start,
+              (
+                  sub_status = 'active'
+                  AND cancel_at_period_end
+                  AND collection_policy <> 'engine'
+                  AND book_access_as_of IS NOT NULL
+                  AND period_ends_at IS NOT NULL
+                  AND (latest_paid_end IS NULL OR latest_paid_end < period_ends_at)
+              ) AS is_book_cancel_grace
+          FROM calc
+      ),
+      raw AS (
+          SELECT
+              CASE
+                  WHEN sub_status IN ('active', 'past_due')
+                       AND NOT base.is_book_cancel_grace
+                       AND NOT COALESCE(period_refund_revoked, false)
+                       AND base.p_end IS NOT NULL
+                       AND LEAST(base.p_end, grace_cutoff_at) > base.p_start
+                      THEN base.p_start
+              END AS period_start,
+              CASE
+                  WHEN sub_status IN ('active', 'past_due')
+                       AND NOT base.is_book_cancel_grace
+                       AND NOT COALESCE(period_refund_revoked, false)
+                       AND base.p_end IS NOT NULL
+                       AND LEAST(base.p_end, grace_cutoff_at) > base.p_start
+                      THEN LEAST(base.p_end, grace_cutoff_at)
+              END AS period_end,
+              CASE
+                  WHEN sub_status = 'ended' THEN
+                      CASE
+                          WHEN end_reason IS DISTINCT FROM 'chargeback'
+                               AND collection_policy <> 'engine'
+                               AND book_access_as_of IS NOT NULL
+                               AND ended_at IS NOT NULL
+                               AND ended_at > book_access_as_of
+                               AND (ended_at > as_of OR provider_read_at IS NULL)
+                              THEN GREATEST(book_access_as_of, started_at, latest_paid_end)
+                      END
+                  WHEN COALESCE(period_refund_revoked, false) THEN NULL::timestamptz
+                  WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND collection_policy <> 'engine' AND period_ends_at IS NULL
+                       AND book_access_as_of IS NOT NULL AND COALESCE(book_access_keeps_grace, true)
+                      THEN GREATEST(book_access_as_of, started_at)
+                  WHEN base.is_book_cancel_grace THEN
+                      CASE
+                          WHEN latest_paid_end IS NOT NULL THEN GREATEST(book_access_as_of, started_at, latest_paid_end)
+                          WHEN period_starts_at IS NOT NULL THEN period_starts_at
+                          ELSE GREATEST(book_access_as_of, started_at)
+                      END
+                  WHEN sub_status = 'past_due' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND NOT COALESCE(suspend_during_dunning, false)
+                       AND base.p_end IS NOT NULL AND period_ends_at IS NOT NULL AND base.matches_period
+                      THEN base.p_end
+                  WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND base.p_end IS NOT NULL AND period_ends_at IS NOT NULL AND base.matches_period
+                      THEN CASE
+                          WHEN started_at IS NOT NULL AND started_at <= as_of AND base.p_start > as_of
+                              THEN started_at
+                          ELSE base.p_end
+                      END
+              END AS raw_grace_start,
+              CASE
+                  WHEN sub_status = 'ended' THEN
+                      CASE
+                          WHEN end_reason IS DISTINCT FROM 'chargeback'
+                               AND collection_policy <> 'engine'
+                               AND book_access_as_of IS NOT NULL
+                               AND ended_at IS NOT NULL
+                               AND ended_at > book_access_as_of
+                               AND (ended_at > as_of OR provider_read_at IS NULL)
+                              THEN LEAST(ended_at, grace_cutoff_at)
+                      END
+                  WHEN COALESCE(period_refund_revoked, false) THEN NULL::timestamptz
+                  WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND collection_policy <> 'engine' AND period_ends_at IS NULL
+                       AND book_access_as_of IS NOT NULL AND COALESCE(book_access_keeps_grace, true)
+                      THEN LEAST('infinity'::timestamptz, grace_cutoff_at)
+                  WHEN base.is_book_cancel_grace
+                      THEN LEAST(COALESCE(base.p_end, period_ends_at), grace_cutoff_at)
+                  WHEN sub_status = 'past_due' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND NOT COALESCE(suspend_during_dunning, false)
+                       AND base.p_end IS NOT NULL AND period_ends_at IS NOT NULL AND base.matches_period
+                      THEN LEAST('infinity'::timestamptz, grace_cutoff_at)
+                  WHEN sub_status = 'active' AND NOT cancel_at_period_end AND canceled_at IS NULL
+                       AND base.p_end IS NOT NULL AND period_ends_at IS NOT NULL AND base.matches_period
+                      THEN LEAST(
+                          CASE
+                              WHEN collection_policy = 'engine' AND COALESCE(suspend_when_held, false) AND NOT COALESCE(has_in_flight_collection, false)
+                                  THEN base.p_end + billing.derive_renewal_grace(base.p_span)
+                              ELSE 'infinity'::timestamptz
+                          END,
+                          grace_cutoff_at
+                      )
+              END AS raw_grace_end
+          FROM base
+      ),
+      norm AS (
+          SELECT
+              raw.period_start,
+              raw.period_end,
+              CASE
+                  WHEN raw.raw_grace_start IS NOT NULL AND raw.raw_grace_end IS NOT NULL AND raw.raw_grace_end > raw.raw_grace_start
+                      THEN raw.raw_grace_start
+              END AS grace_start,
+              CASE
+                  WHEN raw.raw_grace_start IS NOT NULL AND raw.raw_grace_end IS NOT NULL AND raw.raw_grace_end > raw.raw_grace_start
+                      THEN raw.raw_grace_end
+              END AS grace_end
+          FROM raw
+      )
+      SELECT
+          norm.period_start,
+          norm.period_end,
+          norm.grace_start,
+          norm.grace_end,
+          LEAST(norm.period_start, norm.grace_start) AS w_start,
+          GREATEST(norm.period_end, norm.grace_end) AS w_end
+      FROM norm;
   $function$
 
 function billing.rail_subscription_key(text,text)

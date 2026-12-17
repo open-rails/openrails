@@ -46,3 +46,15 @@ func SoftDeleteBogusImported(ctx context.Context, q *gen.Queries, by Attribution
 		return q.SoftDeleteBogusImportedSubscription(ctx, p)
 	}, emitPrunedFact)
 }
+
+// SyncBookAccess materializes book_access_as_of and book_access_keeps_grace on
+// billing.subscriptions from import_records and landed book_history rows.
+func SyncBookAccess(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subscriptionIDs []uuid.UUID) error {
+	if len(subscriptionIDs) == 0 {
+		return nil
+	}
+	return q.SyncSubscriptionBookAccess(ctx, gen.SyncSubscriptionBookAccessParams{
+		MerchantID:      merchantID,
+		SubscriptionIds: subscriptionIDs,
+	})
+}

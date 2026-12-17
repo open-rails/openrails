@@ -49,37 +49,19 @@ SELECT s.id,
             AND ls.deleted_at IS NULL
             AND ls.status IN ('active', 'past_due')
            LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
-           LEFT JOIN LATERAL (
-               SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
-               FROM billing.import_records ir
-               WHERE ls.collection_policy <> 'engine'
-                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
-                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
-           ) book ON true
-           CROSS JOIN LATERAL (
-               SELECT
-                   billing.derive_sub_item_window_start(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, sqlc.arg(now)::timestamptz
-                   ) AS w_start,
-                   billing.derive_sub_item_window_end(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       ls.end_reason, ls.ended_at, ls.provider_read_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.calendar_anchor_at, si.is_primary,
-                       ls.current_period_starts_at, ls.current_period_ends_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
-                       true, false, false,
-                       sqlc.arg(suspend_during_dunning)::boolean,
-                       sqlc.arg(suspend_when_held)::boolean,
-                       sqlc.arg(now)::timestamptz
-                   ) AS w_end
-           ) raw
-           CROSS JOIN LATERAL (
-               SELECT raw.w_start,
-                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
+           CROSS JOIN LATERAL billing.project_sub_item_windows(
+               ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+               ls.end_reason, ls.ended_at, ls.provider_read_at, ls.grace_cutoff_at,
+               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+               ls.calendar_anchor_at, si.is_primary,
+               ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+               lpr.billing_interval_months, lpr.billing_interval_hours,
+               ls.book_access_as_of, ls.book_access_keeps_grace,
+               NULL::timestamptz, NULL::timestamptz,
+               false, false,
+               sqlc.arg(suspend_during_dunning)::boolean,
+               sqlc.arg(suspend_when_held)::boolean,
+               sqlc.arg(now)::timestamptz
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id
@@ -299,37 +281,19 @@ SELECT s.id,
             AND ls.deleted_at IS NULL
             AND ls.status IN ('active', 'past_due')
            LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
-           LEFT JOIN LATERAL (
-               SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
-               FROM billing.import_records ir
-               WHERE ls.collection_policy <> 'engine'
-                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
-                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
-           ) book ON true
-           CROSS JOIN LATERAL (
-               SELECT
-                   billing.derive_sub_item_window_start(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, sqlc.arg(now)::timestamptz
-                   ) AS w_start,
-                   billing.derive_sub_item_window_end(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       ls.end_reason, ls.ended_at, ls.provider_read_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.calendar_anchor_at, si.is_primary,
-                       ls.current_period_starts_at, ls.current_period_ends_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
-                       true, false, false,
-                       sqlc.arg(suspend_during_dunning)::boolean,
-                       sqlc.arg(suspend_when_held)::boolean,
-                       sqlc.arg(now)::timestamptz
-                   ) AS w_end
-           ) raw
-           CROSS JOIN LATERAL (
-               SELECT raw.w_start,
-                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
+           CROSS JOIN LATERAL billing.project_sub_item_windows(
+               ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+               ls.end_reason, ls.ended_at, ls.provider_read_at, ls.grace_cutoff_at,
+               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+               ls.calendar_anchor_at, si.is_primary,
+               ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+               lpr.billing_interval_months, lpr.billing_interval_hours,
+               ls.book_access_as_of, ls.book_access_keeps_grace,
+               NULL::timestamptz, NULL::timestamptz,
+               false, false,
+               sqlc.arg(suspend_during_dunning)::boolean,
+               sqlc.arg(suspend_when_held)::boolean,
+               sqlc.arg(now)::timestamptz
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id

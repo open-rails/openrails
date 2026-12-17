@@ -196,10 +196,10 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 		require.Contains(t, s.sql, "make_interval(hours => COALESCE(l.access_duration_hours, s.access_duration_hours_snapshot))")
 		require.Contains(t, s.sql, ") sup ON true")
 
-		// Branch 4: live vs unread-ended split before bk, with deduplicated import_records lookup.
+		// Branch 4: live vs unread-ended split with materialized book_access_as_of (zero import_records joins).
 		require.Contains(t, s.sql, "AND s.status <> 'ended' AND s.status IN ('active', 'past_due')")
-		require.Contains(t, s.sql, "AS imp_as_of")
-		require.Equal(t, 1, strings.Count(s.sql, "FROM billing.import_records ir"))
+		require.Contains(t, s.sql, "s.book_access_as_of")
+		require.Zero(t, strings.Count(s.sql, "billing.import_records"))
 
 		// Branch 5: grace_start pushed before derive_sub_item_window_end / inf.
 		require.Contains(t, s.sql, ") g1\n      LEFT JOIN billing.prices pr")

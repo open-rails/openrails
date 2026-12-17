@@ -2259,6 +2259,10 @@ type BillingSubscription struct {
 	GraceCutoffAt *time.Time
 	// When true on an engine-owned subscription, aligned renewals attach onto the customer's period usage invoice instead of issuing a standalone renewal invoice.
 	ConsolidateWithUsage bool
+	// Materialized book evidence instant (COALESCE(min(first_active_as_of), max(applied_as_of))) for provider-owned book-imported subscriptions; NULL for non-book subscriptions.
+	BookAccessAsOf *time.Time
+	// Whether an unread, undated book-imported subscription is eligible for provisional open-ended grace (false when all landed book_history rows ended strictly before book_access_as_of).
+	BookAccessKeepsGrace bool
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: permanent, never pruned.

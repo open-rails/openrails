@@ -15,6 +15,7 @@ sql:
       - "internal/migrate/postgres/0010_commits.up.sql"
       - "internal/migrate/postgres/0011_backfill_diffs_and_hybrid_invoices.up.sql"
       - "internal/migrate/postgres/0012_drop_global_invoice_cycle_uniqueness.up.sql"
+      - "internal/migrate/postgres/0013_materialize_book_access_projection.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

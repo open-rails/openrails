@@ -258,45 +258,23 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
     FROM (
       SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, s.id AS subscription_id,
              s.current_period_ends_at AS renews_at,
-             (s.status = 'ended' OR (s.status = 'active' AND s.current_period_ends_at IS NULL AND bk.as_of IS NOT NULL)) AS is_grace,
-             CASE WHEN bk.as_of IS NOT NULL
-                       AND (s.status = 'ended' OR s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL)
-                  THEN GREATEST(bk.as_of, s.started_at)
-                  ELSE billing.derive_sub_item_window_start(
-               s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
-               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-               s.current_period_starts_at, s.current_period_ends_at,
-               s.started_at, s.created_at,
-               pr.billing_interval_months, pr.billing_interval_hours,
-               bk.as_of, ` + asOf + `::timestamptz
-             ) END AS win_start,
-             LEAST(s.grace_cutoff_at, CASE
-               WHEN s.current_period_ends_at IS NULL AND bk.as_of IS NOT NULL AND NOT bk.keeps_book_access THEN bk.as_of
-               WHEN s.status = 'active' AND s.current_period_ends_at IS NOT NULL THEN
-                 COALESCE(
-                   billing.derive_sub_period_end(
-                     si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                     s.calendar_anchor_at, s.current_period_starts_at, s.current_period_ends_at
-                   ),
-                   s.current_period_ends_at
-                 )
-               ELSE billing.derive_sub_item_window_end(
-                 s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
-                 s.end_reason, s.ended_at, s.provider_read_at,
-                 si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                 s.calendar_anchor_at, si.is_primary,
-                 s.current_period_starts_at, s.current_period_ends_at,
-                 pr.billing_interval_months, pr.billing_interval_hours,
-                 bk.as_of, bk.keeps_book_access, inf.in_flight, false,
-                 ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
-               )
-             END) AS base_end
+             (s.status <> 'past_due' AND proj.period_start IS NULL AND proj.grace_start IS NOT NULL) AS is_grace,
+             CASE
+               WHEN s.status = 'past_due' THEN proj.w_start
+               WHEN proj.period_start IS NOT NULL THEN proj.period_start
+               ELSE proj.grace_start
+             END AS win_start,
+             CASE
+               WHEN s.status = 'past_due' THEN proj.w_end
+               WHEN proj.period_start IS NOT NULL THEN proj.period_end
+               ELSE proj.grace_end
+             END AS base_end
       FROM (
         SELECT s.merchant_id, s.id, s.customer_id, s.status, s.collection_policy,
                s.cancel_at_period_end, s.canceled_at, s.end_reason, s.ended_at,
                s.provider_read_at, s.calendar_anchor_at, s.current_period_starts_at,
                s.current_period_ends_at, s.started_at, s.created_at, s.grace_cutoff_at,
-               s.price_id
+               s.book_access_as_of, s.book_access_keeps_grace, s.price_id
         FROM billing.subscriptions s
         WHERE s.merchant_id = @m AND s.deleted_at IS NULL
           AND s.status <> 'ended' AND s.status IN ('active', 'past_due')
@@ -305,36 +283,18 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
                s.cancel_at_period_end, s.canceled_at, s.end_reason, s.ended_at,
                s.provider_read_at, s.calendar_anchor_at, s.current_period_starts_at,
                s.current_period_ends_at, s.started_at, s.created_at, s.grace_cutoff_at,
-               s.price_id
+               s.book_access_as_of, s.book_access_keeps_grace, s.price_id
         FROM billing.subscriptions s
         WHERE s.merchant_id = @m AND s.deleted_at IS NULL
           AND s.status = 'ended' AND s.provider_read_at IS NULL
           AND s.collection_policy <> 'engine'
+          AND s.book_access_as_of IS NOT NULL
           AND s.ended_at IS NOT NULL AND s.ended_at > ` + lo + `::timestamptz
       ) s
       JOIN billing.subscription_items si
         ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL` + sc.in("si") + `
       LEFT JOIN billing.prices pr
         ON pr.merchant_id = s.merchant_id AND pr.id = COALESCE(si.price_id, s.price_id)
-      LEFT JOIN LATERAL (
-        SELECT COALESCE(ir_agg.imp_as_of, bh_agg.max_end) AS as_of,
-               CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL THEN
-                 (NOT bh_agg.has_any OR bh_agg.has_keep)
-               ELSE true END AS keeps_book_access
-        FROM (
-          SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) AS imp_as_of
-          FROM billing.import_records ir
-          WHERE ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-        ) ir_agg
-        LEFT JOIN LATERAL (
-          SELECT MAX(bh.ends_at) AS max_end,
-                 count(*) > 0 AS has_any,
-                 COALESCE(bool_or(bh.revoked_at IS NULL AND (bh.ends_at IS NULL OR bh.ends_at >= COALESCE(ir_agg.imp_as_of, bh.ends_at))), false) AS has_keep
-          FROM billing.product_access bh
-          WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-            AND bh.source_id = s.id::text AND bh.deleted_at IS NULL
-        ) bh_agg ON true
-      ) bk ON s.collection_policy <> 'engine' AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
       LEFT JOIN LATERAL (
         SELECT (s.collection_policy = 'engine' AND s.status = 'active' AND EXISTS (
           SELECT 1 FROM billing.actions a
@@ -344,35 +304,38 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
         )) AS in_flight
       ) inf ON true
-      WHERE (s.status <> 'ended' OR bk.as_of IS NOT NULL)
+      LEFT JOIN LATERAL billing.project_sub_item_windows(
+        s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+        s.end_reason, s.ended_at, s.provider_read_at, s.grace_cutoff_at,
+        si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+        s.calendar_anchor_at, si.is_primary,
+        s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
+        pr.billing_interval_months, pr.billing_interval_hours,
+        s.book_access_as_of, s.book_access_keeps_grace,
+        NULL::timestamptz, NULL::timestamptz,
+        inf.in_flight, false,
+        ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
+      ) proj ON true
     ) c
     WHERE c.win_start IS NOT NULL
       AND c.win_start <= ` + hi + `::timestamptz
-      AND COALESCE(c.base_end, 'infinity'::timestamptz) > ` + lo + `::timestamptz
+      AND c.base_end IS NOT NULL
+      AND c.base_end > ` + lo + `::timestamptz
     UNION ALL
     SELECT g2.customer_id, g2.product_id` + sc.unit("g2") + `, 'grace'::text AS source_type,
            g2.grace_start AS starts_at, g2.grace_end AS ends_at, g2.subscription_id,
            COALESCE(g2.grace_end, 'infinity'::timestamptz) AS closes_at
     FROM (
       SELECT g1.customer_id, g1.product_id` + sc.unit("g1") + `, g1.subscription_id,
-             g1.grace_start,
-             LEAST(g1.grace_cutoff_at, billing.derive_sub_item_window_end(
-               g1.status, g1.collection_policy, g1.cancel_at_period_end, g1.canceled_at,
-               g1.end_reason, g1.ended_at, g1.provider_read_at,
-               g1.provider_access_default_snapshot, g1.access_duration_hours_snapshot,
-               g1.calendar_anchor_at, g1.is_primary,
-               g1.current_period_starts_at, g1.current_period_ends_at,
-               pr.billing_interval_months, pr.billing_interval_hours,
-               NULL::timestamptz, true, inf.in_flight, false,
-               ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
-             )) AS grace_end
+             COALESCE(proj.grace_start, g1.grace_start) AS grace_start,
+             proj.grace_end
       FROM (
         SELECT s.merchant_id, s.customer_id, si.product_id` + sc.keyCol("si") + `, s.id AS subscription_id,
                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
                s.end_reason, s.ended_at, s.provider_read_at,
                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
                s.calendar_anchor_at, si.is_primary,
-               s.current_period_starts_at, s.current_period_ends_at, s.grace_cutoff_at,
+               s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at, s.grace_cutoff_at,
                COALESCE(si.price_id, s.price_id) AS price_id,
                COALESCE(
                  billing.derive_sub_period_end(
@@ -401,11 +364,24 @@ func memberWindows(edges, asOf, lo, hi, suspDunning, suspHeld string, sc product
             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
         )) AS in_flight
       ) inf ON true
+      LEFT JOIN LATERAL billing.project_sub_item_windows(
+        g1.status, g1.collection_policy, g1.cancel_at_period_end, g1.canceled_at,
+        g1.end_reason, g1.ended_at, g1.provider_read_at, g1.grace_cutoff_at,
+        g1.provider_access_default_snapshot, g1.access_duration_hours_snapshot,
+        g1.calendar_anchor_at, g1.is_primary,
+        g1.current_period_starts_at, g1.current_period_ends_at, g1.started_at, g1.created_at,
+        pr.billing_interval_months, pr.billing_interval_hours,
+        NULL::timestamptz, true,
+        NULL::timestamptz, NULL::timestamptz,
+        inf.in_flight, false,
+        ` + suspDunning + `::boolean, ` + suspHeld + `::boolean, ` + asOf + `::timestamptz
+      ) proj ON true
       WHERE g1.grace_start IS NOT NULL
         AND g1.grace_start <= ` + hi + `::timestamptz
     ) g2
-    WHERE COALESCE(g2.grace_end, 'infinity'::timestamptz) > g2.grace_start
-      AND COALESCE(g2.grace_end, 'infinity'::timestamptz) > ` + lo + `::timestamptz
+    WHERE g2.grace_end IS NOT NULL
+      AND g2.grace_end > g2.grace_start
+      AND g2.grace_end > ` + lo + `::timestamptz
     UNION ALL
     SELECT s.customer_id, si.product_id` + sc.keyCol("si") + `, 'subscription'::text AS source_type,
            s.current_period_starts_at AS starts_at,

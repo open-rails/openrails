@@ -244,37 +244,19 @@ SELECT s.id,
             AND ls.deleted_at IS NULL
             AND ls.status IN ('active', 'past_due')
            LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
-           LEFT JOIN LATERAL (
-               SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
-               FROM billing.import_records ir
-               WHERE ls.collection_policy <> 'engine'
-                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
-                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
-           ) book ON true
-           CROSS JOIN LATERAL (
-               SELECT
-                   billing.derive_sub_item_window_start(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, $1::timestamptz
-                   ) AS w_start,
-                   billing.derive_sub_item_window_end(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       ls.end_reason, ls.ended_at, ls.provider_read_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.calendar_anchor_at, si.is_primary,
-                       ls.current_period_starts_at, ls.current_period_ends_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
-                       true, false, false,
-                       $2::boolean,
-                       $3::boolean,
-                       $1::timestamptz
-                   ) AS w_end
-           ) raw
-           CROSS JOIN LATERAL (
-               SELECT raw.w_start,
-                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
+           CROSS JOIN LATERAL billing.project_sub_item_windows(
+               ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+               ls.end_reason, ls.ended_at, ls.provider_read_at, ls.grace_cutoff_at,
+               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+               ls.calendar_anchor_at, si.is_primary,
+               ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+               lpr.billing_interval_months, lpr.billing_interval_hours,
+               ls.book_access_as_of, ls.book_access_keeps_grace,
+               NULL::timestamptz, NULL::timestamptz,
+               false, false,
+               $2::boolean,
+               $3::boolean,
+               $1::timestamptz
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id
@@ -877,37 +859,19 @@ SELECT s.id,
             AND ls.deleted_at IS NULL
             AND ls.status IN ('active', 'past_due')
            LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
-           LEFT JOIN LATERAL (
-               SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
-               FROM billing.import_records ir
-               WHERE ls.collection_policy <> 'engine'
-                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
-                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
-           ) book ON true
-           CROSS JOIN LATERAL (
-               SELECT
-                   billing.derive_sub_item_window_start(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, $1::timestamptz
-                   ) AS w_start,
-                   billing.derive_sub_item_window_end(
-                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
-                       ls.end_reason, ls.ended_at, ls.provider_read_at,
-                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                       ls.calendar_anchor_at, si.is_primary,
-                       ls.current_period_starts_at, ls.current_period_ends_at,
-                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
-                       true, false, false,
-                       $2::boolean,
-                       $3::boolean,
-                       $1::timestamptz
-                   ) AS w_end
-           ) raw
-           CROSS JOIN LATERAL (
-               SELECT raw.w_start,
-                      CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, ls.grace_cutoff_at) END AS w_end
+           CROSS JOIN LATERAL billing.project_sub_item_windows(
+               ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+               ls.end_reason, ls.ended_at, ls.provider_read_at, ls.grace_cutoff_at,
+               si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+               ls.calendar_anchor_at, si.is_primary,
+               ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+               lpr.billing_interval_months, lpr.billing_interval_hours,
+               ls.book_access_as_of, ls.book_access_keeps_grace,
+               NULL::timestamptz, NULL::timestamptz,
+               false, false,
+               $2::boolean,
+               $3::boolean,
+               $1::timestamptz
            ) d
            WHERE si.merchant_id = s.merchant_id
              AND si.customer_id = s.customer_id
@@ -1470,7 +1434,7 @@ func (q *Queries) ListPausedEndedNMIMerchants(ctx context.Context, arg ListPause
 }
 
 const listPausedEndedNMISubscriptions = `-- name: ListPausedEndedNMISubscriptions :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at, s.consolidate_with_usage
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.end_reason, s.grace_cutoff_at, s.consolidate_with_usage, s.book_access_as_of, s.book_access_keeps_grace
 FROM billing.subscriptions s
 JOIN billing.provider_schedules ps
   ON ps.merchant_id = s.merchant_id
@@ -1567,6 +1531,8 @@ func (q *Queries) ListPausedEndedNMISubscriptions(ctx context.Context, arg ListP
 			&i.EndReason,
 			&i.GraceCutoffAt,
 			&i.ConsolidateWithUsage,
+			&i.BookAccessAsOf,
+			&i.BookAccessKeepsGrace,
 		); err != nil {
 			return nil, err
 		}

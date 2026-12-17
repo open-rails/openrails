@@ -121,8 +121,8 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custA)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at, provider_access_default_snapshot)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-paused-a', 'active', $7, $8, true)`,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at, provider_access_default_snapshot, book_access_as_of)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-paused-a', 'active', $7, $8, true, $7)`,
 		mid.UUID(), subA, custA, prodID, priceID, pspID, started, readAt)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
@@ -143,10 +143,10 @@ func TestApplyDecisionEmitsAccessEndedInReadOnlyAndSkipsRetainedAccessPG(t *test
 	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custB)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, provider_access_default_snapshot)
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, provider_access_default_snapshot, book_access_as_of)
 		 VALUES
-		   ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-paused-b', 'active', $7, NULL, NULL, $8, true),
-		   ($1, $9, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-live-b', 'active', $10, $10, $11, $8, true)`,
+		   ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-paused-b', 'active', $7, NULL, NULL, $8, true, $7),
+		   ($1, $9, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched-live-b', 'active', $10, $10, $11, $8, true, NULL)`,
 		mid.UUID(), subBPaused, custB, prodID, priceID, pspID, started, readAt,
 		subBActive, now.Add(-5*24*time.Hour), now.Add(25*24*time.Hour))
 	require.NoError(t, err)

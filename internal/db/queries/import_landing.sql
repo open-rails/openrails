@@ -172,6 +172,57 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = e.id AND e.at < c.c
 SELECT DISTINCT r.import_id FROM billing.import_records r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription' AND r.object_id = ANY(sqlc.arg(ids)::uuid[]);
 
+-- name: SyncSubscriptionBookAccess :exec
+-- Materializes book_access_as_of and book_access_keeps_grace on
+-- billing.subscriptions from billing.import_records and landed book_history
+-- rows so live entitlement/access reads never join import_records or probe
+-- book_history at read time.
+WITH agg AS (
+    SELECT ir.object_id::uuid AS subscription_id,
+           COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
+    FROM billing.import_records ir
+    WHERE ir.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND ir.kind = 'subscription'
+      AND ir.object_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+    GROUP BY ir.object_id
+    HAVING COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of)) IS NOT NULL
+),
+computed AS (
+    SELECT agg.subscription_id,
+           agg.as_of,
+           (
+               NOT EXISTS (
+                   SELECT 1 FROM billing.product_access bh
+                   WHERE bh.merchant_id = sqlc.arg(merchant_id)::uuid
+                     AND bh.source_type = 'book_history'
+                     AND bh.source_id = agg.subscription_id::text
+                     AND bh.deleted_at IS NULL
+               )
+               OR EXISTS (
+                   SELECT 1 FROM billing.product_access bh
+                   WHERE bh.merchant_id = sqlc.arg(merchant_id)::uuid
+                     AND bh.source_type = 'book_history'
+                     AND bh.source_id = agg.subscription_id::text
+                     AND bh.deleted_at IS NULL
+                     AND bh.revoked_at IS NULL
+                     AND (bh.ends_at IS NULL OR bh.ends_at >= agg.as_of)
+               )
+           ) AS keeps_grace
+    FROM agg
+)
+UPDATE billing.subscriptions s
+SET book_access_as_of = c.as_of,
+    book_access_keeps_grace = c.keeps_grace
+FROM computed c
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.id = c.subscription_id
+  AND s.collection_policy <> 'engine'
+  AND s.deleted_at IS NULL
+  AND (
+      s.book_access_as_of IS DISTINCT FROM c.as_of
+      OR s.book_access_keeps_grace IS DISTINCT FROM c.keeps_grace
+  );
+
 -- name: LandBookContacts :many
 -- What a host's book says of its customers' contacts, dated its as_of: a new
 -- contact at once; a kept one only when the book is no older than it and
