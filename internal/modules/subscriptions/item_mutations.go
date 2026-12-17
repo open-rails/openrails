@@ -168,7 +168,7 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 	if txDB == nil || txDB.Pool() != nil || terms.ItemChange == nil {
 		return zero, errors.New("item mutation requires its transaction and accepted terms")
 	}
-	if err := terms.Validate(); err != nil {
+	if err := terms.ValidateRecorded(); err != nil {
 		return zero, err
 	}
 	if (terms.Amount > 0) != (strings.TrimSpace(transaction) != "") {

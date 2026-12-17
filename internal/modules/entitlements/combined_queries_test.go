@@ -10,12 +10,14 @@ func TestCombinedEntitlementQueriesWellFormed(t *testing.T) {
 
 	cases := []struct {
 		name           string
+		queryName      string
 		sql            string
 		requiredTokens []string
 	}{
 		{
-			name: "checkWithGrants",
-			sql:  q.checkWithGrants,
+			name:      "checkWithGrants",
+			queryName: "CheckDerivedEntitlements",
+			sql:       q.checkWithGrants,
 			requiredTokens: []string{
 				"WITH derived AS (",
 				"billing.catalog_grants",
@@ -27,8 +29,9 @@ func TestCombinedEntitlementQueriesWellFormed(t *testing.T) {
 			},
 		},
 		{
-			name: "listPageWithGrants",
-			sql:  q.listPageWithGrants,
+			name:      "listPageWithGrants",
+			queryName: "ListDerivedEntitlementsPage",
+			sql:       q.listPageWithGrants,
 			requiredTokens: []string{
 				"WITH derived AS (",
 				"WITH owned AS MATERIALIZED",
@@ -44,8 +47,9 @@ func TestCombinedEntitlementQueriesWellFormed(t *testing.T) {
 			},
 		},
 		{
-			name: "checkBoundaryWithGrants",
-			sql:  q.checkBoundaryWithGrants,
+			name:      "checkBoundaryWithGrants",
+			queryName: "CheckDerivedEntitlementsWithBoundary",
+			sql:       q.checkBoundaryWithGrants,
 			requiredTokens: []string{
 				"WITH derived AS (",
 				"billing.catalog_grants",
@@ -60,8 +64,12 @@ func TestCombinedEntitlementQueriesWellFormed(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if strings.Contains(tc.sql, "-- name:") {
-				t.Fatalf("%s unexpectedly retained sqlc header comment", tc.name)
+			wantHeader := "-- name: " + tc.queryName + " :many\n"
+			if !strings.HasPrefix(tc.sql, wantHeader) {
+				t.Fatalf("%s missing leading sqlc header %q", tc.name, wantHeader)
+			}
+			if strings.Contains(tc.sql[len(wantHeader):], "-- name:") {
+				t.Fatalf("%s unexpectedly retained inner sqlc header comment", tc.name)
 			}
 			for _, tok := range tc.requiredTokens {
 				if !strings.Contains(tc.sql, tok) {

@@ -245,10 +245,11 @@ func sentinelRefusal(err error) *api.APIError {
 		return PaymentMethodStaleError()
 
 	// Subscription change & items (consistent 422 price_change_currency_mismatch everywhere).
+	// Note: apperr.Error.Is matches by (Status, Code), so generic-code *apperr.Error
+	// sentinels like subscriptions.ErrSubscriptionItemNotFound (404 resource_not_found)
+	// must NOT be matched here or they would strip .Param from every other 404 *apperr.Error.
 	case errors.Is(err, subscriptions.ErrPriceCurrencyMismatch):
 		return api.Coded(billing.CodePriceChangeCurrencyMismatch, "the target price must be in the subscription's currency").WithParam("price_id")
-	case errors.Is(err, subscriptions.ErrSubscriptionItemNotFound):
-		return api.Coded(billing.CodeResourceNotFound, err.Error())
 	case errors.Is(err, subscriptions.ErrSubscriptionMultiItemUnsupported):
 		return api.Coded(billing.CodeSubscriptionMultiItemUnsupportedOnRail, err.Error())
 	case errors.Is(err, subscriptions.ErrSubscriptionItemCadenceMismatch):
@@ -276,19 +277,7 @@ func sentinelRefusal(err error) *api.APIError {
 	case errors.Is(err, checkout.ErrTierChangeDifferentGroup):
 		return api.Coded(billing.CodeInvalidParam, "cannot change to a different tier group")
 
-	// Solana Pay / checkout collection sentinels.
-	case errors.Is(err, checkout.ErrCollectionNotFound):
-		return api.Coded(billing.CodeResourceNotFound, "invoice not found")
-	case errors.Is(err, checkout.ErrNotPayable):
-		return api.Coded(billing.CodeCheckoutSessionNotPayable, "the checkout takes no Solana payment now")
-	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, checkout.ErrCollectionNotSolana):
-		return api.Coded(billing.CodeInvoiceNotPayable, "the invoice takes no Solana payment now")
-	case errors.Is(err, checkout.ErrCollectionAlreadyCompleted), errors.Is(err, checkout.ErrCollectionConflict), errors.Is(err, invoices.ErrInProgress):
-		return api.Coded(billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, checkout.ErrCollectionValidation):
-		return api.Coded(billing.CodeInvalidParam, err.Error())
-
-	// Ledger, metering & credits.
+	// Ledger, metering & credits (check idempotency-key reuse before generic collection conflict).
 	case errors.Is(err, ledger.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
@@ -305,6 +294,14 @@ func sentinelRefusal(err error) *api.APIError {
 		return api.Coded(billing.CodeMeterPriceConflict, err.Error())
 	case errors.Is(err, billing.ErrMerchantUnresolved):
 		return api.Coded(billing.CodeMerchantUnresolved, "")
+
+	// Checkout collection sentinels (Solana-specific wording lives in handlers/solana_pay.go;
+	// *apperr.Error sentinels like invoices.ErrInProgress, invoices.ErrNotPayable, and
+	// checkout.ErrNotPayable fall through to the generic *apperr.Error handler below).
+	case errors.Is(err, checkout.ErrCollectionValidation):
+		return api.Coded(billing.CodeInvalidParam, err.Error())
+	case errors.Is(err, checkout.ErrCollectionAlreadyCompleted), errors.Is(err, checkout.ErrCollectionConflict):
+		return api.Coded(billing.CodeResourceConflict, err.Error())
 
 	// Network customer profiles.
 	case errors.Is(err, network.ErrInvalid):
