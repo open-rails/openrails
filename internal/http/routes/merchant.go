@@ -18,7 +18,7 @@ var merchantRoutes = []Route{
 	// Merchant configuration changes only where Vault holds it: a file is
 	// read-only.
 	{Method: PATCH, Path: "/v1/configuration", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantConfiguration", When: FeatureMerchantConfigManages, NoConn: true,
-		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs " +
+		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. An explicit null clears a profile field, and omission preserves it. It needs " +
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
 		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration), Service: (*service.Service).UpdateMerchantConfiguration},
 

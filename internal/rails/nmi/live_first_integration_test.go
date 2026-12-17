@@ -464,7 +464,7 @@ func (f *fakeIdentityDirectory) Search(_ context.Context, _ billing.MerchantID, 
 	return out, nil
 }
 
-func (f *fakeIdentityDirectory) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]identity.Contact, error) {
+func (f *fakeIdentityDirectory) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int, _ identity.CustomerFilter) ([]identity.Contact, error) {
 	return f.Search(ctx, mid, query, limit)
 }
 

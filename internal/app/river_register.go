@@ -293,8 +293,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add tax reverse worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Contacts: r.Contacts, Clock: r.Clock, OnCustomerErased: r.OnCustomerErased}}); err != nil {
+	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Contacts: r.Contacts, Clock: r.Clock}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
+	}
+	if err := addWorker(workers, &riverjobs.CustomerErasureCleanupWorker{DB: r.DB, OnCustomerErased: r.OnCustomerErased}); err != nil {
+		return fmt.Errorf("add customer erasure cleanup worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.PriceMigrationNoticesWorker{Migrations: r.PriceMigrationService}); err != nil {
 		return fmt.Errorf("add price migration notices worker: %w", err)

@@ -1546,6 +1546,9 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
   const rows = page.locator("tbody tr")
   // Who, what they paid, since when: no balance, no id.
   await open(page, "/customers?limit=25")
+  await expect(
+    page.getByRole("button", { name: "Export CSV", exact: true })
+  ).toBeEnabled()
   await expect(page.getByRole("columnheader")).toHaveText([
     "Username",
     "Email",
@@ -1573,6 +1576,9 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
     await page.keyboard.press("Enter")
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText(fx.carol.username)
+    await expect(
+      page.getByRole("button", { name: "Export CSV (up to 200 matches)" })
+    ).toBeEnabled()
   }
   // A customer's page: what it paid, where its access comes from, in words.
   await open(page, `/customers/${fx.memberId}`)

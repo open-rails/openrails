@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -95,6 +96,35 @@ func TestSubscriptions(t *testing.T) {
 		require.Equal(t, "visa", *paid.Items[0].Card.Brand)
 		require.Equal(t, "4242", *paid.Items[0].Card.Last4)
 		require.Empty(t, provider.core.Unexpected())
+
+		today := a.clock.Now().UTC().Truncate(24 * time.Hour)
+		through := today.AddDate(0, 0, 7)
+		// Elapsed periods lead the unfiltered period-end sort, even though the rows are active.
+		_, err = a.pool.Exec(t.Context(), `WITH fixture AS MATERIALIZED (
+			SELECT uuidv7() AS id, n FROM generate_series(1, 2002) AS n
+		), customers AS (
+			INSERT INTO `+booksTable(a.world, "customers")+` (merchant_id, id)
+			SELECT $1, id FROM fixture RETURNING id
+		)
+		INSERT INTO `+booksTable(a.world, "subscriptions")+` (
+			merchant_id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, status,
+			current_period_starts_at, current_period_ends_at, started_at, created_at)
+		SELECT $1, f.id, $2, $3, 'stripe', 'engine', true, 'active', $4::timestamptz - interval '1 month',
+			CASE WHEN n = 2001 THEN $5::timestamptz WHEN n = 2002 THEN $5 + interval '1 second' ELSE $4 - n * interval '1 second' END,
+			$4::timestamptz - interval '1 month', $4::timestamptz + n * interval '1 second'
+		FROM fixture f JOIN customers c USING (id)`, a.alpha.MerchantID().UUID(), sub.ProductID.UUID(), sub.PSPID.UUID(), today, through)
+		require.NoError(t, err)
+		all := staffSubscriptionPage(t, a, "sort=current_period_ends_at&limit=1")
+		require.Len(t, all.Items, 1)
+		require.True(t, all.Items[0].CurrentPeriodEndsAt.Before(today))
+		first := staffSubscriptionPage(t, a, "view=renewing_soon&sort=current_period_ends_at&limit=1")
+		require.Len(t, first.Items, 1)
+		require.Equal(t, sub.ID, first.Items[0].ID)
+		require.NotEmpty(t, first.Next)
+		last := staffSubscriptionPage(t, a, "view=renewing_soon&limit=1&cursor="+url.QueryEscape(first.Next))
+		require.Len(t, last.Items, 1)
+		sameInstant(t, through, *last.Items[0].CurrentPeriodEndsAt)
+		require.Empty(t, last.Next)
 	})
 	t.Run("OR-J17-S01/cancel-resume-keeps-the-purchased-window", func(t *testing.T) {
 		a, provider, sub := purchasedMembership(t)
@@ -121,6 +151,7 @@ func TestSubscriptions(t *testing.T) {
 		require.Equal(t, "active", string(canceled.Status))
 		require.True(t, canceled.CancelAtPeriodEnd)
 		sameInstant(t, end, *canceled.CurrentPeriodEndsAt)
+		require.Empty(t, staffSubscriptionPage(t, a, "view=renewing_soon").Items)
 		require.Equal(t, renewing, mrr(), "a subscription canceled at period end adds its MRR until its end")
 		scheduled, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"},
 			Range: &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: end.Add(time.Second).Format(time.RFC3339)}})

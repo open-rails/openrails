@@ -135,6 +135,9 @@ export interface SubscriptionFilters {
   sort?: string
   // at_risk "true" keeps the subscriptions whose MRR is at risk.
   at_risk?: string
+  // view "renewing_soon" or "awaiting_method" is a staff view the server
+  // filters before paging.
+  view?: string
 }
 
 // --- Payments ---

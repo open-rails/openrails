@@ -51,7 +51,8 @@ func (r *Runtime) OnMerchantRetired(ctx context.Context, merchantID billing.Merc
 	return nil
 }
 
-// AddCustomerErasedHook registers fn to run when a merchant customer is erased.
+// AddCustomerErasedHook registers idempotent cleanup to run after erasure commits.
+// Register the same hooks on each worker replica before starting workers.
 func (r *Runtime) AddCustomerErasedHook(fn func(context.Context, billing.MerchantID, billing.CustomerID) error) {
 	if r == nil || fn == nil {
 		return

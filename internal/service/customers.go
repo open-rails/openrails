@@ -210,38 +210,46 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 		return page, err
 	}
 	if search := strings.TrimSpace(params.Search); search != "" {
-		ids, err := s.searchCustomers(ctx, mid, search, limit)
-		if err != nil {
-			return page, err
-		}
-		if params.Members && len(ids) > 0 {
+		var eligible directory.CustomerFilter
+		if params.Members {
 			policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
 			if err != nil {
 				return page, err
 			}
-			if ids, err = q.ListMemberCustomerIDs(ctx, gen.ListMemberCustomerIDsParams{
-				MerchantID:           mid.UUID(),
-				Ids:                  ids,
-				At:                   s.now(),
-				SuspendDuringDunning: policy.SuspendDuringDunning,
-				SuspendWhenHeld:      policy.SuspendWhenHeld,
-			}); err != nil {
-				return page, err
+			at := s.now()
+			eligible = func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+				members, err := q.ListMemberCustomerIDs(ctx, gen.ListMemberCustomerIDsParams{
+					MerchantID:           mid.UUID(),
+					Ids:                  ids,
+					At:                   at,
+					SuspendDuringDunning: policy.SuspendDuringDunning,
+					SuspendWhenHeld:      policy.SuspendWhenHeld,
+				})
+				if err != nil {
+					return nil, err
+				}
+				allowed := make(map[uuid.UUID]bool, len(members))
+				for _, id := range members {
+					allowed[id] = true
+				}
+				return allowed, nil
 			}
+		}
+		ids, err := s.searchCustomers(ctx, mid, search, limit, eligible)
+		if err != nil {
+			return page, err
 		}
 		rows, err := q.ListCustomersByIDs(ctx, gen.ListCustomersByIDsParams{MerchantID: mid.UUID(), Ids: ids})
 		if err != nil {
 			return page, err
 		}
-		// In the search's own invoice: the id, then exact matches, then the newest.
+		// Preserve search rank through hydration.
 		rank := make(map[uuid.UUID]int, len(ids))
 		for i, id := range ids {
-			if _, ok := rank[id]; !ok {
-				rank[id] = i
-			}
+			rank[id] = i
 		}
 		slices.SortStableFunc(rows, func(a, b gen.BillingCustomer) int { return rank[a.ID] - rank[b.ID] })
-		page.Items, err = s.customersWith(ctx, q, mid, rows[:min(len(rows), limit)])
+		page.Items, err = s.customersWith(ctx, q, mid, rows)
 		return page, err
 	}
 	afterAt, afterID, err := pagination.After(params.Cursor)
@@ -282,25 +290,39 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 // searchCustomers is the ids a search names, in its order: the customer
 // whose id it is, else the newest whose id begins with it, then those whose
 // contact the directory finds.
-func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, search string, limit int) ([]uuid.UUID, error) {
-	var ids []uuid.UUID
-	if id, err := uuid.Parse(search); err == nil {
-		ids = append(ids, id)
-	} else if lo, hi, ok := idPrefix(search); ok {
-		rows, err := s.rt.DB.ReadGen(ctx).ListCustomersByIDRange(ctx, gen.ListCustomersByIDRangeParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi, RowLimit: int32(limit)}) // #nosec G115 -- a page's limit
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			ids = append(ids, row.ID)
-		}
-	}
-	if s.rt.Contacts == nil {
-		return ids, nil
-	}
-	found, err := s.rt.Contacts.SearchCustomers(ctx, mid, search, limit)
+func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, search string, limit int, eligible directory.CustomerFilter) ([]uuid.UUID, error) {
+	ids, err := s.searchCustomerIDs(ctx, mid, search, limit, eligible)
 	if errors.Is(err, directory.ErrSearchTooBroad) {
-		return nil, apperr.Invalidf("more people match %q than one search reads; search for more of the email or username", search).WithParam("search")
+		return nil, narrowCustomerSearch()
+	}
+	if err != nil || len(ids) == limit || s.rt.Contacts == nil {
+		return ids, err
+	}
+	contactFilter := eligible
+	if len(ids) > 0 {
+		contactFilter = func(ctx context.Context, candidates []uuid.UUID) (map[uuid.UUID]bool, error) {
+			var allowed map[uuid.UUID]bool
+			if eligible != nil {
+				var err error
+				allowed, err = eligible(ctx, candidates)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				allowed = make(map[uuid.UUID]bool, len(candidates))
+				for _, id := range candidates {
+					allowed[id] = true
+				}
+			}
+			for _, id := range ids {
+				delete(allowed, id)
+			}
+			return allowed, nil
+		}
+	}
+	found, err := s.rt.Contacts.SearchCustomers(ctx, mid, search, limit-len(ids), contactFilter)
+	if errors.Is(err, directory.ErrSearchTooBroad) {
+		return nil, narrowCustomerSearch()
 	}
 	if err != nil {
 		s.Log.WarnContext(ctx, "customer search unavailable", logx.Err(err))
@@ -310,6 +332,61 @@ func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, s
 		ids = append(ids, c.CustomerID)
 	}
 	return ids, nil
+}
+
+func narrowCustomerSearch() error {
+	return apperr.Invalidf("narrow the search by entering more of the email, username, or customer ID").WithParam("search")
+}
+
+// searchCustomerIDs consumes ID matches in rank order until the result is
+// full or the bounded prefix scan is exhausted.
+func (s *Service) searchCustomerIDs(ctx context.Context, mid billing.MerchantID, search string, limit int, eligible directory.CustomerFilter) ([]uuid.UUID, error) {
+	id, exactErr := uuid.Parse(search)
+	lo, hi, prefix := idPrefix(search)
+	if exactErr != nil && !prefix {
+		return nil, nil
+	}
+	if exactErr == nil {
+		lo, hi = id, id
+	}
+	const batchSize, scanLimit = 500, 5000
+	q := s.rt.DB.ReadGen(ctx)
+	params := gen.ListCustomersByIDRangeParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi}
+	var ids []uuid.UUID
+	batch := limit
+	for offset := 0; ; {
+		n := max(1, min(batch, scanLimit-offset))
+		params.RowLimit = int32(n)       // #nosec G115 -- a page limit or batchSize
+		params.RowOffset = int32(offset) // #nosec G115 -- bounded by scanLimit
+		rows, err := q.ListCustomersByIDRange(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		if offset+len(rows) > scanLimit {
+			return nil, directory.ErrSearchTooBroad
+		}
+		var allowed map[uuid.UUID]bool
+		if eligible != nil && len(rows) > 0 {
+			candidates := make([]uuid.UUID, len(rows))
+			for i, row := range rows {
+				candidates[i] = row.ID
+			}
+			allowed, err = eligible(ctx, candidates)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, row := range rows {
+			if eligible == nil || allowed[row.ID] {
+				ids = append(ids, row.ID)
+			}
+		}
+		if len(ids) >= limit || len(rows) < n {
+			return ids[:min(len(ids), limit)], nil
+		}
+		offset += n
+		batch = batchSize
+	}
 }
 
 // minIDPrefix is the fewest hex digits an id search reads as an id's start.
@@ -479,11 +556,10 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		}
 	}
 	err = erasure.Eraser{
-		DB:               s.rt.DB,
-		Admissions:       s.rt.DestructiveAdmissions,
-		Contacts:         s.rt.Contacts,
-		Clock:            s.rt.Clock,
-		OnCustomerErased: s.rt.OnCustomerErased,
+		DB:         s.rt.DB,
+		Admissions: s.rt.DestructiveAdmissions,
+		Contacts:   s.rt.Contacts,
+		Clock:      s.rt.Clock,
 	}.Customer(ctx, mid, id.UUID())
 	switch {
 	case errors.Is(err, destructive.ErrDrainsBusy):

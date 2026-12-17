@@ -29,7 +29,9 @@ import { useOptionalBuyerPricingContext } from "#orck/react/hooks"
 import { useScopeProps } from "#orck/scope-props"
 
 const EMPTY_DISCOUNTS: readonly CustomerDiscount[] = []
-const EMPTY_CREDIT_BALANCES: readonly CreditBalance[] = []
+// Offers show the price before credit: only checkout knows which balances a
+// product and checkout origin may draw, so it prices credit. No account read.
+const NO_CREDIT: readonly CreditBalance[] = []
 
 export interface ProductListProps {
   /**
@@ -67,9 +69,11 @@ export function ProductList({
 }: ProductListProps) {
   const m = useMessages()
   const scope = useScopeProps(appearance)
-  const buyerPricing = useOptionalBuyerPricingContext({ signedIn })
+  const buyerPricing = useOptionalBuyerPricingContext({
+    signedIn,
+    creditBalancesOverride: NO_CREDIT,
+  })
   const customerDiscounts = buyerPricing.discounts ?? EMPTY_DISCOUNTS
-  const creditBalances = buyerPricing.creditBalances ?? EMPTY_CREDIT_BALANCES
 
   // A deposit's amount is chosen before purchase; ProductList sells the live
   // fixed prices prepared by the host (via billing.BuyerPrices).
@@ -107,11 +111,6 @@ export function ProductList({
               onSignInRequired={onSignInRequired}
               signedIn={signedIn}
               customerDiscounts={customerDiscounts}
-              creditBalances={creditBalances}
-              isCredit={Boolean(
-                product.credit_grant?.amount ||
-                  product.credit_grant?.from_payment
-              )}
               returnUrl={returnUrl}
               attribution={attribution}
               appearance={appearance}

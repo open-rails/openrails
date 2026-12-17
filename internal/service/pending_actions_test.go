@@ -41,7 +41,7 @@ func (d *stubPendingContactsDirectory) Search(_ context.Context, _ billing.Merch
 	return nil, nil
 }
 
-func (d *stubPendingContactsDirectory) SearchCustomers(_ context.Context, _ billing.MerchantID, _ string, _ int) ([]identity.Contact, error) {
+func (d *stubPendingContactsDirectory) SearchCustomers(_ context.Context, _ billing.MerchantID, _ string, _ int, _ identity.CustomerFilter) ([]identity.Contact, error) {
 	return nil, nil
 }
 
