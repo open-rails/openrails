@@ -297,7 +297,7 @@ func collectDunningEvents(ci canonicalInput, st stage1State, s2 stage2Result, cf
 				col.events = append(col.events, dunningEvent{at: at, kind: dunningEvSkipped, id: f.ID, fact: f})
 			}
 		case FactCollectionResumed:
-			if cfg.resumed == nil && f.CollectionResumed != nil && (f.CollectionResumed.Due.IsZero() || f.CollectionResumed.Due.UTC().Equal(due)) {
+			if cfg.resumed == nil && f.CollectionResumed != nil && (f.CollectionResumed.Due.IsZero() || withinOneDay(f.CollectionResumed.Due, due)) {
 				evAt := at
 				if f.CollectionResumed.ResumedAt != nil && !f.CollectionResumed.ResumedAt.IsZero() {
 					evAt = f.CollectionResumed.ResumedAt.UTC()
@@ -947,8 +947,8 @@ func detectNMIResumedCase(ci canonicalInput, st stage1State, s2 stage2Result) *n
 	// 3. Pause-resume detection on a live NMI schedule whose paid-through is
 	// beyond its dunning window with provider-schedule declines and no
 	// OpenRails-owned case already run on the paid-through cycle.
-	if !st.cycle.known() || s2.paidThrough == nil || st.latestLiveObs == nil ||
-		st.latestLiveObs.NextBillingAt == nil || !st.latestLiveObs.NextBillingAt.UTC().After(ci.now) {
+	nextPtr := liveScheduleNextBilling(st)
+	if !st.cycle.known() || s2.paidThrough == nil || nextPtr == nil || !nextPtr.UTC().After(ci.now) {
 		return nil
 	}
 	paid := *s2.paidThrough
@@ -957,7 +957,7 @@ func detectNMIResumedCase(ci canonicalInput, st stage1State, s2 stage2Result) *n
 		return nil
 	}
 	paidFloor := paid.Add(-AlignmentSlack(s2.periodStart, s2.paidThrough))
-	next := st.latestLiveObs.NextBillingAt.UTC()
+	next := nextPtr.UTC()
 	resumeDue := st.cycle.add(next, -1)
 	if resumeDue.After(ci.now) {
 		resumeDue = ci.now
@@ -991,7 +991,7 @@ func detectNMIResumedCase(ci canonicalInput, st stage1State, s2 stage2Result) *n
 	resumedAt := ci.now
 	if st.providerReadAt != nil && !st.providerReadAt.IsZero() && !st.providerReadAt.UTC().After(ci.now) {
 		resumedAt = st.providerReadAt.UTC()
-	} else if !st.latestLiveObs.ObservedAt.IsZero() && !st.latestLiveObs.ObservedAt.UTC().After(ci.now) {
+	} else if st.latestLiveObs != nil && !st.latestLiveObs.ObservedAt.IsZero() && !st.latestLiveObs.ObservedAt.UTC().After(ci.now) {
 		resumedAt = st.latestLiveObs.ObservedAt.UTC()
 	}
 	return &nmiResumedCase{

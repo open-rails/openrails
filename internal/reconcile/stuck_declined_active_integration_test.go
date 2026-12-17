@@ -578,7 +578,9 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.Equal(t, 3, settled)
 		require.True(t, hadDeferred)
 
-		// subSoft -> past_due / retrying with anchored next_collection_attempt_at.
+		// subSoft -> past_due / resumed_backlog (multi-cycle unpaid NMI schedule
+		// with future rolled next_billing_at preserves full retry budget via
+		// detectNMIResumedCase and anchors next_collection_attempt_at).
 		var status string
 		var dunningState *string
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
@@ -597,7 +599,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 			env.mid.UUID(), subSoft).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
-		require.Equal(t, "retrying", *dunningState)
+		require.Equal(t, "resumed_backlog", *dunningState)
 
 		// subHard -> past_due / awaiting_method + nmi_schedule_pause.
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
@@ -747,7 +749,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 			env.mid.UUID(), subRefRecent).Scan(&status, &dunningState))
 		require.Equal(t, "past_due", status)
 		require.NotNil(t, dunningState)
-		require.Equal(t, "retrying", *dunningState)
+		require.Equal(t, "resumed_backlog", *dunningState)
 		var nextAttempt *time.Time
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
 			`SELECT next_collection_attempt_at FROM `+env.schema+`.invoices WHERE merchant_id = $1 AND id = $2`,

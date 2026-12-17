@@ -1562,8 +1562,8 @@ func computeUnpaidCycleDue(ci canonicalInput, st stage1State, rp railPolicy, res
 				d := st.latestLiveObs.StartedAt.UTC()
 				return &d
 			}
-			if st.latestLiveObs != nil && st.latestLiveObs.NextBillingAt != nil && st.cycle.known() {
-				cs := st.cycle.add(st.latestLiveObs.NextBillingAt.UTC(), -1)
+			if next := liveScheduleNextBilling(st); next != nil && st.cycle.known() {
+				cs := st.cycle.add(next.UTC(), -1)
 				if !cs.After(ci.now) {
 					return &cs
 				}

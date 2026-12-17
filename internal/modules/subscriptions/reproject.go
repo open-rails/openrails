@@ -864,7 +864,13 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			(opts.FailureContext != nil && opts.FailureContext.Decline == decline.NonRecoverable) {
 			endNoticeReason = SubscriptionEndReasonNonRecoverable
 		}
-		if !opts.SuppressEndedNotice {
+		// When CheckAccess is enabled on an unreasoned provider-side end
+		// (provider_ended / unknown), only emit an access-ended notice if live
+		// product access actually closed — avoid emitting a silent "unknown"
+		// notice or a spurious downgraded subscription_canceled notice when
+		// another grant or subscription still retains live access.
+		accessOnlyEnd := opts.CheckAccess && endNoticeReason == SubscriptionEndReasonUnknown
+		if !opts.SuppressEndedNotice && !accessOnlyEnd {
 			var noticeData models.NotificationData
 			if after.EndReason != nil && (*after.EndReason == models.EndReasonDunningExhausted || *after.EndReason == models.EndReasonUnpaidCutoff) {
 				failParams := opts.FailureContext
@@ -899,11 +905,15 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 				return fmt.Errorf("reproject and sync: check post-write live access %s: %w", after.ID, err)
 			}
 			if !stillLive {
-				closedAt := now
-				if after.EndedAt != nil && !after.EndedAt.IsZero() {
+				closedAt := now.UTC()
+				if after.EndedAt != nil && !after.EndedAt.IsZero() && !after.EndedAt.Before(now.Add(-AccessEndedLookback)) {
 					closedAt = after.EndedAt.UTC()
 				}
-				if err := RecordAccessEnded(ctx, txdb, after.CustomerID, billing.ProductID(after.ProductID), billing.SubscriptionID(after.ID), closedAt, now, "subscription_reproject", endNoticeReason); err != nil {
+				accessReason := endNoticeReason
+				if accessReason == SubscriptionEndReasonUnknown {
+					accessReason = SubscriptionEndReasonAccessEnded
+				}
+				if err := RecordAccessEnded(ctx, txdb, after.CustomerID, billing.ProductID(after.ProductID), billing.SubscriptionID(after.ID), closedAt, now, "subscription_reproject", accessReason); err != nil {
 					return fmt.Errorf("reproject and sync: record access ended %s: %w", after.ID, err)
 				}
 			}

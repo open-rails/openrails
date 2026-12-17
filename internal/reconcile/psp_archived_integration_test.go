@@ -47,7 +47,7 @@ func TestArchivedPSPStopsAllReadsAndWritesImmediately(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	mid := billing.MerchantID(uuid.New())
-	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "arch-"+mid.UUID().String()[:8])
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')`, mid.UUID(), "arch-"+mid.UUID().String()[:8])
 	require.NoError(t, err)
 
 	fs := merchantdocs.NewFileSource()
@@ -223,7 +223,7 @@ func TestSolanaArchiveUnarchiveCatchUpClearsStaleSince(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	mid := billing.MerchantID(uuid.New())
-	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "sol-arch-"+mid.UUID().String()[:8])
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')`, mid.UUID(), "sol-arch-"+mid.UUID().String()[:8])
 	require.NoError(t, err)
 
 	const treasury = "So11111111111111111111111111111111111111112"

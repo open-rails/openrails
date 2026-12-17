@@ -453,7 +453,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				v.Log.WarnContext(ctx, "psp history: could not settle hot-window subscription", "subscription_id", r.ID, logx.Err(err))
 				continue
 			}
-			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now)
+			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, false)
 			if err != nil {
 				v.Log.WarnContext(ctx, "psp history: could not anchor hot-window dunning window", "subscription_id", r.ID, logx.Err(err))
 			}
@@ -527,14 +527,16 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				v.Log.WarnContext(ctx, "psp history: could not settle declined active NMI subscription", "subscription_id", r.ID, logx.Err(err))
 				continue
 			}
-			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now)
+			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, true)
 			if err != nil {
 				v.Log.WarnContext(ctx, "psp history: could not anchor backlogged dunning window", "subscription_id", r.ID, logx.Err(err))
 			}
 			if out.Changed {
 				settledIDs = append(settledIDs, r.ID)
-				settledCount++
-				hadDeferred = true
+				if out.Before == nil || out.After == nil || out.After.Status != out.Before.Status {
+					settledCount++
+					hadDeferred = true
+				}
 			}
 		}
 		if len(settledIDs) > 0 {
@@ -569,35 +571,60 @@ func anchorHotWindowDunningWindow(
 	out subscriptions.ReprojectOutcome,
 	opts subscriptions.ReprojectOptions,
 	now time.Time,
+	hasDecline bool,
 ) (subscriptions.ReprojectOutcome, error) {
-	if out.After == nil || out.After.Status != models.StatusPastDue ||
-		out.After.CollectionPolicy != models.CollectionPolicyNMISchedule ||
-		out.Derived.Dunning == nil || !out.Derived.Dunning.Open {
+	if out.After == nil || out.After.CollectionPolicy != models.CollectionPolicyNMISchedule {
 		return out, nil
 	}
-	dc := out.Derived.Dunning
 	nowUTC := now.UTC()
 	needsAnchor := false
+	var anchorDue time.Time
 	switch {
-	case dc.Wait == collection.WaitPaymentMethod && dc.EndsAt != nil && !dc.EndsAt.After(nowUTC):
-		needsAnchor = true
-	case dc.Wait == collection.WaitNone && dc.NextAttemptAt != nil && dc.PeriodEnd.After(nowUTC):
-		c := collection.Case{
-			Due:         dc.Due,
-			PeriodStart: dc.PeriodStart,
-			PeriodEnd:   dc.PeriodEnd,
-			ResumedAt:   dc.ResumedAt,
-			DeclinedAt:  dc.DeclinedAt,
-		}
-		caseEnd, cerr := c.End(policy)
-		if cerr == nil && !caseEnd.After(nowUTC.Add(24*time.Hour)) && (!caseEnd.After(nowUTC) || dc.NextAttemptAt.Before(nowUTC)) {
+	case out.After.Status == models.StatusPastDue && out.Derived.Dunning != nil && out.Derived.Dunning.Open:
+		dc := out.Derived.Dunning
+		anchorDue = dc.Due.UTC()
+		switch {
+		case dc.Wait == collection.WaitPaymentMethod && dc.EndsAt != nil && !dc.EndsAt.After(nowUTC):
 			needsAnchor = true
+		case dc.Wait == collection.WaitNone && dc.NextAttemptAt != nil:
+			c := collection.Case{
+				Due:         dc.Due,
+				PeriodStart: dc.PeriodStart,
+				PeriodEnd:   dc.PeriodEnd,
+				ResumedAt:   dc.ResumedAt,
+				DeclinedAt:  dc.DeclinedAt,
+			}
+			caseEnd, cerr := c.End(policy)
+			if cerr == nil && !caseEnd.After(nowUTC.Add(24*time.Hour)) && (!caseEnd.After(nowUTC) || dc.NextAttemptAt.Before(nowUTC)) {
+				needsAnchor = true
+			}
+		}
+	case hasDecline && out.After.Status == models.StatusActive && !out.After.CancelAtPeriodEnd &&
+		out.Derived.Dunning == nil && out.Derived.UnpaidCycleDue != nil:
+		// ReprojectAndSync defers provider-only soft declines whose unpaid due
+		// is already past its policy window (waiting for a live observation or
+		// explicit FactCollectionResumed). When settleHotWindowSubscriptions is
+		// settling a verified hot-window declined NMI schedule within the 6m
+		// ResumeCutoff, anchor FactCollectionResumed onto now so the case enters
+		// past_due with a live dunning schedule instead of staying stuck active.
+		due := out.Derived.UnpaidCycleDue.UTC()
+		cycleHours := 720
+		if pt := out.Derived.ProviderTerms; pt != nil {
+			if pt.Hours > 0 {
+				cycleHours = pt.Hours
+			} else if pt.Months > 0 {
+				cycleHours = int(due.AddDate(0, pt.Months, 0).Sub(due).Hours())
+			}
+		}
+		if w, werr := policy.Window(cycleHours); werr == nil && nowUTC.Sub(due) > w {
+			needsAnchor = true
+			anchorDue = due
 		}
 	}
 	if !needsAnchor {
 		return out, nil
 	}
-	due := dc.Due.UTC()
+	due := anchorDue
 	if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return subscriptionlog.AppendFact(ctx, d.NewWithPgxTx(tx).Gen(ctx), subscriptionlog.FactParams{
 			MerchantID:     mid.UUID(),
@@ -619,6 +646,7 @@ func anchorHotWindowDunningWindow(
 	if err != nil {
 		return out, err
 	}
+	reprojected.Before = out.Before
 	reprojected.Changed = out.Changed || reprojected.Changed
 	return reprojected, nil
 }

@@ -128,8 +128,8 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 				readAt = &tNow
 			}
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id, provider_read_at)
-				 VALUES ($1, $2, $3, 'active', 'nmi', 'nmi_schedule', true, $4, $5, $6, $7)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id, started_at, provider_read_at)
+				 VALUES ($1, $2, $3, 'active', 'nmi', 'nmi_schedule', true, $4, $5, $6, now() - interval '30 days', $7)`,
 				mid.UUID(), spec.id, prodID, spec.ref, custID, spec.psp, readAt)
 			require.NoError(t, err)
 		}
