@@ -108,8 +108,8 @@ func TestStepHistoryStreamingMultiPageCrashSafeAdaptiveAndBisection(t *testing.T
 			// Filler subscription has price_id = NULL so 2,147 filler sales place
 			// cleanly onto it in one batch without 2,147 per-row orphan txs.
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, unverified_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, NULL, 'unverified', 'awaiting_provider', 'nmi', 'nmi_schedule', true, $5, $6)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, NULL, 'active', 'nmi', 'nmi_schedule', true, $5, $6)`,
 				mid.UUID(), uuid.New(), fillerCust, prodID, fillerSched, pspID); err != nil {
 				return err
 			}
@@ -263,8 +263,8 @@ func TestStepHistoryStreamingMultiPageCrashSafeAdaptiveAndBisection(t *testing.T
 				return err
 			}
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, unverified_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, NULL, 'unverified', 'awaiting_provider', 'nmi', 'nmi_schedule', true, $5, $6)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, NULL, 'active', 'nmi', 'nmi_schedule', true, $5, $6)`,
 				mid.UUID(), uuid.New(), cid, prodID, fillerSched, pspID)
 			return err
 		}))

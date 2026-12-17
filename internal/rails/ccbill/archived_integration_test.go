@@ -48,7 +48,7 @@ func TestCCBillRailRefusesArchivedPSP(t *testing.T) {
 	require.NoError(t, err)
 
 	mid := billing.MerchantID(uuid.New())
-	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "ccbill-arch-"+uuid.NewString()[:8])
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')`, mid.UUID(), "ccbill-arch-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
 	fs := merchantdocs.NewFileSource()

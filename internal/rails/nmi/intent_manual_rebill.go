@@ -523,12 +523,14 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 		// in the rebill window. If it already advanced the subscription (when
 		// there was no target invoice), close as not executed; otherwise park
 		// and refuse to charge the card a second time.
-		reloaded, rerr := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
-		if rerr != nil {
-			return intents.Parked("read-before-write recheck subscription after approved NMI charge: " + rerr.Error()), true
-		}
-		if reloaded.Status != models.StatusPastDue || reloaded.CurrentPeriodEndsAt == nil || !reloaded.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) {
-			return h.finalizeNotExecuted(ctx, in, p, "subscription already renewed after provider read-before-write"), true
+		if targetInvoiceID == uuid.Nil {
+			reloaded, rerr := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+			if rerr != nil {
+				return intents.Parked("read-before-write recheck subscription after approved NMI charge: " + rerr.Error()), true
+			}
+			if reloaded.Status != models.StatusPastDue || reloaded.CurrentPeriodEndsAt == nil || !reloaded.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) {
+				return h.finalizeNotExecuted(ctx, in, p, "subscription already renewed after provider read-before-write"), true
+			}
 		}
 		return intents.Parked("read-before-write observed an approved NMI charge for this subscription that did not settle the target invoice; refusing to double-charge"), true
 	}

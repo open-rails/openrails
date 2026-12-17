@@ -1629,7 +1629,7 @@ func settleCCBillRosterMember(ctx context.Context, database *db.DB, sub *models.
 			return err
 		}
 		conflict = slices.Contains(reasons, "unverified")
-		if locked.Status == models.StatusEnded || (locked.ProviderReadAt != nil && !locked.ProviderReadAt.Before(now)) ||
+		if locked.Status == models.StatusEnded || (locked.ProviderReadAt != nil && locked.ProviderReadAt.After(now)) ||
 			(len(reasons) > 0 && !slices.Equal(reasons, []string{reconcile.PSPReadImport})) {
 			return nil
 		}

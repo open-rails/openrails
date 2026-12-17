@@ -892,6 +892,50 @@ func PaidCycleBill(ctx context.Context, d *db.DB, sub *models.Subscription, due 
 
 // openCycleInvoiceForReceipt finds an existing open provider_cycle invoice on
 // sub whose cycle window holds receipt (or whose due day matches receipt.DueAt).
+func receiptInOpenCycleWindow(inv gen.BillingInvoice, day, dueDay time.Time) bool {
+	if models.DerefStr(inv.SourceKind) != SourceCycle || inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+		return false
+	}
+	startDay := inv.PeriodStartsAt.UTC().Truncate(24 * time.Hour)
+	endDay := inv.PeriodEndsAt.UTC().Truncate(24 * time.Hour)
+	slack := time.Duration(0)
+	if endDay.Sub(startDay) >= 48*time.Hour {
+		slack = 24 * time.Hour
+	}
+	inWindow := !day.Before(startDay.Add(-slack)) && day.Before(endDay)
+	dueMatch := !dueDay.IsZero() && dueDay.Equal(startDay)
+	return inWindow || dueMatch
+}
+
+func hasOpenCycleInvoiceInWindow(ctx context.Context, q *gen.Queries, sub *models.Subscription, receipt ScheduleReceipt) (bool, error) {
+	if sub == nil || receipt.OccurredAt.IsZero() {
+		return false, nil
+	}
+	openStatus := "open"
+	subOrigin := "subscription"
+	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Status:         &openStatus,
+		Origin:         &subOrigin,
+		RowLimit:       20,
+	})
+	if err != nil {
+		return false, err
+	}
+	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
+	var dueDay time.Time
+	if !receipt.DueAt.IsZero() {
+		dueDay = receipt.DueAt.UTC().Truncate(24 * time.Hour)
+	}
+	for i := range rows {
+		if receiptInOpenCycleWindow(rows[i], day, dueDay) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func openCycleInvoiceForReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, receipt ScheduleReceipt) (gen.BillingInvoice, bool, error) {
 	if sub == nil || receipt.OccurredAt.IsZero() {
 		return gen.BillingInvoice{}, false, nil
@@ -917,7 +961,7 @@ func openCycleInvoiceForReceipt(ctx context.Context, q *gen.Queries, sub *models
 	var matched *gen.BillingInvoice
 	for i := range rows {
 		inv := rows[i]
-		if models.DerefStr(inv.SourceKind) != SourceCycle || inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+		if !receiptInOpenCycleWindow(inv, day, dueDay) {
 			continue
 		}
 		if receipt.Approved {
@@ -925,17 +969,6 @@ func openCycleInvoiceForReceipt(ctx context.Context, q *gen.Queries, sub *models
 				continue
 			}
 		} else if receipt.Amount != 0 && (receipt.Amount != inv.Total || !strings.EqualFold(currency, inv.Currency)) {
-			continue
-		}
-		startDay := inv.PeriodStartsAt.UTC().Truncate(24 * time.Hour)
-		endDay := inv.PeriodEndsAt.UTC().Truncate(24 * time.Hour)
-		slack := time.Duration(0)
-		if endDay.Sub(startDay) >= 48*time.Hour {
-			slack = 24 * time.Hour
-		}
-		inWindow := !day.Before(startDay.Add(-slack)) && day.Before(endDay)
-		dueMatch := !dueDay.IsZero() && dueDay.Equal(startDay)
-		if !inWindow && !dueMatch {
 			continue
 		}
 		if matched == nil || inv.PeriodStartsAt.Before(*matched.PeriodStartsAt) {
