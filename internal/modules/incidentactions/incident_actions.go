@@ -383,7 +383,8 @@ type ApprovalEnd struct {
 }
 
 // endOf is how the open, acted item's work ended, by its operations'
-// statuses. One gone (retention) counts as done, never as failed.
+// statuses. Open schedule stops require evidence of success; other missing
+// operation history counts as done.
 func endOf(item gen.BillingIncidentItem, status map[uuid.UUID]string) ApprovalEnd {
 	if item.Action == nil || item.ClearedAt != nil || len(item.IntentIds) == 0 {
 		return ApprovalEnd{}
@@ -391,9 +392,9 @@ func endOf(item gen.BillingIncidentItem, status map[uuid.UUID]string) ApprovalEn
 	var failed []uuid.UUID
 	for _, id := range item.IntentIds {
 		switch s, found := status[id]; {
-		case !found || s == intents.StatusSucceeded:
-		case failedWork(s):
+		case failedWork(s) || (!found && *item.Action == string(incidents.ActionCancelProviderSchedule)):
 			failed = append(failed, id)
+		case !found || s == intents.StatusSucceeded:
 		default:
 			return ApprovalEnd{}
 		}

@@ -47,6 +47,8 @@ var excludedTables = map[string]string{
 	"signal_counts":       "telemetry",
 	"stored_card_checks":  "derived: re-planned from subscriptions",
 	"usage_streams":       "gates' usage streams: a live one refuses the archive, and gates sync new ones at the destination",
+
+	"incident_notice_groups": "the source's incident inbox cycles; the destination opens its own",
 }
 
 // omittedColumns lists deployment-local or transient columns omitted from
@@ -72,7 +74,7 @@ var omittedColumns = map[string][]string{
 	"subscriptions": {
 		"row_version",
 	},
-	// Breaker attempts, operator approvals/cancels, claims and incident blocks
+	// Breaker attempts, operator approvals/cancels, claims and hold schedules
 	// belong to the source deployment.
 	"actions": {
 		"claim_token",
@@ -86,6 +88,7 @@ var omittedColumns = map[string][]string{
 		"cancel_reason",
 		"admitted_at",
 		"blocked_by",
+		"dispatch_at",
 	},
 	// What a read of the provider last saw of a bound plan or price: the
 	// destination's reads see it again.

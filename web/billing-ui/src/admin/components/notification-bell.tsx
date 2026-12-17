@@ -17,8 +17,7 @@ import {
 } from "#orba/components/ui/dropdown-menu"
 import type { Incident } from "#orck/wire"
 import { timeAgo } from "#orba/lib/format"
-import { useMerchantConfig, useMetrics } from "#orba/lib/capabilities"
-import { parseIncidentTriage } from "#orba/pages/incidents/model"
+import { useMerchantConfig } from "#orba/lib/capabilities"
 import {
   humanizeIncidentText,
   incidentListSubtitle,
@@ -120,30 +119,16 @@ export function NotificationBell() {
   const { pathname } = useLocation()
   const [open, setOpen] = React.useState(false)
   const merchantConfig = useMerchantConfig()
-  const metrics = useMetrics()
   const { data, isPending: loading } = useQuery(
     adminQueries.notifications(merchantConfig)
-  )
-  const { data: triageResult } = useQuery({
-    ...adminQueries.incidentTriage(),
-    enabled: merchantConfig && metrics,
-  })
-  const triage = React.useMemo(
-    () => parseIncidentTriage(triageResult),
-    [triageResult]
   )
   const incidents = React.useMemo(() => data?.data ?? [], [data?.data])
   const count = incidents.length
   const more = Boolean(data?.next_cursor)
-  const totalCount =
-    more && triage && triage.needsPerson > count ? triage.needsPerson : count
-  const showPlus = more && !(triage && triage.needsPerson > count)
+  // With more pages the loaded count is a lower bound, shown with a "+".
   const reread = React.useCallback(() => {
     void queryClient.invalidateQueries({
       queryKey: queryKeys.notifications(),
-    })
-    void queryClient.invalidateQueries({
-      queryKey: [...queryKeys.ops(), "incidents", "triage"],
     })
   }, [queryClient, queryKeys])
   const rereadRef = React.useRef(reread)
@@ -190,9 +175,9 @@ export function NotificationBell() {
             className="relative"
           >
             <HugeiconsIcon icon={Notification01Icon} className="size-4" />
-            {totalCount > 0 && (
+            {count > 0 && (
               <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-white">
-                {totalCount > 9 || showPlus ? "9+" : totalCount}
+                {count > 9 || more ? "9+" : count}
               </span>
             )}
           </Button>
@@ -201,7 +186,7 @@ export function NotificationBell() {
       <DropdownMenuContent align="end" className="w-80 p-0 sm:w-96">
         <div className="flex items-center justify-between border-b px-3 py-2">
           <span className="text-sm font-medium">Needs attention</span>
-          {(totalCount > entries.length || more) && (
+          {(count > entries.length || more) && (
             <Button
               variant="ghost"
               size="sm"
@@ -211,8 +196,8 @@ export function NotificationBell() {
                 navigate("/ops/incidents?needs_person=1&acknowledged=0")
               }}
             >
-              View all {totalCount.toLocaleString()}
-              {showPlus ? "+" : ""}
+              View all {count.toLocaleString()}
+              {more ? "+" : ""}
             </Button>
           )}
         </div>

@@ -20,6 +20,7 @@ WITH claimed AS MATERIALIZED (
       AND a.psp_id = $3::uuid
       AND a.status = 'unknown_needs_verify'
       AND a.blocked_by IS NULL
+      AND (a.dispatch_at IS NULL OR a.dispatch_at <= now())
       AND a.intent_type <> 'method_delete'
       AND (a.id = $4::uuid OR a.next_attempt_at <= $5::timestamptz)
       AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
@@ -34,7 +35,7 @@ SET lease_expires_at = now() + make_interval(secs => $1::float8),
 FROM claimed
 WHERE a.merchant_id = $2::uuid
   AND a.id = claimed.id
-RETURNING a.id, a.merchant_id, a.rail, a.intent_type, a.subscription_id, a.payment_id, a.price_id, a.payment_method_id, a.customer_id, a.invoice_id, a.amount, a.currency, a.payload, a.idempotency_key, a.status, a.attempts, a.next_attempt_at, a.lease_expires_at, a.origin, a.origin_reason, a.actor, a.last_failure_reason, a.expires_at, a.result_evidence, a.created_at, a.executed_at, a.updated_at, a.psp_id, a.card_vault_id, a.subject, a.credential, a.destructive_action_id, a.sent_attempt, a.approved_at, a.approved_by, a.approval_reason, a.canceled_at, a.canceled_by, a.cancel_reason, a.admitted_at, a.blocked_by, a.claim_token, a.irreversible, a.category, a.checkout_session_id, a.collection_bound_at, a.failover_group_id, a.failover_hop, a.failover_from_action_id
+RETURNING a.id, a.merchant_id, a.rail, a.intent_type, a.subscription_id, a.payment_id, a.price_id, a.payment_method_id, a.customer_id, a.invoice_id, a.amount, a.currency, a.payload, a.idempotency_key, a.status, a.attempts, a.next_attempt_at, a.lease_expires_at, a.origin, a.origin_reason, a.actor, a.last_failure_reason, a.expires_at, a.result_evidence, a.created_at, a.executed_at, a.updated_at, a.psp_id, a.card_vault_id, a.subject, a.credential, a.destructive_action_id, a.sent_attempt, a.approved_at, a.approved_by, a.approval_reason, a.canceled_at, a.canceled_by, a.cancel_reason, a.admitted_at, a.blocked_by, a.claim_token, a.irreversible, a.category, a.checkout_session_id, a.collection_bound_at, a.failover_group_id, a.failover_hop, a.failover_from_action_id, a.dispatch_at
 `
 
 type ClaimDueUnknownActionsForPSPParams struct {
@@ -115,6 +116,7 @@ func (q *Queries) ClaimDueUnknownActionsForPSP(ctx context.Context, arg ClaimDue
 			&i.FailoverGroupID,
 			&i.FailoverHop,
 			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}

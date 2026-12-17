@@ -111,6 +111,11 @@ WHERE merchant_id = $1::uuid
       AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
       AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
       AND a.updated_at < $2::timestamptz
+      AND (a.intent_type <> 'provider_cancel' OR NOT EXISTS (
+          SELECT 1 FROM billing.incident_items i
+          WHERE i.merchant_id = a.merchant_id AND i.cleared_at IS NULL
+            AND i.intent_ids IS NOT NULL AND i.intent_ids @> ARRAY[a.id]
+      ))
     ORDER BY a.updated_at
     LIMIT $3::int
 )
@@ -494,6 +499,11 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
           AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
           AND a.updated_at < $8::timestamptz
+          AND (a.intent_type <> 'provider_cancel' OR NOT EXISTS (
+              SELECT 1 FROM billing.incident_items i
+              WHERE i.merchant_id = a.merchant_id AND i.cleared_at IS NULL
+                AND i.intent_ids IS NOT NULL AND i.intent_ids @> ARRAY[a.id]
+          ))
     )
     OR EXISTS (
         SELECT 1 FROM billing.incident_items ii

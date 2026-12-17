@@ -218,8 +218,7 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
       resolvedHtml.match(/data-testid="filter-needs-person"[\s\S]*?<\/button>/)?.[0] ?? ""
     const resolvedDriftBtn =
       resolvedHtml.match(/data-testid="filter-drift"[\s\S]*?<\/button>/)?.[0] ?? ""
-    assert.ok(resolvedNeedsPersonBtn.length > 0)
-    assert.equal(resolvedNeedsPersonBtn.includes("1,387"), false, "Resolved tab Needs a person button must not bleed OPEN count")
+    assert.equal(resolvedNeedsPersonBtn, "", "Needs a person is an open-only filter: Resolved does not offer it")
     assert.equal(resolvedDriftBtn.includes("1,075"), false, "Resolved tab Drift button must not bleed OPEN count")
 
     const deploymentHtml = renderWithServices(React.createElement(IncidentsPage), {
@@ -569,7 +568,7 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
     assert.equal(html.includes(">resumed recurring recovery, budget day"), false)
   })
 
-  it("diversifies Notification Bell by type, strips UUIDs, and uses triage total count", async () => {
+  it("diversifies Notification Bell by type and strips UUIDs", async () => {
     const bellMod = await ssr.ssrLoadModule(
       "/src/admin/components/notification-bell.tsx"
     )

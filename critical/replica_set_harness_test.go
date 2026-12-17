@@ -40,9 +40,8 @@ func engineRiver(t *testing.T, e *embedded.Engine, adjust ...func(*river.Config)
 	}))
 	client := rt.Fleet()
 	require.NotNil(t, client)
-	if clock != nil {
-		riverClocks.Store(client, clock)
-		t.Cleanup(func() { riverClocks.Delete(client) })
+	if _, loaded := engineFleets.LoadOrStore(client, fleetState{riverClock: clock, businessClock: rt.Clock, database: rt.DB.DataPool()}); !loaded {
+		t.Cleanup(func() { engineFleets.Delete(client) })
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

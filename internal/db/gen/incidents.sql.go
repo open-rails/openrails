@@ -720,6 +720,34 @@ func (q *Queries) GetIncidentItemOfType(ctx context.Context, arg GetIncidentItem
 	return i, err
 }
 
+const getIncidentNoticeGroup = `-- name: GetIncidentNoticeGroup :one
+SELECT merchant_id, id, type, psp_id, cycle, opened_at, open, withdrawn_through FROM billing.incident_notice_groups
+WHERE merchant_id = $1::uuid AND type = $2::text
+  AND psp_id IS NOT DISTINCT FROM $3::uuid
+`
+
+type GetIncidentNoticeGroupParams struct {
+	MerchantID uuid.UUID
+	Type       string
+	PspID      *uuid.UUID
+}
+
+func (q *Queries) GetIncidentNoticeGroup(ctx context.Context, arg GetIncidentNoticeGroupParams) (BillingIncidentNoticeGroup, error) {
+	row := q.db.QueryRow(ctx, getIncidentNoticeGroup, arg.MerchantID, arg.Type, arg.PspID)
+	var i BillingIncidentNoticeGroup
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Type,
+		&i.PspID,
+		&i.Cycle,
+		&i.OpenedAt,
+		&i.Open,
+		&i.WithdrawnThrough,
+	)
+	return i, err
+}
+
 const getOpenIncidentItem = `-- name: GetOpenIncidentItem :one
 SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE incident_id = $1::uuid AND key = $2::text AND cleared_at IS NULL
@@ -1707,8 +1735,7 @@ const lockNotice = `-- name: LockNotice :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
 
-// Serializes the deliveries of one notice to the end of the transaction: each
-// reads after the last committed, so a later read is a later state.
+// Serializes reads of one notice and any group changes through commit.
 func (q *Queries) LockNotice(ctx context.Context, key string) error {
 	_, err := q.db.Exec(ctx, lockNotice, key)
 	return err
@@ -1724,6 +1751,23 @@ func (q *Queries) NoticeClock(ctx context.Context) (time.Time, error) {
 	var now time.Time
 	err := row.Scan(&now)
 	return now, err
+}
+
+const recordIncidentGroupWithdrawals = `-- name: RecordIncidentGroupWithdrawals :exec
+UPDATE billing.incident_notice_groups SET withdrawn_through = $1::bigint
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND withdrawn_through < $1::bigint
+`
+
+type RecordIncidentGroupWithdrawalsParams struct {
+	Through    int64
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RecordIncidentGroupWithdrawals(ctx context.Context, arg RecordIncidentGroupWithdrawalsParams) error {
+	_, err := q.db.Exec(ctx, recordIncidentGroupWithdrawals, arg.Through, arg.MerchantID, arg.ID)
+	return err
 }
 
 const resolveIncidentOf = `-- name: ResolveIncidentOf :many
@@ -1902,6 +1946,35 @@ func (q *Queries) SeeIncident(ctx context.Context, arg SeeIncidentParams) (Billi
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const setIncidentNoticeGroup = `-- name: SetIncidentNoticeGroup :exec
+INSERT INTO billing.incident_notice_groups (merchant_id, type, psp_id, cycle, opened_at, open, withdrawn_through)
+VALUES ($1::uuid, $2::text, $3::uuid, $4::bigint,
+        $5::timestamptz, $6::boolean, 0)
+ON CONFLICT (merchant_id, type, psp_id) DO UPDATE
+SET cycle = EXCLUDED.cycle, opened_at = EXCLUDED.opened_at, open = EXCLUDED.open
+`
+
+type SetIncidentNoticeGroupParams struct {
+	MerchantID uuid.UUID
+	Type       string
+	PspID      *uuid.UUID
+	Cycle      int64
+	OpenedAt   time.Time
+	Open       bool
+}
+
+func (q *Queries) SetIncidentNoticeGroup(ctx context.Context, arg SetIncidentNoticeGroupParams) error {
+	_, err := q.db.Exec(ctx, setIncidentNoticeGroup,
+		arg.MerchantID,
+		arg.Type,
+		arg.PspID,
+		arg.Cycle,
+		arg.OpenedAt,
+		arg.Open,
+	)
+	return err
 }
 
 const settleIncidents = `-- name: SettleIncidents :many

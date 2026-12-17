@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,57 +11,135 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/user-intelligence/inbox"
+	uinotify "github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/user-intelligence/outbox"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/notificationinbox"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 // An incident that needs a person is told to the merchant's operators once
 // per episode, and again when it grows graver.
 func TestFindingAlerts(t *testing.T) {
 	t.Run("OR-J06-S122/orphan-incidents-on-one-psp-are-one-notice-while-any-stays-open", func(t *testing.T) {
-		var box *operatorInbox
-		a, _ := newNMIWorld(t, withOperatorInbox(t, &box))
-		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
-		require.NoError(t, err)
-		require.Len(t, psps.Items, 1)
-		psp := psps.Items[0].ID.UUID()
-		startFleet(t, a.world)
-		database := incidentDB(t, a.world)
-		unmapped := func(ref string) {
-			t.Helper()
-			raise(t, a.world, database, incidents.Incident{Type: incidents.OrphanUnplaced, PSP: &psp, Subject: "price.unmapped:" + psp.String() + ":" + ref},
-				incidents.Item{Key: "subscription:sub_" + ref})
-		}
-		told := func(open float64) func() bool {
-			return func() bool {
-				notices := box.notices(t)
-				if len(notices) != 1 || notices[0].Origin.ID != "incidents:"+incidents.OrphanUnplaced+":"+psp.String() {
-					return false
+		check := func(t *testing.T, reopenFirst bool) {
+			a, _ := newNMIWorld(t)
+			fleet := hostFleet(t, a.world)
+			database := incidentDB(t, a.world)
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+			require.NoError(t, err)
+			require.Len(t, psps.Items, 1)
+			psp := psps.Items[0].ID.UUID()
+
+			operator, mail := uuid.NewString(), &alertMailbox{}
+			schema := inboxSchema(t, a.world)
+			require.NoError(t, outbox.Migrate(t.Context(), a.pool, schema))
+			out, err := outbox.New(outbox.Config{Pool: a.pool, Schema: schema, Scope: "accounts", Email: mail})
+			require.NoError(t, err)
+			in, err := inbox.New(inbox.Config{
+				Pool: a.pool, Schema: schema, Outbox: out, QuietUpdates: true,
+				Producers: []inbox.Producer{{
+					Name: "billing", Origin: uinotify.OriginScope{System: "openrails", Scope: "alpha"}, Visibility: uinotify.VisibilityTenant,
+					Rules: map[string]inbox.Rule{incidents.NoticeKindOf: {Email: true, Severity: string(incidents.High)}},
+				}},
+				Contacts: message.ContactsFunc(func(_ context.Context, _ message.Scope, _ []string) (map[string]message.Recipient, error) {
+					return map[string]message.Recipient{operator: {UserID: operator, Email: "operator@example.test"}}, nil
+				}),
+			})
+			require.NoError(t, err)
+			store, err := in.Store("accounts")
+			require.NoError(t, err)
+			pub, err := in.Publisher("accounts", "billing")
+			require.NoError(t, err)
+			ch := notificationinbox.HostChannel(pub, nil, []string{operator})
+			worker := riverjobs.IncidentNoticeWorker{DB: database, Channels: notificationinbox.NewChannels(incidentTestChannel{ch}, nil, nil)}
+			var deliveredThrough int64
+			waiting := func() []*rivertype.JobRow {
+				t.Helper()
+				res, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(incidents.NoticeKind).
+					Where("id > @delivered", river.NamedArgs{"delivered": deliveredThrough}).
+					OrderBy(river.JobListOrderByID, river.SortOrderAsc))
+				require.NoError(t, err)
+				return res.Jobs
+			}
+			drain := func(jobs []*rivertype.JobRow) {
+				t.Helper()
+				for _, row := range jobs {
+					var args incidents.NoticeArgs
+					require.NoError(t, json.Unmarshal(row.EncodedArgs, &args))
+					require.NoError(t, worker.Work(t.Context(), &river.Job[incidents.NoticeArgs]{JobRow: row, Args: args}))
+					deliveredThrough = max(deliveredThrough, row.ID)
 				}
+				_, err := out.Process(t.Context())
+				require.NoError(t, err)
+			}
+			unmapped := func(ref string) {
+				t.Helper()
+				raise(t, a.world, database, incidents.Incident{Type: incidents.OrphanUnplaced, PSP: &psp, Severity: incidents.High, Subject: "price.unmapped:" + psp.String() + ":" + ref},
+					incidents.Item{Key: "subscription:sub_" + ref})
+			}
+			notice := func(open float64) uinotify.Item {
+				t.Helper()
+				notices := accountNotices(t, store, operator)
+				require.Len(t, notices, 1)
 				var data map[string]any
 				require.NoError(t, json.Unmarshal(notices[0].Data, &data))
-				return data["open"] == open
+				require.Equal(t, open, data["open"])
+				return notices[0]
 			}
-		}
-		for _, ref := range []string{"one", "two", "three"} {
-			unmapped(ref)
-		}
-		require.Len(t, incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "", ""), 3, "an incident per unmapped price")
-		eventually(t, told(3), 20*time.Second, 20*time.Millisecond, "the three are one notice")
 
-		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_one")
-		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_two")
-		eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "the notice stands while one stays open")
-		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_three")
-		eventually(t, func() bool { return len(box.notices(t)) == 0 }, 20*time.Second, 20*time.Millisecond,
-			"with none open, the notice is withdrawn")
+			unmapped("one")
+			drain(waiting())
+			first := notice(1)
+			require.Len(t, mail.all(), 1, "the high incident pages once")
+			_, err = store.SetRead(t.Context(), uinotify.User(operator), first.ID, true)
+			require.NoError(t, err)
 
-		unmapped("four")
-		eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "a new one is told again")
+			unmapped("two")
+			unmapped("three")
+			require.Len(t, incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "", ""), 3, "an incident per unmapped price")
+			drain(waiting())
+			require.Equal(t, first.ID, notice(3).ID)
+			require.Len(t, mail.all(), 1, "overlapping causes share the notice and the page")
+			clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_one")
+			clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_two")
+			drain(waiting())
+			require.Equal(t, first.ID, notice(1).ID, "the notice stands while one stays open")
+
+			// Hold the close job until another cause has opened on the same PSP.
+			clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_three")
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "", "open"))
+			unmapped("four")
+			jobs := waiting()
+			require.Len(t, jobs, 2, "the closing and reopening transitions both queued")
+			if reopenFirst {
+				slices.Reverse(jobs)
+			}
+			drain(jobs)
+			reopened := notice(1)
+			assert.NotEqual(t, first.Origin.ID, reopened.Origin.ID, "reopening starts a new inbox cycle")
+			assert.Nil(t, reopened.ReadAt, "the reopened notice is unread")
+			assert.Len(t, mail.all(), 2, "the reopened group pages at its severity")
+			_, err = store.Get(t.Context(), uinotify.User(operator), first.ID)
+			assert.ErrorIs(t, err, uinotify.ErrNotFound, "the old notice was withdrawn")
+			clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_four")
+			drain(waiting())
+			require.Empty(t, accountNotices(t, store, operator), "the group withdraws when it stays closed")
+		}
+		t.Run("close-first", func(t *testing.T) { check(t, false) })
+		t.Run("reopen-first", func(t *testing.T) { check(t, true) })
 	})
 
 	t.Run("OR-J06-S129/an-incident-grown-graver-is-told-again", func(t *testing.T) {
@@ -277,4 +356,10 @@ func TestFindingAlerts(t *testing.T) {
 		require.True(t, p.core.ScheduleLive(schedule), "still held after waking again")
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, held.ID), "once per case")
 	})
+}
+
+type incidentTestChannel struct{ channel *config.NotificationChannel }
+
+func (c incidentTestChannel) Channel(billing.MerchantID) *config.NotificationChannel {
+	return c.channel
 }

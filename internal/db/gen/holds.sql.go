@@ -302,6 +302,47 @@ func (q *Queries) ListOpenHolds(ctx context.Context, arg ListOpenHoldsParams) ([
 	return items, nil
 }
 
+const lockHeldOperationsForRelease = `-- name: LockHeldOperationsForRelease :many
+SELECT merchant_id, id, now()::timestamptz AS released_at FROM billing.actions
+WHERE blocked_by = $1::uuid
+ORDER BY merchant_id, id
+LIMIT $2::int
+FOR UPDATE
+`
+
+type LockHeldOperationsForReleaseParams struct {
+	IncidentID uuid.UUID
+	RowLimit   int32
+}
+
+type LockHeldOperationsForReleaseRow struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	ReleasedAt time.Time
+}
+
+// CROSS-MERCHANT: a batch of the actions a closed holding incident held,
+// in creation order. Their dispatch slots are recorded in the same transaction.
+func (q *Queries) LockHeldOperationsForRelease(ctx context.Context, arg LockHeldOperationsForReleaseParams) ([]LockHeldOperationsForReleaseRow, error) {
+	rows, err := q.db.Query(ctx, lockHeldOperationsForRelease, arg.IncidentID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockHeldOperationsForReleaseRow
+	for rows.Next() {
+		var i LockHeldOperationsForReleaseRow
+		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ReleasedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockOpenHold = `-- name: LockOpenHold :one
 SELECT id FROM billing.incidents
 WHERE id = $1::uuid AND state = 'open'
@@ -336,54 +377,25 @@ func (q *Queries) PSPFailingSince(ctx context.Context, arg PSPFailingSinceParams
 	return failing_since, err
 }
 
-const releaseHeldOperations = `-- name: ReleaseHeldOperations :many
-WITH batch AS (
-    SELECT merchant_id, id FROM billing.actions
-    WHERE blocked_by = $1::uuid
-    ORDER BY merchant_id, id
-    LIMIT $2::int
-    FOR UPDATE
-)
-UPDATE billing.actions pi
-SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, now()), updated_at = now()
-FROM batch
-WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
-RETURNING pi.merchant_id, pi.id, now()::timestamptz AS released_at
+const releaseHeldOperations = `-- name: ReleaseHeldOperations :exec
+UPDATE billing.actions a
+SET blocked_by = NULL, next_attempt_at = LEAST(a.next_attempt_at, now()),
+    dispatch_at = slot.dispatch_at, updated_at = now()
+FROM unnest($1::uuid[], $2::uuid[], $3::timestamptz[])
+    AS slot(merchant_id, id, dispatch_at)
+WHERE a.merchant_id = slot.merchant_id AND a.id = slot.id
 `
 
 type ReleaseHeldOperationsParams struct {
-	IncidentID uuid.UUID
-	RowLimit   int32
+	MerchantIds   []uuid.UUID
+	Ids           []uuid.UUID
+	DispatchTimes []time.Time
 }
 
-type ReleaseHeldOperationsRow struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	ReleasedAt time.Time
-}
-
-// CROSS-MERCHANT: a batch of the actions a closed holding incident held,
-// each unblocked and due now, in creation order, for paced River wave release.
-// next_attempt_at stays in business-clock coordinates (LEAST with now()) so
-// wall-clock River ScheduledAt paces drain without colliding with frozen clocks.
-func (q *Queries) ReleaseHeldOperations(ctx context.Context, arg ReleaseHeldOperationsParams) ([]ReleaseHeldOperationsRow, error) {
-	rows, err := q.db.Query(ctx, releaseHeldOperations, arg.IncidentID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReleaseHeldOperationsRow
-	for rows.Next() {
-		var i ReleaseHeldOperationsRow
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ReleasedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Unblock the locked actions and record the database-clock release slots.
+func (q *Queries) ReleaseHeldOperations(ctx context.Context, arg ReleaseHeldOperationsParams) error {
+	_, err := q.db.Exec(ctx, releaseHeldOperations, arg.MerchantIds, arg.Ids, arg.DispatchTimes)
+	return err
 }
 
 const releaseHeldReads = `-- name: ReleaseHeldReads :many

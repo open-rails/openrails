@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -28,10 +31,13 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -144,18 +150,18 @@ func nmiMembers(t *testing.T, c *claimWorld, n int) []billing.CustomerID {
 	return customers
 }
 
-// credentialsGone is two NMI members a person cancels after the PSP's key
+// credentialsGone sets up NMI members a person cancels after the PSP's key
 // left Vault: the cancels land, and each NMI delete waits on the PSP's
 // hold.psp_credentials incident. It returns the world, its fleet, the
 // schedules in the order they were canceled, the incident and the NMI
 // requests made before the cancels.
-func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string, billing.IncidentID, int) {
+func credentialsGone(t *testing.T, members int) (*heldWorld, *river.Client[pgx.Tx], []string, billing.IncidentID, int) {
 	t.Helper()
 	h := newHeldWorld(t)
 	c := h.claimWorld
 	var schedules []string
 	var subs []billing.SubscriptionID
-	for _, customer := range nmiMembers(t, c, 2) {
+	for _, customer := range nmiMembers(t, c, members) {
 		sub := onlySubscription(t, c.a.alpha, customer)
 		subs, schedules = append(subs, sub.ID), append(schedules, *sub.RailSubscriptionID)
 	}
@@ -180,7 +186,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	var held billing.IncidentID
 	eventually(t, func() bool {
 		wakeOperations(t, fleet)
-		held = heldOn(t, c.a.world, "provider_cancel", 2)
+		held = heldOn(t, c.a.world, "provider_cancel", members)
 		return !held.IsZero()
 	}, 20*time.Second, 50*time.Millisecond, "each delete waits on the PSP's credentials")
 	settleOperations(t, fleet)
@@ -216,7 +222,7 @@ func spareServed(t *testing.T, client *openrails.Client) bool {
 
 func TestBlocks(t *testing.T) {
 	t.Run("OR-J62-S01/a-psp-without-credentials-holds-its-operations-on-its-incident-with-no-provider-call", func(t *testing.T) {
-		h, fleet, schedules, held, calls := credentialsGone(t)
+		h, fleet, schedules, held, calls := credentialsGone(t, 2)
 		c := h.claimWorld
 		require.Equal(t, calls, len(c.p.core.Calls()), "nothing reaches NMI")
 		schedulesLive(t, c.p, schedules)
@@ -243,15 +249,90 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2), "each waiting operation names its holding incident")
 	})
 
-	t.Run("OR-J62-S02/adding-the-credentials-resolves-its-incident-and-runs-what-waited-at-once-in-order", func(t *testing.T) {
-		h, _, schedules, held, _ := credentialsGone(t)
+	t.Run("OR-J62-S02/adding-the-credentials-resolves-its-incident-and-runs-what-waited-in-paced-order", func(t *testing.T) {
+		h, fleet, schedules, held, _ := credentialsGone(t, 3)
 		c := h.claimWorld
+		defer incidents.SetDrainInterval(time.Minute)()
+		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
+		c.a.clock.Advance(2 * time.Hour)
 
-		// The operator adds the key in Vault, announcing nothing: the watch
-		// reads it a minute on, and its release runs both, oldest first.
+		// The Vault watch corrects the hold while provider dispatch is paused.
 		h.putPSP(t, true)
 		c.a.clock.Advance(time.Minute)
-		eventually(t, func() bool { return schedulesDeleted(c.p, schedules) }, 30*time.Second, 50*time.Millisecond, "the release runs each delete")
+		eventually(t, func() bool { return incidentClosed(t, c.a.alpha, held) }, 20*time.Second, 50*time.Millisecond, "the credentials resolve the hold")
+		ops := opsOf(t, c.a.world, "provider_cancel")
+		jobs := map[uuid.UUID]*rivertype.JobRow{}
+		for _, job := range operationJobs(t, fleet) {
+			var args jobargs.ProviderOperationArgs
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if args.Released {
+				jobs[args.IntentID] = job
+			}
+		}
+		require.Len(t, jobs, 3)
+		first, second, third := jobs[ops[0].ID], jobs[ops[1].ID], jobs[ops[2].ID]
+		var databaseNow time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&databaseNow))
+		require.True(t, second.ScheduledAt.After(first.ScheduledAt))
+		require.True(t, second.ScheduledAt.After(databaseNow))
+		require.True(t, third.ScheduledAt.After(second.ScheduledAt))
+		database := incidentDB(t, c.a.world)
+		rescue := riverjobs.OperationWakes{DB: database, Clock: c.a.clock, Log: logx.New(nil)}
+		before := operationJobs(t, fleet)
+		require.NoError(t, rescue.Pass(t.Context()))
+		after := operationJobs(t, fleet)
+		assert.Len(t, after, len(before), "recovery cannot add pre-slot wakes")
+		for _, job := range after {
+			if !slices.ContainsFunc(before, func(b *rivertype.JobRow) bool { return b.ID == job.ID }) {
+				_, err := fleet.JobDelete(t.Context(), job.ID)
+				require.NoError(t, err)
+			}
+		}
+
+		// Even an explicitly woken job must wait on the action's slot.
+		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
+		_, err := fleet.JobRetry(t.Context(), second.ID)
+		require.NoError(t, err)
+		var attempted *rivertype.JobRow
+		eventually(t, func() bool {
+			var err error
+			attempted, err = fleet.JobGet(t.Context(), second.ID)
+			require.NoError(t, err)
+			return snoozed(attempted) || attempted.State == rivertype.JobStateCompleted
+		}, 20*time.Second, 50*time.Millisecond, "the worker handles the early wake")
+		assert.True(t, snoozed(attempted), "a pre-slot wake waits")
+		eventually(t, func() bool { return !c.p.core.ScheduleLive(schedules[0]) }, 20*time.Second, 50*time.Millisecond, "the first slot runs")
+		for _, schedule := range schedules[1:] {
+			assert.True(t, c.p.core.ScheduleLive(schedule), "later slots have sent no stop")
+		}
+		if t.Failed() {
+			return
+		}
+
+		// Model elapsed database time at the remaining slots without waiting
+		// out the recovery grace period. Lose the last slot's River wake once
+		// any early attempt has snoozed.
+		eventually(t, func() bool {
+			_, err := fleet.JobDelete(t.Context(), third.ID)
+			if errors.Is(err, rivertype.ErrJobRunning) {
+				return false
+			}
+			require.NoError(t, err)
+			return true
+		}, 20*time.Second, 50*time.Millisecond, "the last slot's wake is deleted")
+		actions := pgx.Identifier{c.a.schema, "actions"}.Sanitize()
+		ageSlot := func(id uuid.UUID) {
+			t.Helper()
+			_, err := c.a.pool.Exec(t.Context(), "UPDATE "+actions+" SET dispatch_at = clock_timestamp() - interval '2 hours' WHERE merchant_id = $1 AND id = $2", c.a.alpha.MerchantID().UUID(), id)
+			require.NoError(t, err)
+		}
+		ageSlot(ops[1].ID)
+		_, err = fleet.JobRetry(t.Context(), second.ID)
+		require.NoError(t, err)
+		eventually(t, func() bool { return !c.p.core.ScheduleLive(schedules[1]) }, 20*time.Second, 50*time.Millisecond, "the next slot runs when due")
+		ageSlot(ops[2].ID)
+		require.NoError(t, rescue.Pass(t.Context()))
+		eventually(t, func() bool { return schedulesDeleted(c.p, schedules) }, 20*time.Second, 50*time.Millisecond, "recovery runs the due action whose wake was lost")
 		var deleted []string
 		for _, call := range c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil) {
 			deleted = append(deleted, strings.TrimPrefix(call.Path, "/subscriptions/"))
@@ -490,7 +571,7 @@ func TestBlocks(t *testing.T) {
 	})
 
 	t.Run("OR-J62-S19/a-psps-hold-leaves-another-psps-writes-alone", func(t *testing.T) {
-		h, fleet, schedules, held, _ := credentialsGone(t)
+		h, fleet, schedules, held, _ := credentialsGone(t, 2)
 		c := h.claimWorld
 		h.putSparePSP(t)
 		h.announce(t)
@@ -519,6 +600,20 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, held, heldOn(t, c.a.world, "provider_cancel", 2))
 		schedulesLive(t, c.p, schedules)
 		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil), "nothing of the held PSP reaches NMI")
+
+		defer incidents.SetDrainInterval(4 * time.Second)()
+		h.putPSP(t, true)
+		h.announce(t)
+		eventually(t, func() bool { return incidentClosed(t, c.a.alpha, held) }, 20*time.Second, 50*time.Millisecond, "the original PSP's credentials release its deletes")
+		settleOperations(t, fleet)
+		for _, schedule := range schedules {
+			require.False(t, c.p.core.ScheduleLive(schedule))
+			require.Equal(t, 1, c.p.core.ScheduleDeletes(schedule))
+		}
+		var slot *time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT dispatch_at FROM "+pgx.Identifier{c.a.schema, "actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", c.a.alpha.MerchantID().UUID(), removed[0].ID).Scan(&slot))
+		require.Nil(t, slot, "a removal that never waited on a hold has no dispatch slot")
 	})
 
 	t.Run("OR-J62-S22/a-refused-key-holds-an-nmi-cancel-until-a-new-key-runs-it", func(t *testing.T) {

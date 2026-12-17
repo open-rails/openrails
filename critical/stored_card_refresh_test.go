@@ -232,7 +232,8 @@ func startVaultFleet(t *testing.T, v *vaultCards) *river.Client[pgx.Tx] {
 }
 
 // operationsIdle reports no provider operation running or queued to run: each
-// woken attempt has recorded its outcome. One snoozing is waiting, not working.
+// woken attempt has recorded its outcome. A released action is still work
+// while it waits for its database-clock slot.
 // River keeps a wake inserted at a time already past scheduled until its
 // leader's scheduler releases it on a tick of its own. Each is released here,
 // so no tick runs it later on a clock the scenario has moved since.
@@ -254,7 +255,15 @@ func operationsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 			idle = false
 		}
 	}
-	return idle
+	if !idle {
+		return false
+	}
+	entry, ok := engineFleets.Load(fleet)
+	require.True(t, ok, "provider operations belong to an engine fleet")
+	state := entry.(fleetState)
+	pending, _, err := operationReleases(t.Context(), state.database, state.businessClock.Now(), nil)
+	require.NoError(t, err)
+	return !pending
 }
 
 // driveOperations runs provider operations waiting on their backoff; the
