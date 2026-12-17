@@ -600,8 +600,10 @@ let useRemote
 let InvoicesPanel
 let ShippingPicker
 let Cart
+let BuyButton
 let PAYMENT_COMPLETE_MESSAGE
 let PayApp
+let resolvePayLanguage
 
 const savedGlobals = {}
 
@@ -727,10 +729,12 @@ before(async () => {
     "/src/components/shipping-picker.tsx"
   ))
   ;({ Cart } = await ssr.ssrLoadModule("/src/cart.tsx"))
+  ;({ BuyButton } = await ssr.ssrLoadModule("/src/buy-button.tsx"))
   ;({ PAYMENT_COMPLETE_MESSAGE } = await ssr.ssrLoadModule(
     "/src/embedded-payment.tsx"
   ))
-  ;({ App: PayApp } = await ssr.ssrLoadModule("/__pay_src__/app.tsx"))
+  ;({ App: PayApp, resolveLanguage: resolvePayLanguage } =
+    await ssr.ssrLoadModule("/__pay_src__/app.tsx"))
 })
 
 after(async () => {
@@ -1775,5 +1779,232 @@ describe("buyer billing-ui and payment page regressions", () => {
       dom.window.parent = origParent
       dom.window.location.replace = origReplace
     }
+  })
+
+  it("A022-02: BuyButton opens inline CheckoutModal for processing sessions without pay_url on embedded origins", async () => {
+    const origOrigin = dom.window.location.origin
+    const origSetTimeout = globalThis.setTimeout
+    const origClearTimeout = globalThis.clearTimeout
+    const pendingTimers = []
+
+    const testPrice = {
+      id: "price_pro_monthly",
+      product_id: "prod_pro",
+      currency: "USD",
+      pricing_type: "fixed",
+      fixed: {
+        unit_amount: "9.99",
+        billing_interval_months: 1,
+      },
+    }
+    const processingSession = {
+      id: "cs_proc_1",
+      customer_id: "cus_1",
+      origin: "customer",
+      status: "open",
+      revision: 1,
+      invoice_id: "in_proc_1",
+      currency: "USD",
+      subtotal: "9.99",
+      discount_amount: "0",
+      tax_amount: "0",
+      tax_inclusive_amount: "0",
+      total: "9.99",
+      credited_amount: "0",
+      amount_due: "9.99",
+      embedded: true,
+      pay_url: null,
+      success_url: null,
+      cancel_url: null,
+      saved_payment_methods: true,
+      lines: [
+        {
+          price_id: "price_pro_monthly",
+          product_id: "prod_pro",
+          description: "Pro Monthly",
+          unit_amount: "9.99",
+          amount: "9.99",
+          quantity: 1,
+        },
+      ],
+      payment: { status: "processing" },
+      payment_options: [],
+      expires_at: "2026-01-02T00:00:00Z",
+      created_at: "2026-01-01T00:00:00Z",
+    }
+
+    dom.window.location.origin = "https://merchant.test"
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 1000) {
+        const handle = { fn: () => fn(...args), cleared: false }
+        pendingTimers.push(handle)
+        return handle
+      }
+      return origSetTimeout(fn, ms, ...args)
+    }
+    globalThis.clearTimeout = (handle) => {
+      if (handle && typeof handle === "object" && "cleared" in handle) {
+        handle.cleared = true
+        return
+      }
+      origClearTimeout(handle)
+    }
+
+    try {
+      let pollReads = 0
+      const paidSessions = []
+      const client = createBillingClient({
+        baseUrl: "https://api.example.test/v1",
+        fetch: async (input, init) => {
+          const pathname = new URL(String(input)).pathname
+          const method = init?.method ?? "GET"
+          if (pathname === "/v1/me/checkout-sessions" && method === "POST") {
+            return jsonResponse(processingSession)
+          }
+          if (
+            pathname === "/v1/me/checkout-sessions/cs_proc_1" &&
+            method === "GET"
+          ) {
+            pollReads += 1
+            return jsonResponse({
+              ...processingSession,
+              status: "complete",
+              payment: { status: "succeeded" },
+            })
+          }
+          throw new Error(`unexpected ${method} ${pathname}`)
+        },
+      })
+
+      const mounted = await mount(
+        React.createElement(
+          BillingProvider,
+          {
+            client,
+            config: basePublicConfig,
+            customerConfig: baseCustomerConfig,
+          },
+          React.createElement(BuyButton, {
+            price: testPrice,
+            label: "Subscribe Now",
+            signedIn: true,
+            customerDiscounts: [],
+            creditBalances: [],
+            onPaid: (s) => paidSessions.push(s),
+            onSignInRequired: () => {
+              throw new Error("unexpected sign-in prompt")
+            },
+          })
+        )
+      )
+
+      await act(async () => {
+        clickButtonByText(mounted.container, "Subscribe Now")
+        await flushMicrotasks(20)
+      })
+      // Allow React.lazy(#orck/modal) resolution to commit.
+      await act(async () => {
+        await new Promise((r) => origSetTimeout(r, 20))
+        await flushMicrotasks(20)
+      })
+
+      const alertEl = findFirst(
+        mounted.container,
+        (el) => el.getAttribute("role") === "alert"
+      )
+      assert.equal(
+        alertEl,
+        null,
+        `processing session without pay_url must not fail: ${alertEl?.textContent}`
+      )
+      assert.ok(
+        dom.document.body.textContent.includes("confirming this payment"),
+        "expected inline CheckoutModal showing processing state"
+      )
+
+      // Advance processing poll timer -> session completes -> onPaid fires.
+      const active = pendingTimers.filter((t) => !t.cleared)
+      pendingTimers.length = 0
+      assert.ok(active.length > 0, "expected CheckoutPayment to schedule poll timer")
+      await act(async () => {
+        for (const t of active) t.fn()
+        await flushMicrotasks(20)
+      })
+      assert.equal(pollReads, 1)
+      assert.equal(paidSessions.length, 1)
+      assert.equal(paidSessions[0].id, "cs_proc_1")
+      assert.equal(paidSessions[0].status, "complete")
+      await mounted.unmount()
+
+      // Contrast: a non-processing open session without pay_url on an embedded origin still fails.
+      const brokenClient = createBillingClient({
+        baseUrl: "https://api.example.test/v1",
+        fetch: async (input, init) => {
+          const pathname = new URL(String(input)).pathname
+          if (pathname === "/v1/me/checkout-sessions" && init?.method === "POST") {
+            return jsonResponse({
+              ...processingSession,
+              id: "cs_missing_url",
+              payment: { status: "requires_payment_method" },
+            })
+          }
+          throw new Error(`unexpected ${init?.method ?? "GET"} ${pathname}`)
+        },
+      })
+      const mBroken = await mount(
+        React.createElement(
+          BillingProvider,
+          {
+            client: brokenClient,
+            config: basePublicConfig,
+            customerConfig: baseCustomerConfig,
+          },
+          React.createElement(BuyButton, {
+            price: testPrice,
+            label: "Buy Broken",
+            signedIn: true,
+            customerDiscounts: [],
+            creditBalances: [],
+            onPaid: () => {},
+            onSignInRequired: () => {},
+          })
+        )
+      )
+      await act(async () => {
+        clickButtonByText(mBroken.container, "Buy Broken")
+        await flushMicrotasks(20)
+      })
+      const brokenAlert = findFirst(
+        mBroken.container,
+        (el) => el.getAttribute("role") === "alert"
+      )
+      assert.ok(
+        brokenAlert && brokenAlert.textContent.trim().length > 0,
+        "missing pay_url on non-processing embedded checkout must still report an error"
+      )
+      await mBroken.unmount()
+    } finally {
+      dom.window.location.origin = origOrigin
+      globalThis.setTimeout = origSetTimeout
+      globalThis.clearTimeout = origClearTimeout
+    }
+  })
+
+  it("A021-A022-N2: web/pay resolveLanguage prefers ?lang query parameter over navigator.languages", () => {
+    assert.equal(resolvePayLanguage("?lang=ja", ["en-US"]), "ja")
+    assert.equal(resolvePayLanguage("?lang=de-AT", ["en-US"]), "de-AT")
+    assert.equal(resolvePayLanguage("?foo=1&lang=en-US", ["ja-JP"]), "en-US")
+    assert.equal(
+      resolvePayLanguage("?lang=fr", ["ko-KR", "en-US"]),
+      "ko-KR",
+      "unsupported ?lang must fall back to navigator.languages"
+    )
+    assert.equal(
+      resolvePayLanguage("?lang=", ["zh-CN"]),
+      "zh-CN",
+      "blank ?lang must fall back to navigator.languages"
+    )
+    assert.equal(resolvePayLanguage("", ["es-419"]), "es-419")
+    assert.equal(resolvePayLanguage("?lang=fr", ["fr-FR"]), undefined)
   })
 })

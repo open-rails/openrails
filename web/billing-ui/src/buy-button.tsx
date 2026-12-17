@@ -259,8 +259,13 @@ export function BuyButton({
         return
       }
       const url = session.pay_url
-      if (!url)
+      if (!url) {
+        if (session.payment?.status === "processing") {
+          setPaying({ kind: "inline", sessionId: session.id, session })
+          return
+        }
         throw localError("invalid_response", "the checkout answered no pay URL")
+      }
       setPaying({ kind: "embedded", sessionId: session.id, url })
     } catch (err) {
       if (isBillingError(err) && err.status === 401) onSignInRequired()

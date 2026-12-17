@@ -429,6 +429,8 @@ export const de: BillingUiMessageBundle = {
     resource_not_found: "Dieser Eintrag existiert nicht mehr.",
     resource_conflict:
       "Das hat sich inzwischen geändert. Lade neu und versuche es erneut.",
+    already_owned:
+      "Du hast dieses Abonnement bereits. Verwalte es oder bezahle offene Rechnungen in deinem Konto.",
     rate_limit_exceeded:
       "Zu viele Anfragen. Warte einen Moment und versuche es erneut.",
     provider_writes_disabled:

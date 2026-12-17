@@ -422,6 +422,8 @@ export const ja: BillingUiMessageBundle = {
     resource_not_found: "この項目は存在しません。",
     resource_conflict:
       "内容が更新されています。再読み込みしてもう一度お試しください。",
+    already_owned:
+      "このサブスクリプションはすでにご契約中です。アカウントから管理するか、未払いの請求書をお支払いください。",
     rate_limit_exceeded:
       "リクエストが多すぎます。しばらく待ってからお試しください。",
     provider_writes_disabled: "このサイトでは現在、支払いが停止されています。",

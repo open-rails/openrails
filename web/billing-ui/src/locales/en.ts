@@ -539,6 +539,8 @@ export const en = {
     resource_access_denied: "You don't have access to this.",
     resource_not_found: "This item no longer exists.",
     resource_conflict: "This changed in the meantime. Refresh and try again.",
+    already_owned:
+      "You already have this subscription. Manage it or pay any open invoice in your account.",
     rate_limit_exceeded: "Too many requests. Wait a moment and try again.",
     provider_writes_disabled:
       "Payments are switched off on this site right now.",
