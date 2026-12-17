@@ -89,31 +89,54 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	var errs []FieldError
 	add := func(fe FieldError) { errs = append(errs, fe) }
 
-	if len(q.Measures) == 0 {
+	measures, seenMeasure := validateMeasures(q.Measures, add)
+	dims, seenDim, hasTime := validateDimensions(q.By, measures, add)
+	grain, from, to, relative, buckets := validateRangeAndBuckets(q, now, zone, hasTime, add)
+	filters := validateFilters(q.Filters, measures, dims, add)
+	limit := validateOrderAndOptions(q, seenMeasure, seenDim, add)
+	dims, implicitCurrency := applyImplicitCurrency(measures, dims, seenDim, filters, add)
+
+	plan := &Plan{
+		Measures: measures, Dims: dims, HasTime: hasTime, Grain: grain,
+		From: from, To: to, Window: relative, Zone: zone, Buckets: buckets, Filters: filters,
+		Order: q.Order, Limit: limit, Compare: q.Compare,
+		ImplicitCurrency: implicitCurrency, AsOf: now.UTC(),
+	}
+	if len(errs) > 0 {
+		return nil, &ValidationError{Errors: errs}
+	}
+	return plan, nil
+}
+
+func validateMeasures(names []string, add func(FieldError)) ([]*Measure, map[string]bool) {
+	if len(names) == 0 {
 		add(FieldError{Code: "missing_measures", Param: "measures",
 			Message: "measures is required: pick at least one measure", Valid: PublicMeasureNames()})
 	}
 	var measures []*Measure
-	seenMeasure := map[string]bool{}
-	for i, name := range q.Measures {
+	seen := map[string]bool{}
+	for i, name := range names {
 		m, ok := measureByName[name]
 		if !ok || m.Internal {
 			add(unknownMeasure(fmt.Sprintf("measures[%d]", i), name))
 			continue
 		}
-		if seenMeasure[name] {
+		if seen[name] {
 			add(FieldError{Code: "duplicate_measure", Param: fmt.Sprintf("measures[%d]", i),
 				Message: fmt.Sprintf("measure %q requested more than once", name)})
 			continue
 		}
-		seenMeasure[name] = true
+		seen[name] = true
 		measures = append(measures, m)
 	}
+	return measures, seen
+}
 
+func validateDimensions(by []string, measures []*Measure, add func(FieldError)) ([]string, map[string]bool, bool) {
 	hasTime := false
 	var dims []string
 	seenDim := map[string]bool{}
-	for i, name := range q.By {
+	for i, name := range by {
 		if name == "time" {
 			if hasTime {
 				add(FieldError{Code: "duplicate_dimension", Param: fmt.Sprintf("by[%d]", i), Message: `"time" requested more than once`})
@@ -141,7 +164,6 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		seenDim[d.Name] = true
 		dims = append(dims, d.Name)
 	}
-	// Per-measure allowed dims.
 	for _, m := range measures {
 		for _, dim := range dims {
 			if !m.allowsDim(dim) {
@@ -151,8 +173,11 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 			}
 		}
 	}
+	return dims, seenDim, hasTime
+}
 
-	grain := q.Grain
+func validateRangeAndBuckets(q *Query, now time.Time, zone *time.Location, hasTime bool, add func(FieldError)) (grain string, from, to time.Time, relative string, buckets []time.Time) {
+	grain = q.Grain
 	if grain == "" {
 		grain = "day"
 	}
@@ -167,78 +192,14 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		add(fe)
 	}
 
-	var from, to time.Time
-	var relative string
-	rangeResolved := false
-	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
-		add(FieldError{Code: "missing_range", Param: "range",
-			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} / {"last":"P7D"} (Nh or PT… ending now; Nd|Nw|Nm|Ny or P…D|W|M|Y ending today) or {"next":"12w"} / {"next":"P12W"} (starting today)`})
-	} else if q.Range.Last != "" || q.Range.Next != "" {
-		param, window := "range.last", q.Range.Last
-		if q.Range.Next != "" {
-			param, window = "range.next", q.Range.Next
-		}
-		if q.Range.From != "" || q.Range.To != "" || q.Range.Last != "" && q.Range.Next != "" {
-			add(FieldError{Code: "invalid_range", Param: "range",
-				Message: `range.last, range.next and range.from/range.to are mutually exclusive: use one relative window or explicit dates`})
-		} else {
-			var ok bool
-			direction := "last"
-			if q.Range.Next != "" {
-				direction = "next"
-				from, to, ok = resolveNext(window, now, zone)
-			} else {
-				from, to, ok = resolveLast(window, now, zone)
-			}
-			rangeResolved = ok
-			if ok {
-				if unit, _, seconds, _ := parseRelativeWindow(window); unit == "s" {
-					relative = direction + ":" + strconv.FormatInt(seconds, 10)
-				}
-			} else {
-				add(FieldError{Code: "invalid_range", Param: param,
-					Message: fmt.Sprintf(`could not parse %q: use "<N>h", "<N>d", "<N>w", "<N>m", "<N>y" or an ISO 8601 duration such as "PT24H", "P7D", "P1W", "P1M", "P1Y" (e.g. "7d"/"P7D" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
-			}
-		}
-	} else {
-		var okFrom, okTo bool
-		from, okFrom = parseRangeTime(q.Range.From, false, zone)
-		to, okTo = parseRangeTime(q.Range.To, true, zone)
-		rangeResolved = okFrom && okTo && from.Before(to)
-		if !okFrom {
-			add(FieldError{Code: "invalid_range", Param: "range.from",
-				Message: fmt.Sprintf("could not parse %q: use YYYY-MM-DD or RFC3339", q.Range.From)})
-		}
-		if !okTo {
-			add(FieldError{Code: "invalid_range", Param: "range.to",
-				Message: fmt.Sprintf("could not parse %q: use YYYY-MM-DD or RFC3339", q.Range.To)})
-		}
-		if okFrom && okTo && !from.Before(to) {
-			add(FieldError{Code: "invalid_range", Param: "range",
-				Message: fmt.Sprintf("range.from (%s) must be before range.to (%s)", q.Range.From, q.Range.To)})
-		}
-	}
-
+	var rangeResolved bool
+	from, to, relative, rangeResolved = resolveQueryRange(q.Range, now, zone, add)
 	if rangeResolved {
-		earliest := from
-		switch q.Compare {
-		case "previous_year":
-			earliest = yearBefore(from, zone)
-		case "previous_period":
-			earliest = from.Add(-to.Sub(from))
-		}
-		for _, at := range []time.Time{from, to, earliest} {
-			if year := at.UTC().Year(); year < 1 || year > 9999 {
-				add(FieldError{Code: "invalid_range", Param: "range", Message: "range must fall within years 1 to 9999"})
-				break
-			}
-		}
+		validateRangeYears(from, to, q.Compare, zone, add)
 	}
-
 	if grain == "auto" && !from.IsZero() && from.Before(to) {
 		grain = autoGrain(from, to)
 	}
-	var buckets []time.Time
 	if hasTime && validGrain && grain != "auto" && !from.IsZero() && from.Before(to) {
 		buckets, _ = calendarutil.Buckets(from, to, grain, zone, MaxBuckets)
 		if len(buckets) > MaxBuckets {
@@ -246,15 +207,86 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Message: fmt.Sprintf("range at grain %q yields %d buckets; max %d — shrink the range or coarsen the grain", grain, len(buckets), MaxBuckets)})
 		}
 	}
+	return grain, from, to, relative, buckets
+}
 
+func resolveQueryRange(rg *QueryRange, now time.Time, zone *time.Location, add func(FieldError)) (from, to time.Time, relative string, resolved bool) {
+	if rg == nil || (rg.Last == "" && rg.Next == "" && (rg.From == "" || rg.To == "")) {
+		add(FieldError{Code: "missing_range", Param: "range",
+			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} / {"last":"P7D"} (Nh or PT… ending now; Nd|Nw|Nm|Ny or P…D|W|M|Y ending today) or {"next":"12w"} / {"next":"P12W"} (starting today)`})
+		return time.Time{}, time.Time{}, "", false
+	}
+	if rg.Last != "" || rg.Next != "" {
+		return resolveRelativeQueryRange(rg, now, zone, add)
+	}
+	var okFrom, okTo bool
+	from, okFrom = parseRangeTime(rg.From, false, zone)
+	to, okTo = parseRangeTime(rg.To, true, zone)
+	if !okFrom {
+		add(FieldError{Code: "invalid_range", Param: "range.from",
+			Message: fmt.Sprintf("could not parse %q: use YYYY-MM-DD or RFC3339", rg.From)})
+	}
+	if !okTo {
+		add(FieldError{Code: "invalid_range", Param: "range.to",
+			Message: fmt.Sprintf("could not parse %q: use YYYY-MM-DD or RFC3339", rg.To)})
+	}
+	if okFrom && okTo && !from.Before(to) {
+		add(FieldError{Code: "invalid_range", Param: "range",
+			Message: fmt.Sprintf("range.from (%s) must be before range.to (%s)", rg.From, rg.To)})
+	}
+	return from, to, "", okFrom && okTo && from.Before(to)
+}
+
+func resolveRelativeQueryRange(rg *QueryRange, now time.Time, zone *time.Location, add func(FieldError)) (from, to time.Time, relative string, resolved bool) {
+	if rg.From != "" || rg.To != "" || (rg.Last != "" && rg.Next != "") {
+		add(FieldError{Code: "invalid_range", Param: "range",
+			Message: `range.last, range.next and range.from/range.to are mutually exclusive: use one relative window or explicit dates`})
+		return time.Time{}, time.Time{}, "", false
+	}
+	param, window, direction := "range.last", rg.Last, "last"
+	var ok bool
+	if rg.Next != "" {
+		param, window, direction = "range.next", rg.Next, "next"
+		from, to, ok = resolveNext(window, now, zone)
+	} else {
+		from, to, ok = resolveLast(window, now, zone)
+	}
+	if !ok {
+		add(FieldError{Code: "invalid_range", Param: param,
+			Message: fmt.Sprintf(`could not parse %q: use "<N>h", "<N>d", "<N>w", "<N>m", "<N>y" or an ISO 8601 duration such as "PT24H", "P7D", "P1W", "P1M", "P1Y" (e.g. "7d"/"P7D" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
+		return from, to, "", false
+	}
+	if unit, _, seconds, _ := parseRelativeWindow(window); unit == "s" {
+		relative = direction + ":" + strconv.FormatInt(seconds, 10)
+	}
+	return from, to, relative, true
+}
+
+func validateRangeYears(from, to time.Time, compare string, zone *time.Location, add func(FieldError)) {
+	earliest := from
+	switch compare {
+	case "previous_year":
+		earliest = yearBefore(from, zone)
+	case "previous_period":
+		earliest = from.Add(-to.Sub(from))
+	}
+	for _, at := range []time.Time{from, to, earliest} {
+		if year := at.UTC().Year(); year < 1 || year > 9999 {
+			add(FieldError{Code: "invalid_range", Param: "range", Message: "range must fall within years 1 to 9999"})
+			return
+		}
+	}
+}
+
+func validateFilters(raw map[string][]string, measures []*Measure, dims []string, add func(FieldError)) map[string][]string {
 	filters := map[string][]string{}
-	filterDims := make([]string, 0, len(q.Filters))
-	for name := range q.Filters {
+	filterDims := make([]string, 0, len(raw))
+	for name := range raw {
 		filterDims = append(filterDims, name)
 	}
 	sort.Strings(filterDims)
 	for _, name := range filterDims {
-		vals := q.Filters[name]
+		vals := raw[name]
 		d, ok := dimensionByName[name]
 		if !ok || name == "time" {
 			add(unknownDimension("unknown_filter_dimension", "filters."+name, name, filterableDimNames()))
@@ -265,39 +297,9 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Message: fmt.Sprintf("filter %q needs at least one value", name)})
 			continue
 		}
-		// A dimension's vocabulary may depend on the measure (outcome).
-		refused := map[string]bool{}
-		for _, m := range measures {
-			valid := m.valuesOf(name)
-			if valid == nil {
-				continue
-			}
-			for _, v := range vals {
-				if contains(valid, v) || refused[v] {
-					continue
-				}
-				refused[v] = true
-				fe := FieldError{Code: "invalid_filter_value", Param: "filters." + name,
-					Message: fmt.Sprintf("invalid value %q for %q on %q", v, name, m.Name), Valid: valid}
-				if s, ok := suggest(v, valid); ok {
-					fe.DidYouMean = s
-					fe.Message = fmt.Sprintf("invalid value %q for %q on %q: did you mean %q?", v, name, m.Name, s)
-				}
-				add(fe)
-			}
-		}
+		validateFilterValues(name, vals, measures, add)
 		if d.Parse != nil {
-			parsed := make([]string, 0, len(vals))
-			for _, v := range vals {
-				canonical, err := d.Parse(v)
-				if err != nil {
-					add(FieldError{Code: "invalid_filter_value", Param: "filters." + name,
-						Message: fmt.Sprintf("invalid value %q for %q: %v", v, name, err)})
-					continue
-				}
-				parsed = append(parsed, canonical)
-			}
-			vals = parsed
+			vals = parseFilterValues(name, vals, d.Parse, add)
 		}
 		// Filters must be honored by every requested measure (a silently ignored
 		// filter is worse than a 400).
@@ -319,7 +321,6 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		}
 		filters[name] = vals
 	}
-
 	for _, m := range measures {
 		if m.Per != "" && !contains(dims, m.Per) && len(filters[m.Per]) != 1 {
 			add(FieldError{Code: "dimension_required", Param: "by",
@@ -327,7 +328,48 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Valid:   m.values[m.Per]})
 		}
 	}
+	return filters
+}
 
+func validateFilterValues(name string, vals []string, measures []*Measure, add func(FieldError)) {
+	// A dimension's vocabulary may depend on the measure (outcome).
+	refused := map[string]bool{}
+	for _, m := range measures {
+		valid := m.valuesOf(name)
+		if valid == nil {
+			continue
+		}
+		for _, v := range vals {
+			if contains(valid, v) || refused[v] {
+				continue
+			}
+			refused[v] = true
+			fe := FieldError{Code: "invalid_filter_value", Param: "filters." + name,
+				Message: fmt.Sprintf("invalid value %q for %q on %q", v, name, m.Name), Valid: valid}
+			if s, ok := suggest(v, valid); ok {
+				fe.DidYouMean = s
+				fe.Message = fmt.Sprintf("invalid value %q for %q on %q: did you mean %q?", v, name, m.Name, s)
+			}
+			add(fe)
+		}
+	}
+}
+
+func parseFilterValues(name string, vals []string, parse func(string) (string, error), add func(FieldError)) []string {
+	parsed := make([]string, 0, len(vals))
+	for _, v := range vals {
+		canonical, err := parse(v)
+		if err != nil {
+			add(FieldError{Code: "invalid_filter_value", Param: "filters." + name,
+				Message: fmt.Sprintf("invalid value %q for %q: %v", v, name, err)})
+			continue
+		}
+		parsed = append(parsed, canonical)
+	}
+	return parsed
+}
+
+func validateOrderAndOptions(q *Query, seenMeasure, seenDim map[string]bool, add func(FieldError)) int {
 	for i, o := range q.Order {
 		if (o.Measure == "") == (o.Dimension == "") {
 			add(FieldError{Code: "invalid_order", Param: fmt.Sprintf("order[%d]", i),
@@ -347,7 +389,6 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Message: fmt.Sprintf("order dimension %q is not in by", o.Dimension), Valid: q.By})
 		}
 	}
-
 	limit := DefaultLimit
 	if q.Limit != nil {
 		limit = *q.Limit
@@ -356,7 +397,6 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Message: fmt.Sprintf("limit %d out of range [1, %d]", limit, MaxLimit)})
 		}
 	}
-
 	if q.Compare != "" && !contains(Compares, q.Compare) {
 		fe := FieldError{Code: "invalid_compare", Param: "compare",
 			Message: fmt.Sprintf("unknown compare %q", q.Compare), Valid: Compares}
@@ -366,38 +406,31 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		}
 		add(fe)
 	}
+	return limit
+}
 
-	implicitCurrency := false
+func applyImplicitCurrency(measures []*Measure, dims []string, seenDim map[string]bool, filters map[string][]string, add func(FieldError)) ([]string, bool) {
 	moneyPresent := false
 	for _, m := range measures {
 		if m.Money {
 			moneyPresent = true
+			break
 		}
 	}
-	if moneyPresent && !seenDim["currency"] && len(filters["currency"]) != 1 {
-		implicitCurrency = true
-		dims = append(dims, "currency")
-		// Every money measure supports currency by construction; non-money
-		// measures in the same query must tolerate the implicit grouping too.
-		for _, m := range measures {
-			if !m.allowsDim("currency") {
-				add(FieldError{Code: "dimension_not_allowed", Param: "measures",
-					Message: fmt.Sprintf("query mixes money measures (implicit currency group-by) with %q, which does not support the currency dimension; filter to one currency or drop one side", m.Name),
-					Valid:   m.Dims})
-			}
+	if !moneyPresent || seenDim["currency"] || len(filters["currency"]) == 1 {
+		return dims, false
+	}
+	dims = append(dims, "currency")
+	// Every money measure supports currency by construction; non-money
+	// measures in the same query must tolerate the implicit grouping too.
+	for _, m := range measures {
+		if !m.allowsDim("currency") {
+			add(FieldError{Code: "dimension_not_allowed", Param: "measures",
+				Message: fmt.Sprintf("query mixes money measures (implicit currency group-by) with %q, which does not support the currency dimension; filter to one currency or drop one side", m.Name),
+				Valid:   m.Dims})
 		}
 	}
-
-	plan := &Plan{
-		Measures: measures, Dims: dims, HasTime: hasTime, Grain: grain,
-		From: from, To: to, Window: relative, Zone: zone, Buckets: buckets, Filters: filters,
-		Order: q.Order, Limit: limit, Compare: q.Compare,
-		ImplicitCurrency: implicitCurrency, AsOf: now.UTC(),
-	}
-	if len(errs) > 0 {
-		return nil, &ValidationError{Errors: errs}
-	}
-	return plan, nil
+	return dims, true
 }
 
 var lastRangeRe = regexp.MustCompile(`^([0-9]+)([hdwmy])$`)

@@ -850,7 +850,7 @@ type HostedCheckoutAdapter interface {
 	SaleSubscriptionMetadataKey() string
 }
 
-// 8. SubscriptionChangeAdapter & PriceMigrationPusher
+// 8. StripeSubscriptionChangeAdapter, NMIScheduleAdapter & PriceMigrationPusher
 
 // StripeSubscriptionSummary is a lightweight summary of a Stripe subscription
 // (used for duplicate checks and migration reads).
@@ -1011,18 +1011,19 @@ type ScheduleCheckResult struct {
 	Found           bool
 }
 
-// SubscriptionChangeAdapter executes provider-billed subscription changes
-// (Stripe subscription/schedule updates & proration previews, NMI legacy
-// schedule checks & amount updates).
-type SubscriptionChangeAdapter interface {
-	// Stripe provider-billed subscription changes:
+// StripeSubscriptionChangeAdapter executes provider-billed Stripe subscription
+// and schedule mutations and reads.
+type StripeSubscriptionChangeAdapter interface {
 	GetSubscriptionState(ctx context.Context, target PSPTarget, subscriptionID string) (StripeSubscriptionState, error)
 	ChangeSubscriptionPrice(ctx context.Context, target PSPTarget, params StripePriceChangeParams) (StripeSubscriptionState, error)
 	CreateScheduleFromSubscription(ctx context.Context, target PSPTarget, subscriptionID, key string) (StripeScheduleState, error)
 	GetScheduleState(ctx context.Context, target PSPTarget, scheduleID string) (StripeScheduleState, error)
 	SetSchedulePhases(ctx context.Context, target PSPTarget, params StripeSchedulePhasesParams) (StripeScheduleState, error)
 	ListActiveSubscriptions(ctx context.Context, target PSPTarget, customerRef string) ([]StripeSubscriptionSummary, error)
-	// NMI legacy schedule inspection and amount/plan push:
+}
+
+// NMIScheduleAdapter inspects and updates legacy NMI gateway recurring schedules.
+type NMIScheduleAdapter interface {
 	InspectSchedule(ctx context.Context, target PSPTarget, subscriptionRef, currency string) (ScheduleCheckResult, error)
 	UpdateScheduleAmount(ctx context.Context, target PSPTarget, subscriptionRef, currency string, amountMinor moneyutil.Cents, planPayments int) error
 	UpdateSchedulePlan(ctx context.Context, target PSPTarget, subscriptionRef, planID string) error

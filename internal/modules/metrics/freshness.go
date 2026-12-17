@@ -850,25 +850,62 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 	return s.lastKnownWith(ctx, plan, k, res, s.figures)
 }
 
-func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
-	cols := plan.splitPSPColumns(0)
-	if cols.empty() || len(k.held) == 0 {
-		return res, nil
+type lastKnownColGroup struct {
+	cols, flows []int
+	mode        throughMode
+}
+
+type indexedCut struct {
+	res     *Result
+	primary map[string][]any
+	compare map[string][]any
+}
+
+func indexCutRows(rows [][]any, dimCount int) map[string][]any {
+	if len(rows) == 0 {
+		return nil
 	}
-	// Measures not held back keep the read's values.
-	var others []int
-	for i, m := range plan.Measures {
-		if !fromPSPs(m) {
-			others = append(others, len(plan.Dims)+i)
+	idx := make(map[string][]any, len(rows))
+	for _, r := range rows {
+		k := fmt.Sprint(r[:dimCount])
+		if _, exists := idx[k]; !exists {
+			idx[k] = r
 		}
 	}
-	// A range starting after the instant holds none of its flows.
+	return idx
+}
+
+func (c *indexedCut) row(isPrimary bool, key string) []any {
+	if isPrimary {
+		return c.primary[key]
+	}
+	return c.compare[key]
+}
+
+func (c *indexedCut) rows(isPrimary bool) [][]any {
+	if isPrimary {
+		return c.res.Rows
+	}
+	return c.res.CompareRows
+}
+
+func clearCols(row []any, cols []int) {
+	for _, c := range cols {
+		row[c] = nil
+	}
+}
+
+func lastKnownColumnGroups(plan *Plan, cols pspColumns) (others []int, groups []lastKnownColGroup) {
 	var flows pspColumns
 	for i, m := range plan.Measures {
-		if !fromPSPs(m) || snapshot(m) {
+		c := len(plan.Dims) + i
+		if !fromPSPs(m) {
+			others = append(others, c)
 			continue
 		}
-		c := len(plan.Dims) + i
+		if snapshot(m) {
+			continue
+		}
 		switch {
 		case fromBookCohort(m):
 			flows.bookCohort = append(flows.bookCohort, c)
@@ -882,222 +919,213 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 			flows.provider = append(flows.provider, c)
 		}
 	}
-	type colGroup struct {
-		cols, flows []int
-		mode        throughMode
-	}
-	var groups []colGroup
-	if len(cols.provider) > 0 {
-		groups = append(groups, colGroup{cols: cols.provider, flows: flows.provider, mode: throughProvider})
-	}
-	if len(cols.liveMoney) > 0 {
-		groups = append(groups, colGroup{cols: cols.liveMoney, flows: flows.liveMoney, mode: throughLiveMoney})
-	}
-	if len(cols.liveRisk) > 0 {
-		groups = append(groups, colGroup{cols: cols.liveRisk, flows: flows.liveRisk, mode: throughLiveRisk})
-	}
-	if len(cols.bookMRR) > 0 {
-		groups = append(groups, colGroup{cols: cols.bookMRR, flows: flows.bookMRR, mode: throughBookMRR})
-	}
-	if len(cols.bookCohort) > 0 {
-		groups = append(groups, colGroup{cols: cols.bookCohort, flows: flows.bookCohort, mode: throughBookCohort})
-	}
-	cuts := map[time.Time]*Result{}
-	read := func(at time.Time) (*Result, error) {
-		if res, ok := cuts[at]; ok {
-			return res, nil
+	for _, g := range []lastKnownColGroup{
+		{cols: cols.provider, flows: flows.provider, mode: throughProvider},
+		{cols: cols.liveMoney, flows: flows.liveMoney, mode: throughLiveMoney},
+		{cols: cols.liveRisk, flows: flows.liveRisk, mode: throughLiveRisk},
+		{cols: cols.bookMRR, flows: flows.bookMRR, mode: throughBookMRR},
+		{cols: cols.bookCohort, flows: flows.bookCohort, mode: throughBookCohort},
+	} {
+		if len(g.cols) > 0 {
+			groups = append(groups, g)
 		}
-		res, err := figures(ctx, plan.cutAt(at))
+	}
+	return others, groups
+}
+
+type lastKnownRunner struct {
+	ctx             context.Context
+	plan            *Plan
+	k               *known
+	figures         func(context.Context, *Plan) (*Result, error)
+	others          []int
+	groups          []lastKnownColGroup
+	cuts            map[time.Time]*indexedCut
+	cutCompareRange *RangeOut
+}
+
+func (r *lastKnownRunner) rowKey(row []any) string {
+	return fmt.Sprint(row[:len(r.plan.Dims)])
+}
+
+func (r *lastKnownRunner) read(at time.Time, isPrimary bool) (*indexedCut, error) {
+	cut, ok := r.cuts[at]
+	if !ok {
+		res, err := r.figures(r.ctx, r.plan.cutAt(at))
 		if err != nil {
 			return nil, err
 		}
-		cuts[at] = res
-		return res, nil
+		dimCount := len(r.plan.Dims)
+		cut = &indexedCut{
+			res:     res,
+			primary: indexCutRows(res.Rows, dimCount),
+			compare: indexCutRows(res.CompareRows, dimCount),
+		}
+		r.cuts[at] = cut
 	}
-	var cutCompareRange *RangeOut
-	recordCompareRange := func(r *RangeOut) {
-		if r == nil {
-			return
+	if !isPrimary {
+		r.recordCompareRange(cut.res.CompareRange)
+	}
+	return cut, nil
+}
+
+func (r *lastKnownRunner) recordCompareRange(rg *RangeOut) {
+	if rg == nil {
+		return
+	}
+	if r.cutCompareRange == nil || rg.To.Before(r.cutCompareRange.To) || (rg.To.Equal(r.cutCompareRange.To) && rg.From.After(r.cutCompareRange.From)) {
+		cp := *rg
+		r.cutCompareRange = &cp
+	}
+}
+
+func (r *lastKnownRunner) applyGroup(merged []any, covers func(billing.PSPKnownThrough) bool, k2 string, g lastKnownColGroup, isPrimary bool) (bool, error) {
+	at, held := r.k.throughFor(covers, g.mode)
+	switch {
+	case !held || at != nil && !at.Before(r.plan.To):
+		return true, nil
+	case at == nil || (!at.After(r.plan.From) && len(g.cols) == len(g.flows)):
+		clearCols(merged, g.cols)
+		return true, nil
+	}
+	cut, err := r.read(*at, isPrimary)
+	if err != nil {
+		return false, err
+	}
+	match := cut.row(isPrimary, k2)
+	if match == nil {
+		clearCols(merged, g.cols)
+		return false, nil
+	}
+	for _, c := range g.cols {
+		merged[c] = match[c]
+	}
+	if !at.After(r.plan.From) {
+		clearCols(merged, g.flows)
+	}
+	return true, nil
+}
+
+func (r *lastKnownRunner) takeRow(row []any, seen map[string]bool, out *[][]any, isPrimary bool) error {
+	k2 := r.rowKey(row)
+	if seen[k2] {
+		return nil
+	}
+	seen[k2] = true
+	covers := r.plan.covers(row, 0)
+	merged := append([]any(nil), row...)
+	kept := len(r.others) > 0
+	for _, g := range r.groups {
+		groupKept, err := r.applyGroup(merged, covers, k2, g, isPrimary)
+		if err != nil {
+			return err
 		}
-		if cutCompareRange == nil || r.To.Before(cutCompareRange.To) || (r.To.Equal(cutCompareRange.To) && r.From.After(cutCompareRange.From)) {
-			cp := *r
-			cutCompareRange = &cp
+		kept = kept || groupKept
+	}
+	if kept {
+		*out = append(*out, merged)
+	}
+	return nil
+}
+
+// appendUnsplitCutRows adds rows present at a group's cut instant that vanished
+// by plan.To (e.g. MRR ended since), skipping pure-flow cuts at or before plan.From.
+func (r *lastKnownRunner) appendUnsplitCutRows(seen map[string]bool, out *[][]any, isPrimary bool) error {
+	for _, g := range r.groups {
+		gkt, held := r.k.throughFor(r.plan.admits, g.mode)
+		if !held || gkt == nil || !gkt.Before(r.plan.To) || (!gkt.After(r.plan.From) && len(g.cols) == len(g.flows)) {
+			continue
+		}
+		cut, err := r.read(*gkt, isPrimary)
+		if err != nil {
+			return err
+		}
+		for _, row := range cut.rows(isPrimary) {
+			if err := r.takeRow(row, seen, out, isPrimary); err != nil {
+				return err
+			}
 		}
 	}
-	pick := func(rows func(*Result) [][]any, isPrimary bool) ([][]any, error) {
-		key := func(row []any) string { return fmt.Sprint(row[:len(plan.Dims)]) }
-		var out [][]any
-		seen := map[string]bool{}
-		take := func(row []any) error {
-			k2 := key(row)
-			if seen[k2] {
-				return nil
-			}
-			seen[k2] = true
-			covers := plan.covers(row, 0)
-			if len(groups) == 1 {
-				g := groups[0]
-				at, held := k.throughFor(covers, g.mode)
-				switch {
-				case !held || at != nil && !at.Before(plan.To):
-					out = append(out, row)
-				case at == nil || (!at.After(plan.From) && len(g.cols) == len(g.flows)):
-					for _, c := range g.cols {
-						row[c] = nil
-					}
-					out = append(out, row)
-				default:
-					cut, err := read(*at)
-					if err != nil {
-						return err
-					}
-					if !isPrimary {
-						recordCompareRange(cut.CompareRange)
-					}
-					for _, r := range rows(cut) {
-						if key(r) != k2 {
-							continue
-						}
-						r = append([]any(nil), r...)
-						if !at.After(plan.From) {
-							for _, c := range g.flows {
-								r[c] = nil
-							}
-						}
-						for _, c := range others {
-							r[c] = row[c]
-						}
-						out = append(out, r)
-						break
-					}
-				}
-				return nil
-			}
-			merged := append([]any(nil), row...)
-			kept := len(others) > 0
-			applyGroup := func(g colGroup) error {
-				at, held := k.throughFor(covers, g.mode)
-				switch {
-				case !held || at != nil && !at.Before(plan.To):
-					kept = true
-				case at == nil || (!at.After(plan.From) && len(g.cols) == len(g.flows)):
-					for _, c := range g.cols {
-						merged[c] = nil
-					}
-					kept = true
-				default:
-					cut, err := read(*at)
-					if err != nil {
-						return err
-					}
-					if !isPrimary {
-						recordCompareRange(cut.CompareRange)
-					}
-					found := false
-					for _, r := range rows(cut) {
-						if key(r) != k2 {
-							continue
-						}
-						for _, c := range g.cols {
-							merged[c] = r[c]
-						}
-						if !at.After(plan.From) {
-							for _, c := range g.flows {
-								merged[c] = nil
-							}
-						}
-						found, kept = true, true
-						break
-					}
-					if !found {
-						for _, c := range g.cols {
-							merged[c] = nil
-						}
-					}
-				}
-				return nil
-			}
-			for _, g := range groups {
-				if err := applyGroup(g); err != nil {
-					return err
-				}
-			}
-			if kept {
-				out = append(out, merged)
-			}
-			return nil
+	return nil
+}
+
+func (r *lastKnownRunner) appendSplitCutRowsForHeld(f billing.PSPKnownThrough, otherMRR bool, seen map[string]bool, out *[][]any, isPrimary bool) error {
+	for _, g := range r.groups {
+		if g.mode.excludesTest() && r.k.testExcluded[f.PSPID] {
+			continue
 		}
-		for _, row := range rows(res) {
-			if err := take(row); err != nil {
-				return nil, err
-			}
+		modeOtherMRR := g.mode.usesOtherMRR() && otherMRR
+		if r.k.skipsUnpriced(f, g.mode, modeOtherMRR) {
+			continue
 		}
-		// A row whose figures the range's end no longer holds, such as MRR
-		// ended since, is still the last known value. Skip cut reads at or
-		// before plan.From for pure-flow groups (e.g. cohort_retention) so we
-		// never shift From backwards and emit out-of-range rows.
-		splitsPSP := slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail")
-		if !splitsPSP {
-			for _, g := range groups {
-				gkt, held := k.throughFor(plan.admits, g.mode)
-				if !held || gkt == nil || !gkt.Before(plan.To) || (!gkt.After(plan.From) && len(g.cols) == len(g.flows)) {
-					continue
-				}
-				cut, err := read(*gkt)
-				if err != nil {
-					return nil, err
-				}
-				if !isPrimary {
-					recordCompareRange(cut.CompareRange)
-				}
-				for _, r := range rows(cut) {
-					if err := take(r); err != nil {
-						return nil, err
-					}
-				}
-			}
-			return out, nil
+		gkt := r.k.pspThrough(f, g.mode, modeOtherMRR)
+		if gkt == nil || !gkt.Before(r.plan.To) || (!gkt.After(r.plan.From) && len(g.cols) == len(g.flows)) {
+			continue
 		}
-		otherMRR := k.hasOtherMRR(plan.admits)
-		for _, f := range k.held {
-			if !plan.admits(f) {
+		cut, err := r.read(*gkt, isPrimary)
+		if err != nil {
+			return err
+		}
+		for _, row := range cut.rows(isPrimary) {
+			at, held := r.k.throughFor(r.plan.covers(row, 0), g.mode)
+			if !held || at == nil || !at.Equal(*gkt) {
 				continue
 			}
-			for _, g := range groups {
-				if g.mode.excludesTest() && k.testExcluded[f.PSPID] {
-					continue
-				}
-				modeOtherMRR := g.mode.usesOtherMRR() && otherMRR
-				if k.skipsUnpriced(f, g.mode, modeOtherMRR) {
-					continue
-				}
-				gkt := k.pspThrough(f, g.mode, modeOtherMRR)
-				if gkt != nil && gkt.Before(plan.To) &&
-					(gkt.After(plan.From) || len(g.cols) != len(g.flows)) {
-					cut, err := read(*gkt)
-					if err != nil {
-						return nil, err
-					}
-					if !isPrimary {
-						recordCompareRange(cut.CompareRange)
-					}
-					for _, r := range rows(cut) {
-						if at, held := k.throughFor(plan.covers(r, 0), g.mode); held && at != nil && at.Equal(*gkt) {
-							if err := take(r); err != nil {
-								return nil, err
-							}
-						}
-					}
-				}
+			if err := r.takeRow(row, seen, out, isPrimary); err != nil {
+				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (r *lastKnownRunner) pick(base [][]any, isPrimary bool) ([][]any, error) {
+	var out [][]any
+	seen := make(map[string]bool, len(base))
+	for _, row := range base {
+		if err := r.takeRow(row, seen, &out, isPrimary); err != nil {
+			return nil, err
+		}
+	}
+	splitsPSP := slices.Contains(r.plan.Dims, "psp") || slices.Contains(r.plan.Dims, "rail")
+	if !splitsPSP {
+		if err := r.appendUnsplitCutRows(seen, &out, isPrimary); err != nil {
+			return nil, err
 		}
 		return out, nil
 	}
-	rows, err := pick(func(r *Result) [][]any { return r.Rows }, true)
+	otherMRR := r.k.hasOtherMRR(r.plan.admits)
+	for _, f := range r.k.held {
+		if !r.plan.admits(f) {
+			continue
+		}
+		if err := r.appendSplitCutRowsForHeld(f, otherMRR, seen, &out, isPrimary); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
+	cols := plan.splitPSPColumns(0)
+	if cols.empty() || len(k.held) == 0 {
+		return res, nil
+	}
+	others, groups := lastKnownColumnGroups(plan, cols)
+	runner := &lastKnownRunner{
+		ctx:     ctx,
+		plan:    plan,
+		k:       k,
+		figures: figures,
+		others:  others,
+		groups:  groups,
+		cuts:    map[time.Time]*indexedCut{},
+	}
+	rows, err := runner.pick(res.Rows, true)
 	if err != nil {
 		return nil, err
 	}
-	compare, err := pick(func(r *Result) [][]any { return r.CompareRows }, false)
+	compare, err := runner.pick(res.CompareRows, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1105,8 +1133,8 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 	if res.CompareRows != nil || len(compare) > 0 {
 		res.CompareRows = compare
 	}
-	if cutCompareRange != nil && res.CompareRange != nil {
-		res.CompareRange = cutCompareRange
+	if runner.cutCompareRange != nil && res.CompareRange != nil {
+		res.CompareRange = runner.cutCompareRange
 	}
 	return res, nil
 }

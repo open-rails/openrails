@@ -70,7 +70,7 @@ func (s *Collector) scheduleTargetPlan(ctx context.Context, sub *models.Subscrip
 	if err != nil {
 		return "", err
 	}
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.deps.railsRegistry, sub.Rail)
+	changer, ok := rails.As[rails.NMIScheduleAdapter](s.deps.railsRegistry, sub.Rail)
 	if !ok {
 		return "", errTierChangeScheduleUnavailable
 	}
@@ -87,7 +87,7 @@ func (s *Collector) scheduleTargetPlan(ctx context.Context, sub *models.Subscrip
 
 // linkedTargetPlan is the target price's NMI plan on the account, verified at
 // NMI: same amount, exact day or calendar-month cycle, unlimited payments.
-func linkedTargetPlan(ctx context.Context, changer rails.SubscriptionChangeAdapter, pspTarget rails.PSPTarget, target *models.Price, link map[string]string) (string, error) {
+func linkedTargetPlan(ctx context.Context, changer rails.NMIScheduleAdapter, pspTarget rails.PSPTarget, target *models.Price, link map[string]string) (string, error) {
 	planID := strings.TrimSpace(link["plan_id"])
 	hours, months := target.RecurringCycleHours(), target.BillingIntervalMonths
 	if planID == "" || (hours == nil) == (months == nil) {

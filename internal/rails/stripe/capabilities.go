@@ -24,15 +24,15 @@ import (
 )
 
 var (
-	_ rails.RefundReadinessChecker        = (*Rail)(nil)
-	_ rails.WriteReadinessChecker         = (*Rail)(nil)
-	_ rails.CardSetupAdapter              = (*Rail)(nil)
-	_ rails.CardEngineAdapter             = (*Rail)(nil)
-	_ rails.HostedCheckoutAdapter         = (*Rail)(nil)
-	_ rails.SubscriptionChangeAdapter     = (*Rail)(nil)
-	_ rails.StripeSubscriptionItemAdapter = (*Rail)(nil)
-	_ rails.PriceMigrationPusher          = (*Rail)(nil)
-	_ rails.PriceMigrationReleaser        = (*Rail)(nil)
+	_ rails.RefundReadinessChecker          = (*Rail)(nil)
+	_ rails.WriteReadinessChecker           = (*Rail)(nil)
+	_ rails.CardSetupAdapter                = (*Rail)(nil)
+	_ rails.CardEngineAdapter               = (*Rail)(nil)
+	_ rails.HostedCheckoutAdapter           = (*Rail)(nil)
+	_ rails.StripeSubscriptionChangeAdapter = (*Rail)(nil)
+	_ rails.StripeSubscriptionItemAdapter   = (*Rail)(nil)
+	_ rails.PriceMigrationPusher            = (*Rail)(nil)
+	_ rails.PriceMigrationReleaser          = (*Rail)(nil)
 )
 
 func (r *Rail) scopedContext(ctx context.Context, target rails.PSPTarget) context.Context {
@@ -495,7 +495,7 @@ func stripeCheckoutIdempotencyKey(key string) string {
 	return "openrails-stripe-checkout-" + hex.EncodeToString(sum[:])
 }
 
-// SubscriptionChangeAdapter
+// StripeSubscriptionChangeAdapter
 
 func (r *Rail) GetSubscriptionState(ctx context.Context, target rails.PSPTarget, subscriptionID string) (rails.StripeSubscriptionState, error) {
 	ctx = r.scopedContext(ctx, target)
@@ -539,22 +539,6 @@ func (r *Rail) SetSchedulePhases(ctx context.Context, target rails.PSPTarget, pa
 func (r *Rail) ListActiveSubscriptions(ctx context.Context, target rails.PSPTarget, customerRef string) ([]rails.StripeSubscriptionSummary, error) {
 	ctx = r.scopedContext(ctx, target)
 	return r.requestService().ListActiveSubscriptionsForCustomer(ctx, customerRef)
-}
-
-func (r *Rail) InspectSchedule(context.Context, rails.PSPTarget, string, string) (rails.ScheduleCheckResult, error) {
-	return rails.ScheduleCheckResult{}, errors.New("stripe does not use NMI gateway schedules")
-}
-
-func (r *Rail) UpdateScheduleAmount(context.Context, rails.PSPTarget, string, string, moneyutil.Cents, int) error {
-	return errors.New("stripe does not use NMI gateway schedules")
-}
-
-func (r *Rail) UpdateSchedulePlan(context.Context, rails.PSPTarget, string, string) error {
-	return errors.New("stripe does not use NMI gateway schedules")
-}
-
-func (r *Rail) VerifyNamedPlan(context.Context, rails.PSPTarget, string, string, moneyutil.Cents, *int, *int) (bool, error) {
-	return false, errors.New("stripe does not use NMI plans")
 }
 
 // PriceMigrationPusher

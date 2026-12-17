@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -37,50 +36,28 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp catch-up: verifier not wired"))
 	}
-	if job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
+	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
 		return river.JobCancel(errors.New("psp catch-up names no merchant and PSP"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	workCtx, release, acquired, err := acquirePSPReadLock(ctx, w.Verifier.DB, mid, psp)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	return runPSPJob(ctx, pspJobConfig{
+		label:      "psp catch-up",
+		db:         w.Verifier.DB,
+		log:        w.Verifier.Log,
+		lock:       acquirePSPReadLock,
+		merchantID: job.Args.MerchantID,
+		pspID:      psp,
+		onError: func(err error) error {
+			return pspErrorOutcome(err, timeutil.FirstClock(w.Verifier.Clock).Now())
+		},
+	}, func(workCtx context.Context) error {
+		if cooling, err := pspUnreachableCooldown(workCtx, w.Verifier, mid, psp); err != nil {
+			return err
+		} else if cooling {
+			return nil
 		}
-		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp catch-up: lock check failed; snoozing",
-			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
-		return river.JobSnooze(pspReadLockErrorSnooze)
-	}
-	if !acquired {
-		// Another live worker (PSP reads or catch-up) is reading this PSP:
-		// the gap is read after it.
-		return river.JobSnooze(pspReadLockContentionSnooze)
-	}
-	defer release()
-	if cooling, err := pspUnreachableCooldown(workCtx, w.Verifier, mid, psp); err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp catch-up: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-		return err
-	} else if cooling {
-		return nil
-	}
-	err = w.Verifier.CatchUp(workCtx, mid, psp)
-	if err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp catch-up: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-	}
-	if reconcile.IsCredentialsRefused(err) {
-		return river.JobCancel(err)
-	}
-	if until, ok := reconcile.BackoffUntil(err); ok {
-		return river.JobSnooze(max(time.Until(until), time.Second))
-	}
-	return err
+		return w.Verifier.CatchUp(workCtx, mid, psp)
+	})
 }
 
 // pspUnreachableCooldown reports whether psp already recorded a transient

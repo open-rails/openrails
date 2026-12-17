@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -37,68 +35,42 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
 	}
-	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
+	if job == nil {
 		return river.JobCancel(errors.New("psp reads: merchant_id and psp_id are required"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	workCtx, release, acquired, err := acquirePSPReadLock(ctx, w.Verifier.DB, mid, psp)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	return runPSPJob(ctx, pspJobConfig{
+		label:      "psp reads",
+		db:         w.Verifier.DB,
+		log:        w.Verifier.Log,
+		verifier:   w.Verifier,
+		rails:      w.Rails,
+		lock:       acquirePSPReadLock,
+		merchantID: job.Args.MerchantID,
+		pspID:      psp,
+		jobRow:     job.JobRow,
+		checkHeld:  true,
+		onHeld: func(workCtx context.Context, held *holds.PSPHeld) error {
+			holds.NotePSPHeld(workCtx, w.Verifier.Log, held)
+			return w.Verifier.BlockReads(workCtx, holds.PSPCredentials(mid.UUID(), psp, held.Error()))
+		},
+		onError: pspReadsErrorOutcome,
+	}, func(workCtx context.Context) error {
+		wait, err := w.Verifier.ReadQueued(workCtx, mid, psp)
+		if err != nil {
+			return err
 		}
-		logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: lock check failed; snoozing",
-			"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(err))
-		return river.JobSnooze(pspReadLockErrorSnooze)
-	}
-	if !acquired {
-		// One live run reads a PSP at a time: another PSP reads or catch-up
-		// worker currently holds this PSP's advisory lock.
-		return river.JobSnooze(pspReadLockContentionSnooze)
-	}
-	defer release()
-	// A run queued Again, its reads done, leaves the PSP's waiting job
-	// to sleep for it: one job per PSP waits.
-	sleep := func(wait time.Duration) error {
+		if wait == nil {
+			return nil
+		}
+		// A run queued Again, its reads done, leaves the PSP's waiting job
+		// to sleep for it: one job per PSP waits.
 		if job.Args.Again && pspJobs(workCtx, job.JobRow, rivertype.JobStateAvailable, rivertype.JobStatePending,
 			rivertype.JobStateRetryable, rivertype.JobStateScheduled) {
 			return nil
 		}
-		return river.JobSnooze(wait)
-	}
-	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp reads")
-	if err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-		return err
-	}
-	if held != nil {
-		holds.NotePSPHeld(workCtx, w.Verifier.Log, held)
-		if err := w.Verifier.BlockReads(workCtx, holds.PSPCredentials(mid.UUID(), psp, held.Error())); err != nil {
-			if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-				logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
-					"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-				return cause
-			}
-			return err
-		}
-		return nil
-	}
-	wait, err := w.Verifier.ReadQueued(workCtx, mid, psp)
-	if err != nil {
-		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
-				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-			return cause
-		}
-		return pspReadsErrorOutcome(err)
-	}
-	if wait == nil {
-		return nil
-	}
-	return sleep(*wait)
+		return river.JobSnooze(*wait)
+	})
 }
 
 func pspReadsErrorOutcome(err error) error {
