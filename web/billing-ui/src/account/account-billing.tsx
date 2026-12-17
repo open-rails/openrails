@@ -208,8 +208,27 @@ export function AccountBilling({
             className="flex flex-wrap gap-2"
             data-testid="account-billing-tabs"
           >
-            {sections.map((section) => {
+            {sections.map((section, index) => {
               const selected = section.id === activeTab
+              // One tab stop; arrows, Home and End move and select.
+              const onKeyDown = (event: React.KeyboardEvent) => {
+                const last = sections.length - 1
+                const next =
+                  event.key === "ArrowRight" || event.key === "ArrowDown"
+                    ? index === last ? 0 : index + 1
+                    : event.key === "ArrowLeft" || event.key === "ArrowUp"
+                      ? index === 0 ? last : index - 1
+                      : event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? last
+                          : null
+                if (next === null) return
+                event.preventDefault()
+                const target = sections[next]!
+                setSelectedTab(target.id)
+                document.getElementById(`${tabsId}-tab-${target.id}`)?.focus()
+              }
               return (
                 <Button
                   key={section.id}
@@ -219,8 +238,12 @@ export function AccountBilling({
                   size="sm"
                   variant={selected ? "default" : "outline"}
                   aria-selected={selected}
-                  aria-controls={`${tabsId}-panel-${section.id}`}
+                  aria-controls={
+                    selected ? `${tabsId}-panel-${section.id}` : undefined
+                  }
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => setSelectedTab(section.id)}
+                  onKeyDown={onKeyDown}
                 >
                   {section.label}
                 </Button>
