@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import { Label } from "#orba/components/ui/label"
+import type { MerchantConfigurationState } from "#orck/wire"
 
 // ReadOnlyNotice explains the missing edit controls when the merchant's
 // configuration comes from a file.
@@ -18,6 +19,39 @@ export function ReadOnlyNotice() {
       Read-only: this merchant's configuration comes from a file. Change it
       there.
     </p>
+  )
+}
+
+// RefusedRevisionNotice stays while the merchant document's newest revision
+// is refused: the console edits the served revision, so the repair is the
+// CLI's update naming the refused one, or a fix in Vault.
+export function RefusedRevisionNotice({
+  configuration,
+}: {
+  configuration: MerchantConfigurationState
+}) {
+  const refused = configuration.refused_revision
+  if (!refused) return null
+  return (
+    <div
+      role="status"
+      className="rounded-md border border-destructive/40 px-3 py-2 text-sm"
+    >
+      <p className="font-medium">
+        Revision {refused} of this configuration was refused and is not served;
+        revision {configuration.revision} still is.
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        Edits here are refused until it is replaced. Correct it in Vault, or
+        replace it with{" "}
+        <code className="font-mono text-xs">
+          openrails apply-merchant-config --merchant &lt;merchant&gt; -f
+          &lt;file&gt;
+        </code>{" "}
+        whose document sets{" "}
+        <code className="font-mono text-xs">expected_revision: {refused}</code>.
+      </p>
+    </div>
   )
 }
 
