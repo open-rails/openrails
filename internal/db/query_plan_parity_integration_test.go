@@ -141,16 +141,18 @@ func TestListDueDunningSubscriptionsParity(t *testing.T) {
 		custID := f.createCustomer(t, "")
 		subID := uuid.New()
 		var endReason *string
+		var endedAt *time.Time
 		if status == "ended" {
 			er := "user"
 			endReason = &er
+			endedAt = &periodEnd
 		}
 		_, err := f.pool.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s
 				(id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription,
-				 current_period_starts_at, current_period_ends_at, end_reason, rail_subscription_id)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, $12, $13)`, f.tbl("subscriptions")),
-			subID, f.mid, custID, prodID, priceID, status, rail, pspID, policy, periodEnd.Add(-30*24*time.Hour), periodEnd, endReason, railSubID)
+				 current_period_starts_at, current_period_ends_at, end_reason, ended_at, rail_subscription_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, $12, $13, $14)`, f.tbl("subscriptions")),
+			subID, f.mid, custID, prodID, priceID, status, rail, pspID, policy, periodEnd.Add(-30*24*time.Hour), periodEnd, endReason, endedAt, railSubID)
 		require.NoError(t, err)
 		return subID
 	}
@@ -213,8 +215,8 @@ func TestListDueDunningSubscriptionsParity(t *testing.T) {
 	subSendInv := insertSub("active", "engine", "stripe", f.pspStr, now.Add(-6*time.Hour), nil)
 	insertRenewalInvoice(subSendInv, custOf(subSendInv), "engine", "send_invoice", "requires_payment_method", now.Add(-6*time.Hour), nil, nil, nil)
 
-	// 8. Canceled sub overdue -> NOT DUE!
-	_ = insertSub("canceled", "engine", "stripe", f.pspStr, now.Add(-24*time.Hour), nil)
+	// 8. Ended sub overdue -> NOT DUE!
+	_ = insertSub("ended", "engine", "stripe", f.pspStr, now.Add(-24*time.Hour), nil)
 
 	q := f.db.Gen(f.ctx)
 	rows, err := q.ListDueDunningSubscriptions(f.ctx, gen.ListDueDunningSubscriptionsParams{
@@ -356,16 +358,16 @@ func TestListPSPAwaitingAndPruneAndAccessAndProfileAndSchedulesParity(t *testing
 
 	subUnv := uuid.New()
 	_, err = f.pool.Exec(t.Context(),
-		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, price_id, status, unverified_reason, rail, psp_id, collection_policy, card_subscription, rail_subscription_id)
-			VALUES ($1, $2, $3, $4, $5, 'unverified', 'awaiting_provider', 'nmi', $6, 'nmi_schedule', true, 'rail-unv')`, f.tbl("subscriptions")),
+		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, rail_subscription_id)
+			VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'nmi_schedule', true, 'rail-unv')`, f.tbl("subscriptions")),
 		subUnv, f.mid, custID, prodID, priceID, f.pspNMI)
 	require.NoError(t, err)
 
 	subStaleActive := uuid.New()
 	_, err = f.pool.Exec(t.Context(),
-		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, rail_subscription_id, current_period_starts_at, current_period_ends_at)
-			VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'nmi_schedule', true, 'rail-stale', $7, $8)`, f.tbl("subscriptions")),
-		subStaleActive, f.mid, custID, prodID, priceID, f.pspNMI, now.Add(-31*24*time.Hour), now.Add(-time.Hour))
+		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription, rail_subscription_id, started_at, provider_read_at, current_period_starts_at, current_period_ends_at)
+			VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', $6, 'nmi_schedule', true, 'rail-stale', $8, $7, $8, $9)`, f.tbl("subscriptions")),
+		subStaleActive, f.mid, custID, prodID, priceID, f.pspNMI, now.Add(-2*time.Hour), now.Add(-31*24*time.Hour), now.Add(-time.Hour))
 	require.NoError(t, err)
 
 	// Insert primary subscription_items and mrr_movement_lines entries (newer supersedes older).

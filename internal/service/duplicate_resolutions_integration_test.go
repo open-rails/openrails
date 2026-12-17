@@ -315,11 +315,15 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.False(t, conv.AlreadySpent)
+		require.Equal(t, catalog.Decimal("0"), conv.Settled.Amount)
+		require.Empty(t, conv.Settled.RefundIDs)
+		require.Equal(t, catalog.Decimal("18"), conv.Pending.Amount)
+		require.Len(t, conv.Pending.RefundIDs, 2)
 		require.Equal(t, catalog.Decimal("0"), conv.Returned.Amount)
 		require.Equal(t, catalog.Decimal("0"), conv.RemainingCredit)
-		require.Len(t, append(conv.Settled.RefundIDs, conv.Pending.RefundIDs...), 2)
-		require.Equal(t, billing.DuplicateResolutionPartiallyRefunded, conv.Resolution.Status)
-		require.Equal(t, catalog.Decimal("18"), conv.Resolution.RefundedAmount)
+		require.Equal(t, billing.DuplicateResolutionCredited, conv.Resolution.Status)
+		require.Equal(t, catalog.Decimal("0"), conv.Resolution.RefundedAmount)
+		require.Equal(t, catalog.Decimal("18"), conv.Resolution.PendingRefundAmount)
 
 		// Verify exact per-charge refund amounts in billing.payments: payNew=-$10, payMid=-$8, payOld=0!
 		var refOld, refMid, refNew int64
@@ -394,14 +398,18 @@ func TestCreditAndTakeoverAndConvertToRefundDoubleDipProofPG(t *testing.T) {
 			return nil
 		}))
 
-		// Convert to refund: only $10 is within 180d -> debits $10, leaves $20 credit, status = partially_refunded!
+		// Convert to refund: only $10 is within 180d -> debits $10 into pending reservation, leaves $20 credit.
 		conv, err := svc.ConvertDuplicateResolutionToRefund(adminCtx, "window", billing.DuplicateResolutionID(resID), billing.ConvertDuplicateResolutionToRefundParams{})
 		require.NoError(t, err)
 		require.False(t, conv.AlreadySpent)
+		require.Equal(t, catalog.Decimal("0"), conv.Settled.Amount)
+		require.Empty(t, conv.Settled.RefundIDs)
+		require.Equal(t, catalog.Decimal("10"), conv.Pending.Amount)
+		require.Len(t, conv.Pending.RefundIDs, 1)
 		require.Equal(t, catalog.Decimal("0"), conv.Returned.Amount)
 		require.Equal(t, catalog.Decimal("20"), conv.RemainingCredit)
-		require.Len(t, append(conv.Settled.RefundIDs, conv.Pending.RefundIDs...), 1)
-		require.Equal(t, billing.DuplicateResolutionPartiallyRefunded, conv.Resolution.Status)
-		require.Equal(t, catalog.Decimal("10"), conv.Resolution.RefundedAmount)
+		require.Equal(t, billing.DuplicateResolutionCredited, conv.Resolution.Status)
+		require.Equal(t, catalog.Decimal("0"), conv.Resolution.RefundedAmount)
+		require.Equal(t, catalog.Decimal("10"), conv.Resolution.PendingRefundAmount)
 	})
 }

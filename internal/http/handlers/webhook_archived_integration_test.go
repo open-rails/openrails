@@ -86,7 +86,7 @@ func TestWebhooksForArchivedPSPsReturnIgnoredWithZeroOutboundCalls(t *testing.T)
 	require.NoError(t, err)
 
 	mid := billing.MerchantID(uuid.New())
-	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "wh-arch-"+uuid.NewString()[:8])
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status) VALUES ($1, $2, 'test', 'active')`, mid.UUID(), "wh-arch-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
 	stripeSecret := "whsec_archived_stripe_test"
