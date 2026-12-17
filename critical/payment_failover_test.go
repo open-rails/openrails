@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1097,6 +1098,88 @@ func TestPaymentFailover(t *testing.T) {
 		t.Run("renewal-waits-for-new-card", func(t *testing.T) { checkRenewalAdvice(t, "generic_decline", "40") })
 		t.Run("renewal-keeps-the-network-wait", func(t *testing.T) { checkRenewalAdvice(t, "insufficient_funds", "25") })
 
+		checkRenewalBudgetHold := func(t *testing.T, cardAdvice bool) {
+			a, p, _ := usageBillingWorld(t, false)
+			enableLifecycleMaintenance(t, a)
+			sub := nmiEngineMembershipOn(t, a, p, 7*24)
+			method := chargedCard(t, a, sub)
+			due := *sub.CurrentPeriodEndsAt
+			a.clock.advanceTo(due)
+			p.core.SetDecline("4242", "201")
+			fleet := quietFleet(t, a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			dunned := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, dunned.Dunning)
+			require.NotNil(t, dunned.Dunning.InvoiceID)
+			require.NotNil(t, dunned.Dunning.NextRetryAt)
+			bill := *dunned.Dunning.InvoiceID
+			at := due.Add(49 * time.Hour)
+			if dunned.Dunning.NextRetryAt.After(at) {
+				at = *dunned.Dunning.NextRetryAt
+			}
+			a.clock.advanceTo(at)
+			prior := 14
+			if cardAdvice {
+				prior++
+				var advised atomic.Bool
+				t.Cleanup(failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+					if site.Point != failpoint.BeforeComplete || site.Kind != "subscription_collection" || site.Subscription != sub.ID.UUID() || !advised.CompareAndSwap(false, true) {
+						return nil
+					}
+					// Simulate advice arriving after the send fence rejects the retry,
+					// just before the handler locks and updates the dunning case.
+					_, err := a.pool.Exec(ctx, "UPDATE "+booksTable(a.world, "invoices")+
+						" SET dunning_wait='payment_method', dunning_ends_at=$2, next_collection_attempt_at=NULL WHERE id=$1",
+						bill.UUID(), at.Add(24*time.Hour))
+					return err
+				}))
+			}
+			seededAt := due.Add(time.Hour)
+			for range prior {
+				seedInvoiceAuthorization(t, a.world, bill, method, sub.PSPID, billing.RailNMI, seededAt, map[string]any{"released_unconfirmed": true})
+			}
+			p.core.SetDecline("4242", "410")
+			// Keep the mock's sale record and put the refusal in NMI's 3xx/4xx response family.
+			p.core.Intercept(nmiSaleRequest, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+				response := serve()
+				if err := response.Body.Close(); err != nil {
+					return nil, err
+				}
+				response.Body = io.NopCloser(strings.NewReader("response=3&response_code=410&transactionid=" + p.core.LastDecline().TransactionID + "&responsetext=Merchant+request+refused"))
+				return response, nil
+			})
+			before := saleAttemptCount(p.core)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			eventually(t, func() bool {
+				var count int
+				err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "actions")+
+					" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND status='failed_terminal'", bill.UUID()).Scan(&count)
+				return err == nil && count == 2
+			}, 20*time.Second, 20*time.Millisecond, "the capped renewal attempt must finish")
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionPastDue, current.Status)
+			c := mustInvoiceCase(t, a.world, bill.UUID())
+			require.NotNil(t, c.declines)
+			require.Equal(t, 1, *c.declines)
+			if cardAdvice {
+				require.Equal(t, ptr("payment_method"), c.wait)
+				require.Nil(t, c.next)
+				require.Equal(t, before, saleAttemptCount(p.core))
+			} else {
+				require.NotNil(t, c.next)
+				// Visa exempts the first send, so the oldest reattempt sets the wait.
+				sameInstant(t, seededAt.Add(30*24*time.Hour), *c.next)
+				require.Equal(t, before+1, saleAttemptCount(p.core))
+			}
+		}
+		t.Run("a-merchant-refusal-at-the-network-cap-preserves-dunning", func(t *testing.T) {
+			checkRenewalBudgetHold(t, false)
+		})
+		t.Run("card-advice-wins-over-an-exhausted-budget-deferral", func(t *testing.T) {
+			checkRenewalBudgetHold(t, true)
+		})
+
 		t.Run("visa-window-exhaustion-stops-the-renewal-cascade", func(t *testing.T) {
 			h := newFailoverHarness(t)
 			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
@@ -1181,6 +1264,46 @@ func TestPaymentFailover(t *testing.T) {
 				a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&reason))
 			require.Equal(t, "card authorization retry budget spent", reason)
 			require.Equal(t, before+1, saleAttemptCount(p.core), "the eleventh authorization is refused before dispatch")
+		})
+
+		t.Run("an-unsent-attempt-cannot-defer-usage-past-dunning", func(t *testing.T) {
+			a, p, customer := usageBillingWorld(t, false)
+			mandate := unscheduledMandate(t, a)
+			require.NotNil(t, mandate.PaymentMethodID)
+			arrived, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var first sync.Once
+			p.core.Intercept(func(r *http.Request) bool {
+				return strings.Contains(r.URL.Path, "transact.php")
+			}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				first.Do(func() { close(arrived); <-release })
+				return answer(r, http.StatusTooManyRequests, ""), nil
+			})
+
+			fleet := quietFleet(t, a.world)
+			oneUsage(t, a.alpha, usageInput(customer, "budget-after-unsent", 3))
+			a.clock.Advance(time.Second)
+			runUsageDue(t, fleet)
+			eventually(t, func() bool {
+				wakeJobs(t, fleet, "openrails.provider_operation")
+				select {
+				case <-arrived:
+					return true
+				default:
+					return false
+				}
+			}, 20*time.Second, 20*time.Millisecond, "the first collection has taken its fence")
+			invoice := oneUsageInvoice(t, a, customer)
+			for range 16 {
+				seedInvoiceAuthorization(t, a.world, invoice.ID, *mandate.PaymentMethodID, mandate.PSPID, billing.RailNMI,
+					a.clock.Now().Add(-time.Hour), map[string]any{"released_unconfirmed": true})
+			}
+			unblock()
+			eventually(t, func() bool {
+				c, err := readInvoiceCase(t.Context(), a.world, invoice.ID.UUID())
+				return err == nil && c.status == string(billing.InvoiceUncollectible) && c.next == nil && c.declines != nil && *c.declines == 0
+			}, 20*time.Second, 20*time.Millisecond, "the remaining budget wait overruns the dunning window")
 		})
 
 		h := newFailoverHarness(t, func(w *world) {
@@ -1359,7 +1482,10 @@ func TestPaymentFailover(t *testing.T) {
 	})
 
 	t.Run("OR-J12-S267/circuit-breaker-auto-skip-and-half-open-recovery", func(t *testing.T) {
-		h := newFailoverHarness(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
+		h := newFailoverHarness(t, func(w *world) {
+			w.deps.Redis = criticalRedis(t)
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+		})
 		h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
@@ -1443,6 +1569,39 @@ func TestPaymentFailover(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionComplete, eighth.Status)
 		require.Equal(t, 7, primarySaleReqs, "closed breaker must route traffic back to nmi-primary")
 		require.Equal(t, 6, saleAttemptCount(h.nmiBackup))
+
+		t.Run("a-probe-taken-after-admission-cascades-to-the-healthy-backup", func(t *testing.T) {
+			breaker := internalengine.Graph(h.a.engine).Runtime.Collector.Breaker()
+			cfg := psphealth.DefaultBreakerConfig()
+			merchant, psp := h.a.alpha.MerchantID().UUID(), h.pspPrimary.ID.UUID()
+			breaker.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+			// The shared breaker deadline rounds up to a whole millisecond.
+			h.a.clock.advanceTo(breaker.Status(t.Context(), merchant, psp).OpenUntil)
+			var claimed atomic.Bool
+			var probe atomic.Uint64
+			defer func() { breaker.ReleaseProbe(merchant, psp, probe.Load()) }()
+			remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+				if site.Point == failpoint.BeforeInline && site.Kind == "card_sale" && claimed.CompareAndSwap(false, true) {
+					ok, _, token := breaker.AllowDispatch(ctx, merchant, psp, cfg, false)
+					if !ok || token == 0 {
+						return errors.New("could not take the competing half-open probe")
+					}
+					probe.Store(token)
+				}
+				return nil
+			})
+			defer remove()
+			primaryBefore, backupBefore := primarySaleReqs, saleAttemptCount(h.nmiBackup)
+			session := buyOne("breaker-lost-probe-race")
+			require.NotZero(t, probe.Load())
+			require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+			var code string
+			require.NoError(t, h.a.pool.QueryRow(t.Context(), "SELECT result_evidence->>'not_executed_code' FROM "+booksTable(h.a.world, "actions")+
+				" WHERE merchant_id=$1 AND checkout_session_id=$2 AND psp_id=$3 AND failover_hop=0", merchant, session.ID.UUID(), psp).Scan(&code))
+			require.Equal(t, intents.NonexecutionPSPUnavailable, code)
+			require.Equal(t, primaryBefore, primarySaleReqs)
+			require.Equal(t, backupBefore+1, saleAttemptCount(h.nmiBackup))
+		})
 
 		t.Run("all-open-shares-the-dispatch-probe", func(t *testing.T) {
 			set := newReplicaSet(t, h.a.world, 2, nil)

@@ -68,6 +68,8 @@ func cycleBills(t *testing.T, w *world, id billing.SubscriptionID, due time.Time
 func TestInvoiceDunning(t *testing.T) {
 	t.Run("OR-J26-S80/a-usage-invoice-and-a-renewal-are-dunned-by-one-engine-and-collected-by-one-pass", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
+		nyLoc, err := time.LoadLocation("America/New_York")
+		require.NoError(t, err)
 		// alice also holds a weekly membership OpenRails renews on NMI.
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "engine-membership", DisplayName: "Engine membership", Entitlements: []string{"engine:member"}})
 		require.NoError(t, err)
@@ -137,7 +139,7 @@ func TestInvoiceDunning(t *testing.T) {
 		}
 
 		// The retry is declined outright: both charge one decline against the
-		// budget and schedule a smart payday retry.
+		// budget and schedule a smart retry.
 		later := *renewal.next
 		if usage.next.After(later) {
 			later = *usage.next
@@ -147,10 +149,21 @@ func TestInvoiceDunning(t *testing.T) {
 		p.core.SetIssuerCode("4242", "")
 		declined := a.clock.Now()
 		renewal, usage = pass(1, 1, "one pass retries both and both charge the decline")
-		for _, c := range []invoiceCase{renewal, usage} {
+		for _, c := range []*invoiceCase{&renewal, &usage} {
 			require.False(t, c.next.Before(declined.Add(24*time.Hour)), "smart retry must wait at least 24h")
-			require.NotNil(t, c.retryReason)
-			require.Equal(t, string(billing.DunningRetryReasonPaydayWindow), *c.retryReason)
+			require.NotNil(t, c.scheduledWindow)
+			switch {
+			case isPaydayMorning(c.next.In(nyLoc)):
+				require.Equal(t, ptr(string(billing.DunningRetryReasonPaydayWindow)), c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(payday)")
+			case c == &usage && c.next.Equal(answered.Add(48*time.Hour)):
+				// The weekly usage retry schedule reserves the last day for the second retry.
+				require.Nil(t, c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(deadline)")
+			default:
+				require.Equal(t, ptr(string(billing.DunningRetryReasonBusinessHoursShift)), c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(business_hours)")
+			}
 		}
 		subscriptionState(t, a, sub.ID, "past_due")
 

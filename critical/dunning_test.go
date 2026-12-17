@@ -110,6 +110,32 @@ func subscriptionSyncState(t *testing.T, a *authorityWorld, id billing.Subscript
 	return result
 }
 
+// Payday slots use whole-minute jitter in the 07:00–10:00 local window.
+// A fallback clamped to these scenarios' sub-minute wait floor is a different slot.
+func isPaydayMorning(local time.Time) bool {
+	if local.Hour() < 7 || local.Hour() >= 10 || !local.Equal(local.Truncate(time.Minute)) {
+		return false
+	}
+	switch local.Weekday() {
+	case time.Saturday, time.Sunday:
+		return false
+	case time.Friday:
+		return true
+	case time.Monday:
+		for _, days := range []int{-1, -2} {
+			switch local.AddDate(0, 0, days).Day() {
+			case 1, 15, 25:
+				return true
+			}
+		}
+	}
+	switch local.Day() {
+	case 1, 15, 25:
+		return true
+	}
+	return local.AddDate(0, 0, 1).Month() != local.Month()
+}
+
 func TestDunning(t *testing.T) {
 	t.Run("OR-J16-S01/retryable-decline-recovers-on-bounded-weekly-schedule", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
@@ -126,8 +152,17 @@ func TestDunning(t *testing.T) {
 		nextRetry := *declined.Dunning.NextRetryAt
 		require.False(t, nextRetry.Before(due.Add(24*time.Hour)), "retry must wait at least 24h")
 		require.True(t, nextRetry.Before(due.Add(6*24*time.Hour)), "retry must fit inside the weekly window")
+		require.GreaterOrEqual(t, nextRetry.UTC().Hour(), 7)
+		require.Less(t, nextRetry.UTC().Hour(), 10)
 		require.NotNil(t, declined.Dunning.RetryReason)
-		require.Equal(t, billing.DunningRetryReasonPaydayWindow, *declined.Dunning.RetryReason)
+		require.NotNil(t, declined.Dunning.ScheduledWindow)
+		if isPaydayMorning(nextRetry.UTC()) {
+			require.Equal(t, billing.DunningRetryReasonPaydayWindow, *declined.Dunning.RetryReason)
+			require.Contains(t, *declined.Dunning.ScheduledWindow, "(payday)")
+		} else {
+			require.Equal(t, billing.DunningRetryReasonBusinessHoursShift, *declined.Dunning.RetryReason)
+			require.Contains(t, *declined.Dunning.ScheduledWindow, "(business_hours)")
+		}
 		require.NotNil(t, declined.Dunning.FinalRetryAt)
 		require.Equal(t, billing.DeclineInsufficientFunds, *declined.Dunning.LastFailureReason)
 		require.Len(t, p.effects(t), 1, "a declined renewal is not a debit")
