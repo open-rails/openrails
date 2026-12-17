@@ -126,15 +126,10 @@ type stripeLivenessSubscriptionEnvelope struct {
 	CancellationDetails struct {
 		Reason string `json:"reason"`
 	} `json:"cancellation_details"`
-	CurrentPeriodStart int64             `json:"current_period_start"`
-	CurrentPeriodEnd   int64             `json:"current_period_end"`
-	StartDate          int64             `json:"start_date"`
-	Customer           string            `json:"customer"`
-	Metadata           map[string]string `json:"metadata"`
-	// Since API 2025-03-31 (and so on the pinned version) the billing period
-	// lives on the subscription items; the top-level fields are the legacy
-	// shape and are read only when present.
-	Items struct {
+	StartDate int64             `json:"start_date"`
+	Customer  string            `json:"customer"`
+	Metadata  map[string]string `json:"metadata"`
+	Items     struct {
 		HasMore bool `json:"has_more"`
 		Data    []struct {
 			ID                 string          `json:"id"`
@@ -148,13 +143,9 @@ type stripeLivenessSubscriptionEnvelope struct {
 }
 
 type stripeLivenessInvoiceEnvelope struct {
-	ID            string          `json:"id"`
-	Status        string          `json:"status"`
-	Paid          bool            `json:"paid"`
-	Charge        json.RawMessage `json:"charge"`
-	PaymentIntent json.RawMessage `json:"payment_intent"`
-	// Payments carries the charge/PaymentIntent on the pinned version,
-	// where the invoice no longer has top-level charge fields.
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Paid     bool   `json:"paid"`
 	Payments struct {
 		Data []struct {
 			Status  string `json:"status"`
@@ -206,12 +197,6 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	if env.StartDate > 0 {
 		rec.StartedAt = time.Unix(env.StartDate, 0).UTC()
 	}
-	if env.CurrentPeriodStart > 0 {
-		rec.CurrentPeriodStart = time.Unix(env.CurrentPeriodStart, 0).UTC()
-	}
-	if env.CurrentPeriodEnd > 0 {
-		rec.CurrentPeriodEnd = time.Unix(env.CurrentPeriodEnd, 0).UTC()
-	}
 	rec.itemsHasMore = env.Items.HasMore
 	rec.Items = make([]StripeLivenessItem, 0, len(env.Items.Data))
 	for _, rawItem := range env.Items.Data {
@@ -239,12 +224,8 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	if len(rec.Items) > 0 {
 		first := rec.Items[0]
 		rec.PriceID, rec.Price = first.PriceID, first.Price
-		if env.CurrentPeriodStart == 0 && !first.CurrentPeriodStart.IsZero() {
-			rec.CurrentPeriodStart = first.CurrentPeriodStart
-		}
-		if env.CurrentPeriodEnd == 0 && !first.CurrentPeriodEnd.IsZero() {
-			rec.CurrentPeriodEnd = first.CurrentPeriodEnd
-		}
+		rec.CurrentPeriodStart = first.CurrentPeriodStart
+		rec.CurrentPeriodEnd = first.CurrentPeriodEnd
 	}
 	if isJSONObject(env.LatestInvoice) {
 		var inv stripeLivenessInvoiceEnvelope
@@ -253,7 +234,7 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 		}
 		if strings.TrimSpace(inv.ID) != "" {
 			rec.latestInvoiceRaw = env.LatestInvoice
-			charge, intent := stripeObjectID(inv.Charge), stripeObjectID(inv.PaymentIntent)
+			var charge, intent string
 			for _, payment := range inv.Payments.Data {
 				if strings.EqualFold(strings.TrimSpace(payment.Status), "paid") {
 					charge = normalize.FirstNonEmpty(charge, stripeObjectID(payment.Payment.Charge))

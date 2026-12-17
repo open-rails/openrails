@@ -42,17 +42,37 @@ var _ reconcile.ProviderBill = (*StripeBill)(nil)
 // settlements. Catalog entries supply identities only: amounts, quantities and
 // service periods always come from the invoice itself.
 func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscription, invoice StripeBill) (observed.Bill, []*gen.BillingPayment, error) {
-	bill := observed.Bill{}
+	bill, ctx, err := initStripeObservedBill(ctx, sub, invoice)
+	if err != nil {
+		return bill, nil, err
+	}
+	if err := buildStripeObservedLines(ctx, d, sub, &bill, invoice); err != nil {
+		return bill, nil, err
+	}
+	receipts, cash, err := buildStripeObservedReceipts(ctx, d, sub, invoice)
+	if err != nil {
+		return bill, nil, err
+	}
+	if err := verifyStripeBillSettlement(&bill, invoice, cash); err != nil {
+		return bill, nil, err
+	}
+	return bill, receipts, nil
+}
+
+func initStripeObservedBill(ctx context.Context, sub *models.Subscription, invoice StripeBill) (observed.Bill, context.Context, error) {
+	var bill observed.Bill
 	if sub == nil || sub.Rail != models.RailStripe || sub.CollectionPolicy != models.CollectionPolicyProvider || invoice.SubscriptionID != sub.RailSubscriptionID {
-		return bill, nil, errors.New("Stripe invoice does not belong to the provider-owned subscription")
+		return bill, ctx, errors.New("Stripe invoice does not belong to the provider-owned subscription")
 	}
 	if pinned := db.PSPIDFromContext(ctx); pinned != uuid.Nil && pinned != sub.PspID {
-		return bill, nil, errors.New("Stripe invoice PSP differs from the verified subscription")
+		return bill, ctx, errors.New("Stripe invoice PSP differs from the verified subscription")
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
-	bill = observed.Bill{PSPID: sub.PspID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
+	bill = observed.Bill{
+		PSPID: sub.PspID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 		Owner: observed.OwnerProvider, Kind: "renewal", SourceKind: "stripe_invoice", SourceKey: invoice.ID,
-		ProviderReference: invoice.ID, Currency: invoice.Currency, DueAt: invoice.DueAt}
+		ProviderReference: invoice.ID, Currency: invoice.Currency, DueAt: invoice.DueAt,
+	}
 	switch invoice.Reason {
 	case "subscription_create":
 		bill.Kind = "initial"
@@ -60,84 +80,39 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 	case "subscription_update", "subscription_threshold", "manual":
 		bill.Kind = "adjustment"
 	default:
-		return bill, nil, fmt.Errorf("Stripe invoice %s has unsupported billing reason %q", invoice.ID, invoice.Reason)
+		return bill, ctx, fmt.Errorf("Stripe invoice %s has unsupported billing reason %q", invoice.ID, invoice.Reason)
 	}
 	if invoice.Total < 0 || invoice.AmountDue < 0 || invoice.AmountRemaining < 0 || invoice.AmountPaid < 0 || invoice.AmountOffStripe < 0 {
-		return bill, nil, errors.New("Stripe invoice has unsupported negative billing amounts")
+		return bill, ctx, errors.New("Stripe invoice has unsupported negative billing amounts")
 	}
 	var err error
 	if bill.Total, err = moneyutil.RailMinorToNative(invoice.Currency, moneyutil.Cents(invoice.Total)); err != nil {
-		return bill, nil, err
+		return bill, ctx, err
 	}
-	acceptedSub := sub
+	return bill, ctx, nil
+}
+
+func buildStripeObservedLines(ctx context.Context, d *db.DB, sub *models.Subscription, bill *observed.Bill, invoice StripeBill) error {
 	subItems, err := d.Gen(ctx).ListAllSubscriptionItems(ctx, gen.ListAllSubscriptionItemsParams{
 		MerchantID:     sub.MerchantID,
 		SubscriptionID: sub.ID,
 	})
 	if err != nil {
-		return bill, nil, fmt.Errorf("load subscription items for Stripe invoice %s: %w", invoice.ID, err)
+		return fmt.Errorf("load subscription items for Stripe invoice %s: %w", invoice.ID, err)
 	}
 	var lineTotal int64
 	for _, line := range invoice.Lines {
 		amount, err := moneyutil.RailMinorToNative(invoice.Currency, moneyutil.Cents(line.Amount))
 		if err != nil {
-			return bill, nil, err
+			return err
 		}
 		if amount > 0 && lineTotal > math.MaxInt64-amount || amount < 0 && lineTotal < math.MinInt64-amount {
-			return bill, nil, errors.New("Stripe invoice line total overflows")
+			return errors.New("Stripe invoice line total overflows")
 		}
 		lineTotal += amount
-		frozen := observed.Line{Description: line.Description, Quantity: line.Quantity, Amount: amount,
-			UnitAmount: amount, Source: "provider_adjustment", ProviderReference: line.ID}
-		if line.Quantity != nil {
-			frozen.UnitAmount = amount / int64(*line.Quantity)
-		}
-		if line.PriceID != "" && amount >= 0 {
-			price, err := catalog.NewPriceService(d).GetByStripePriceID(ctx, line.PriceID)
-			if err != nil {
-				return bill, nil, fmt.Errorf("Stripe invoice %s line %s price %s is unresolved: %w", invoice.ID, line.ID, line.PriceID, err)
-			}
-			if acceptedSub != nil {
-				prior, priorErr := catalog.NewPriceService(d).GetByID(ctx, acceptedSub.PriceID)
-				if priorErr != nil {
-					return bill, nil, priorErr
-				}
-				_, link, same := prior.ProviderLink()
-				if same && link[models.RailKeyPSPID] == bill.PSPID.String() && link[models.RailKeyStripePriceID] == line.PriceID {
-					price = prior
-				}
-			}
-			frozen.AccessDurationHours, frozen.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
-			if matched := matchStripeBillSubscriptionItem(subItems, line.SubscriptionItemID, price.ID, price.ProductID); matched != nil {
-				itemID := matched.ID
-				frozen.SubscriptionItemID = &itemID
-				frozen.AccessDurationHours = models.DerefIntPtr(matched.AccessDurationHoursSnapshot)
-				frozen.ProviderAccessDefault = matched.ProviderAccessDefaultSnapshot
-			} else if acceptedSub != nil && price.ID == acceptedSub.PriceID {
-				frozen.AccessDurationHours, frozen.ProviderAccessDefault = acceptedSub.AccessDurationHoursSnapshot, acceptedSub.ProviderAccessDefaultSnapshot
-			}
-			frozen.PriceID, frozen.ProductID, frozen.Source = &price.ID, &price.ProductID, ""
-			if frozen.Quantity != nil && *frozen.Quantity > 1 {
-				h := stripeLineSeatIntervalHours(price, line.PeriodStart, line.PeriodEnd)
-				if h <= 0 {
-					h = 1
-				}
-				frozen.BillingIntervalHours = &h
-			}
-			// This is a historical fact, not an instruction to grant today's
-			// product or to apply today's access duration.
-		} else {
-			// Negative proration credits and unpriced adjustment lines are
-			// recorded as provider_adjustment; clearing quantity avoids
-			// invoice_lines_seats_check failures when Stripe reports quantity > 1.
-			frozen.Quantity = nil
-			frozen.UnitAmount = max(int64(0), amount)
-		}
-		if frozen.UnitAmount < 0 {
-			frozen.UnitAmount = 0
-		}
-		if frozen.Description == "" {
-			frozen.Description = "Stripe invoice line"
+		frozen, err := buildStripeObservedLine(ctx, d, sub, bill.PSPID, invoice.ID, line, amount, subItems)
+		if err != nil {
+			return err
 		}
 		bill.Lines = append(bill.Lines, frozen)
 		if !line.PeriodStart.IsZero() && line.PeriodEnd.After(line.PeriodStart) {
@@ -150,22 +125,94 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		}
 	}
 	if len(bill.Lines) == 0 {
-		return bill, nil, errors.New("Stripe invoice has no attributable billing lines")
+		return errors.New("Stripe invoice has no attributable billing lines")
 	}
 	// Stripe's total includes explicit invoice-level discounts, taxes and
 	// shipping not present in line.amount. Preserve that exact adjustment;
 	// never multiply a rounded seat price to replace the provider total.
 	if lineTotal != bill.Total {
 		if lineTotal < 0 && bill.Total > math.MaxInt64+lineTotal {
-			return bill, nil, errors.New("Stripe invoice adjustment overflows")
+			return errors.New("Stripe invoice adjustment overflows")
 		}
 		adjustment := bill.Total - lineTotal
-		bill.Lines = append(bill.Lines, observed.Line{Source: "provider_adjustment", Description: "Stripe invoice tax, discount and shipping adjustment",
-			Amount: adjustment, UnitAmount: max(int64(0), adjustment), ProviderReference: invoice.ID + ":adjustment"})
+		bill.Lines = append(bill.Lines, observed.Line{
+			Source: "provider_adjustment", Description: "Stripe invoice tax, discount and shipping adjustment",
+			Amount: adjustment, UnitAmount: max(int64(0), adjustment), ProviderReference: invoice.ID + ":adjustment",
+		})
 	}
 	if bill.Kind != "adjustment" && (bill.PeriodStart.IsZero() || !bill.PeriodEnd.After(bill.PeriodStart)) {
-		return bill, nil, errors.New("Stripe subscription invoice has no verified service period")
+		return errors.New("Stripe subscription invoice has no verified service period")
 	}
+	return nil
+}
+
+func buildStripeObservedLine(
+	ctx context.Context,
+	d *db.DB,
+	sub *models.Subscription,
+	pspID uuid.UUID,
+	invoiceID string,
+	line StripeBillLine,
+	amount int64,
+	subItems []gen.BillingSubscriptionItem,
+) (observed.Line, error) {
+	frozen := observed.Line{
+		Description: line.Description, Quantity: line.Quantity, Amount: amount,
+		UnitAmount: amount, Source: "provider_adjustment", ProviderReference: line.ID,
+	}
+	if line.Quantity != nil {
+		frozen.UnitAmount = amount / int64(*line.Quantity)
+	}
+	if line.PriceID != "" && amount >= 0 {
+		priceSvc := catalog.NewPriceService(d)
+		price, err := priceSvc.GetByStripePriceID(ctx, line.PriceID)
+		if err != nil {
+			return frozen, fmt.Errorf("Stripe invoice %s line %s price %s is unresolved: %w", invoiceID, line.ID, line.PriceID, err)
+		}
+		if sub != nil {
+			prior, priorErr := priceSvc.GetByID(ctx, sub.PriceID)
+			if priorErr != nil {
+				return frozen, priorErr
+			}
+			_, link, same := prior.ProviderLink()
+			if same && link[models.RailKeyPSPID] == pspID.String() && link[models.RailKeyStripePriceID] == line.PriceID {
+				price = prior
+			}
+		}
+		frozen.AccessDurationHours, frozen.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
+		if matched := matchStripeBillSubscriptionItem(subItems, line.SubscriptionItemID, price.ID, price.ProductID); matched != nil {
+			itemID := matched.ID
+			frozen.SubscriptionItemID = &itemID
+			frozen.AccessDurationHours = models.DerefIntPtr(matched.AccessDurationHoursSnapshot)
+			frozen.ProviderAccessDefault = matched.ProviderAccessDefaultSnapshot
+		} else if sub != nil && price.ID == sub.PriceID {
+			frozen.AccessDurationHours, frozen.ProviderAccessDefault = sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot
+		}
+		frozen.PriceID, frozen.ProductID, frozen.Source = &price.ID, &price.ProductID, ""
+		if frozen.Quantity != nil && *frozen.Quantity > 1 {
+			h := stripeLineSeatIntervalHours(price, line.PeriodStart, line.PeriodEnd)
+			if h <= 0 {
+				h = 1
+			}
+			frozen.BillingIntervalHours = &h
+		}
+	} else {
+		// Negative proration credits and unpriced adjustment lines are
+		// recorded as provider_adjustment; clearing quantity avoids
+		// invoice_lines_seats_check failures when Stripe reports quantity > 1.
+		frozen.Quantity = nil
+		frozen.UnitAmount = max(int64(0), amount)
+	}
+	if frozen.UnitAmount < 0 {
+		frozen.UnitAmount = 0
+	}
+	if frozen.Description == "" {
+		frozen.Description = "Stripe invoice line"
+	}
+	return frozen, nil
+}
+
+func buildStripeObservedReceipts(ctx context.Context, d *db.DB, sub *models.Subscription, invoice StripeBill) ([]*gen.BillingPayment, int64, error) {
 	var receipts []*gen.BillingPayment
 	var cash int64
 	seen := map[string]bool{}
@@ -174,25 +221,27 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 			continue
 		}
 		if receipt.ChargeID == "" || receipt.Amount <= 0 || !strings.EqualFold(receipt.Currency, invoice.Currency) || seen[receipt.ChargeID] {
-			return bill, nil, errors.New("Stripe invoice contains conflicting monetary allocations")
+			return nil, 0, errors.New("Stripe invoice contains conflicting monetary allocations")
 		}
 		seen[receipt.ChargeID] = true
 		amount, err := moneyutil.RailMinorToNative(invoice.Currency, moneyutil.Cents(receipt.Amount))
 		if err != nil || cash > math.MaxInt64-amount {
-			return bill, nil, errors.New("Stripe invoice payment amount is not representable")
+			return nil, 0, errors.New("Stripe invoice payment amount is not representable")
 		}
 		cash += amount
 		at := receipt.PaidAt
 		if at.IsZero() {
-			return bill, nil, errors.New("Stripe invoice payment has no verified payment time")
+			return nil, 0, errors.New("Stripe invoice payment has no verified payment time")
 		}
 		meta, err := models.ToJSONB(map[string]any{"stripe_payment_intent_id": receipt.PaymentIntentID})
 		if err != nil {
-			return bill, nil, err
+			return nil, 0, err
 		}
-		paid := &gen.BillingPayment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
+		paid := &gen.BillingPayment{
+			ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 			PspID: &sub.PspID, Rail: new(string(models.RailStripe)), TransactionID: receipt.ChargeID, Amount: amount,
-			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: meta}
+			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: meta,
+		}
 		if card := models.ParseCard(receipt.CardBrand, receipt.CardLast4, ""); card.Last4 != "" {
 			paid.CardLast4 = &card.Last4
 			if card.Brand != "" {
@@ -202,7 +251,8 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		// The card the Charge was taken from, when the customer saved it here.
 		if ref := receipt.PaymentMethodRef; ref != "" {
 			method, err := d.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{
-				MerchantID: sub.MerchantID, Rail: string(models.RailStripe), PspID: sub.PspID, RailMethodRef: ref})
+				MerchantID: sub.MerchantID, Rail: string(models.RailStripe), PspID: sub.PspID, RailMethodRef: ref,
+			})
 			if err == nil && method.CustomerID == sub.CustomerID {
 				paid.PaymentMethodID = &method.ID
 				if paid.CardLast4 == nil && method.CardLast4 != nil {
@@ -212,48 +262,53 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 					paid.CardBrand = method.CardBrand
 				}
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return bill, nil, err
+				return nil, 0, err
 			}
 		}
 		receipts = append(receipts, paid)
 	}
-	if invoice.Status == "paid" && invoice.AmountRemaining == 0 {
-		bill.Settled = true
-		cashMinor, err := moneyutil.NativeToRailMinorExact(invoice.Currency, cash)
-		if err != nil {
-			return bill, nil, err
-		}
-		// A paid flag is not gateway cash. Require the remainder to be
-		// explained by an explicit off-Stripe amount or credit application.
-		credit := invoice.PrePaymentCredit
-		if invoice.StartingBalance < 0 {
-			if invoice.StartingBalance == math.MinInt64 || credit > math.MaxInt64+invoice.StartingBalance {
-				return bill, nil, errors.New("Stripe invoice credit overflows")
-			}
-			credit -= invoice.StartingBalance
-		}
-		if int64(cashMinor) > math.MaxInt64-invoice.AmountOffStripe || int64(cashMinor)+invoice.AmountOffStripe < invoice.AmountPaid {
-			return bill, nil, errors.New("Stripe paid invoice has unresolved settlement evidence")
-		}
-		remaining := max(int64(0), invoice.Total-int64(cashMinor))
-		if invoice.AmountOffStripe > math.MaxInt64-credit || invoice.AmountOffStripe+credit < remaining {
-			return bill, nil, errors.New("Stripe invoice total is not covered by verified settlement")
-		}
-		// How Stripe settled what cash did not: its invoice's total less
-		// its captured cash is non-cash.
-		noncash := min(invoice.Total, invoice.AmountOffStripe+credit)
-		switch {
-		case noncash == 0:
-			bill.SettlementSource = "cash"
-		case cash > 0 || invoice.AmountOffStripe > 0 && credit > 0:
-			bill.SettlementSource = "mixed"
-		case invoice.AmountOffStripe > 0:
-			bill.SettlementSource = "out_of_band"
-		default:
-			bill.SettlementSource = "credit"
-		}
+	return receipts, cash, nil
+}
+
+func verifyStripeBillSettlement(bill *observed.Bill, invoice StripeBill, cash int64) error {
+	if invoice.Status != "paid" || invoice.AmountRemaining != 0 {
+		return nil
 	}
-	return bill, receipts, nil
+	bill.Settled = true
+	cashMinor, err := moneyutil.NativeToRailMinorExact(invoice.Currency, cash)
+	if err != nil {
+		return err
+	}
+	// A paid flag is not gateway cash. Require the remainder to be
+	// explained by an explicit off-Stripe amount or credit application.
+	credit := invoice.PrePaymentCredit
+	if invoice.StartingBalance < 0 {
+		if invoice.StartingBalance == math.MinInt64 || credit > math.MaxInt64+invoice.StartingBalance {
+			return errors.New("Stripe invoice credit overflows")
+		}
+		credit -= invoice.StartingBalance
+	}
+	if int64(cashMinor) > math.MaxInt64-invoice.AmountOffStripe || int64(cashMinor)+invoice.AmountOffStripe < invoice.AmountPaid {
+		return errors.New("Stripe paid invoice has unresolved settlement evidence")
+	}
+	remaining := max(int64(0), invoice.Total-int64(cashMinor))
+	if invoice.AmountOffStripe > math.MaxInt64-credit || invoice.AmountOffStripe+credit < remaining {
+		return errors.New("Stripe invoice total is not covered by verified settlement")
+	}
+	// How Stripe settled what cash did not: its invoice's total less
+	// its captured cash is non-cash.
+	noncash := min(invoice.Total, invoice.AmountOffStripe+credit)
+	switch {
+	case noncash == 0:
+		bill.SettlementSource = "cash"
+	case cash > 0 || invoice.AmountOffStripe > 0 && credit > 0:
+		bill.SettlementSource = "mixed"
+	case invoice.AmountOffStripe > 0:
+		bill.SettlementSource = "out_of_band"
+	default:
+		bill.SettlementSource = "credit"
+	}
+	return nil
 }
 
 // RecordStripeBill writes all real movements and the settlement transition in

@@ -78,15 +78,9 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
-	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
-	if err != nil {
-		return intents.BeforeEffect(intents.ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
-	}
-	if !ok || client == nil {
-		return intents.ParkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))
-	}
-	if client.ReadOnly {
-		return intents.ParkedBeforeEffect("nmi client is read-only (readonly write posture)")
+	client, early := armNMIIntentClient(ctx, h.Resolver, intent)
+	if early != nil {
+		return *early
 	}
 	if err := h.checkTakeoverPreconditions(ctx, intent, target); err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
@@ -94,13 +88,7 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 	// Verify-then-execute: if the schedule is already absent at NMI, flip locally.
 	present, err := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
 	if err != nil {
-		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent, "provider read before takeover delete", err)
-		}
-		if isPermanentNMIV5Refusal(err) {
-			return intents.Terminal("provider read before takeover delete refused permanently: " + err.Error())
-		}
-		return intents.Retryable("provider read before takeover delete failed: " + err.Error())
+		return classifyNMIReadError(intent, "provider read before takeover delete", err)
 	}
 	if !present {
 		if err := h.finalizeTakeover(ctx, intent, target); err != nil {
@@ -133,30 +121,24 @@ func (h *NMIScheduleTakeoverHandler) Execute(ctx context.Context, intent gen.Bil
 }
 
 func (h *NMIScheduleTakeoverHandler) deleteWriteOutcome(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, target intents.NMIScheduleTakeoverPayload, err error) intents.Outcome {
-	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteRefused) {
-	case nmiWriteReadOnly:
-		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-	case nmiWriteDisarmed:
-		return intents.UnprovenBeforeEffect(intent, "nmi takeover delete held by posture gate: "+err.Error())
-	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent, "takeover delete_subscription", err)
-	case nmiWriteNotDispatched:
-		return intents.Retryable("takeover delete_subscription not dispatched: " + err.Error())
-	case nmiWriteRefused:
-		stillPresent, perr := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
-		if perr != nil {
-			return intents.Ambiguous("takeover delete_subscription refused; status check failed: " + perr.Error())
-		}
-		if !stillPresent {
-			if ferr := h.finalizeTakeover(ctx, intent, target); ferr != nil {
-				return intents.Ambiguous("verified absent at provider, but local takeover failed: " + ferr.Error())
+	return ClassifyWriteOutcome(intent, err, nmiWriteOutcomeConfig{
+		Policy:         nmiDestructiveWriteErrors | nmiWriteRefused,
+		Action:         "takeover delete_subscription",
+		DisarmedPrefix: "nmi takeover delete held by posture gate: ",
+		OnRefused: func(werr error) intents.Outcome {
+			stillPresent, perr := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
+			if perr != nil {
+				return intents.Ambiguous("takeover delete_subscription refused; status check failed: " + perr.Error())
 			}
-			return intents.Succeeded(map[string]any{"verified_absent": true, "rail_subscription_id": target.RailSubscriptionID, "taken_over": true})
-		}
-		return intents.Terminal("takeover delete_subscription refused permanently by NMI: " + err.Error())
-	default:
-		return intents.Ambiguous("takeover delete_subscription failed: " + err.Error())
-	}
+			if !stillPresent {
+				if ferr := h.finalizeTakeover(ctx, intent, target); ferr != nil {
+					return intents.Ambiguous("verified absent at provider, but local takeover failed: " + ferr.Error())
+				}
+				return intents.Succeeded(map[string]any{"verified_absent": true, "rail_subscription_id": target.RailSubscriptionID, "taken_over": true})
+			}
+			return intents.Terminal("takeover delete_subscription refused permanently by NMI: " + werr.Error())
+		},
+	})
 }
 
 func (h *NMIScheduleTakeoverHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
@@ -164,9 +146,9 @@ func (h *NMIScheduleTakeoverHandler) Verify(ctx context.Context, intent gen.Bill
 	if err != nil {
 		return intents.Ambiguous("decode target: " + err.Error())
 	}
-	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
-	if err != nil || !ok || client == nil {
-		return intents.Ambiguous(fmt.Sprintf("nmi rail not armed for provider %q; cannot verify takeover", intent.Rail))
+	client, early := armNMIIntentClientForVerify(ctx, h.Resolver, intent, "; cannot verify takeover")
+	if early != nil {
+		return *early
 	}
 	present, err := h.subscriptionPresent(ctx, client, target.RailSubscriptionID)
 	if err != nil {

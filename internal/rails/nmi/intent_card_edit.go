@@ -76,17 +76,25 @@ func (h *CardEditHandler) Execute(ctx context.Context, in gen.BillingAction) int
 		return intents.Ambiguous("NMI card edit submission needs verification")
 	}
 	if err := client.UpdateCustomerVault(ctx, update); err != nil {
-		switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteNotFound|nmiWriteRefused) {
-		case nmiWriteCredentialsRejected:
-			if err := store.TakeBackProgress(ctx, in, intents.NMICardEditSent); err != nil {
-				return intents.Ambiguous("NMI card edit refusal could not be recorded")
-			}
-			return nmiAuthDenialOutcome(in, "NMI card edit", err)
-		case nmiWriteNotFound, nmiWriteRefused, nmiWriteReadOnly, nmiWriteDisarmed, nmiWriteNotDispatched:
-			return h.refuse(ctx, in, "NMI refused the card edit")
-		default:
-			return intents.Ambiguous("NMI did not confirm the card edit")
-		}
+		refuse := func(error) intents.Outcome { return h.refuse(ctx, in, "NMI refused the card edit") }
+		return ClassifyWriteOutcome(in, err, nmiWriteOutcomeConfig{
+			Policy: nmiDestructiveWriteErrors | nmiWriteNotFound | nmiWriteRefused,
+			Action: "NMI card edit",
+			OnCredentialsRejected: func(werr error) intents.Outcome {
+				if err := store.TakeBackProgress(ctx, in, intents.NMICardEditSent); err != nil {
+					return intents.Ambiguous("NMI card edit refusal could not be recorded")
+				}
+				return nmiAuthDenialOutcome(in, "NMI card edit", werr)
+			},
+			OnReadOnly:      refuse,
+			OnDisarmed:      refuse,
+			OnNotDispatched: refuse,
+			OnNotFound:      refuse,
+			OnRefused:       refuse,
+			OnDefault: func(error) intents.Outcome {
+				return intents.Ambiguous("NMI did not confirm the card edit")
+			},
+		})
 	}
 	return h.complete(ctx, in, p)
 }

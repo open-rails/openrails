@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/tax"
 )
 
 func TestTaxMoneyFormatterSOLHeaderReconciliation(t *testing.T) {
@@ -20,7 +21,7 @@ func TestTaxMoneyFormatterSOLHeaderReconciliation(t *testing.T) {
 		Source:         "pyth",
 		ValuedAt:       time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
 	}
-	f := newTaxMoneyFormatter("SOL", val)
+	f := tax.NewMoneyFormatter("SOL", val)
 
 	// Pick SOL amounts whose individual half-even conversions could drift by $0.01
 	// from converting their raw sum directly, and verify header reconciliation keeps
@@ -29,18 +30,18 @@ func TestTaxMoneyFormatterSOLHeaderReconciliation(t *testing.T) {
 	shipRaw := int64(333_333_333) // ~0.333333333 SOL
 	taxRaw := int64(333_333_334)  // ~0.333333334 SOL (raw sum = 1 SOL)
 
-	subUSD := f.native(subRaw)
-	shipUSD := f.native(shipRaw)
-	taxUSD := f.native(taxRaw)
+	subUSD := f.Native(subRaw)
+	shipUSD := f.Native(shipRaw)
+	taxUSD := f.Native(taxRaw)
 	reconciledTotal := subUSD + shipUSD + taxUSD
 
-	require.NoError(t, f.err)
+	require.NoError(t, f.Err())
 	require.Equal(t, reconciledTotal, subUSD+shipUSD+taxUSD)
-	require.NotEqual(t, catalog.Decimal("0"), f.formatNative(reconciledTotal))
+	require.NotEqual(t, catalog.Decimal("0"), f.FormatNative(reconciledTotal))
 
 	// Void reversal pre-tax subtotal includes shipping so Subtotal + Tax == Amount.
-	voidSub := f.native(subRaw) + f.native(shipRaw)
-	voidTax := f.native(taxRaw)
+	voidSub := f.Native(subRaw) + f.Native(shipRaw)
+	voidTax := f.Native(taxRaw)
 	voidAmount := voidSub + voidTax
 	require.Equal(t, reconciledTotal, voidAmount)
 }
@@ -56,8 +57,8 @@ func TestBuildCreditNoteReversalLinesUsesOriginalInvoiceLinePosition(t *testing.
 			ProductID: &prodID,
 		},
 	}
-	prodInfo := map[uuid.UUID]taxProductMeta{
-		prodID: {key: "addon_pro", taxCode: "txcd_10103001"},
+	prodInfo := map[uuid.UUID]tax.ProductMeta{
+		prodID: {Key: "addon_pro", TaxCode: "txcd_10103001"},
 	}
 	cnLines := []gen.BillingCreditNoteLine{
 		{
@@ -77,9 +78,9 @@ func TestBuildCreditNoteReversalLinesUsesOriginalInvoiceLinePosition(t *testing.
 		},
 	}
 
-	formatter := newTaxMoneyFormatter("USD", nil)
-	lines := buildCreditNoteReversalLines(cnLines, invLineByID, prodInfo, formatter)
-	require.NoError(t, formatter.err)
+	formatter := tax.NewMoneyFormatter("USD", nil)
+	lines := tax.BuildCreditNoteReversalLines(cnLines, invLineByID, prodInfo, formatter)
+	require.NoError(t, formatter.Err())
 	require.Len(t, lines, 2)
 	// First credit-note line references invoice line at position 2 -> must preserve original position 2.
 	require.Equal(t, 2, lines[0].Position)
