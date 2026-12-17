@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -476,24 +477,27 @@ func sameEngineMethodRequest(a, b *uuid.UUID) bool {
 }
 
 func renewalFailoverRoutingInput(ctx context.Context, d *db.DB, priceID uuid.UUID, currency string) (RoutingInput, error) {
-	mid, err := merchant.Require(ctx)
+	fallback := RoutingInput{
+		Mode:  models.PurchaseSubscription,
+		Price: &models.Price{Currency: currency},
+	}
+	loaded, err := catalog.NewPriceService(d).GetWithProductByIDs(ctx, []uuid.UUID{priceID})
 	if err != nil {
 		return RoutingInput{}, err
 	}
-	rows, err := d.Gen(ctx).ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{
-		MerchantID: mid.UUID(),
-		Ids:        []uuid.UUID{priceID},
-	})
-	if err != nil {
-		return RoutingInput{}, err
+	price := loaded[priceID]
+	if price == nil {
+		return fallback, nil
 	}
-	if len(rows) == 0 {
-		return RoutingInput{}, pgx.ErrNoRows
+	if price.Currency != currency {
+		cp := *price
+		cp.Currency = currency
+		price = &cp
 	}
 	return RoutingInput{
 		Mode:    models.PurchaseSubscription,
-		Price:   &models.Price{Key: rows[0].BillingPrice.Key, Currency: currency},
-		Product: &models.Product{Key: rows[0].BillingProduct.Key},
+		Price:   price,
+		Product: price.Product,
 	}, nil
 }
 
