@@ -160,15 +160,9 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
-	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
-	if err != nil {
-		return intents.BeforeEffect(intents.ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
-	}
-	if !ok || client == nil {
-		return intents.ParkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))
-	}
-	if client.ReadOnly {
-		return intents.ParkedBeforeEffect("nmi client is read-only (readonly write posture)")
+	client, early := armNMIIntentClient(ctx, h.Resolver, intent)
+	if early != nil {
+		return *early
 	}
 	// An earlier pause or resume may still land: its flag is read after it.
 	if earlier, err := h.DB.Gen(ctx).SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{MerchantID: intent.MerchantID, SubscriptionID: *intent.SubscriptionID, BeforeID: intent.ID}); err != nil {
@@ -177,13 +171,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 		return intents.Parked("an earlier pause or resume of the schedule is still running")
 	}
 	if outcome, settled, err := h.settled(ctx, client, intent, p); err != nil {
-		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent, "nmi read before the update", err)
-		}
-		if isPermanentNMIV5Refusal(err) {
-			return intents.Terminal("nmi read before the update refused permanently: " + err.Error())
-		}
-		return intents.Retryable("nmi read before the update failed: " + err.Error())
+		return classifyNMIReadError(intent, "nmi read before the update", err)
 	} else if settled {
 		return outcome
 	}
@@ -200,33 +188,21 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 }
 
 func (h *NMISchedulePauseHandler) classifyPauseWriteError(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, p intents.NMISchedulePausePayload, err error) intents.Outcome {
-	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteDirectPostRefused) {
-	case nmiWriteReadOnly:
-		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-	case nmiWriteDisarmed:
-		return intents.UnprovenBeforeEffect(intent, "nmi schedule pause held by posture gate: "+err.Error())
-	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent, "update_subscription paused_subscription", err)
-	case nmiWriteNotDispatched:
-		return intents.Retryable("update_subscription paused_subscription not dispatched: " + err.Error())
-	case nmiWriteDirectPostRefused:
-		// Deterministic permanent Direct Post refusal: re-read once to settle a
-		// race. If the re-read itself fails, stay Ambiguous so the verifier
-		// resolves it; only fail terminally once confirmed unsettled.
-		outcome, settled, serr := h.settled(ctx, client, intent, p)
-		if serr != nil {
-			return intents.Ambiguous("update_subscription paused_subscription refused; status check failed: " + serr.Error())
-		}
-		if settled {
-			return outcome
-		}
-		return intents.Terminal("update_subscription paused_subscription refused permanently: " + err.Error())
-	default:
-		// Transient processor errors (400/410/440), uncertain response codes,
-		// transport failures, and unclassified Direct Post errors stay
-		// Ambiguous so the verifier resolves them via readback.
-		return intents.Ambiguous("update_subscription paused_subscription failed: " + err.Error())
-	}
+	return ClassifyWriteOutcome(intent, err, nmiWriteOutcomeConfig{
+		Policy:         nmiDestructiveWriteErrors | nmiWriteDirectPostRefused,
+		Action:         "update_subscription paused_subscription",
+		DisarmedPrefix: "nmi schedule pause held by posture gate: ",
+		OnRefused: func(werr error) intents.Outcome {
+			outcome, settled, serr := h.settled(ctx, client, intent, p)
+			if serr != nil {
+				return intents.Ambiguous("update_subscription paused_subscription refused; status check failed: " + serr.Error())
+			}
+			if settled {
+				return outcome
+			}
+			return intents.Terminal("update_subscription paused_subscription refused permanently: " + werr.Error())
+		},
+	})
 }
 
 // Verify reads the schedule's paused flag: as wanted is done, otherwise the
@@ -236,9 +212,9 @@ func (h *NMISchedulePauseHandler) Verify(ctx context.Context, intent gen.Billing
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
-	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
-	if err != nil || !ok || client == nil {
-		return intents.Ambiguous(fmt.Sprintf("nmi rail not armed for provider %q; cannot verify", intent.Rail))
+	client, early := armNMIIntentClientForVerify(ctx, h.Resolver, intent, "; cannot verify")
+	if early != nil {
+		return *early
 	}
 	outcome, settled, err := h.settled(ctx, client, intent, p)
 	if err != nil {

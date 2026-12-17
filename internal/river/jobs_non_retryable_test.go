@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/pspimport"
@@ -105,12 +106,12 @@ func TestTaxCommitWaitOutcomeExponentialBackoffAndCancel(t *testing.T) {
 			now,
 			job,
 			func(context.Context) (bool, bool) { return true, false },
-			func(context.Context) (taxReverseLoadResult, error) {
+			func(context.Context) (tax.ReverseLoadResult, error) {
 				recheckCalls++
-				return taxReverseLoadResult{
-					inv:        gen.BillingInvoice{ID: job.Args.InvoiceID, ExternalTaxTransactionID: &extID},
-					voidInv:    true,
-					waitCommit: false,
+				return tax.ReverseLoadResult{
+					Inv:        gen.BillingInvoice{ID: job.Args.InvoiceID, ExternalTaxTransactionID: &extID},
+					VoidInv:    true,
+					WaitCommit: false,
 				}, nil
 			},
 		)
@@ -119,13 +120,13 @@ func TestTaxCommitWaitOutcomeExponentialBackoffAndCancel(t *testing.T) {
 		require.Equal(t, 1, recheckCalls)
 		require.True(t, checked)
 		require.False(t, outstanding)
-		require.NotNil(t, reloaded.inv.ExternalTaxTransactionID)
-		require.Equal(t, extID, *reloaded.inv.ExternalTaxTransactionID)
+		require.NotNil(t, reloaded.Inv.ExternalTaxTransactionID)
+		require.Equal(t, extID, *reloaded.Inv.ExternalTaxTransactionID)
 	})
 
 	t.Run("absent commit job snoozes once for race guard then cancels after recheck confirms still nil", func(t *testing.T) {
-		recheckStillNil := func(context.Context) (taxReverseLoadResult, error) {
-			return taxReverseLoadResult{waitCommit: true}, nil
+		recheckStillNil := func(context.Context) (tax.ReverseLoadResult, error) {
+			return tax.ReverseLoadResult{WaitCommit: true}, nil
 		}
 		proceed0, _, next0, _, _, err0 := resolveTaxCommitWait(
 			t.Context(), now, makeJob(0, now, nil),
@@ -337,7 +338,7 @@ func TestWorkersCancelOnUnwiredDependenciesAndInvalidArgs(t *testing.T) {
 }
 
 func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
-	require.Equal(t, 30*time.Second, taxExternalJobTimeout)
+	require.Equal(t, 30*time.Second, tax.ExternalJobTimeout)
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	freshCreatedAt := now.Add(-5 * time.Minute)
 	staleCreatedAt := now.Add(-taxRateLimitSnoozeMaxAge)

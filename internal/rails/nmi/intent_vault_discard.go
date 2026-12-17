@@ -43,22 +43,13 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
-	client, err := h.client(ctx, intent)
-	if err != nil {
-		return intents.BeforeEffect(intents.ParkedOn(err.Error(), err))
-	}
-	if client.ReadOnly {
-		return intents.ParkedBeforeEffect("nmi client is read-only (readonly write posture)")
+	client, early := armNMIIntentClient(ctx, h.Resolver, intent)
+	if early != nil {
+		return *early
 	}
 	present, err := vaultDiscardPresent(ctx, client, p)
 	if err != nil {
-		if errors.Is(err, nmiint.ErrCredentialsRejected) {
-			return nmiAuthDenialOutcome(intent, "read the vault before discarding it", err)
-		}
-		if isPermanentNMIV5Refusal(err) {
-			return intents.Terminal("read the vault before discarding it refused permanently: " + err.Error())
-		}
-		return intents.Retryable("read the vault before discarding it: " + err.Error())
+		return classifyNMIReadError(intent, "read the vault before discarding it", err)
 	}
 	if !present {
 		return intents.Succeeded(map[string]any{"already_absent": true, "vault_id": p.VaultID})
@@ -71,27 +62,24 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 }
 
 func vaultDiscardWriteOutcome(ctx context.Context, client *nmiint.NMIClient, intent gen.BillingAction, p intents.NMIVaultDiscardPayload, err error) intents.Outcome {
-	switch classifyNMIWriteError(err, nmiDestructiveWriteErrors|nmiWriteRefused) {
-	case nmiWriteReadOnly:
-		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-	case nmiWriteDisarmed:
-		return intents.UnprovenBeforeEffect(intent, "nmi vault discard held by posture gate: "+err.Error())
-	case nmiWriteCredentialsRejected:
-		return nmiAuthDenialOutcome(intent, "discard the vault", err)
-	case nmiWriteNotDispatched:
-		return intents.Retryable("discard the vault not dispatched: " + err.Error())
-	case nmiWriteRefused:
-		present, perr := vaultDiscardPresent(ctx, client, p)
-		if perr != nil {
-			return intents.Ambiguous("discard the vault refused; status check failed: " + perr.Error())
-		}
-		if !present {
-			return intents.Succeeded(map[string]any{"verified_absent": true, "vault_id": p.VaultID})
-		}
-		return intents.Terminal("discard the vault refused permanently by NMI: " + err.Error())
-	default:
-		return intents.Ambiguous("discard the vault: " + err.Error())
-	}
+	return ClassifyWriteOutcome(intent, err, nmiWriteOutcomeConfig{
+		Policy:         nmiDestructiveWriteErrors | nmiWriteRefused,
+		Action:         "discard the vault",
+		DisarmedPrefix: "nmi vault discard held by posture gate: ",
+		OnRefused: func(werr error) intents.Outcome {
+			present, perr := vaultDiscardPresent(ctx, client, p)
+			if perr != nil {
+				return intents.Ambiguous("discard the vault refused; status check failed: " + perr.Error())
+			}
+			if !present {
+				return intents.Succeeded(map[string]any{"verified_absent": true, "vault_id": p.VaultID})
+			}
+			return intents.Terminal("discard the vault refused permanently by NMI: " + werr.Error())
+		},
+		OnDefault: func(werr error) intents.Outcome {
+			return intents.Ambiguous("discard the vault: " + werr.Error())
+		},
+	})
 }
 
 func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
@@ -99,9 +87,9 @@ func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingA
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
-	client, err := h.client(ctx, intent)
-	if err != nil {
-		return intents.Ambiguous(err.Error())
+	client, early := armNMIIntentClientForVerify(ctx, h.Resolver, intent, "; cannot verify")
+	if early != nil {
+		return *early
 	}
 	present, err := vaultDiscardPresent(ctx, client, p)
 	switch {
@@ -111,17 +99,6 @@ func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingA
 		return intents.Retryable("the vault is still there; the discard did not apply")
 	}
 	return intents.Succeeded(map[string]any{"verified_absent": true, "vault_id": p.VaultID})
-}
-
-func (h *NMIVaultDiscardHandler) client(ctx context.Context, intent gen.BillingAction) (*nmiint.NMIClient, error) {
-	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
-	if err != nil {
-		return nil, fmt.Errorf("nmi rail not armable (fail closed): %w", err)
-	}
-	if !ok || client == nil {
-		return nil, fmt.Errorf("nmi rail is not armed for provider %q", intent.Rail)
-	}
-	return client, nil
 }
 
 func vaultDiscardPresent(ctx context.Context, client *nmiint.NMIClient, p intents.NMIVaultDiscardPayload) (bool, error) {

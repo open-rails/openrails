@@ -80,64 +80,18 @@ type stripeEventData struct {
 	PreviousAttributes json.RawMessage `json:"previous_attributes"`
 }
 
-type stripeInvoiceLineItem struct {
-	Period struct {
-		Start int64 `json:"start"`
-		End   int64 `json:"end"`
-	} `json:"period"`
-	Price struct {
-		ID string `json:"id"`
-	} `json:"price"`
-	// The 2026-04-22.preview API moved the price reference off the line item's
-	// `price` object into `pricing.price_details.price` (a bare id string).
-	Pricing struct {
-		PriceDetails struct {
-			Price string `json:"price"`
-		} `json:"price_details"`
-	} `json:"pricing"`
-}
-
+// stripeInvoice decodes the pinned Stripe API invoice webhook payload needed
+// to enqueue subscription convergence.
 type stripeInvoice struct {
-	ID string `json:"id"`
-	// Created is the invoice's creation time (Unix sec): the provider's
-	// transaction timestamp, recorded instead of the processing time.
-	Created       int64  `json:"created"`
-	Subscription  string `json:"subscription"`
-	Customer      string `json:"customer"`
-	CustomerEmail string `json:"customer_email"`
-	PaymentIntent string `json:"payment_intent"`
-	Charge        string `json:"charge"`
-	AmountPaid    int64  `json:"amount_paid"`
-	AmountDue     int64  `json:"amount_due"`
-	Currency      string `json:"currency"`
-	// BillingReason is Stripe's reason for the invoice; "subscription_update"
-	// marks a mid-cycle change whose total is prorated, not the list price.
-	BillingReason string            `json:"billing_reason"`
-	Metadata      map[string]string `json:"metadata"`
-	Lines         struct {
-		Data []stripeInvoiceLineItem `json:"data"`
-	} `json:"lines"`
-	SubscriptionDetails struct {
-		Metadata map[string]string `json:"metadata"`
-	} `json:"subscription_details"`
-	// The 2026-04-22.preview shape nests subscription details (the subscription
-	// id and the metadata propagated via subscription_data.metadata) under
-	// `parent`; it has no top-level `subscription`, `charge` or `payment_intent`.
+	ID     string `json:"id"`
 	Parent struct {
 		SubscriptionDetails struct {
-			Subscription string            `json:"subscription"`
-			Metadata     map[string]string `json:"metadata"`
+			Subscription string `json:"subscription"`
 		} `json:"subscription_details"`
 	} `json:"parent"`
 }
 
-// railSubscriptionID returns the Stripe subscription id, reading the
-// top-level field (classic/snapshot shape) and falling back to
-// parent.subscription_details.subscription (2026-04-22.preview shape).
 func (inv stripeInvoice) railSubscriptionID() string {
-	if id := strings.TrimSpace(inv.Subscription); id != "" {
-		return id
-	}
 	return strings.TrimSpace(inv.Parent.SubscriptionDetails.Subscription)
 }
 

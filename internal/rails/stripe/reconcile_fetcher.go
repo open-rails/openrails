@@ -137,208 +137,8 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 	chargeTxnEnd := len(snap.Transactions)
 
 	if len(subByID) > 0 {
-		invoiceExtra := url.Values{
-			"expand[]": {"data.payments", "data.amount_paid_off_stripe"},
-		}
-		invoiceParams := params
-		if params.SubscriptionID != "" {
-			// Single-subscription probes omit created bounds so older invoices
-			// settled late are never dropped.
-			invoiceParams = reconcile.FetchParams{CustomerID: params.CustomerID}
-			invoiceExtra.Set("subscription", params.SubscriptionID)
-		} else if !invoiceParams.Since.IsZero() {
-			// Shift created[gte] back to capture drafts pre-created before Since.
-			invoiceParams.Since = invoiceParams.Since.Add(-invoiceDraftLookback)
-		}
-		invoices, err := f.listRaw(ctx, "/v1/invoices", invoiceParams, invoiceExtra)
-		if err != nil {
-			return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
-		}
-		reader := &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
-		seenInvoices := make(map[string]bool, len(invoices))
-		unreadableByInv := map[string]int{}
-		unreadableCharges := map[string]bool{}
-		addUnreadableCharges := func(entry *reconcile.UnreadableBill, chargeIDs []string) {
-			for _, ch := range chargeIDs {
-				ch = strings.TrimSpace(ch)
-				if ch == "" {
-					continue
-				}
-				unreadableCharges[ch] = true
-				already := false
-				for _, existing := range entry.ChargeIDs {
-					if existing == ch {
-						already = true
-						break
-					}
-				}
-				if !already {
-					entry.ChargeIDs = append(entry.ChargeIDs, ch)
-				}
-			}
-		}
-		recordUnreadable := func(invID, subID string, chargeIDs []string, err error) {
-			invID = strings.TrimSpace(invID)
-			subID = strings.TrimSpace(subID)
-			if invID != "" {
-				if idx, ok := unreadableByInv[invID]; ok {
-					entry := &snap.UnreadableBills[idx]
-					if entry.SubscriptionID == "" {
-						entry.SubscriptionID = subID
-					}
-					addUnreadableCharges(entry, chargeIDs)
-					return
-				}
-			}
-			entry := reconcile.UnreadableBill{
-				InvoiceID:      invID,
-				SubscriptionID: subID,
-				Reason:         err.Error(),
-			}
-			addUnreadableCharges(&entry, chargeIDs)
-			snap.UnreadableBills = append(snap.UnreadableBills, entry)
-			if invID != "" {
-				unreadableByInv[invID] = len(snap.UnreadableBills) - 1
-			}
-		}
-		recordBill := func(bill StripeBill) error {
-			sub, ok := subByID[bill.SubscriptionID]
-			if !ok {
-				return nil
-			}
-			if bill.CustomerID != sub.CustomerID {
-				return fmt.Errorf("Stripe invoice %s belongs to another customer", bill.ID)
-			}
-			for _, payment := range bill.Payments {
-				if payment.ChargeID != "" {
-					if idx, found := txnIdxByChargeID[payment.ChargeID]; found {
-						copy := bill
-						snap.Transactions[idx].ProviderBill = &copy
-					}
-				}
-			}
-			snap.Transactions = append(snap.Transactions, StripeBillFact(bill))
-			return nil
-		}
-
-		for _, raw := range invoices {
-			invID, subID, status, err := stripeInvoiceHeader(raw)
-			if err != nil {
-				recordUnreadable(stripeID(raw), "", extractRawInvoiceChargeIDs(raw, chargeIdx), err)
-				continue
-			}
-			if status == "draft" {
-				continue
-			}
-			if params.SubscriptionID != "" && subID != params.SubscriptionID {
-				return nil, fmt.Errorf("Stripe finalized invoice history: Stripe invoice belongs to a different subscription")
-			}
-			if _, ok := subByID[subID]; !ok {
-				continue
-			}
-			if invID != "" {
-				if seenInvoices[invID] {
-					continue
-				}
-				seenInvoices[invID] = true
-			}
-			bill, err := reader.hydrateBill(ctx, raw, chargeIdx)
-			if err != nil {
-				if isStripeBillFatalError(ctx, err) {
-					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
-				}
-				recordUnreadable(invID, subID, extractRawInvoiceChargeIDs(raw, chargeIdx), err)
-				continue
-			}
-			if err := recordBill(bill); err != nil {
-				recordUnreadable(bill.ID, bill.SubscriptionID, extractBillChargeIDs(bill), err)
-				continue
-			}
-		}
-
-		// Check each subscription's already-expanded latest_invoice for
-		// long-retry, dunning, or off-stripe settlements whose invoice was
-		// created before the bulk invoice window.
-		for subID, rawInv := range subLatestInvoice {
-			invID, invSubID, status, created, finalizedAt, paidAt, err := stripeInvoiceActivity(rawInv)
-			if err != nil {
-				recordUnreadable(stripeID(rawInv), subID, extractRawInvoiceChargeIDs(rawInv, chargeIdx), err)
-				continue
-			}
-			if invID == "" || status == "draft" || seenInvoices[invID] {
-				continue
-			}
-			if invSubID != "" && invSubID != subID {
-				continue
-			}
-			if params.SubscriptionID == "" && !params.Since.IsZero() &&
-				!stripeInvoiceActivityInWindow(created, finalizedAt, paidAt, params.Since, params.Until) {
-				continue
-			}
-			seenInvoices[invID] = true
-			bill, err := reader.hydrateBill(ctx, rawInv, chargeIdx)
-			if err != nil {
-				if isStripeBillFatalError(ctx, err) {
-					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
-				}
-				recordUnreadable(invID, subID, extractRawInvoiceChargeIDs(rawInv, chargeIdx), err)
-				continue
-			}
-			if err := recordBill(bill); err != nil {
-				recordUnreadable(bill.ID, bill.SubscriptionID, extractBillChargeIDs(bill), err)
-				continue
-			}
-		}
-
-		// Close any remaining long-retry / dunning gap: if a succeeded charge
-		// for a subscription customer still lacks ProviderBill, resolve its
-		// invoice once via /v1/invoice_payments -> ReadBill.
-		for i := chargeTxnStart; i < chargeTxnEnd; i++ {
-			txn := snap.Transactions[i]
-			if txn.Type != reconcile.TransactionTypeSale || !txn.Success || txn.ProviderBill != nil {
-				continue
-			}
-			vc, ok := chargeIdx.byChargeID[txn.TransactionID]
-			if !ok || vc.Customer == "" || !subCustomers[vc.Customer] {
-				continue
-			}
-			if unreadableCharges[vc.ID] {
-				continue
-			}
-			invID, err := reader.findInvoiceIDForPayment(ctx, vc.ID, vc.PaymentIntentID)
-			if err != nil {
-				if isStripeBillFatalError(ctx, err) {
-					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
-				}
-				recordUnreadable("", "", []string{vc.ID}, err)
-				continue
-			}
-			if invID == "" {
-				continue
-			}
-			if idx, bad := unreadableByInv[invID]; bad {
-				addUnreadableCharges(&snap.UnreadableBills[idx], []string{vc.ID})
-				continue
-			}
-			if seenInvoices[invID] {
-				continue
-			}
-			seenInvoices[invID] = true
-			bill, err := reader.readBillWithCharges(ctx, invID, chargeIdx)
-			if err != nil {
-				if isStripeBillFatalError(ctx, err) {
-					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
-				}
-				recordUnreadable(invID, "", []string{vc.ID}, err)
-				continue
-			}
-			if params.SubscriptionID != "" && bill.SubscriptionID != params.SubscriptionID {
-				continue
-			}
-			if err := recordBill(bill); err != nil {
-				recordUnreadable(bill.ID, bill.SubscriptionID, []string{vc.ID}, err)
-				continue
-			}
+		if err := f.fetchAndAttachBills(ctx, params, snap, subByID, subCustomers, subLatestInvoice, chargeIdx, txnIdxByChargeID, chargeTxnStart, chargeTxnEnd); err != nil {
+			return nil, err
 		}
 	}
 
@@ -378,6 +178,236 @@ func stripeSubscriptionLatestInvoice(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return env.LatestInvoice
+}
+
+type stripeBillAttacher struct {
+	snap              *reconcile.RemoteSnapshot
+	reader            *HTTPStripeLivenessProber
+	subByID           map[string]reconcile.RemoteSubscription
+	txnIdxByChargeID  map[string]int
+	chargeIdx         *stripeChargeIndex
+	seenInvoices      map[string]bool
+	unreadableByInv   map[string]int
+	unreadableCharges map[string]bool
+}
+
+func (a *stripeBillAttacher) addUnreadableCharges(entry *reconcile.UnreadableBill, chargeIDs []string) {
+	for _, ch := range chargeIDs {
+		ch = strings.TrimSpace(ch)
+		if ch == "" {
+			continue
+		}
+		a.unreadableCharges[ch] = true
+		already := false
+		for _, existing := range entry.ChargeIDs {
+			if existing == ch {
+				already = true
+				break
+			}
+		}
+		if !already {
+			entry.ChargeIDs = append(entry.ChargeIDs, ch)
+		}
+	}
+}
+
+func (a *stripeBillAttacher) recordUnreadable(invID, subID string, chargeIDs []string, err error) {
+	invID = strings.TrimSpace(invID)
+	subID = strings.TrimSpace(subID)
+	if invID != "" {
+		if idx, ok := a.unreadableByInv[invID]; ok {
+			entry := &a.snap.UnreadableBills[idx]
+			if entry.SubscriptionID == "" {
+				entry.SubscriptionID = subID
+			}
+			a.addUnreadableCharges(entry, chargeIDs)
+			return
+		}
+	}
+	entry := reconcile.UnreadableBill{
+		InvoiceID:      invID,
+		SubscriptionID: subID,
+		Reason:         err.Error(),
+	}
+	a.addUnreadableCharges(&entry, chargeIDs)
+	a.snap.UnreadableBills = append(a.snap.UnreadableBills, entry)
+	if invID != "" {
+		a.unreadableByInv[invID] = len(a.snap.UnreadableBills) - 1
+	}
+}
+
+func (a *stripeBillAttacher) attachBill(bill StripeBill, fallbackCharges []string) {
+	sub, ok := a.subByID[bill.SubscriptionID]
+	if !ok {
+		return
+	}
+	if bill.CustomerID != sub.CustomerID {
+		charges := fallbackCharges
+		if len(charges) == 0 {
+			charges = extractBillChargeIDs(bill)
+		}
+		a.recordUnreadable(bill.ID, bill.SubscriptionID, charges, fmt.Errorf("Stripe invoice %s belongs to another customer", bill.ID))
+		return
+	}
+	for _, payment := range bill.Payments {
+		if payment.ChargeID != "" {
+			if idx, found := a.txnIdxByChargeID[payment.ChargeID]; found {
+				copy := bill
+				a.snap.Transactions[idx].ProviderBill = &copy
+			}
+		}
+	}
+	a.snap.Transactions = append(a.snap.Transactions, StripeBillFact(bill))
+}
+
+func (a *stripeBillAttacher) hydrateAndAttachBill(ctx context.Context, raw json.RawMessage, invID, subID string) error {
+	bill, err := a.reader.hydrateBill(ctx, raw, a.chargeIdx)
+	if err != nil {
+		if isStripeBillFatalError(ctx, err) {
+			return fmt.Errorf("Stripe finalized invoice history: %w", err)
+		}
+		a.recordUnreadable(invID, subID, extractRawInvoiceChargeIDs(raw, a.chargeIdx), err)
+		return nil
+	}
+	a.attachBill(bill, nil)
+	return nil
+}
+
+func (f *Fetcher) fetchAndAttachBills(
+	ctx context.Context,
+	params reconcile.FetchParams,
+	snap *reconcile.RemoteSnapshot,
+	subByID map[string]reconcile.RemoteSubscription,
+	subCustomers map[string]bool,
+	subLatestInvoice map[string]json.RawMessage,
+	chargeIdx *stripeChargeIndex,
+	txnIdxByChargeID map[string]int,
+	chargeTxnStart, chargeTxnEnd int,
+) error {
+	invoiceExtra := url.Values{
+		"expand[]": {"data.payments", "data.amount_paid_off_stripe"},
+	}
+	invoiceParams := params
+	if params.SubscriptionID != "" {
+		// Single-subscription probes omit created bounds so older invoices
+		// settled late are never dropped.
+		invoiceParams = reconcile.FetchParams{CustomerID: params.CustomerID}
+		invoiceExtra.Set("subscription", params.SubscriptionID)
+	} else if !invoiceParams.Since.IsZero() {
+		// Shift created[gte] back to capture drafts pre-created before Since.
+		invoiceParams.Since = invoiceParams.Since.Add(-invoiceDraftLookback)
+	}
+	invoices, err := f.listRaw(ctx, "/v1/invoices", invoiceParams, invoiceExtra)
+	if err != nil {
+		return fmt.Errorf("Stripe finalized invoice history: %w", err)
+	}
+	attacher := &stripeBillAttacher{
+		snap:              snap,
+		reader:            &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()},
+		subByID:           subByID,
+		txnIdxByChargeID:  txnIdxByChargeID,
+		chargeIdx:         chargeIdx,
+		seenInvoices:      make(map[string]bool, len(invoices)),
+		unreadableByInv:   map[string]int{},
+		unreadableCharges: map[string]bool{},
+	}
+
+	for _, raw := range invoices {
+		invID, subID, status, err := stripeInvoiceHeader(raw)
+		if err != nil {
+			attacher.recordUnreadable(stripeID(raw), "", extractRawInvoiceChargeIDs(raw, chargeIdx), err)
+			continue
+		}
+		if status == "draft" {
+			continue
+		}
+		if params.SubscriptionID != "" && subID != params.SubscriptionID {
+			return fmt.Errorf("Stripe finalized invoice history: Stripe invoice belongs to a different subscription")
+		}
+		if _, ok := subByID[subID]; !ok {
+			continue
+		}
+		if invID != "" {
+			if attacher.seenInvoices[invID] {
+				continue
+			}
+			attacher.seenInvoices[invID] = true
+		}
+		if err := attacher.hydrateAndAttachBill(ctx, raw, invID, subID); err != nil {
+			return err
+		}
+	}
+
+	// Check each subscription's already-expanded latest_invoice for
+	// long-retry, dunning, or off-stripe settlements whose invoice was
+	// created before the bulk invoice window.
+	for subID, rawInv := range subLatestInvoice {
+		invID, invSubID, status, created, finalizedAt, paidAt, err := stripeInvoiceActivity(rawInv)
+		if err != nil {
+			attacher.recordUnreadable(stripeID(rawInv), subID, extractRawInvoiceChargeIDs(rawInv, chargeIdx), err)
+			continue
+		}
+		if invID == "" || status == "draft" || attacher.seenInvoices[invID] {
+			continue
+		}
+		if invSubID != "" && invSubID != subID {
+			continue
+		}
+		if params.SubscriptionID == "" && !params.Since.IsZero() &&
+			!stripeInvoiceActivityInWindow(created, finalizedAt, paidAt, params.Since, params.Until) {
+			continue
+		}
+		attacher.seenInvoices[invID] = true
+		if err := attacher.hydrateAndAttachBill(ctx, rawInv, invID, subID); err != nil {
+			return err
+		}
+	}
+
+	// Close any remaining long-retry / dunning gap: if a succeeded charge
+	// for a subscription customer still lacks ProviderBill, resolve its
+	// invoice once via /v1/invoice_payments -> ReadBill.
+	for i := chargeTxnStart; i < chargeTxnEnd; i++ {
+		txn := snap.Transactions[i]
+		if txn.Type != reconcile.TransactionTypeSale || !txn.Success || txn.ProviderBill != nil {
+			continue
+		}
+		vc, ok := chargeIdx.byChargeID[txn.TransactionID]
+		if !ok || vc.Customer == "" || !subCustomers[vc.Customer] || attacher.unreadableCharges[vc.ID] {
+			continue
+		}
+		invID, err := attacher.reader.findInvoiceIDForPayment(ctx, vc.ID, vc.PaymentIntentID)
+		if err != nil {
+			if isStripeBillFatalError(ctx, err) {
+				return fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			attacher.recordUnreadable("", "", []string{vc.ID}, err)
+			continue
+		}
+		if invID == "" {
+			continue
+		}
+		if idx, bad := attacher.unreadableByInv[invID]; bad {
+			attacher.addUnreadableCharges(&snap.UnreadableBills[idx], []string{vc.ID})
+			continue
+		}
+		if attacher.seenInvoices[invID] {
+			continue
+		}
+		attacher.seenInvoices[invID] = true
+		bill, err := attacher.reader.readBillWithCharges(ctx, invID, chargeIdx)
+		if err != nil {
+			if isStripeBillFatalError(ctx, err) {
+				return fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			attacher.recordUnreadable(invID, "", []string{vc.ID}, err)
+			continue
+		}
+		if params.SubscriptionID != "" && bill.SubscriptionID != params.SubscriptionID {
+			continue
+		}
+		attacher.attachBill(bill, []string{vc.ID})
+	}
+	return nil
 }
 
 // isStripeBillFatalError reports errors that affect the whole PSP read
@@ -765,14 +795,12 @@ func (e *APIError) Is(target error) bool {
 }
 
 type stripeSubscriptionJSON struct {
-	ID                 string `json:"id"`
-	Status             string `json:"status"`
-	Customer           string `json:"customer"`
-	CancelAtPeriodEnd  bool   `json:"cancel_at_period_end"`
-	CurrentPeriodStart int64  `json:"current_period_start"`
-	CurrentPeriodEnd   int64  `json:"current_period_end"`
-	Currency           string `json:"currency"`
-	Items              struct {
+	ID                string `json:"id"`
+	Status            string `json:"status"`
+	Customer          string `json:"customer"`
+	CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
+	Currency          string `json:"currency"`
+	Items             struct {
 		Data []struct {
 			CurrentPeriodStart int64 `json:"current_period_start"`
 			CurrentPeriodEnd   int64 `json:"current_period_end"`
@@ -848,7 +876,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscript
 		}
 		sub.EndReason = StripeEndReason(s.CancellationDetails.Reason)
 	}
-	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
+	var periodStart, periodEnd int64
 	sub.Items = len(s.Items.Data)
 	if len(s.Items.Data) > 0 {
 		item := s.Items.Data[0]
@@ -857,12 +885,8 @@ func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscript
 		if sub.Currency == "" {
 			sub.Currency = strings.ToUpper(item.Price.Currency)
 		}
-		if periodStart == 0 {
-			periodStart = item.CurrentPeriodStart
-		}
-		if periodEnd == 0 {
-			periodEnd = item.CurrentPeriodEnd
-		}
+		periodStart = item.CurrentPeriodStart
+		periodEnd = item.CurrentPeriodEnd
 	}
 	if periodStart > 0 {
 		t := time.Unix(periodStart, 0).UTC()

@@ -68,22 +68,7 @@ func (*StripeCancelAdapter) Rail() string { return string(models.RailStripe) }
 
 func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	if intent.SubscriptionID == nil {
-		psid, err := unlinkedStripeCancelTarget(intent)
-		if err != nil {
-			return intents.SupersededBy(err.Error()), nil
-		}
-		if h.DB != nil && intent.PspID != nil {
-			sub, err := h.DB.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
-				MerchantID: intent.MerchantID, PspID: *intent.PspID, Rail: string(models.RailStripe), RailSubscriptionID: psid,
-			})
-			if err == nil && models.SubscriptionStatus(sub.Status).Live() {
-				return intents.SupersededBy("unlinked schedule was adopted as a live local subscription"), nil
-			}
-			if err != nil && !db.IsNotFound(err) {
-				return intents.Relevance{}, err
-			}
-		}
-		return intents.StillRelevant(), nil
+		return intents.CheckUnlinkedCancelRelevance(ctx, h.DB, intent, models.RailStripe, unlinkedStripeCancelTarget)
 	}
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
@@ -95,97 +80,160 @@ func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 		var payload intents.StripeCancelPayload
 		_ = json.Unmarshal(intent.Payload, &payload)
-		if h.DB != nil && payload.DisputeID != "" {
-			active, reason, derr := intents.DisputeCancelActive(ctx, h.DB.Gen(ctx), intent.MerchantID, payload.DisputeID)
-			if derr != nil {
-				return intents.Relevance{}, derr
-			}
-			if active {
-				return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
-			}
-			if reason != "" {
-				return intents.SupersededBy(reason), nil
-			}
-		}
-		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s)", sub.Status)), nil
+		return intents.DisputeCancelRelevance(
+			ctx, h.DB, intent, payload.DisputeID,
+			fmt.Sprintf("subscription no longer canceled (status=%s)", sub.Status),
+			func() (intents.Relevance, error) { return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock) },
+		)
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
 }
 
-func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
-	if err != nil {
-		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
-	}
-	var sub *models.Subscription
-	var psid string
-	if intent.SubscriptionID == nil {
-		psid, err = unlinkedStripeCancelTarget(intent)
-		if err != nil {
-			return intents.ParkedBeforeEffect(err.Error())
-		}
-	} else {
-		sub, err = h.loadSubscription(ctx, intent)
-		if err != nil {
-			return intents.Retryable("load subscription: " + err.Error())
-		}
-		psid = strings.TrimSpace(sub.RailSubscriptionID)
-	}
-	if psid == "" {
-		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
-	}
-	rec, err := h.probe(ctx, key, psid)
-	if err != nil {
-		if errors.Is(err, stripeapi.ErrKeyRefused) {
-			if intent.Attempts >= stripeCancelDenialMaxAttempts {
-				return intents.Terminal("stripe read before cancel refused credentials after bounded retries: " + err.Error())
-			}
-			return intents.Retryable("stripe read before cancel refused credentials: " + err.Error())
-		}
-		return intents.Retryable("stripe read before cancel failed: " + err.Error())
-	}
-	if stripeBillingStopped(rec) {
-		return h.stopped(ctx, intent, psid, stripeCancelEvidence(psid, rec, false))
-	}
+type stripeCancelTarget struct {
+	key        string
+	psid       string
+	sub        *models.Subscription
+	lastRecord StripeLivenessRecord
+}
 
+func (h *StripeCancelAdapter) cancelSpec() intents.CancelSpec[*stripeCancelTarget] {
+	var spec intents.CancelSpec[*stripeCancelTarget]
+	spec = intents.CancelSpec[*stripeCancelTarget]{
+		DB:                   h.DB,
+		Clock:                h.Clock,
+		ProbeVerifyErrPrefix: "stripe read failed: ",
+		StillActiveMsg:       "subscription still billing at Stripe; cancel verified not applied",
+		Prepare: func(ctx context.Context, intent gen.BillingAction) (*stripeCancelTarget, *intents.Outcome) {
+			_, key, err := RequireStripeSecretKey(ctx, h.Rails)
+			if err != nil {
+				out := intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
+				return nil, &out
+			}
+			t := &stripeCancelTarget{key: key}
+			if intent.SubscriptionID == nil {
+				t.psid, err = unlinkedStripeCancelTarget(intent)
+				if err != nil {
+					out := intents.ParkedBeforeEffect(err.Error())
+					return nil, &out
+				}
+			} else {
+				t.sub, err = h.loadSubscription(ctx, intent)
+				if err != nil {
+					out := intents.Retryable("load subscription: " + err.Error())
+					return nil, &out
+				}
+				t.psid = strings.TrimSpace(t.sub.RailSubscriptionID)
+			}
+			if t.psid == "" {
+				out := intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
+				return nil, &out
+			}
+			return t, nil
+		},
+		PrepareVerify: func(ctx context.Context, intent gen.BillingAction) (*stripeCancelTarget, *intents.Outcome) {
+			_, key, err := RequireStripeSecretKey(ctx, h.Rails)
+			if err != nil {
+				out := intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
+				return nil, &out
+			}
+			t := &stripeCancelTarget{key: key}
+			if intent.SubscriptionID == nil {
+				t.psid, err = unlinkedStripeCancelTarget(intent)
+				if err != nil {
+					out := intents.Ambiguous("decode target: " + err.Error())
+					return nil, &out
+				}
+			} else {
+				t.sub, err = h.loadSubscription(ctx, intent)
+				if err != nil {
+					out := intents.Ambiguous("load subscription: " + err.Error())
+					return nil, &out
+				}
+				t.psid = strings.TrimSpace(t.sub.RailSubscriptionID)
+			}
+			if t.psid == "" {
+				out := intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
+				return nil, &out
+			}
+			return t, nil
+		},
+		Probe: func(ctx context.Context, _ gen.BillingAction, t *stripeCancelTarget, viaVerifier bool) (bool, map[string]any, error) {
+			rec, err := h.probe(ctx, t.key, t.psid)
+			if err != nil {
+				return false, nil, err
+			}
+			t.lastRecord = rec
+			if stripeBillingStopped(rec) {
+				return true, stripeCancelEvidence(t.psid, rec, viaVerifier), nil
+			}
+			return false, nil, nil
+		},
+		ClassifyProbeErr: func(intent gen.BillingAction, err error) intents.Outcome {
+			if errors.Is(err, stripeapi.ErrKeyRefused) {
+				if intent.Attempts >= stripeCancelDenialMaxAttempts {
+					return intents.Terminal("stripe read before cancel refused credentials after bounded retries: " + err.Error())
+				}
+				return intents.Retryable("stripe read before cancel refused credentials: " + err.Error())
+			}
+			return intents.Retryable("stripe read before cancel failed: " + err.Error())
+		},
+		BeforeWrite: func(ctx context.Context, intent gen.BillingAction, t *stripeCancelTarget) *intents.Outcome {
+			method, _, _ := stripeCancelRequest(intent, t.sub, t.lastRecord)
+			if method == http.MethodDelete && h.DB != nil && intents.WaitsOnArmingForImmediateDelete(intent) {
+				c, cerr := (controls.View{DB: h.DB}).Get(ctx, intent.MerchantID)
+				if cerr != nil {
+					out := intents.ParkedBeforeEffect("merchant controls unreadable; refusing immediate Stripe delete: " + cerr.Error())
+					return &out
+				}
+				if !c.DestructiveArmed {
+					out := intents.BeforeEffect(intents.Blocked(holds.Control(
+						intent.MerchantID,
+						incidents.ControlDisarmed,
+						holds.DisarmedPrefix+intent.MerchantID.String()+": immediate Stripe subscription delete waits on destructive arming",
+					)))
+					return &out
+				}
+			}
+			if method == http.MethodDelete && t.sub != nil && t.sub.CancelAtPeriodEnd {
+				finalized, err := h.finalizePeriodEndCancelBeforeDelete(ctx, t.sub, timeutil.FirstClock(h.Clock).Now().UTC())
+				if err != nil {
+					out := intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
+					return &out
+				}
+				if !finalized {
+					out := intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
+					return &out
+				}
+			}
+			return nil
+		},
+		Write: func(ctx context.Context, intent gen.BillingAction, t *stripeCancelTarget) (map[string]any, *intents.Outcome) {
+			method, form, op := stripeCancelRequest(intent, t.sub, t.lastRecord)
+			status, code, msg, err := h.write(ctx, t.key, method, t.psid, form, intent.IdempotencyKey+":"+op)
+			out := h.classifyCancelWrite(ctx, intent, t.key, t.psid, op, status, code, msg, err)
+			return nil, &out
+		},
+		Finalize: func(ctx context.Context, intent gen.BillingAction, t *stripeCancelTarget, evidence map[string]any) intents.Outcome {
+			return h.stopped(ctx, intent, t.psid, evidence)
+		},
+	}
+	return spec
+}
+
+func stripeCancelRequest(intent gen.BillingAction, sub *models.Subscription, rec StripeLivenessRecord) (method string, form url.Values, op string) {
 	var payload intents.StripeCancelPayload
 	_ = json.Unmarshal(intent.Payload, &payload)
-
-	method, form, op := http.MethodDelete, url.Values(nil), "end"
 	if sub != nil {
 		chargeback := sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback
 		if (sub.CancelAtPeriodEnd || chargeback || payload.Reversible) && (rec.Status == "active" || rec.Status == "trialing") {
-			method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
+			return http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
 		}
 	}
-	if method == http.MethodDelete && h.DB != nil && intents.WaitsOnArmingForImmediateDelete(intent) {
-		c, cerr := (controls.View{DB: h.DB}).Get(ctx, intent.MerchantID)
-		if cerr != nil {
-			return intents.ParkedBeforeEffect("merchant controls unreadable; refusing immediate Stripe delete: " + cerr.Error())
-		}
-		if !c.DestructiveArmed {
-			return intents.BeforeEffect(intents.Blocked(holds.Control(
-				intent.MerchantID,
-				incidents.ControlDisarmed,
-				holds.DisarmedPrefix+intent.MerchantID.String()+": immediate Stripe subscription delete waits on destructive arming",
-			)))
-		}
-	}
-	if method == http.MethodDelete && sub != nil && sub.CancelAtPeriodEnd {
-		finalized, err := h.finalizePeriodEndCancelBeforeDelete(ctx, sub, timeutil.FirstClock(h.Clock).Now().UTC())
-		if err != nil {
-			return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
-		}
-		if !finalized {
-			return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
-		}
-	}
-	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)
-	if err != nil {
-		return intents.ParkedBeforeEffect(err.Error())
-	}
-	status, code, msg, err := h.write(ctx, key, method, psid, form, intent.IdempotencyKey+":"+op)
-	return h.classifyCancelWrite(ctx, intent, key, psid, op, status, code, msg, err)
+	return http.MethodDelete, nil, "end"
+}
+
+func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	return intents.VerifyThenExecuteCancel(ctx, intent, h.cancelSpec())
 }
 
 func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent gen.BillingAction, key, psid, op string, status int, code, msg string, err error) intents.Outcome {
@@ -211,19 +259,13 @@ func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent ge
 		}
 		return intents.Retryable(fmt.Sprintf("stripe refused the cancel (%d): %s", status, msg))
 	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict:
-		// A deterministic 4xx refusal (400/404/422) may reflect a concurrent
-		// cancel; re-read once to settle if stopped. If the re-read itself
-		// fails, stay Ambiguous so the verifier resolves it; only fail
-		// terminally once confirmed still billing. HTTP 409 Conflict
-		// (idempotency_key_in_use) stays Ambiguous via default.
-		rec, perr := h.probe(ctx, key, psid)
-		if perr != nil {
-			return intents.Ambiguous(fmt.Sprintf("stripe cancel answered %d; status check failed: %v", status, perr))
-		}
-		if stripeBillingStopped(rec) {
-			return h.stopped(ctx, intent, psid, stripeCancelEvidence(psid, rec, false))
-		}
-		return intents.Terminal(fmt.Sprintf("stripe refused the cancel (%d): %s", status, msg))
+		return intents.SettleCancelRefusal(
+			ctx, intent, h.cancelSpec(), &stripeCancelTarget{key: key, psid: psid},
+			func(perr error) string {
+				return fmt.Sprintf("stripe cancel answered %d; status check failed: %v", status, perr)
+			},
+			fmt.Sprintf("stripe refused the cancel (%d): %s", status, msg),
+		)
 	default:
 		// A 5xx, 408, or 409 may have applied; the verifier's read decides.
 		return intents.Ambiguous(fmt.Sprintf("stripe cancel answered %d: %s", status, msg))
@@ -233,34 +275,7 @@ func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent ge
 // Verify reads: billing stopped is success; still billing means the cancel
 // definitely did not apply and may be retried.
 func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
-	if err != nil {
-		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
-	}
-	var psid string
-	if intent.SubscriptionID == nil {
-		psid, err = unlinkedStripeCancelTarget(intent)
-		if err != nil {
-			return intents.Ambiguous("decode target: " + err.Error())
-		}
-	} else {
-		sub, err := h.loadSubscription(ctx, intent)
-		if err != nil {
-			return intents.Ambiguous("load subscription: " + err.Error())
-		}
-		psid = strings.TrimSpace(sub.RailSubscriptionID)
-	}
-	if psid == "" {
-		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
-	}
-	rec, err := h.probe(ctx, key, psid)
-	if err != nil {
-		return intents.Ambiguous("stripe read failed: " + err.Error())
-	}
-	if stripeBillingStopped(rec) {
-		return h.stopped(ctx, intent, psid, stripeCancelEvidence(psid, rec, true))
-	}
-	return intents.Retryable("subscription still billing at Stripe; cancel verified not applied")
+	return intents.VerifyCancel(ctx, intent, h.cancelSpec())
 }
 
 // stopped releases the slot the canceled subscription held while Stripe could
