@@ -291,6 +291,29 @@ func TestUsageCounting(t *testing.T) {
 		conn.down.Store(false)
 	})
 
+	t.Run("OR-J24-S261/a-first-usage-sync-whose-account-opening-times-out-answers-retryable", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 1)
+		table := pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()
+		fn := pgx.Identifier{w.schema, "timeout_usage_account"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE SQLSTATE '25P04' USING MESSAGE = 'critical transaction timeout'; END $$;
+CREATE TRIGGER timeout_usage_account BEFORE INSERT ON %s FOR EACH STATEMENT EXECUTE FUNCTION %s()`, fn, table, fn))
+		require.NoError(t, err)
+
+		customer := billing.CustomerID(uuid.New())
+		params := billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "first-use", 1)}}
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", params)
+		requireUnavailable(t, err)
+		const events = "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"
+		require.Zero(t, storeCount(t, w, events), "the timed-out sync took no events")
+
+		_, err = w.pool.Exec(t.Context(), "DROP TRIGGER timeout_usage_account ON "+table)
+		require.NoError(t, err)
+		resendUsage(t, w.alpha, params.SessionID, params.Events...)
+		require.EqualValues(t, 1, storeCount(t, w, events), "the retry took the event once")
+	})
+
 	t.Run("OR-J24-S151/a-returning-customers-syncs-after-a-posting-do-not-wait-on-each-other", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		walletMeter(t, w.alpha, 100)
@@ -392,7 +415,7 @@ func TestUsageCounting(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S231/a-syncs-views-in-dollars-with-a-dollar-credit-allowance-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
-		w, counter, views := creditViews(t)
+		w, counter, views := creditViews(t, false)
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
@@ -404,11 +427,10 @@ func TestUsageCounting(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S238/views-just-after-a-credit-week-ends-run-the-same-statements-for-ten-customers-as-for-a-thousand", func(t *testing.T) {
-		w, counter, views := creditViews(t)
-		// A minute after the first customer's own week ends, before its
-		// posting issues its grant, its view counts the ended week's credit
-		// owed against its unposted usage: read once for every customer,
-		// whatever each one's week.
+		w, counter, views := creditViews(t, true)
+		// A posting backlog keeps six days of hourly resets unposted. The
+		// small batch reads ten distinct ended weeks, the large batch reads
+		// hundreds of ended weeks across several cutoff query chunks.
 		w.clock.advanceTo(nextReset(t, w, views[0].CustomerID, "1 week").Add(time.Minute))
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
@@ -670,8 +692,9 @@ const UsageGrace = time.Hour
 // creditViews is a world counting its statements where a thousand customers
 // and one more each used dollars this week, which a credit allowance gives
 // every customer beside its dollar line; and a view of each customer's, the
-// extra one last.
-func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams) {
+// extra one last. For a backlog, spread resets over the 168 hourly phases,
+// starting with the reset six days out.
+func creditViews(t *testing.T, backlog bool) (*world, *statementCounter, []billing.ViewParams) {
 	t.Helper()
 	counter := &statementCounter{}
 	w := newWorld(t, traced(t, counter), func(w *world) {
@@ -687,11 +710,31 @@ func creditViews(t *testing.T) (*world, *statementCounter, []billing.ViewParams)
 	// A thousand customers, and one more whose view comes first.
 	customers := make([]billing.CustomerID, billing.MaxSyncViews+1)
 	used := make([]billing.UsageEvent, len(customers))
+	at := w.clock.Now()
 	for i := range customers {
 		customers[i] = billing.CustomerID(uuid.New())
+		if backlog {
+			const weekHours = 7 * 24
+			end := at.Truncate(time.Hour).Add(time.Duration(6*24-i%weekHours) * time.Hour)
+			if !end.After(at) {
+				end = end.Add(weekHours * time.Hour)
+			}
+			for {
+				if _, reset := customerWindow(t, customers[i], "1 week", at); reset.Equal(end) {
+					break
+				}
+				customers[i] = billing.CustomerID(uuid.New())
+			}
+		}
 		used[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
 	}
-	settleUsage(t, w.alpha, newStream(), used...)
+	// Seed in smaller transactions so opening every fresh account at once
+	// does not consume a sync's budget before the view counts begin.
+	stream := newStream()
+	for batch := range slices.Chunk(used, 250) {
+		settleUsage(t, w.alpha, stream, batch...)
+	}
+	balancesChecked(t, w)
 	views := make([]billing.ViewParams, len(customers))
 	for i, c := range customers {
 		views[i] = billing.ViewParams{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: ptr("compute")}
