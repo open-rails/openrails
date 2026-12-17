@@ -426,6 +426,10 @@ type stage1State struct {
 	importCAPE                 bool
 	bookCutover                time.Time
 	bookAccessEnd              *time.Time
+
+	paymentMethodCleared bool
+	quantityCleared      bool
+	pendingClearDecision string
 }
 
 type pendingMeta struct {
@@ -449,6 +453,7 @@ func resolveStage1(ci canonicalInput) stage1State {
 		providerAccessDefaultSnapshot: ci.in.PriceCadence.ProviderAccessDefault,
 		takeoverActive:                ci.in.Controls.TakeoverInFlight,
 		oldRailSubIDs:                 make(map[string]bool),
+		pendingClearDecision:          "canceled",
 	}
 
 	var pMeta *pendingMeta
@@ -463,9 +468,14 @@ func resolveStage1(ci canonicalInput) stage1State {
 
 	rp := railPolicyFor(st.collectionPolicy, st.rail)
 
-	// Non-engine calendar anchor is disallowed by DB invariant.
+	// Non-engine calendar anchor is disallowed by DB invariant; hourly prices
+	// never carry a calendar anchor.
 	if !rp.isEngine() {
 		st.calendarAnchorAt = nil
+	} else if st.priceID != uuid.Nil && ci.in.PriceCadences != nil {
+		if pc, ok := ci.in.PriceCadences[st.priceID]; ok && pc.CycleMonths == 0 && pc.CycleHours > 0 {
+			st.calendarAnchorAt = nil
+		}
 	}
 	if st.providerAccessDefaultSnapshot {
 		st.accessDurationHoursSnapshot = nil
@@ -532,6 +542,7 @@ func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time
 			}
 			if p.PaymentMethodID != nil {
 				st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+				st.paymentMethodCleared = false
 			}
 		}
 	case FactImportDeclared:
@@ -613,6 +624,7 @@ func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time
 		if p := f.PlanChange; p != nil {
 			if p.PriceID != uuid.Nil {
 				st.priceID = p.PriceID
+				st.quantityCleared = p.Quantity == nil
 			}
 			if p.ProductID != uuid.Nil {
 				st.productID = p.ProductID
@@ -631,6 +643,7 @@ func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time
 			}
 		}
 	case FactScheduledChangeSet:
+		st.pendingClearDecision = "canceled"
 		if p := f.ScheduledChange; p != nil {
 			createdAt := p.CreatedAt
 			if createdAt.IsZero() {
@@ -658,9 +671,14 @@ func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time
 			}
 		}
 	case FactScheduledChangeCanceled:
+		st.pendingClearDecision = "canceled"
 		st.pending = nil
 		*pMeta = nil
 	case FactScheduledChangeApplied:
+		st.pendingClearDecision = "applied"
+		if f.ScheduledChange != nil && f.ScheduledChange.PriceID != uuid.Nil {
+			st.quantityCleared = f.ScheduledChange.Quantity == nil
+		}
 		applyScheduledChangeAppliedFact(st, *pMeta, f.ScheduledChange)
 		st.pending = nil
 		*pMeta = nil
@@ -668,9 +686,11 @@ func applyStage1Fact(st *stage1State, pMeta **pendingMeta, latestOpeningAt *time
 		if p := f.PaymentMethod; p != nil {
 			if p.PaymentMethodID != nil {
 				st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+				st.paymentMethodCleared = false
 				st.awaitingMethodOpening = false
 			} else if p.Clear {
 				st.paymentMethodID = nil
+				st.paymentMethodCleared = true
 			}
 			if p.Replaced {
 				st.activeAdvice = ""
@@ -732,6 +752,7 @@ func applyTakeoverFact(st *stage1State, f Fact) {
 		}
 		if p.PaymentMethodID != nil {
 			st.paymentMethodID = cloneUUIDPtr(p.PaymentMethodID)
+			st.paymentMethodCleared = false
 		}
 		return
 	}

@@ -29,7 +29,9 @@ import (
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -55,6 +57,11 @@ type ReprojectOptions struct {
 	IgnorePSPStale bool
 	// MerchantContext optionally reuses preloaded merchant derivation inputs.
 	MerchantContext *subscriptionderive.MerchantContext
+	// FailureContext, when non-nil, carries caller-supplied failure context
+	// (prepared renewal amount, declined card ref, failure code/reason) so
+	// FailMembership delegates notices, card refresh, and end-reason metadata
+	// directly through ReprojectAndSync.
+	FailureContext *FailMembershipParams
 }
 
 // ReprojectOutcome summarizes one ReprojectAndSync run.
@@ -159,9 +166,19 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 	} else {
 		repo = NewSubscriptionRepo(txdb)
 	}
-	before, err := repo.GetByIDForUpdate(ctx, subID)
+	lockedRow, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
+		MerchantID: mid.UUID(),
+		ID:         subID,
+	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ReprojectOutcome{}, ErrSubscriptionNotFound
+		}
 		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: lock subscription %s: %w", subID, err)
+	}
+	before, err := repo.oneWithDetails(ctx, lockedRow)
+	if err != nil {
+		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: load subscription details %s: %w", subID, err)
 	}
 
 	fromDunning := dunningStateOf(before)
@@ -230,38 +247,30 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		mc.SetPSPNotStale(before.PspID)
 	}
 
-	// Pre-derive in memory under the held locks so we can sync the open renewal
-	// invoice dunning case BEFORE subscriptionlog.UpdateAt runs (letting
-	// subscriptionlog.Changed derive to_dunning_state directly from billing.invoices).
-	lockedRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
-		MerchantID: before.MerchantID,
-		ID:         before.ID,
-	})
-	if err != nil {
-		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: read locked row %s: %w", before.ID, err)
-	}
+	// Single-pass load & derive under the held locks: load inputs once, derive
+	// once, sync the open renewal dunning case before updating the shadow row,
+	// and apply the derived diff directly via ApplyDerivedInTx without a second
+	// DB load or Derive pass.
 	inputs, err := subscriptionderive.LoadBatchInputs(ctx, q, before.MerchantID, []gen.BillingSubscription{lockedRow}, now, mc)
 	if err != nil {
 		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: load inputs for %s: %w", before.ID, err)
 	}
-	preDerived := subscriptionderive.Derive(inputs[0])
-	if invErr := subscriptionderive.ValidateDerivedInvariants(preDerived); invErr != nil {
-		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: invariant validation failed for %s: %w", before.ID, invErr)
-	}
+	subscriptionlog.NormalizeInput(&inputs[0])
+	derived := subscriptionderive.Derive(inputs[0])
 
 	// Apply a due scheduled tier change on a provider-run NMI renewal before
-	// ReprojectInTx projects the row, so the renewed period adopts the new
-	// tier/price and the renewal notice names the tier change.
+	// projecting the row, so the renewed period adopts the new tier/price and
+	// the renewal notice names the tier change.
 	var scheduledFrom, scheduledTo *models.Product
 	if before.Pending != nil &&
 		before.CollectionPolicy != models.CollectionPolicyEngine &&
 		rails.IsNMI(before.Rail) &&
-		preDerived.Status.Live() &&
-		preDerived.CurrentPeriodStartsAt != nil &&
-		preDerived.CurrentPeriodEndsAt != nil &&
+		derived.Status.Live() &&
+		derived.CurrentPeriodStartsAt != nil &&
+		derived.CurrentPeriodEndsAt != nil &&
 		before.CurrentPeriodEndsAt != nil &&
-		preDerived.CurrentPeriodEndsAt.After(*before.CurrentPeriodEndsAt) &&
-		before.Pending.IsDue(*preDerived.CurrentPeriodStartsAt) &&
+		derived.CurrentPeriodEndsAt.After(*before.CurrentPeriodEndsAt) &&
+		before.Pending.IsDue(*derived.CurrentPeriodStartsAt) &&
 		before.Pending.FromPriceID == before.PriceID {
 		newPrice, perr := catalog.NewPriceService(txdb).GetByID(ctx, before.Pending.PriceID)
 		if perr != nil {
@@ -288,7 +297,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			FactType:       subscriptionlog.FactScheduledChangeApplied,
 			EffectiveAt:    appAt,
 			ObservedAt:     now,
-			DedupeKey:      "scheduled_tier_apply:" + before.Pending.PriceID.String() + ":" + preDerived.CurrentPeriodStartsAt.UTC().Format(time.RFC3339Nano),
+			DedupeKey:      "scheduled_tier_apply:" + before.Pending.PriceID.String() + ":" + derived.CurrentPeriodStartsAt.UTC().Format(time.RFC3339Nano),
 			Source:         "provider",
 			PriceID:        &pid,
 			ProductID:      &prodID,
@@ -297,7 +306,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 				"price_id":                         newPrice.ID,
 				"product_id":                       toProd.ID,
 				"quantity":                         before.Pending.Quantity,
-				"effective_at":                     preDerived.CurrentPeriodStartsAt.UTC(),
+				"effective_at":                     derived.CurrentPeriodStartsAt.UTC(),
 				"access_duration_hours_snapshot":   newPrice.AccessDurationHours,
 				"provider_access_default_snapshot": newPrice.ProviderAccessDefault,
 				"decision":                         "applied",
@@ -305,32 +314,53 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}); aerr != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: append scheduled_change_applied %s: %w", before.ID, aerr)
 		}
+		inputs[0].Facts = append(inputs[0].Facts, subscriptionderive.Fact{
+			ID:          uuidutil.NewV7(),
+			Type:        subscriptionderive.FactScheduledChangeApplied,
+			EffectiveAt: appAt,
+			ObservedAt:  now,
+			Source:      "provider",
+			ScheduledChange: &subscriptionderive.ScheduledChangePayload{
+				FromPriceID:                   before.Pending.FromPriceID,
+				PriceID:                       newPrice.ID,
+				ProductID:                     toProd.ID,
+				Quantity:                      CloneQuantity(before.Pending.Quantity),
+				EffectiveAt:                   derived.CurrentPeriodStartsAt.UTC(),
+				AccessDurationHoursSnapshot:   newPrice.AccessDurationHours,
+				ProviderAccessDefaultSnapshot: newPrice.ProviderAccessDefault,
+			},
+		})
+		derived = subscriptionderive.Derive(inputs[0])
+	}
+	if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
+		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: invariant validation failed for %s: %w", before.ID, invErr)
 	}
 
-	// 1. Sync open renewal invoice dunning case BEFORE UpdateAt.
+	// 1. Sync open renewal invoice dunning case BEFORE updating the shadow row
+	// so subscriptionlog.Changed derives to_dunning_state directly from billing.invoices.
 	var (
 		savedCase   collection.Case
 		hasCase     bool
 		caseChanged bool
 	)
-	if preDerived.Status == models.StatusPastDue &&
-		preDerived.Dunning != nil && preDerived.Dunning.Open &&
-		(preDerived.CollectionPolicy == models.CollectionPolicyEngine || preDerived.CollectionPolicy == models.CollectionPolicyNMISchedule) {
+	if derived.Status == models.StatusPastDue &&
+		derived.Dunning != nil && derived.Dunning.Open &&
+		(derived.CollectionPolicy == models.CollectionPolicyEngine || derived.CollectionPolicy == models.CollectionPolicyNMISchedule) {
 		caseSub := *before
-		due := preDerived.Dunning.Due.UTC()
+		due := derived.Dunning.Due.UTC()
 		caseSub.CurrentPeriodEndsAt = &due
-		caseSub.CollectionPolicy = preDerived.CollectionPolicy
+		caseSub.CollectionPolicy = derived.CollectionPolicy
 		c, cerr := openCaseAt(ctx, txdb, &caseSub, due, now)
 		if cerr != nil {
-			if preDerived.CollectionPolicy == models.CollectionPolicyNMISchedule && errors.Is(cerr, observed.ErrNoTerms) {
+			if derived.CollectionPolicy == models.CollectionPolicyNMISchedule && errors.Is(cerr, observed.ErrNoTerms) {
 				// Paused or undated NMI schedules have no accepted terms to bill
 				// a cycle invoice; continue projecting the derived shadow state.
 			} else {
 				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: open dunning case for %s: %w", before.ID, cerr)
 			}
 		} else {
-			if dunningCaseDiffers(c, *preDerived.Dunning) {
-				applyDerivedDunningToCase(&c, *preDerived.Dunning)
+			if dunningCaseDiffers(c, *derived.Dunning) {
+				applyDerivedDunningToCase(&c, *derived.Dunning)
 				if err := SaveCase(ctx, txdb, before.MerchantID, c, now); err != nil {
 					return ReprojectOutcome{}, err
 				}
@@ -341,16 +371,34 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}
 	}
 
-	// 2. Project billing.subscriptions via subscriptionlog.ReprojectInTx.
+	// 2. Project billing.subscriptions directly from derived (zero second load/Derive).
 	by := subscriptionlog.By(ctx, "reproject")
 	if opts.Attribution != nil {
 		by = *opts.Attribution
 		if by.Decision == "" {
 			by.Decision = "reproject"
 		}
+	} else if opts.FailureContext != nil {
+		decisionName := "renewal_declined"
+		if derived.TerminalHold != nil && derived.TerminalHold.Held {
+			decisionName = "terminal_held"
+		} else if derived.Status == models.StatusEnded && derived.Dunning != nil && derived.Dunning.TerminalOutcome == collection.Exhausted {
+			decisionName = "dunning_exhausted"
+		}
+		by = subscriptionlog.By(ctx, decisionName)
+		if derived.Status == models.StatusEnded && by.CancelReason == "" {
+			reason := normalize.FromPtr(opts.FailureContext.FailureReason)
+			if reason == "" {
+				reason = "transaction_failure"
+			}
+			if derived.Dunning != nil && derived.Dunning.IssuerDeferred && !opts.FailureContext.Terminal {
+				reason = CancelIssuerDeferred
+			}
+			by.CancelReason = reason
+		}
 	}
 	by.FromDunningState = string(fromDunning)
-	if preDerived.Status == models.StatusEnded && preDerived.EndReason != nil && *preDerived.EndReason == models.EndReasonUnpaidCutoff {
+	if derived.Status == models.StatusEnded && derived.EndReason != nil && *derived.EndReason == models.EndReasonUnpaidCutoff {
 		if by.CancelReason == "" {
 			by.CancelReason = CancelResumeCutoff
 		}
@@ -368,39 +416,36 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 				EndReason:      &reason,
 				Reason:         by.CancelReason,
 				Payload: map[string]any{
-					"canceled_at": preDerived.CanceledAt,
-					"ended_at":    preDerived.EndedAt,
+					"canceled_at": derived.CanceledAt,
+					"ended_at":    derived.EndedAt,
 				},
 			}); err != nil {
 				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: record unpaid cutoff %s: %w", before.ID, err)
 			}
 		}
 	}
-	if by.CancelReason == "" && preDerived.CancelReason != "" {
-		by.CancelReason = preDerived.CancelReason
+	if by.CancelReason == "" && derived.CancelReason != "" {
+		by.CancelReason = derived.CancelReason
 	}
 
-	repOpts := []subscriptionlog.ReprojectOption{
-		subscriptionlog.WithMerchantContext(mc),
+	applyRes, err := subscriptionlog.ApplyDerivedInTx(
+		ctx,
+		txdb,
+		lockedRow,
+		derived,
+		now,
 		subscriptionlog.WithAttribution(by),
 		subscriptionlog.WithSkipActions(),
-	}
-	results, err := subscriptionlog.ReprojectInTx(ctx, txdb, before.MerchantID, []uuid.UUID{before.ID}, now, repOpts...)
+	)
 	if err != nil {
 		return ReprojectOutcome{}, err
 	}
-	var (
-		derived    = preDerived
-		rowChanged bool
-	)
-	if len(results) == 1 {
-		derived = results[0].Derived
-		rowChanged = results[0].Changed
-	}
+	rowChanged := applyRes.Changed
+	currentRow := applyRes.Row
 
-	after, err := repo.GetByID(ctx, before.ID)
+	after, err := repo.oneWithDetails(ctx, currentRow)
 	if err != nil {
-		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: reload subscription %s: %w", before.ID, err)
+		return ReprojectOutcome{}, fmt.Errorf("reproject and sync: hydrate subscription %s: %w", before.ID, err)
 	}
 	prevDue := before.CurrentPeriodEndsAt
 	toDunning := dunningStateOf(after)
@@ -493,7 +538,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}
 	}
 	if after.Status == models.StatusEnded {
-		appended, factAt, err := claimAndAppendPendingImportEnd(
+		appended, pendingFact, err := claimAndAppendPendingImportEnd(
 			ctx,
 			q,
 			after.MerchantID,
@@ -508,13 +553,16 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: apply pending import end %s: %w", after.ID, err)
 		}
 		if appended {
-			reprojResults, err := subscriptionlog.ReprojectInTx(
+			reprojAt := maxTime(now, pendingFact.EffectiveAt)
+			inputs[0].Facts = append(inputs[0].Facts, pendingFact)
+			inputs[0].Now = reprojAt
+			derived = subscriptionderive.Derive(inputs[0])
+			reprojRes, err := subscriptionlog.ApplyDerivedInTx(
 				ctx,
 				txdb,
-				after.MerchantID,
-				[]uuid.UUID{after.ID},
-				maxTime(now, factAt),
-				subscriptionlog.WithMerchantContext(mc),
+				currentRow,
+				derived,
+				reprojAt,
 				subscriptionlog.WithSkipActions(),
 				subscriptionlog.WithSkipVerification(),
 				subscriptionlog.WithAttribution(by),
@@ -522,25 +570,18 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 			if err != nil {
 				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: reproject pending import end %s: %w", after.ID, err)
 			}
-			if len(reprojResults) > 0 {
-				updated, decErr := models.SubscriptionFromGen(reprojResults[0].Row)
-				if decErr != nil {
-					return ReprojectOutcome{}, fmt.Errorf("reproject and sync: decode pending import end %s: %w", after.ID, decErr)
-				}
-				after = updated
-				if reprojResults[0].Changed {
-					rowChanged = true
-				}
+			updated, decErr := models.SubscriptionFromGen(reprojRes.Row)
+			if decErr != nil {
+				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: decode pending import end %s: %w", after.ID, decErr)
+			}
+			after = updated
+			if reprojRes.Changed {
+				rowChanged = true
 			}
 		}
 	}
 
-	// 9. Renewal grace (no-op, derived on read) + customer convergence.
-	if s != nil {
-		if err := s.EnsureRenewalGrace(ctx, txdb, after); err != nil {
-			return ReprojectOutcome{}, err
-		}
-	}
+	// 9. Customer convergence.
 	if rowChanged || caseChanged {
 		if err := jobargs.QueueCustomerConverge(ctx, txdb, billing.MerchantID(after.MerchantID), after.CustomerID); err != nil {
 			return ReprojectOutcome{}, fmt.Errorf("reproject and sync: queue customer converge %s: %w", after.ID, err)
@@ -700,13 +741,21 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	}
 
 	// 3. Payment failure / awaiting payment method notice + declined card refresh.
-	if after.Status == models.StatusPastDue &&
+	emitFailureNotice := (after.Status == models.StatusPastDue &&
 		derived.Dunning != nil && derived.Dunning.Open &&
 		(derived.Dunning.TriggerAttempt != nil || (derived.Dunning.Wait == collection.WaitPaymentMethod && derived.Dunning.AdviceReason != "")) &&
-		(before.Status != models.StatusPastDue || caseChanged) {
-		att := derived.Dunning.TriggerAttempt
+		(before.Status != models.StatusPastDue || caseChanged || opts.FailureContext != nil)) ||
+		(opts.FailureContext != nil && after.Status == models.StatusEnded && before.Status != models.StatusEnded)
+	if emitFailureNotice {
+		var att *subscriptionderive.AttemptFact
+		if derived.Dunning != nil {
+			att = derived.Dunning.TriggerAttempt
+		}
 		var params *FailMembershipParams
-		if att != nil {
+		switch {
+		case opts.FailureContext != nil:
+			params = opts.FailureContext
+		case att != nil:
 			code := att.FailureCode
 			reason := att.FailureText
 			if att.Classified != nil && att.Classified.Reason != "" {
@@ -723,7 +772,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 				Decline:       act,
 				Classified:    att.Classified,
 			}
-		} else {
+		default:
 			params = &FailMembershipParams{
 				Rail:          after.Rail,
 				FailureReason: strPtrIfNonEmpty(string(derived.Dunning.AdviceReason)),
@@ -731,7 +780,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			}
 		}
 		c := savedCase
-		if !hasCase {
+		if !hasCase && derived.Dunning != nil {
 			c = collection.Case{
 				Due:               derived.Dunning.Due,
 				PeriodStart:       derived.Dunning.PeriodStart,
@@ -749,7 +798,7 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			}
 		}
 		held := derived.TerminalHold != nil && derived.TerminalHold.Held
-		needsUpdate := derived.Dunning.Wait == collection.WaitPaymentMethod
+		needsUpdate := after.Status == models.StatusPastDue && derived.Dunning != nil && derived.Dunning.Wait == collection.WaitPaymentMethod
 		eventType := models.NotificationPaymentMethodFailed
 		if needsUpdate {
 			eventType = models.NotificationPaymentMethodUpdateRequired
@@ -763,11 +812,15 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 			return fmt.Errorf("reproject and sync: lookup payment method %s: %w", after.ID, cerr)
 		}
 		var refreshArgs payments.StoredCardRefreshArgs
-		doRefresh := att != nil && needsUpdate && charged != nil && s != nil && s.DB != nil &&
+		declinedMethodRef := ""
+		if opts.FailureContext != nil {
+			declinedMethodRef = opts.FailureContext.DeclinedMethodRef
+		}
+		doRefresh := (att != nil || opts.FailureContext != nil) && needsUpdate && charged != nil && s != nil && s.DB != nil &&
 			(decline.HolderMayHoldNewCard(billing.DeclineReason(data.FailureReason)) ||
 				decline.HolderMayHoldNewCard(billing.DeclineReason(decline.ReasonFor(string(after.Rail), data.FailureCode))))
 		if doRefresh {
-			refreshArgs, doRefresh = declinedCardRefresh(ctx, txdb, after.MerchantID, *charged, "")
+			refreshArgs, doRefresh = declinedCardRefresh(ctx, txdb, after.MerchantID, *charged, declinedMethodRef)
 		}
 		if doRefresh {
 			if err := queueDeclinedRefresh(ctx, s.DB, tx, refreshArgs); err != nil {
@@ -805,12 +858,23 @@ func (s *SubscriptionLifecycleService) syncDerivedNotices(
 	// 5. Subscription ended notice + access-ended check.
 	if after.Status == models.StatusEnded && before.Status != models.StatusEnded {
 		endNoticeReason := endReasonToNoticeReason(after.EndReason)
+		if (derived.Dunning != nil && derived.Dunning.TerminalOutcome == collection.NonRecoverable) ||
+			(opts.FailureContext != nil && opts.FailureContext.Decline == decline.NonRecoverable) {
+			endNoticeReason = SubscriptionEndReasonNonRecoverable
+		}
 		if !opts.SuppressEndedNotice {
 			var noticeData models.NotificationData
 			if after.EndReason != nil && (*after.EndReason == models.EndReasonDunningExhausted || *after.EndReason == models.EndReasonUnpaidCutoff) {
-				amount, curr := renewalAmountDue(ctx, catalog.NewPriceService(txdb), after, &FailMembershipParams{})
+				failParams := opts.FailureContext
+				if failParams == nil {
+					failParams = &FailMembershipParams{}
+				}
+				amount, curr := renewalAmountDue(ctx, catalog.NewPriceService(txdb), after, failParams)
 				noticeData.AmountDue, noticeData.Currency = amount, curr
-				if derived.Dunning != nil && derived.Dunning.TriggerAttempt != nil {
+				if opts.FailureContext != nil {
+					noticeData.FailureCode = normalize.FromPtr(opts.FailureContext.FailureCode)
+					noticeData.FailureReason = normalize.FromPtr(opts.FailureContext.FailureReason)
+				} else if derived.Dunning != nil && derived.Dunning.TriggerAttempt != nil {
 					noticeData.FailureCode = derived.Dunning.TriggerAttempt.FailureCode
 					noticeData.FailureReason = derived.Dunning.TriggerAttempt.FailureText
 				}

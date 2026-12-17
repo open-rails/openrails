@@ -125,9 +125,6 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err := subscriptions.ResolveMethodNotice(ctx, d, sub, now); err != nil {
 			return err
 		}
-		if err := s.Memberships.EnsureRenewalGrace(ctx, d, sub); err != nil {
-			return err
-		}
 		restored = append(restored, sub)
 	}
 	if paid.Reuse && (len(restored) > 0 || invoice.PaymentMethodID == nil) {

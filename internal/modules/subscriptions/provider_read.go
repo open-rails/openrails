@@ -85,7 +85,7 @@ func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptio
 			r := models.EndReason(*cur.EndReason)
 			curReason = &r
 		}
-		appended, factAt, err := claimAndAppendPendingImportEnd(
+		appended, pendingFact, err := claimAndAppendPendingImportEnd(
 			ctx,
 			q,
 			merchantID,
@@ -99,8 +99,8 @@ func stampProviderRead(ctx context.Context, txdb *db.DB, merchantID, subscriptio
 		if err != nil {
 			return err
 		}
-		if appended && factAt.After(reprojNow) {
-			reprojNow = factAt
+		if appended && pendingFact.EffectiveAt.After(reprojNow) {
+			reprojNow = pendingFact.EffectiveAt
 		}
 	}
 	payload := map[string]any{

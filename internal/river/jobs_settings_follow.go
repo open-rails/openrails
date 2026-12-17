@@ -117,11 +117,9 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 // a created document has no member on an older rule.
 func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants.SettingsFollowArgs, before *merchantconfig.Settings) error {
 	var was *collection.Policy
-	var current collection.Policy
-	if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
-		var err error
-		current, err = subscriptions.DunningPolicy(ctx, d)
+		current, err := subscriptions.DunningPolicy(ctx, d)
 		if err != nil {
 			return err
 		}
@@ -131,13 +129,7 @@ func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants
 			}
 		}
 		return subscriptions.ReplanDunningPolicy(ctx, d, args.MerchantID, was, current, args.ChangedAt)
-	}); err != nil {
-		return err
-	}
-	if before != nil && (was == nil || was.SuspendWhenHeld != current.SuspendWhenHeld) {
-		return subscriptions.ReapplyHeldRenewalAccess(ctx, w.DB, args.MerchantID, args.ChangedAt)
-	}
-	return nil
+	})
 }
 
 // settingsOf is a merchant document's settings from its recorded fields,

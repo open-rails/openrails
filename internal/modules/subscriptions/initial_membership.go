@@ -94,7 +94,7 @@ func DecodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayl
 	if (p.Upgrade() && p.RequestedPrice == "") || (!change && p.RequestedPrice != "") || (change && (!strings.HasPrefix(p.PurchaseIdempotencyKey, TierChangeKeyPrefix) || in.SubscriptionID == nil || *in.SubscriptionID != changed)) {
 		return p, errors.New("engine change has no exact subscription-change binding")
 	}
-	if err := p.Terms.ValidateRecorded(); err != nil {
+	if err := p.Terms.Validate(); err != nil {
 		return p, err
 	}
 	if err := p.Instrument.Validate(); err != nil {

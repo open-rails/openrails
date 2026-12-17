@@ -218,6 +218,29 @@ func TestApplyDerivedToModel_DetectsLifecycleAndMetadataDiffs(t *testing.T) {
 		require.False(t, diff.Changed())
 		require.False(t, diff.TermsChanged)
 	})
+
+	t.Run("explicit clear provenance clears payment method, quantity, and pending decision without scanning facts", func(t *testing.T) {
+		pmID := uuid.New()
+		qty := int32(5)
+		cur := base
+		cur.CollectionPolicy = string(models.CollectionPolicyEngine)
+		cur.PaymentMethodID = &pmID
+		cur.Quantity = &qty
+		cur.PendingPriceID = &newPriceID
+
+		d := baseDerived
+		d.CollectionPolicy = models.CollectionPolicyEngine
+		d.PaymentMethodCleared = true
+		d.QuantityCleared = true
+		d.PendingClearDecision = "applied"
+
+		diff := applyDerivedToModel(cur, d, now)
+		require.True(t, diff.CoreChanged)
+		require.Nil(t, diff.UpdateParams.PaymentMethodID)
+		require.Nil(t, diff.UpdateParams.Quantity)
+		require.True(t, diff.PendingChanged)
+		require.Equal(t, "applied", diff.PendingClearDecision)
+	})
 }
 
 func TestSkipFactDualEmitGuard(t *testing.T) {
@@ -227,7 +250,7 @@ func TestSkipFactDualEmitGuard(t *testing.T) {
 	projCtx := withSkipFactDualEmit(ctx)
 	require.True(t, shouldSkipFactDualEmit(projCtx))
 
-	// With skip flag active, emitFactsForChange short-circuits immediately
+	// With skip flag active, emitOpeningFacts short-circuits immediately
 	// without touching q or emitting any facts.
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	sub := &gen.BillingSubscription{
@@ -237,7 +260,7 @@ func TestSkipFactDualEmitGuard(t *testing.T) {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	require.NoError(t, emitFactsForChange(projCtx, nil, nil, sub, now, Attribution{Decision: "reproject"}))
+	require.NoError(t, emitOpeningFacts(projCtx, nil, sub, Attribution{Decision: "reproject"}, "checkout"))
 }
 
 func TestDeferredReprojectCollector(t *testing.T) {

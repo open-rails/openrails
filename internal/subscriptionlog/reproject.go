@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"sync"
 	"time"
 
@@ -65,7 +64,7 @@ type reprojectConfig struct {
 	continueOnInvariantError bool
 	keepCanceledStart        *time.Time
 	keepCanceledEnd          *time.Time
-	inputMutator             func(*subscriptionderive.Input)
+	ignorePSPStale           bool
 }
 
 // ReprojectOption configures Reproject, ReprojectInTx, and ReprojectMerchantInTx.
@@ -134,10 +133,10 @@ func WithKeepCanceledPeriod(start, end time.Time) ReprojectOption {
 	}
 }
 
-// WithInputMutator applies fn to each loaded subscriptionderive.Input before
-// DeriveWithExplanation runs.
-func WithInputMutator(fn func(*subscriptionderive.Input)) ReprojectOption {
-	return func(c *reprojectConfig) { c.inputMutator = fn }
+// WithIgnorePSPStale treats the subscription's PSP as fresh during derivation
+// (for example when projecting immediately after a confirmed provider stop).
+func WithIgnorePSPStale() ReprojectOption {
+	return func(c *reprojectConfig) { c.ignorePSPStale = true }
 }
 
 func withContinueOnInvariantError(v bool) ReprojectOption {
@@ -208,21 +207,33 @@ func Reproject(
 
 // BookOnlyNMIEnd checks whether an NMI schedule's local end came only from an import.
 func BookOnlyNMIEnd(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+	if sub == nil || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 		return false, nil
 	}
-	var bookOnly bool
-	err := d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(sub.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
-		results, err := ReprojectInTx(ctx, d.NewWithPgxTx(tx), sub.MerchantID, []uuid.UUID{sub.ID}, now, WithDryRun(true), WithSkipVerification())
-		if err == nil && len(results) > 0 {
-			bookOnly = results[0].Derived.BookOnlyEnd
-		}
-		return err
-	})
+	res, err := BookOnlyNMIEnds(ctx, d, sub.MerchantID, []uuid.UUID{sub.ID}, now)
 	if err != nil {
-		return false, fmt.Errorf("check NMI stop provenance: %w", err)
+		return false, err
 	}
-	return bookOnly, nil
+	return res[sub.ID], nil
+}
+
+// BookOnlyNMIEnds checks in a single read-only transaction which of the named
+// NMI-schedule subscriptions have a local end coming solely from an import book.
+func BookOnlyNMIEnds(ctx context.Context, d *db.DB, merchantID uuid.UUID, subIDs []uuid.UUID, now time.Time) (map[uuid.UUID]bool, error) {
+	if len(subIDs) == 0 {
+		return nil, nil
+	}
+	results, err := Reproject(ctx, d, merchantID, subIDs, now, WithDryRun(true), WithSkipVerification())
+	if err != nil {
+		return nil, fmt.Errorf("check NMI stop provenance: %w", err)
+	}
+	out := make(map[uuid.UUID]bool, len(results))
+	for _, r := range results {
+		if r.Derived.BookOnlyEnd {
+			out[r.SubscriptionID] = true
+		}
+	}
+	return out, nil
 }
 
 // ReprojectInTx projects subIDs inside an existing merchant transaction held by
@@ -360,59 +371,15 @@ func ReprojectInTx(
 	for i := range subs {
 		cur := subs[i]
 		normalizeReprojectInput(&inputs[i], cfg)
-		derived, exp := subscriptionderive.DeriveWithExplanation(inputs[i])
+		derived := subscriptionderive.Derive(inputs[i])
 		if cfg.preserveRestoredState {
 			preserveRestoredLifecycle(cur, inputs[i], &derived)
 		}
 
-		if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
-			if !cfg.continueOnInvariantError {
-				return nil, fmt.Errorf("reproject: subscription %s failed invariant validation: %w", cur.ID, invErr)
-			}
-			results = append(results, ReprojectResult{
-				SubscriptionID: cur.ID,
-				Derived:        derived,
-				Explanation:    exp,
-				InvariantErr:   invErr,
-				Row:            cur,
-			})
-			continue
+		res, err := applyDerivedRowInTx(projCtx, q, cur, derived, by, now, cfg)
+		if err != nil {
+			return nil, err
 		}
-
-		diff := applyDerivedToModelWithInput(cur, inputs[i], derived, by, now)
-		res := ReprojectResult{
-			SubscriptionID: cur.ID,
-			Changed:        diff.Changed(),
-			ChangedFields:  diff.ChangedFields,
-			Derived:        derived,
-			Explanation:    exp,
-			Row:            cur,
-		}
-
-		if !cfg.dryRun && diff.Changed() {
-			var pendingChangeID uuid.UUID
-			cur, pendingChangeID, err = writeDerivedDiff(projCtx, q, cur, diff, by, now)
-			if err != nil {
-				return nil, err
-			}
-			res.Row = cur
-			res.PendingChangeID = pendingChangeID
-		}
-
-		if !cfg.dryRun && !cfg.skipVerification && shouldQueueVerification(cur, derived) {
-			if _, err := QueueVerification(projCtx, q, cur.MerchantID, cur.ID, cur.PspID, now); err != nil {
-				return nil, fmt.Errorf("reproject: queue verification for %s: %w", cur.ID, err)
-			}
-		}
-
-		if cfg.reconcileActions {
-			actRes, err := reconcileActions(projCtx, q, cur, derived, now, cfg.dryRun)
-			if err != nil {
-				return nil, err
-			}
-			res.Actions = actRes
-		}
-
 		results = append(results, res)
 	}
 
@@ -423,6 +390,102 @@ func ReprojectInTx(
 	}
 
 	return results, nil
+}
+
+// ApplyDerivedInTx validates and writes a pre-derived DerivedSubscription onto
+// an already-locked billing.subscriptions row inside the caller's transaction
+// without re-locking, reloading derivation inputs, or running Derive a second time.
+func ApplyDerivedInTx(
+	ctx context.Context,
+	txdb *db.DB,
+	cur gen.BillingSubscription,
+	derived subscriptionderive.DerivedSubscription,
+	now time.Time,
+	opts ...ReprojectOption,
+) (ReprojectResult, error) {
+	if txdb == nil {
+		return ReprojectResult{}, errors.New("subscriptionlog: apply derived requires a transaction db handle")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	cfg := resolveReprojectConfig(opts)
+	q := txdb.Gen(ctx)
+	if !cfg.dryRun {
+		if _, ok := q.DBTX().(pgx.Tx); !ok {
+			return ReprojectResult{}, ErrReprojectNoTransaction
+		}
+	}
+	by := By(ctx, "reproject")
+	if cfg.attribution != nil {
+		by = *cfg.attribution
+		if by.Decision == "" {
+			by.Decision = "reproject"
+		}
+	}
+	return applyDerivedRowInTx(withSkipFactDualEmit(ctx), q, cur, derived, by, now, cfg)
+}
+
+func applyDerivedRowInTx(
+	projCtx context.Context,
+	q *gen.Queries,
+	cur gen.BillingSubscription,
+	derived subscriptionderive.DerivedSubscription,
+	by Attribution,
+	now time.Time,
+	cfg reprojectConfig,
+) (ReprojectResult, error) {
+	if invErr := subscriptionderive.ValidateDerivedInvariants(derived); invErr != nil {
+		if !cfg.continueOnInvariantError {
+			return ReprojectResult{}, fmt.Errorf("reproject: subscription %s failed invariant validation: %w", cur.ID, invErr)
+		}
+		return ReprojectResult{
+			SubscriptionID: cur.ID,
+			Derived:        derived,
+			InvariantErr:   invErr,
+			Row:            cur,
+		}, nil
+	}
+
+	diff := applyDerivedToModelWithAttribution(cur, derived, by, now)
+	res := ReprojectResult{
+		SubscriptionID: cur.ID,
+		Changed:        diff.Changed(),
+		ChangedFields:  diff.ChangedFields,
+		Derived:        derived,
+		Row:            cur,
+	}
+
+	if !cfg.dryRun && diff.Changed() {
+		var (
+			pendingChangeID uuid.UUID
+			err             error
+		)
+		cur, pendingChangeID, err = writeDerivedDiff(projCtx, q, cur, diff, by, now)
+		if err != nil {
+			return ReprojectResult{}, err
+		}
+		res.Row = cur
+		res.PendingChangeID = pendingChangeID
+	}
+
+	if !cfg.dryRun && !cfg.skipVerification && shouldQueueVerification(cur, derived) {
+		if _, err := QueueVerification(projCtx, q, cur.MerchantID, cur.ID, cur.PspID, now); err != nil {
+			return ReprojectResult{}, fmt.Errorf("reproject: queue verification for %s: %w", cur.ID, err)
+		}
+	}
+
+	if cfg.reconcileActions {
+		actRes, err := reconcileActions(projCtx, q, cur, derived, now, cfg.dryRun)
+		if err != nil {
+			return ReprojectResult{}, err
+		}
+		res.Actions = actRes
+	}
+
+	return res, nil
 }
 
 // ReprojectMerchant keyset-paginates every subscription of merchantID in
@@ -712,6 +775,12 @@ func (d derivedDiff) Changed() bool {
 	return d.CoreChanged || d.TakeoverToEngine || d.ProviderReadChanged || d.PendingChanged || d.TermsChanged
 }
 
+// NormalizeInput applies the same invoice/payment period normalization that
+// ReprojectInTx performs before running subscriptionderive.Derive.
+func NormalizeInput(in *subscriptionderive.Input) {
+	normalizeReprojectInput(in, reprojectConfig{})
+}
+
 func normalizeReprojectInput(in *subscriptionderive.Input, cfg reprojectConfig) {
 	if in == nil {
 		return
@@ -771,11 +840,8 @@ func normalizeReprojectInput(in *subscriptionderive.Input, cfg reprojectConfig) 
 			p.KeepCanceled = true
 		}
 	}
-	if cfg.preserveRestoredState {
+	if cfg.preserveRestoredState || cfg.ignorePSPStale {
 		in.Controls.PSPStale = false
-	}
-	if cfg.inputMutator != nil {
-		cfg.inputMutator(in)
 	}
 }
 
@@ -851,78 +917,22 @@ func preserveRestoredLifecycle(cur gen.BillingSubscription, in subscriptionderiv
 	}
 }
 
-func sortFactsCanonical(facts []subscriptionderive.Fact) []subscriptionderive.Fact {
-	sorted := slices.Clone(facts)
-	slices.SortFunc(sorted, func(a, b subscriptionderive.Fact) int {
-		au, bu := a.EffectiveAt.UTC(), b.EffectiveAt.UTC()
-		if au.Before(bu) {
-			return -1
-		}
-		if au.After(bu) {
-			return 1
-		}
-		for i := range a.ID {
-			if a.ID[i] < b.ID[i] {
-				return -1
-			}
-			if a.ID[i] > b.ID[i] {
-				return 1
-			}
-		}
-		return 0
-	})
-	return sorted
-}
-
 // applyDerivedToModel computes the exact minimal diff between a stored
 // billing.subscriptions shadow row and the pure derived snapshot.
 func applyDerivedToModel(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription, now time.Time) derivedDiff {
-	return applyDerivedToModelWithInput(cur, subscriptionderive.Input{}, d, Attribution{}, now)
+	return applyDerivedToModelWithAttribution(cur, d, Attribution{}, now)
 }
 
-func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionderive.Input, d subscriptionderive.DerivedSubscription, by Attribution, now time.Time) derivedDiff {
+func applyDerivedToModelWithAttribution(cur gen.BillingSubscription, d subscriptionderive.DerivedSubscription, by Attribution, now time.Time) derivedDiff {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	} else {
 		now = now.UTC()
 	}
 
-	sortedFacts := sortFactsCanonical(in.Facts)
-	hasExplicitPMClear := false
-	hasExplicitQuantityClear := false
-	pendingClearDecision := "canceled"
-	for _, f := range sortedFacts {
-		switch f.Type {
-		case subscriptionderive.FactOpeningAgreement:
-			if f.Opening != nil && f.Opening.PaymentMethodID != nil {
-				hasExplicitPMClear = false
-			}
-		case subscriptionderive.FactTakeoverCompleted:
-			if f.Takeover != nil && f.Takeover.PaymentMethodID != nil {
-				hasExplicitPMClear = false
-			}
-		case subscriptionderive.FactPaymentMethodUpdated:
-			if f.PaymentMethod != nil {
-				if f.PaymentMethod.PaymentMethodID != nil {
-					hasExplicitPMClear = false
-				} else if f.PaymentMethod.Clear {
-					hasExplicitPMClear = true
-				}
-			}
-		case subscriptionderive.FactPlanChanged:
-			if f.PlanChange != nil && f.PlanChange.PriceID != uuid.Nil {
-				hasExplicitQuantityClear = f.PlanChange.Quantity == nil
-			}
-		case subscriptionderive.FactScheduledChangeApplied:
-			pendingClearDecision = "applied"
-			if f.ScheduledChange != nil && f.ScheduledChange.PriceID != uuid.Nil {
-				hasExplicitQuantityClear = f.ScheduledChange.Quantity == nil
-			}
-		case subscriptionderive.FactScheduledChangeCanceled:
-			pendingClearDecision = "canceled"
-		case subscriptionderive.FactScheduledChangeSet:
-			pendingClearDecision = "canceled"
-		}
+	pendingClearDecision := d.PendingClearDecision
+	if pendingClearDecision == "" {
+		pendingClearDecision = "canceled"
 	}
 	if by.Decision == "applied" {
 		pendingClearDecision = "applied"
@@ -964,7 +974,7 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 	}
 
 	targetPaymentMethodID := cur.PaymentMethodID
-	if hasExplicitPMClear {
+	if d.PaymentMethodCleared {
 		targetPaymentMethodID = nil
 	} else if d.PaymentMethodID != nil {
 		id := *d.PaymentMethodID
@@ -973,17 +983,12 @@ func applyDerivedToModelWithInput(cur gen.BillingSubscription, in subscriptionde
 
 	targetEndReason := endReasonToStrPtr(d.EndReason)
 	targetQuantity := int32PtrFromIntPtr(d.Quantity)
-	if hasExplicitQuantityClear && d.CollectionPolicy == models.CollectionPolicyEngine {
+	if d.QuantityCleared && d.CollectionPolicy == models.CollectionPolicyEngine {
 		targetQuantity = nil
 	}
 	targetAccessHours := int32PtrFromIntPtr(d.AccessDurationHoursSnapshot)
 	targetProviderAccessDefault := d.ProviderAccessDefaultSnapshot
 	targetCalendarAnchor := utcPtr(d.CalendarAnchorAt)
-	if targetPriceID != nil && in.PriceCadences != nil {
-		if pc, ok := in.PriceCadences[*targetPriceID]; ok && pc.CycleMonths == 0 && pc.CycleHours > 0 {
-			targetCalendarAnchor = nil
-		}
-	}
 	targetStartedAt := utcPtr(d.StartedAt)
 	targetPeriodStart := utcPtr(d.CurrentPeriodStartsAt)
 	targetPeriodEnd := utcPtr(d.CurrentPeriodEndsAt)

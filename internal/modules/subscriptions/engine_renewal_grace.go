@@ -40,11 +40,6 @@ func EngineRenewalGrace(period time.Duration) (time.Duration, error) {
 // renewal's period, the same bound as its access.
 const EngineAuthenticationWindow = time.Hour
 
-// EnsureRenewalGrace is a no-op; renewal grace is derived on read.
-func (s *SubscriptionLifecycleService) EnsureRenewalGrace(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	return nil
-}
-
 // HoldRefusedRenewal holds the renewal due at due after its PSP refused the
 // merchant's own account or request: no dunning, access by the held-renewal
 // policy, and no send before retryAt (nil: the schedule stands). The caller
@@ -64,9 +59,4 @@ func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d
 	at := retryAt.UTC()
 	c.NextAttemptAt = &at
 	return SaveCase(ctx, d, sub.MerchantID, c, s.now())
-}
-
-// SetSubmittedRenewalGrace is a no-op; renewal grace is derived on read.
-func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Context, d *db.DB, sub *models.Subscription, _ bool) error {
-	return nil
 }

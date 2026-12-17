@@ -55,8 +55,6 @@ type Attribution struct {
 	// write, supplied when the caller already mutated or settled the renewal
 	// invoice before writing billing.subscriptions.
 	FromDunningState string
-	// factKind tags wrapper-specific immutable facts emitted inside Changed.
-	factKind string
 }
 
 // HeldNotice is what a held provider cancel notice stated: the end reason
@@ -98,7 +96,15 @@ const UnverifiedChannel = "openrails_unverified:"
 // rows it wrote, RETURNING *), and records each row's change against its image
 // before; a row ids did not name is an insert. All in one transaction.
 func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
-	write func(q *gen.Queries) ([]gen.BillingSubscription, error)) (rows []gen.BillingSubscription, err error) {
+	write func(q *gen.Queries) ([]gen.BillingSubscription, error)) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, merchantID, ids, by, write, nil)
+}
+
+type factEmitter func(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error
+
+func writeLockedWithFacts(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
+	write func(q *gen.Queries) ([]gen.BillingSubscription, error),
+	emit factEmitter) (rows []gen.BillingSubscription, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		before := map[uuid.UUID]gen.BillingSubscription{}
 		if len(ids) > 0 {
@@ -123,7 +129,7 @@ func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids 
 			if s, ok := before[rows[i].ID]; ok {
 				old = &s
 			}
-			if err := Changed(loopCtx, q, old, &rows[i], by); err != nil {
+			if err := changedWithFacts(loopCtx, q, old, &rows[i], by, emit); err != nil {
 				return err
 			}
 		}
@@ -140,6 +146,10 @@ func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids 
 // Changed records what one write changed: old is the row before it, nil for
 // an insert; s is the row it wrote.
 func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	return changedWithFacts(ctx, q, old, s, by, nil)
+}
+
+func changedWithFacts(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution, emit factEmitter) error {
 	if old == nil || primaryItemFieldsDiffer(old, s) {
 		if err := syncPrimaryItem(ctx, q, s); err != nil {
 			return err
@@ -172,8 +182,16 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := billingChanges(ctx, q, old, s, occurredAt, by); err != nil {
 		return err
 	}
-	if err := emitFactsForChange(ctx, q, old, s, occurredAt, by); err != nil {
-		return err
+	if !shouldSkipFactDualEmit(ctx) {
+		if emit != nil {
+			if err := emit(ctx, q, old, s, occurredAt, by); err != nil {
+				return err
+			}
+		} else if old == nil {
+			if err := emitOpeningFacts(ctx, q, s, by, "checkout"); err != nil {
+				return err
+			}
+		}
 	}
 	if err := clearUnverifiedRiskIfOpen(ctx, q, old, s, occurredAt, by); err != nil {
 		return err
@@ -243,11 +261,6 @@ func RecordDunningPhaseChange(ctx context.Context, q *gen.Queries, s *gen.Billin
 	p.FromCurrentPeriodEndsAt, p.ToCurrentPeriodEndsAt = s.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record dunning phase change of %s: %w", s.ID, err)
-	}
-	if !shouldSkipFactDualEmit(ctx) {
-		if err := emitFactForDunningPhase(ctx, q, s, at, by); err != nil {
-			return fmt.Errorf("append dunning phase fact of %s: %w", s.ID, err)
-		}
 	}
 	dedupeKey := fmt.Sprintf("subscription.updated:%s:%d:dunning:%s:%s:%s", s.ID, s.RowVersion, fromDunning, toDunning, at.UTC().Format(time.RFC3339Nano))
 	return record(ctx, q, s, s, text(string(toDunning)), billing.HostEventSubscriptionUpdated, dedupeKey, at.UTC(), s.EndedAt)

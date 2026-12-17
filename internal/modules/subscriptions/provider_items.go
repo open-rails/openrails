@@ -42,6 +42,264 @@ type ProviderStripeItemMutation struct {
 	Staff        *StaffChange
 }
 
+type plannedItemRemoval struct {
+	Existing  gen.BillingSubscriptionItem
+	Reason    string
+	EndAccess bool
+	Promoted  bool
+}
+
+type plannedAddonUpdate struct {
+	Existing     gen.BillingSubscriptionItem
+	Incoming     ProviderSubscriptionItem
+	RailItemID   *string
+	RecordChange bool
+}
+
+type plannedAddonCreate struct {
+	Incoming   ProviderSubscriptionItem
+	RailItemID *string
+}
+
+type providerItemSyncPlan struct {
+	Primary           ProviderSubscriptionItem
+	PrimaryRailID     *string
+	CanMirrorPrimary  bool
+	AdoptPrimaryPrice bool
+	Item0MatchesAddon bool
+	PromotedAddon     bool
+	IncomingProducts  map[uuid.UUID]bool
+	Removals          []plannedItemRemoval
+	AddonUpdates      []plannedAddonUpdate
+	AddonCreates      []plannedAddonCreate
+}
+
+// planProviderItemSync computes the deterministic set-diff and collision-free
+// mutation plan between local live subscription items and incoming provider
+// items without touching the database.
+func planProviderItemSync(
+	sub *models.Subscription,
+	primaryRow gen.BillingSubscriptionItem,
+	existingAddons []gen.BillingSubscriptionItem,
+	items []ProviderSubscriptionItem,
+	allowPrimaryPriceMove bool,
+) (providerItemSyncPlan, error) {
+	primary := items[0]
+	if primary.Price == nil || primary.Product == nil {
+		return providerItemSyncPlan{}, errors.New("sync provider items: primary item requires resolved price and product")
+	}
+	primaryRailID := normalizeOptionalRef(primary.RailItemID)
+	canMirrorPrimary := primary.Price.ID == sub.PriceID || allowPrimaryPriceMove
+
+	// Detect whether items[0] is actually an existing live add-on (for example,
+	// Stripe deleted the former primary item si_1 leaving add-on si_2 as items[0]).
+	item0MatchesExistingAddon := false
+	for _, ex := range existingAddons {
+		if (ex.RailItemID != nil && primaryRailID != nil && *ex.RailItemID == *primaryRailID) ||
+			(ex.RailItemID == nil && ex.ProductID == primary.Product.ID) {
+			item0MatchesExistingAddon = true
+			break
+		}
+	}
+
+	// When a primary price move is NOT allowed and items[0] belongs to an
+	// existing add-on, keep the local primary item untouched AND match ALL
+	// incoming Stripe items against existingAddons so si_2 is NEVER dropped
+	// or revoked.
+	incomingAddons := items[1:]
+	if !canMirrorPrimary && item0MatchesExistingAddon {
+		incomingAddons = items
+	}
+	for _, inc := range incomingAddons {
+		if inc.Price == nil || inc.Product == nil {
+			return providerItemSyncPlan{}, errors.New("sync provider items: non-primary item requires resolved price and product")
+		}
+	}
+
+	// Match incoming non-primary items against existing live add-ons in two passes
+	// (exact rail_item_id first, then unbound product_id).
+	matchedExisting, matchedIncoming := matchIncomingAddons(existingAddons, incomingAddons)
+
+	// Track all products that will be live after this sync (to avoid revoking
+	// access for an add-on promoted to primary or swapped onto another slot).
+	incomingProducts := make(map[uuid.UUID]bool, len(incomingAddons)+1)
+	if canMirrorPrimary {
+		incomingProducts[primary.Product.ID] = true
+	} else {
+		incomingProducts[primaryRow.ProductID] = true
+	}
+	for _, inc := range incomingAddons {
+		incomingProducts[inc.Product.ID] = true
+	}
+
+	// Identify surviving add-ons whose target product/tier_group/rail_item_id
+	// would transiently collide with another surviving row (or with primary's
+	// new target) during in-place UPDATE. Soft-removing them up front and
+	// re-inserting in Step 4 avoids any 23505 violation cleanly.
+	collidingExisting := findCollidingAddons(primaryRow, primary, primaryRailID, canMirrorPrimary, existingAddons, incomingAddons, matchedExisting)
+	for exID := range collidingExisting {
+		if idx, ok := matchedExisting[exID]; ok {
+			delete(matchedIncoming, idx)
+			delete(matchedExisting, exID)
+		}
+	}
+
+	plan := providerItemSyncPlan{
+		Primary:           primary,
+		PrimaryRailID:     primaryRailID,
+		CanMirrorPrimary:  canMirrorPrimary,
+		AdoptPrimaryPrice: primary.Price.ID != sub.PriceID && allowPrimaryPriceMove,
+		Item0MatchesAddon: item0MatchesExistingAddon,
+		IncomingProducts:  incomingProducts,
+	}
+
+	for _, ex := range existingAddons {
+		if _, stillPresent := matchedExisting[ex.ID]; stillPresent {
+			continue
+		}
+		isPromoted := canMirrorPrimary && (ex.ProductID == primary.Product.ID ||
+			(ex.RailItemID != nil && primaryRailID != nil && *ex.RailItemID == *primaryRailID))
+		if isPromoted {
+			plan.PromotedAddon = true
+		}
+		reason := "removed at stripe"
+		if isPromoted {
+			reason = "promoted to primary at stripe"
+		} else if collidingExisting[ex.ID] {
+			reason = "reassigned at stripe"
+		}
+		plan.Removals = append(plan.Removals, plannedItemRemoval{
+			Existing:  ex,
+			Reason:    reason,
+			EndAccess: !incomingProducts[ex.ProductID],
+			Promoted:  isPromoted,
+		})
+	}
+
+	for idx, inc := range incomingAddons {
+		railID := normalizeOptionalRef(inc.RailItemID)
+		priceID := inc.Price.ID
+		if ex, ok := matchedIncoming[idx]; ok {
+			priceChanged := ex.PriceID == nil || *ex.PriceID != priceID
+			productChanged := ex.ProductID != inc.Product.ID
+			seatsChanged := !SameQuantity(models.DerefIntPtr(ex.Quantity), inc.Quantity)
+			railChanged := models.DerefStr(ex.RailItemID) != models.DerefStr(railID)
+			tierChanged := !sameOptionalStr(ex.TierGroup, inc.Product.TierGroup)
+			accessChanged := !SameQuantity(models.DerefIntPtr(ex.AccessDurationHoursSnapshot), inc.Price.AccessDurationHours) ||
+				ex.ProviderAccessDefaultSnapshot != inc.Price.ProviderAccessDefault
+			if priceChanged || productChanged || seatsChanged || railChanged || tierChanged || accessChanged {
+				plan.AddonUpdates = append(plan.AddonUpdates, plannedAddonUpdate{
+					Existing:     ex,
+					Incoming:     inc,
+					RailItemID:   railID,
+					RecordChange: priceChanged || productChanged || seatsChanged,
+				})
+			}
+			continue
+		}
+		plan.AddonCreates = append(plan.AddonCreates, plannedAddonCreate{
+			Incoming:   inc,
+			RailItemID: railID,
+		})
+	}
+
+	return plan, nil
+}
+
+func matchIncomingAddons(
+	existingAddons []gen.BillingSubscriptionItem,
+	incomingAddons []ProviderSubscriptionItem,
+) (map[uuid.UUID]int, map[int]gen.BillingSubscriptionItem) {
+	matchedExisting := make(map[uuid.UUID]int, len(existingAddons))
+	matchedIncoming := make(map[int]gen.BillingSubscriptionItem, len(incomingAddons))
+
+	for idx, inc := range incomingAddons {
+		if inc.RailItemID == "" {
+			continue
+		}
+		for _, ex := range existingAddons {
+			if _, taken := matchedExisting[ex.ID]; taken {
+				continue
+			}
+			if ex.RailItemID != nil && *ex.RailItemID == inc.RailItemID {
+				matchedExisting[ex.ID] = idx
+				matchedIncoming[idx] = ex
+				break
+			}
+		}
+	}
+	for idx, inc := range incomingAddons {
+		if _, ok := matchedIncoming[idx]; ok {
+			continue
+		}
+		for _, ex := range existingAddons {
+			if _, taken := matchedExisting[ex.ID]; taken {
+				continue
+			}
+			if ex.RailItemID == nil && ex.ProductID == inc.Product.ID {
+				matchedExisting[ex.ID] = idx
+				matchedIncoming[idx] = ex
+				break
+			}
+		}
+	}
+	return matchedExisting, matchedIncoming
+}
+
+func itemSlotsCollide(
+	prodA uuid.UUID, tierA, railA *string,
+	prodB uuid.UUID, tierB, railB *string,
+) bool {
+	return prodA == prodB ||
+		(tierA != nil && tierB != nil && *tierA == *tierB) ||
+		(railA != nil && railB != nil && *railA == *railB)
+}
+
+func findCollidingAddons(
+	primaryRow gen.BillingSubscriptionItem,
+	primary ProviderSubscriptionItem,
+	primaryRailID *string,
+	canMirrorPrimary bool,
+	existingAddons []gen.BillingSubscriptionItem,
+	incomingAddons []ProviderSubscriptionItem,
+	matchedExisting map[uuid.UUID]int,
+) map[uuid.UUID]bool {
+	colliding := map[uuid.UUID]bool{}
+	for _, ex := range existingAddons {
+		idx, matched := matchedExisting[ex.ID]
+		if !matched {
+			continue
+		}
+		inc := incomingAddons[idx]
+		if canMirrorPrimary && itemSlotsCollide(ex.ProductID, ex.TierGroup, ex.RailItemID, primary.Product.ID, primary.Product.TierGroup, primaryRailID) {
+			colliding[ex.ID] = true
+			continue
+		}
+		incRail := normalizeOptionalRef(inc.RailItemID)
+		slotMoving := ex.ProductID != inc.Product.ID || !sameOptionalStr(ex.TierGroup, inc.Product.TierGroup) || models.DerefStr(ex.RailItemID) != models.DerefStr(incRail)
+		if !slotMoving {
+			continue
+		}
+		if itemSlotsCollide(primaryRow.ProductID, primaryRow.TierGroup, primaryRow.RailItemID, inc.Product.ID, inc.Product.TierGroup, incRail) {
+			colliding[ex.ID] = true
+			continue
+		}
+		for _, other := range existingAddons {
+			if other.ID == ex.ID {
+				continue
+			}
+			if _, otherMatched := matchedExisting[other.ID]; !otherMatched {
+				continue
+			}
+			if itemSlotsCollide(other.ProductID, other.TierGroup, other.RailItemID, inc.Product.ID, inc.Product.TierGroup, incRail) {
+				colliding[ex.ID] = true
+				colliding[other.ID] = true
+			}
+		}
+	}
+	return colliding
+}
+
 // SyncProviderItemsTx converges all live recurring items of a provider-owned
 // Stripe subscription inside the caller's locked subscription transaction.
 // items[0] must be the deterministically selected primary item.
@@ -90,12 +348,9 @@ func SyncProviderItemsTx(
 		}
 	}
 
-	primary := items[0]
-	if primary.Price == nil || primary.Product == nil {
+	if items[0].Price == nil || items[0].Product == nil {
 		return errors.New("sync provider items: primary item requires resolved price and product")
 	}
-	primaryRailID := normalizeOptionalRef(primary.RailItemID)
-
 	if primaryRow == nil {
 		var subPriceID *uuid.UUID
 		if sub.PriceID != uuid.Nil {
@@ -108,7 +363,7 @@ func SyncProviderItemsTx(
 			CustomerID:                    sub.CustomerID,
 			ProductID:                     sub.ProductID,
 			PriceID:                       subPriceID,
-			TierGroup:                     primary.Product.TierGroup,
+			TierGroup:                     items[0].Product.TierGroup,
 			Quantity:                      nil,
 			AccessDurationHoursSnapshot:   models.IntPtrTo32(sub.AccessDurationHoursSnapshot),
 			ProviderAccessDefaultSnapshot: sub.ProviderAccessDefaultSnapshot,
@@ -121,146 +376,17 @@ func SyncProviderItemsTx(
 		primaryRow = &ensured
 	}
 
+	plan, err := planProviderItemSync(sub, *primaryRow, existingAddons, items, allowPrimaryPriceMove)
+	if err != nil {
+		return err
+	}
+
 	changed := false
-	canMirrorPrimary := primary.Price.ID == sub.PriceID || allowPrimaryPriceMove
 
-	// Detect whether items[0] is actually an existing live add-on (for example,
-	// Stripe deleted the former primary item si_1 leaving add-on si_2 as items[0]).
-	item0MatchesExistingAddon := false
-	for _, ex := range existingAddons {
-		if (ex.RailItemID != nil && primaryRailID != nil && *ex.RailItemID == *primaryRailID) ||
-			(ex.RailItemID == nil && ex.ProductID == primary.Product.ID) {
-			item0MatchesExistingAddon = true
-			break
-		}
-	}
-
-	// When a primary price move is NOT allowed and items[0] belongs to an
-	// existing add-on, keep the local primary item untouched AND match ALL
-	// incoming Stripe items against existingAddons so si_2 is NEVER dropped
-	// or revoked.
-	incomingAddons := items[1:]
-	if !canMirrorPrimary && item0MatchesExistingAddon {
-		incomingAddons = items
-	}
-
-	// 1. Match incoming non-primary items against existing live add-ons BEFORE
-	// any database mutations so we can free rail_item_id/product_id/tier_group
-	// uniqueness slots cleanly.
-	matchedExisting := map[uuid.UUID]int{} // existing item ID -> index in incomingAddons
-	matchedIncoming := map[int]gen.BillingSubscriptionItem{}
-
-	// First pass: exact rail_item_id match.
-	for idx, inc := range incomingAddons {
-		if inc.RailItemID == "" {
-			continue
-		}
-		for _, ex := range existingAddons {
-			if _, taken := matchedExisting[ex.ID]; taken {
-				continue
-			}
-			if ex.RailItemID != nil && *ex.RailItemID == inc.RailItemID {
-				matchedExisting[ex.ID] = idx
-				matchedIncoming[idx] = ex
-				break
-			}
-		}
-	}
-	// Second pass: product match for existing items with no rail_item_id yet.
-	for idx, inc := range incomingAddons {
-		if _, ok := matchedIncoming[idx]; ok || inc.Product == nil {
-			continue
-		}
-		for _, ex := range existingAddons {
-			if _, taken := matchedExisting[ex.ID]; taken {
-				continue
-			}
-			if ex.RailItemID == nil && ex.ProductID == inc.Product.ID {
-				matchedExisting[ex.ID] = idx
-				matchedIncoming[idx] = ex
-				break
-			}
-		}
-	}
-
-	// Track all products that will be live after this sync (to avoid revoking
-	// access for an add-on promoted to primary or swapped onto another slot).
-	incomingProducts := map[uuid.UUID]bool{}
-	if canMirrorPrimary {
-		incomingProducts[primary.Product.ID] = true
-	} else {
-		incomingProducts[primaryRow.ProductID] = true
-	}
-	for _, inc := range incomingAddons {
-		if inc.Product != nil {
-			incomingProducts[inc.Product.ID] = true
-		}
-	}
-
-	// Identify surviving add-ons whose target product/tier_group/rail_item_id
-	// would transiently collide with another surviving row (or with primary's
-	// new target) during in-place UPDATE. Soft-removing them up front and
-	// re-inserting in Step 4 avoids any 23505 violation cleanly.
-	collidingExisting := map[uuid.UUID]bool{}
-	for _, ex := range existingAddons {
-		idx, matched := matchedExisting[ex.ID]
-		if !matched {
-			continue
-		}
-		inc := incomingAddons[idx]
-		if inc.Product == nil {
-			continue
-		}
-		// Check collision with primary's target product/tier_group/rail_item_id.
-		if canMirrorPrimary {
-			if ex.ProductID == primary.Product.ID ||
-				(ex.TierGroup != nil && primary.Product.TierGroup != nil && *ex.TierGroup == *primary.Product.TierGroup) ||
-				(ex.RailItemID != nil && primaryRailID != nil && *ex.RailItemID == *primaryRailID) {
-				collidingExisting[ex.ID] = true
-				continue
-			}
-		}
-		// Check if updating ex changes product/tier_group/rail_item_id into a slot
-		// currently held by primaryRow or another matched existing add-on.
-		incRail := normalizeOptionalRef(inc.RailItemID)
-		if ex.ProductID != inc.Product.ID || !sameOptionalStr(ex.TierGroup, inc.Product.TierGroup) || models.DerefStr(ex.RailItemID) != models.DerefStr(incRail) {
-			if primaryRow.ProductID == inc.Product.ID ||
-				(primaryRow.TierGroup != nil && inc.Product.TierGroup != nil && *primaryRow.TierGroup == *inc.Product.TierGroup) ||
-				(primaryRow.RailItemID != nil && incRail != nil && *primaryRow.RailItemID == *incRail) {
-				collidingExisting[ex.ID] = true
-				continue
-			}
-			for _, other := range existingAddons {
-				if other.ID == ex.ID {
-					continue
-				}
-				if _, otherMatched := matchedExisting[other.ID]; !otherMatched {
-					continue
-				}
-				if other.ProductID == inc.Product.ID ||
-					(other.TierGroup != nil && inc.Product.TierGroup != nil && *other.TierGroup == *inc.Product.TierGroup) ||
-					(other.RailItemID != nil && incRail != nil && *other.RailItemID == *incRail) {
-					collidingExisting[ex.ID] = true
-					collidingExisting[other.ID] = true
-				}
-			}
-		}
-	}
-	for exID := range collidingExisting {
-		if idx, ok := matchedExisting[exID]; ok {
-			delete(matchedIncoming, idx)
-			delete(matchedExisting, exID)
-		}
-	}
-
-	// 2. Soft-remove unmatched (dropped OR promoted-to-primary) and colliding
-	// non-primary items BEFORE primary adoption/update so rail_item_id,
-	// product_id, and tier_group uniqueness slots are free.
-	promotedAddon := false
-	for _, ex := range existingAddons {
-		if _, stillPresent := matchedExisting[ex.ID]; stillPresent {
-			continue
-		}
+	// 1. Soft-remove unmatched (dropped OR promoted-to-primary) and colliding
+	// non-primary items BEFORE primary adoption/update so uniqueness slots are free.
+	for _, rem := range plan.Removals {
+		ex := rem.Existing
 		if _, err := q.RemoveSubscriptionItem(ctx, gen.RemoveSubscriptionItemParams{
 			MerchantID:     sub.MerchantID,
 			SubscriptionID: sub.ID,
@@ -269,21 +395,10 @@ func SyncProviderItemsTx(
 		}); err != nil {
 			return fmt.Errorf("sync provider items: remove dropped item %s: %w", ex.ID, err)
 		}
-		isPromoted := canMirrorPrimary && (ex.ProductID == primary.Product.ID ||
-			(ex.RailItemID != nil && primaryRailID != nil && *ex.RailItemID == *primaryRailID))
-		if isPromoted {
-			promotedAddon = true
-		}
-		if !incomingProducts[ex.ProductID] {
+		if rem.EndAccess {
 			if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, ex.ProductID, now); err != nil {
 				return fmt.Errorf("sync provider items: end dropped item service %s: %w", ex.ID, err)
 			}
-		}
-		reason := "removed at stripe"
-		if isPromoted {
-			reason = "promoted to primary at stripe"
-		} else if collidingExisting[ex.ID] {
-			reason = "reassigned at stripe"
 		}
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
 			MerchantID:         sub.MerchantID,
@@ -297,18 +412,19 @@ func SyncProviderItemsTx(
 			Executor:           optional(by.Executor),
 			OperationID:        by.OperationID,
 			FromPriceID:        ex.PriceID,
-			Reason:             optional(reason),
+			Reason:             optional(rem.Reason),
 		}); err != nil {
 			return fmt.Errorf("sync provider items: record dropped item change %s: %w", ex.ID, err)
 		}
 		changed = true
 	}
 
-	// 3. Primary item sync: price moves stay gated by allowPrimaryPriceMove so
+	// 2. Primary item sync: price moves stay gated by allowPrimaryPriceMove so
 	// an unpaid portal upgrade never unlocks a higher tier early.
+	primary := plan.Primary
 	oldPrimaryProductID := primaryRow.ProductID
 	oldPrimaryQty := models.DerefIntPtr(primaryRow.Quantity)
-	if primary.Price.ID != sub.PriceID && allowPrimaryPriceMove {
+	if plan.AdoptPrimaryPrice {
 		if err := AdoptProviderPrice(ctx, txDB, sub, primary.Price, now, lc.Clock()); err != nil {
 			return fmt.Errorf("sync provider items: adopt primary price: %w", err)
 		}
@@ -323,9 +439,9 @@ func SyncProviderItemsTx(
 		changed = true
 	}
 
-	if canMirrorPrimary {
+	if plan.CanMirrorPrimary {
 		oldRailID := models.DerefStr(primaryRow.RailItemID)
-		newRailID := models.DerefStr(primaryRailID)
+		newRailID := models.DerefStr(plan.PrimaryRailID)
 		primaryProductChanged := oldPrimaryProductID != primary.Product.ID
 		seatsChanged := !SameQuantity(oldPrimaryQty, primary.Quantity)
 		if oldRailID != newRailID || seatsChanged || primaryProductChanged || !sameOptionalStr(primaryRow.TierGroup, primary.Product.TierGroup) ||
@@ -341,22 +457,19 @@ func SyncProviderItemsTx(
 				Quantity:                      models.IntPtrTo32(primary.Quantity),
 				AccessDurationHoursSnapshot:   models.IntPtrTo32(primary.Price.AccessDurationHours),
 				ProviderAccessDefaultSnapshot: primary.Price.ProviderAccessDefault,
-				RailItemID:                    primaryRailID,
+				RailItemID:                    plan.PrimaryRailID,
 				UpdatedAt:                     now,
 			}); err != nil {
 				return fmt.Errorf("sync provider items: update primary item: %w", mapSubscriptionItemConstraintError(err))
 			}
 			changed = true
-			if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil && primaryProductChanged && !incomingProducts[oldPrimaryProductID] && promotedAddon {
+			if sub.Status == models.StatusActive && sub.CurrentPeriodEndsAt != nil && primaryProductChanged && !plan.IncomingProducts[oldPrimaryProductID] && plan.PromotedAddon {
 				if err := servicelog.EndSubscriptionProductLines(ctx, q, sub.MerchantID, sub.ID, oldPrimaryProductID, midCycleAccessStart(sub, now)); err != nil {
 					return fmt.Errorf("sync provider items: end replaced primary service: %w", err)
 				}
 			}
 		}
-	} else if primaryRow.RailItemID == nil && primaryRailID != nil && !item0MatchesExistingAddon {
-		// Unpaid primary price move: keep the paid local price/product intact,
-		// only stamp the Stripe item ID if it was previously absent and does
-		// not belong to an existing add-on.
+	} else if primaryRow.RailItemID == nil && plan.PrimaryRailID != nil && !plan.Item0MatchesAddon {
 		if _, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
 			MerchantID:                    sub.MerchantID,
 			SubscriptionID:                sub.ID,
@@ -367,129 +480,116 @@ func SyncProviderItemsTx(
 			Quantity:                      primaryRow.Quantity,
 			AccessDurationHoursSnapshot:   primaryRow.AccessDurationHoursSnapshot,
 			ProviderAccessDefaultSnapshot: primaryRow.ProviderAccessDefaultSnapshot,
-			RailItemID:                    primaryRailID,
+			RailItemID:                    plan.PrimaryRailID,
 			UpdatedAt:                     now,
 		}); err != nil {
 			return fmt.Errorf("sync provider items: stamp primary rail item id: %w", err)
 		}
 	}
 
-	// Reload remaining live items for stable position allocation.
-	currentLive, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("sync provider items: reload live items: %w", err)
-	}
-
-	// 4. Upsert incoming non-primary items.
-	for idx, inc := range incomingAddons {
-		if inc.Price == nil || inc.Product == nil {
-			return errors.New("sync provider items: non-primary item requires resolved price and product")
-		}
-		railID := normalizeOptionalRef(inc.RailItemID)
+	// 3. Apply planned add-on updates.
+	for _, upd := range plan.AddonUpdates {
+		ex, inc := upd.Existing, upd.Incoming
 		priceID := inc.Price.ID
-		if ex, ok := matchedIncoming[idx]; ok {
-			oldQty := models.DerefIntPtr(ex.Quantity)
-			priceChanged := ex.PriceID == nil || *ex.PriceID != priceID
-			productChanged := ex.ProductID != inc.Product.ID
-			seatsChanged := !SameQuantity(oldQty, inc.Quantity)
-			railChanged := models.DerefStr(ex.RailItemID) != models.DerefStr(railID)
-			tierChanged := !sameOptionalStr(ex.TierGroup, inc.Product.TierGroup)
-			accessChanged := !SameQuantity(models.DerefIntPtr(ex.AccessDurationHoursSnapshot), inc.Price.AccessDurationHours) ||
-				ex.ProviderAccessDefaultSnapshot != inc.Price.ProviderAccessDefault
-			if !priceChanged && !productChanged && !seatsChanged && !railChanged && !tierChanged && !accessChanged {
-				continue
-			}
-			saved, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
-				MerchantID:                    sub.MerchantID,
-				SubscriptionID:                sub.ID,
-				ID:                            ex.ID,
-				ProductID:                     inc.Product.ID,
-				PriceID:                       &priceID,
-				TierGroup:                     inc.Product.TierGroup,
-				Quantity:                      models.IntPtrTo32(inc.Quantity),
-				AccessDurationHoursSnapshot:   models.IntPtrTo32(inc.Price.AccessDurationHours),
-				ProviderAccessDefaultSnapshot: inc.Price.ProviderAccessDefault,
-				RailItemID:                    railID,
-				UpdatedAt:                     now,
-			})
-			if err != nil {
-				return fmt.Errorf("sync provider items: update item %s: %w", ex.ID, mapSubscriptionItemConstraintError(err))
-			}
-			if priceChanged || productChanged || seatsChanged {
-				if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
-					MerchantID:         sub.MerchantID,
-					SubscriptionID:     sub.ID,
-					SubscriptionItemID: saved.ID,
-					Kind:               "item_updated",
-					OccurredAt:         now,
-					Decision:           &decision,
-					Origin:             optional(by.Origin),
-					Actor:              optional(by.Actor),
-					Executor:           optional(by.Executor),
-					OperationID:        by.OperationID,
-					FromPriceID:        ex.PriceID,
-					ToPriceID:          &priceID,
-					FromQuantity:       ex.Quantity,
-					ToQuantity:         models.IntPtrTo32(inc.Quantity),
-					Reason:             optional("updated at stripe"),
-				}); err != nil {
-					return fmt.Errorf("sync provider items: record item_updated change %s: %w", saved.ID, err)
-				}
-			}
-			changed = true
-			continue
-		}
-
-		// New add-on item from Stripe (or re-inserted after slot collision).
-		if len(currentLive) >= billing.MaxSubscriptionItems {
-			return ErrSubscriptionItemLimitExceeded
-		}
-		pos, err := nextItemPosition(currentLive)
-		if err != nil {
-			return err
-		}
-		saved, err := q.CreateSubscriptionItem(ctx, gen.CreateSubscriptionItemParams{
+		saved, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
 			MerchantID:                    sub.MerchantID,
-			ID:                            uuidutil.NewV7(),
 			SubscriptionID:                sub.ID,
-			CustomerID:                    sub.CustomerID,
-			Position:                      int32(pos), // #nosec G115 -- bounded 1..99
-			IsPrimary:                     false,
+			ID:                            ex.ID,
 			ProductID:                     inc.Product.ID,
 			PriceID:                       &priceID,
 			TierGroup:                     inc.Product.TierGroup,
 			Quantity:                      models.IntPtrTo32(inc.Quantity),
 			AccessDurationHoursSnapshot:   models.IntPtrTo32(inc.Price.AccessDurationHours),
 			ProviderAccessDefaultSnapshot: inc.Price.ProviderAccessDefault,
-			RailItemID:                    railID,
-			CreatedAt:                     now,
+			RailItemID:                    upd.RailItemID,
 			UpdatedAt:                     now,
 		})
 		if err != nil {
-			return fmt.Errorf("sync provider items: create item: %w", mapSubscriptionItemConstraintError(err))
+			return fmt.Errorf("sync provider items: update item %s: %w", ex.ID, mapSubscriptionItemConstraintError(err))
 		}
-		currentLive = append(currentLive, saved)
-		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
-			MerchantID:         sub.MerchantID,
-			SubscriptionID:     sub.ID,
-			SubscriptionItemID: saved.ID,
-			Kind:               "item_added",
-			OccurredAt:         now,
-			Decision:           &decision,
-			Origin:             optional(by.Origin),
-			Actor:              optional(by.Actor),
-			Executor:           optional(by.Executor),
-			OperationID:        by.OperationID,
-			ToPriceID:          &priceID,
-			ToQuantity:         models.IntPtrTo32(inc.Quantity),
-			Reason:             optional("added at stripe"),
-		}); err != nil {
-			return fmt.Errorf("sync provider items: record item_added change %s: %w", saved.ID, err)
+		if upd.RecordChange {
+			if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
+				MerchantID:         sub.MerchantID,
+				SubscriptionID:     sub.ID,
+				SubscriptionItemID: saved.ID,
+				Kind:               "item_updated",
+				OccurredAt:         now,
+				Decision:           &decision,
+				Origin:             optional(by.Origin),
+				Actor:              optional(by.Actor),
+				Executor:           optional(by.Executor),
+				OperationID:        by.OperationID,
+				FromPriceID:        ex.PriceID,
+				ToPriceID:          &priceID,
+				FromQuantity:       ex.Quantity,
+				ToQuantity:         models.IntPtrTo32(inc.Quantity),
+				Reason:             optional("updated at stripe"),
+			}); err != nil {
+				return fmt.Errorf("sync provider items: record item_updated change %s: %w", saved.ID, err)
+			}
 		}
 		changed = true
+	}
+
+	// 4. Insert planned new (or re-inserted post-collision) add-ons.
+	if len(plan.AddonCreates) > 0 {
+		currentLive, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("sync provider items: reload live items: %w", err)
+		}
+		for _, cr := range plan.AddonCreates {
+			inc := cr.Incoming
+			priceID := inc.Price.ID
+			if len(currentLive) >= billing.MaxSubscriptionItems {
+				return ErrSubscriptionItemLimitExceeded
+			}
+			pos, err := nextItemPosition(currentLive)
+			if err != nil {
+				return err
+			}
+			saved, err := q.CreateSubscriptionItem(ctx, gen.CreateSubscriptionItemParams{
+				MerchantID:                    sub.MerchantID,
+				ID:                            uuidutil.NewV7(),
+				SubscriptionID:                sub.ID,
+				CustomerID:                    sub.CustomerID,
+				Position:                      int32(pos), // #nosec G115 -- bounded 1..99
+				IsPrimary:                     false,
+				ProductID:                     inc.Product.ID,
+				PriceID:                       &priceID,
+				TierGroup:                     inc.Product.TierGroup,
+				Quantity:                      models.IntPtrTo32(inc.Quantity),
+				AccessDurationHoursSnapshot:   models.IntPtrTo32(inc.Price.AccessDurationHours),
+				ProviderAccessDefaultSnapshot: inc.Price.ProviderAccessDefault,
+				RailItemID:                    cr.RailItemID,
+				CreatedAt:                     now,
+				UpdatedAt:                     now,
+			})
+			if err != nil {
+				return fmt.Errorf("sync provider items: create item: %w", mapSubscriptionItemConstraintError(err))
+			}
+			currentLive = append(currentLive, saved)
+			if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
+				MerchantID:         sub.MerchantID,
+				SubscriptionID:     sub.ID,
+				SubscriptionItemID: saved.ID,
+				Kind:               "item_added",
+				OccurredAt:         now,
+				Decision:           &decision,
+				Origin:             optional(by.Origin),
+				Actor:              optional(by.Actor),
+				Executor:           optional(by.Executor),
+				OperationID:        by.OperationID,
+				ToPriceID:          &priceID,
+				ToQuantity:         models.IntPtrTo32(inc.Quantity),
+				Reason:             optional("added at stripe"),
+			}); err != nil {
+				return fmt.Errorf("sync provider items: record item_added change %s: %w", saved.ID, err)
+			}
+			changed = true
+		}
 	}
 
 	// 5. Rebuild customer MRR projection so combined and per-product MRR reflect all items.

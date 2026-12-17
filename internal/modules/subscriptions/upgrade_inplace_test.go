@@ -57,18 +57,34 @@ func TestInPlaceUpgradeTermsValidation(t *testing.T) {
 		require.Error(t, bad.Validate())
 	})
 
-	t.Run("a successor upgrade recorded earlier still validates and completes on its membership", func(t *testing.T) {
-		recorded := base
-		recorded.SubscriptionID = uuid.New()
-		require.True(t, recorded.Successor())
-		require.NoError(t, recorded.ValidateRecorded())
-		require.Equal(t, subID, recorded.Membership())
-		free := recorded
-		free.Amount, free.PaymentID = 0, uuid.Nil
-		free.Replaces = &ReplacedMembership{SubscriptionID: subID, PriceID: oldPriceID, PeriodEnd: oldEnd, Credit: 20_000_000}
-		require.Error(t, free.ValidateRecorded(), "a successor upgrade was always charged")
-		require.False(t, base.Successor())
+	t.Run("ParseOperation classifies tagged operation kinds", func(t *testing.T) {
+		op, err := base.ParseOperation()
+		require.NoError(t, err)
+		require.Equal(t, OperationUpgrade, op.Kind())
+		require.IsType(t, UpgradeTerms{}, op)
 		require.Equal(t, subID, base.Membership())
+
+		enroll := base
+		enroll.Replaces = nil
+		op, err = enroll.ParseOperation()
+		require.NoError(t, err)
+		require.Equal(t, OperationEnrollment, op.Kind())
+		require.IsType(t, EnrollmentTerms{}, op)
+
+		qty := 3
+		seatAdd := enroll
+		seatAdd.Quantity = &qty
+		seatAdd.Adds = &AddedSeats{FromQuantity: 1}
+		op, err = seatAdd.ParseOperation()
+		require.NoError(t, err)
+		require.Equal(t, OperationSeatAdd, op.Kind())
+		require.IsType(t, SeatAddTerms{}, op)
+
+		// Combining two in-place change kinds is refused.
+		both := base
+		both.Adds = &AddedSeats{FromQuantity: 1}
+		_, err = both.ParseOperation()
+		require.Error(t, err)
 	})
 
 	t.Run("accepts zero-charge exact-price upgrade without payment", func(t *testing.T) {

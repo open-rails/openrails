@@ -1393,7 +1393,13 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 		var classified *decline.Result
 		var actionOverride decline.Action
 		terminal := false
-		if r.Action != nil && *r.Action != "" {
+		if r.Rail == "stripe" && shadowStrVal(r.ResponseCode) == "canceled" {
+			act := decline.FixPaymentMethod
+			actionOverride = act
+			ev.Action = act
+			ev.Reason = billing.DeclineReason("authentication_required")
+			classified = &ev
+		} else if r.Action != nil && *r.Action != "" {
 			act := decline.Action(*r.Action)
 			actionOverride = act
 			terminal = act == decline.NonRecoverable
