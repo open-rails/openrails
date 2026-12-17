@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -232,6 +234,24 @@ func twoProducts(t *testing.T) {
 	require.Len(t, narrowed.Answers["members"].Result.Rows, 1, "members of the plans alone")
 	require.Empty(t, narrowed.Answers["attempts"].Products, "attempts take no product")
 
+	cash := billing.MetricsBatchQuery{ID: "cash", Query: billing.QueryMetricsParams{Measures: []string{"cash"}, Range: month}}
+	require.EqualValues(t, 40_000_000, metricsPage(t, a, nil, cash).cell(t, "cash", nil, "cash"))
+	require.EqualValues(t, 10_000_000, metricsPage(t, a, []string{comics}, cash).cell(t, "cash", nil, "cash"))
+	absent := billing.ProductID(uuid.New()).String()
+	foreign, err := invoke[*billing.Product](t.Context(), a.beta, "CreateProduct", billing.CreateProductParams{Key: "s30-foreign", DisplayName: "Foreign"})
+	require.NoError(t, err)
+	for _, id := range []string{absent, foreign.ID.String()} {
+		stale := metricsPage(t, a, []string{id}, cash)
+		assert.Equal(t, []string{id}, stale.ClearedProducts, "the page explicitly cleared the selection")
+		assert.Nil(t, stale.Answers["cash"].Result, "a stale selection must not return merchant-wide cash")
+		if failure := stale.Answers["cash"].Error; assert.NotNil(t, failure) {
+			assert.Equal(t, billing.CodeMetricsQueryInvalid, failure.Code)
+		}
+	}
+	partial := metricsPage(t, a, []string{absent, comics}, cash)
+	assert.Equal(t, []string{absent}, partial.ClearedProducts)
+	require.EqualValues(t, 10_000_000, partial.cell(t, "cash", nil, "cash"))
+
 	_, err = a.alpha.Subscriptions().Cancel(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
@@ -273,11 +293,13 @@ type pageProduct struct {
 }
 
 type pageAnswer struct {
-	Products []pageProduct
-	Answers  map[string]pageQueryAnswer
+	ClearedProducts []string
+	Products        []pageProduct
+	Answers         map[string]pageQueryAnswer
 }
 
 type pageQueryAnswer struct {
+	Error    *billing.ErrorDetails  `json:"error"`
 	Products []string               `json:"products"`
 	Result   *billing.MetricsResult `json:"result"`
 }
@@ -331,7 +353,8 @@ func metricsPage(t *testing.T, a *authorityWorld, products []string, queries ...
 	for lines.Scan() {
 		var line struct {
 			Page *struct {
-				Products []pageProduct `json:"products"`
+				Products        []pageProduct `json:"products"`
+				ClearedProducts []string      `json:"cleared_products"`
 			} `json:"page"`
 			ID *string `json:"id"`
 			pageQueryAnswer
@@ -342,6 +365,7 @@ func metricsPage(t *testing.T, a *authorityWorld, products []string, queries ...
 		switch {
 		case line.Page != nil:
 			out.Products = line.Page.Products
+			out.ClearedProducts = line.Page.ClearedProducts
 		case line.ID != nil:
 			out.Answers[*line.ID] = line.pageQueryAnswer
 		}

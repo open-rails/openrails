@@ -4999,11 +4999,30 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     const { ReportsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/dashboard/reports.tsx"
     )
+    const { recentMonths, revenueCsv } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports-model.ts"
+    )
+    const report = {
+      month: recentMonths(13, "UTC")[1],
+      timezone: "UTC",
+      lines: [
+        { currency: "USD", product_id: null, figure: "usage_owed_opening", amount: "3" },
+        { currency: "USD", product_id: null, figure: "usage_owed_closing", amount: "1.25" },
+      ],
+    }
+    const csv = revenueCsv(report)
+    assert.equal(csv.rows[0][csv.header.indexOf("usage_owed_opening")], "3")
+    assert.equal(csv.rows[0][csv.header.indexOf("usage_owed_closing")], "1.25")
+    assert.equal(csv.rows[0][csv.header.indexOf("net_revenue")], "0")
     const html = renderWithServices(React.createElement(ReportsPage), {
       pathname: "/admin/billing/reports",
       search: "?tab=explore",
       access: { metrics: true, merchant_config: "update" },
       seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.revenueReport(report.month).queryKey,
+          report
+        )
         qc.setQueryData(
           services.adminQueries.metricsPage({
             range: { last: "30d" },
@@ -5025,6 +5044,9 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     assert.equal(html.includes(">Explore<"), false)
     assert.equal(html.includes("data-save-to-dashboard"), false)
     assert.ok(html.includes("Monthly revenue report"))
+    assert.ok(html.includes("Opening usage owed"))
+    assert.ok(html.includes("Closing usage owed"))
+    assert.match(html, /data-revenue-total="USD"[^>]*>.*?\$3\.00.*?\$1\.25/)
   })
 
   it("keeps Incidents gauges and triage pills consistent, preserves null 30d charges, and clarifies nmi_schedule_pause copy", async () => {

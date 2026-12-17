@@ -65,7 +65,7 @@ type PaidBill struct {
 	SubscriptionID uuid.UUID
 	InvoiceID      uuid.UUID
 	PeriodStartsAt time.Time
-	PeriodEndsAt   *time.Time
+	PeriodEndsAt   time.Time
 	PriceID        uuid.UUID
 	Quantity       int32
 	MRR            int64
@@ -110,6 +110,7 @@ type CustomerMRRInput struct {
 	ItemsBySub         map[uuid.UUID][]gen.BillingSubscriptionItem
 	ChangesBySub       map[uuid.UUID][]SubChange
 	BillsBySub         map[uuid.UUID][]PaidBill
+	NMIDeclinesBySub   map[uuid.UUID][]time.Time
 	TermsBySub         map[uuid.UUID][]version
 	Prices             map[uuid.UUID]*gen.BillingPrice
 	HistoryMarks       map[uuid.UUID]*time.Time
@@ -338,6 +339,7 @@ type evalStep struct {
 	txXid    uint64
 	isBill   bool
 	changeID uuid.UUID
+	cause    string
 }
 
 // DeriveCustomerMRR deterministically computes a customer's billing.mrr_movements
@@ -470,7 +472,8 @@ func DeriveCustomerMRR(in CustomerMRRInput) ProjectedCustomer {
 		var itemRuns []itemRun
 
 		if primaryItem != nil {
-			evs := derivePrimaryEvents(s, primaryItem, since, stopAt, pruneAt, creationAt, creationTx, keptBills, changes, versions, in.Prices)
+			evs := derivePrimaryEvents(s, primaryItem, since, stopAt, pruneAt, creationAt, creationTx, keptBills, changes, versions, in.Prices,
+				in.NMIDeclinesBySub[s.ID])
 			if len(evs) > 0 {
 				itemRuns = append(itemRuns, itemRun{itemID: primaryItem.ID, events: evs})
 			}
@@ -726,6 +729,7 @@ func derivePrimaryEvents(
 	changes []SubChange,
 	versions []version,
 	prices map[uuid.UUID]*gen.BillingPrice,
+	declines []time.Time,
 ) []itemEvent {
 	if stopAt != nil && stopAt.Before(since) {
 		return nil
@@ -912,7 +916,56 @@ func derivePrimaryEvents(
 		}
 	}
 
+	if s.CollectionPolicy == string(models.CollectionPolicyNMISchedule) && len(keptBills) > 0 {
+		steps = withNMIPaidGaps(steps, keptBills, declines, stopAt)
+	}
 	return stepsToEvents(s, primaryItem.ID, CauseSubscribed, steps)
+}
+
+// withNMIPaidGaps interrupts priced levels where the card paid for no service.
+// Overlapping and adjacent paid windows form one run. Between those runs
+// the paid invoices establish the service boundaries. At the live edge a
+// decline establishes a lapse; the next period may still be unverified.
+func withNMIPaidGaps(steps []evalStep, bills []PaidBill, declines []time.Time, stopAt *time.Time) []evalStep {
+	var out []evalStep
+	paidThrough := truncate(bills[0].PeriodEndsAt)
+	remaining := steps
+	gap := func(next time.Time) {
+		if stopAt != nil && !paidThrough.Before(*stopAt) {
+			return
+		}
+		i, _ := slices.BinarySearchFunc(declines, paidThrough, compareTime)
+		declined := i < len(declines) && (next.IsZero() || declines[i].Before(next))
+		if next.IsZero() && !declined {
+			return
+		}
+		n := 0
+		for n < len(remaining) && remaining[n].at.Before(paidThrough) {
+			n++
+		}
+		out = append(out, remaining[:n]...)
+		last := out[len(out)-1]
+		cause := CauseUnknown
+		if declined {
+			cause = CauseExpired
+		}
+		out = append(out, evalStep{at: paidThrough, currency: last.currency, product: last.product, price: last.price, qty: last.qty, cause: cause})
+		remaining = remaining[n:]
+		for len(remaining) > 0 && (next.IsZero() || remaining[0].at.Before(next)) {
+			remaining = remaining[1:]
+		}
+	}
+	for _, bill := range bills[1:] {
+		start := truncate(bill.PeriodStartsAt)
+		if paidThrough.Before(start) {
+			gap(start)
+		}
+		if end := truncate(bill.PeriodEndsAt); end.After(paidThrough) {
+			paidThrough = end
+		}
+	}
+	gap(time.Time{})
+	return append(out, remaining...)
 }
 
 func resolveAnchorTime(s *gen.BillingSubscription, keptBills []PaidBill, versions []version, lastAt time.Time, stopAt *time.Time) time.Time {
@@ -925,8 +978,8 @@ func resolveAnchorTime(s *gen.BillingSubscription, keptBills []PaidBill, version
 			return t
 		}
 	}
-	if len(keptBills) > 0 && keptBills[len(keptBills)-1].PeriodEndsAt != nil {
-		t := truncate(*keptBills[len(keptBills)-1].PeriodEndsAt)
+	if len(keptBills) > 0 {
+		t := truncate(keptBills[len(keptBills)-1].PeriodEndsAt)
 		if t.After(lastAt) && beforeStop(t) {
 			return t
 		}
@@ -1159,6 +1212,9 @@ func stepsToEvents(s *gen.BillingSubscription, itemID uuid.UUID, entryCause stri
 			cause := CausePriceChange
 			if st.price == cur.price && st.qty != cur.qty {
 				cause = CauseSeatChange
+			}
+			if st.cause != "" {
+				cause = st.cause
 			}
 			out = append(out, itemEvent{
 				subID:      s.ID,

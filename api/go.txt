@@ -3942,6 +3942,7 @@ pkg openrails/billing, type MetricsPage struct, Currency catalog.Currency `json:
 pkg openrails/billing, type MetricsPage struct, Products []string `json:"products"`
 pkg openrails/billing, type MetricsPage struct, Range MetricsRange `json:"range"`
 pkg openrails/billing, type MetricsPageAnswer struct
+pkg openrails/billing, type MetricsPageAnswer struct, ClearedProducts []string `json:"cleared_products"`
 pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
 pkg openrails/billing, type MetricsPageAnswer struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MetricsPageAnswer struct, Freshness []PSPKnownThrough `json:"freshness"`

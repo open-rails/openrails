@@ -415,6 +415,46 @@ func (q *Queries) ListMerchantPSPLiveFlags(ctx context.Context, merchantID uuid.
 	return items, nil
 }
 
+const listNMIRebillDeclinesForMRR = `-- name: ListNMIRebillDeclinesForMRR :many
+SELECT subscription_id::uuid AS subscription_id, attempted_at
+FROM billing.payment_attempts
+WHERE merchant_id = $1::uuid
+  AND subscription_id = ANY($2::uuid[])
+  AND owner = 'nmi_schedule' AND source = 'provider_schedule'
+  AND kind = 'rebill' AND outcome = 'declined'
+ORDER BY subscription_id, attempted_at
+`
+
+type ListNMIRebillDeclinesForMRRParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListNMIRebillDeclinesForMRRRow struct {
+	SubscriptionID uuid.UUID
+	AttemptedAt    time.Time
+}
+
+func (q *Queries) ListNMIRebillDeclinesForMRR(ctx context.Context, arg ListNMIRebillDeclinesForMRRParams) ([]ListNMIRebillDeclinesForMRRRow, error) {
+	rows, err := q.db.Query(ctx, listNMIRebillDeclinesForMRR, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNMIRebillDeclinesForMRRRow
+	for rows.Next() {
+		var i ListNMIRebillDeclinesForMRRRow
+		if err := rows.Scan(&i.SubscriptionID, &i.AttemptedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPSPHistoryMarks = `-- name: ListPSPHistoryMarks :many
 SELECT psp_id::uuid AS psp_id, history_watermark_at::timestamptz AS watermark_at
 FROM billing.psp_sync_state
@@ -456,7 +496,7 @@ func (q *Queries) ListPSPHistoryMarks(ctx context.Context, arg ListPSPHistoryMar
 const listPaidSubscriptionBills = `-- name: ListPaidSubscriptionBills :many
 SELECT inv.subscription_id::uuid AS subscription_id, inv.id,
        inv.period_starts_at::timestamptz AS period_starts_at,
-       inv.period_ends_at,
+       inv.period_ends_at::timestamptz AS period_ends_at,
        l.price_id::uuid AS price_id, l.quantity, l.amount, l.billing_interval_months, l.billing_interval_hours
 FROM billing.invoices inv
 JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months, x.billing_interval_hours
@@ -483,7 +523,7 @@ type ListPaidSubscriptionBillsRow struct {
 	SubscriptionID        uuid.UUID
 	ID                    uuid.UUID
 	PeriodStartsAt        time.Time
-	PeriodEndsAt          *time.Time
+	PeriodEndsAt          time.Time
 	PriceID               uuid.UUID
 	Quantity              *int32
 	Amount                int64
