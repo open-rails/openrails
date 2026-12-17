@@ -374,7 +374,6 @@ export const zh: BillingUiMessageBundle = {
     firstPeriod: "首周期",
     forCycles: "持续 {count} 个周期",
     thenPrice: "之后 {amount} {cadence}",
-    creditApplied: "已用额度：−{amount}",
     freeFirstMonth: "首月免费开始 · 之后 {next}",
     freeFirstCycle: "免费开始 · 之后 {next}",
     priceFirstPeriod: "{period} {amount} · 之后 {next}",
@@ -444,6 +443,8 @@ export const zh: BillingUiMessageBundle = {
     loading: "正在加载安全付款页面…",
     loadErrorTitle: "无法加载安全付款页面。",
     loadErrorDescription: "请稍后再试。",
+    confirming: "正在确认你的付款…",
+    confirmFailed: "暂时无法确认你的付款。如果已扣款，付款仍会完成。",
   },
   payPage: {
     pageNotFound: "未找到页面。",

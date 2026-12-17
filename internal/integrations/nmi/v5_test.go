@@ -413,12 +413,12 @@ func TestProbeSubscriptionStateRejectsMalformed200(t *testing.T) {
 			wantGetErr: true,
 		},
 		{
-			name:       "200_mismatched_id_is_error_in_probe",
+			name:       "200_mismatched_tombstone_is_error_in_both_reads",
 			status:     http.StatusOK,
-			body:       `{"id":"sub_other","delayed_condition":"active"}`,
+			body:       `{"id":"sub_other","delayed_condition":"inactive"}`,
 			wantState:  SubscriptionStateUnknown,
 			wantErr:    true,
-			wantGetErr: false,
+			wantGetErr: true,
 		},
 		{
 			name:       "404_route_not_found_is_error_never_not_found",

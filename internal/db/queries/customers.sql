@@ -69,7 +69,7 @@ ORDER BY created_at DESC, id DESC;
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id BETWEEN sqlc.arg(lo)::uuid AND sqlc.arg(hi)::uuid
 ORDER BY created_at DESC, id DESC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
 
 -- name: ListMemberCustomerIDs :many
 -- The customers among ids holding access at at: a live window of a product
@@ -225,7 +225,7 @@ SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at,
        c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts,
        c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at,
        c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value,
-       c.tax_exempt, c.default_address_id, c.limits
+       c.tax_exempt, c.default_address_id, c.limits, c.erased_at
 FROM params p
 JOIN billing.customers c ON c.merchant_id = p.merchant_id
 LEFT JOIN billing.customer_contacts cc

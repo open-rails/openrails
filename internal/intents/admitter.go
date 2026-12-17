@@ -77,7 +77,11 @@ func admitInvoiceCollection(ctx context.Context, s *Store, p EnqueueParams) (gen
 		}
 		p.PspID = target
 	}
-	p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
+	if p.FailoverHop > 0 && p.FailoverGroupID != nil {
+		p.operationID = FailoverHopOperationID(*p.FailoverGroupID, p.FailoverHop)
+	} else {
+		p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
+	}
 	return s.InsertAction(ctx, p)
 }
 
@@ -134,7 +138,11 @@ func admitSubscriptionCollection(ctx context.Context, s *Store, p EnqueueParams)
 		if err := checkSubscriptionMutationGuards(ctx, d, sub, false); err != nil {
 			return gen.BillingAction{}, err
 		}
-		p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
+		if p.FailoverHop > 0 && p.FailoverGroupID != nil {
+			p.operationID = FailoverHopOperationID(*p.FailoverGroupID, p.FailoverHop)
+		} else {
+			p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
+		}
 		return bound.InsertAction(ctx, p)
 	}
 

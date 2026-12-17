@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -33,6 +34,10 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
+	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -432,13 +437,90 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		status, _, raw = call(http.MethodPost, "/")
 		require.Equal(t, http.StatusMethodNotAllowed, status, string(raw))
 
-		// A draining server's root says it is not ready, still answering 200.
-		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-		eventually(t, func() bool {
+		assertStandaloneDrain(t, w, base, log, cmd, func() bool {
 			status, _, raw := call(http.MethodGet, "/")
 			return status == http.StatusOK && json.Unmarshal(raw, &summary) == nil && summary.Status == "not_ready"
-		}, 5*time.Second, 20*time.Millisecond, "draining: %s", log)
+		})
 	})
+}
+
+func assertStandaloneDrain(t *testing.T, w *world, base string, log *lockedBuffer, cmd *exec.Cmd, unready func() bool) {
+	t.Helper()
+	owner, token := (&staffServer{base: base, log: log}).owner(t)
+	billingFleet, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river"})
+	require.NoError(t, err)
+
+	// Hold both the directory read and billing cleanup on the merchant table.
+	tx, err := w.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(t.Context(), "LOCK TABLE "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" IN ACCESS EXCLUSIVE MODE")
+	require.NoError(t, err)
+	billingArgs := riverjobs.CleanupExpiredDataArgs{After: ptr(uuid.New())}
+	billActive, err := billingFleet.Insert(t.Context(), billingArgs, nil)
+	require.NoError(t, err)
+	state := func(id int64) rivertype.JobState {
+		job, err := billingFleet.JobGet(t.Context(), id)
+		require.NoError(t, err)
+		return job.State
+	}
+	eventually(t, func() bool {
+		return state(billActive.Job.ID) == rivertype.JobStateRunning
+	}, 15*time.Second, 50*time.Millisecond, "billing has admitted a job")
+
+	const path = "/admin/merchants"
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "DPoP "+token)
+	req.Header.Set("DPoP", owner.key.Proof(t, http.MethodGet, criticalPublicURL+path, token, ""))
+	type response struct {
+		status int
+		err    error
+	}
+	reply := make(chan response, 1)
+	go func() {
+		res, err := (&http.Client{Timeout: 40 * time.Second}).Do(req)
+		if err != nil {
+			reply <- response{err: err}
+			return
+		}
+		_, err = io.Copy(io.Discard, res.Body)
+		reply <- response{status: res.StatusCode, err: errors.Join(err, res.Body.Close())}
+	}()
+	eventually(t, func() bool {
+		var blocked bool
+		err := w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%ListPlatformMerchants%')", tx.Conn().PgConn().PID()).Scan(&blocked)
+		require.NoError(t, err)
+		return blocked
+	}, 5*time.Second, 20*time.Millisecond, "the authenticated directory read is in flight")
+
+	started := time.Now()
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	eventually(t, func() bool {
+		return strings.Contains(log.String(), "server: draining") && unready()
+	}, 5*time.Second, 20*time.Millisecond, "draining: %s", log)
+	billNext, err := billingFleet.Insert(t.Context(), riverjobs.CleanupExpiredDataArgs{After: ptr(uuid.New())}, nil)
+	require.NoError(t, err)
+	holds(t, func() bool {
+		return state(billNext.Job.ID) == rivertype.JobStateAvailable
+	}, time.Until(started.Add(27*time.Second)), 200*time.Millisecond, "billing claims no new work during the HTTP drain")
+	require.NoError(t, tx.Rollback(t.Context()))
+	got := <-reply
+	require.NoError(t, got.err, "the admitted request outlasts the old 25-second cutoff")
+	require.Equal(t, http.StatusOK, got.status)
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		require.NoError(t, err, "graceful shutdown: %s", log)
+	case <-time.After(time.Until(started.Add(45 * time.Second))):
+		_ = cmd.Process.Kill()
+		<-exited
+		t.Fatalf("server exceeded the shutdown budget: %s", log)
+	}
+	require.Equal(t, rivertype.JobStateCompleted, state(billActive.Job.ID))
+	require.Equal(t, rivertype.JobStateAvailable, state(billNext.Job.ID))
 }
 
 // runServer runs the binary's run-server on w's database with a public issuer

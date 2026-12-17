@@ -393,7 +393,6 @@ export const ja: BillingUiMessageBundle = {
     firstPeriod: "初回サイクル",
     forCycles: "{count}サイクル間",
     thenPrice: "以降 {amount} {cadence}",
-    creditApplied: "クレジット適用: −{amount}",
     freeFirstMonth: "初月無料で開始 · 以降 {next}",
     freeFirstCycle: "無料で開始 · 以降 {next}",
     priceFirstPeriod: "{amount}（{period}）· 以降 {next}",
@@ -480,6 +479,8 @@ export const ja: BillingUiMessageBundle = {
     loading: "安全な支払いページを読み込んでいます…",
     loadErrorTitle: "安全な支払いページを読み込めませんでした。",
     loadErrorDescription: "しばらくしてからもう一度お試しください。",
+    confirming: "お支払いを確認しています…",
+    confirmFailed: "お支払いをまだ確認できません。請求済みの場合は、そのまま処理が完了します。",
   },
   payPage: {
     pageNotFound: "ページが見つかりません。",

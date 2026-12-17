@@ -292,14 +292,6 @@ func New(logger *slog.Logger, client *authkit.Client, cfg *billing.Config, auth 
 	}, nil
 }
 
-// Close closes the AuthKit client. The pool supplied to New remains owned by
-// the caller.
-func (c *ControlPlane) Close() {
-	if c != nil && c.client != nil {
-		_ = c.client.Close(context.Background())
-	}
-}
-
 // Core is the control plane's AuthKit Client.
 func (c *ControlPlane) Core() *authkit.Client {
 	if c == nil {

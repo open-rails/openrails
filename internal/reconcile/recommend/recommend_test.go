@@ -102,4 +102,16 @@ func TestDuplicateSubscriptionOffersAlwaysScopesLatest(t *testing.T) {
 	require.True(t, ok)
 	require.NotContains(t, cancelOnly, "refund_scope")
 	require.NotContains(t, cancelOnly, "refund_payment_id")
+
+	withCredit := offers.WithCreditAndTakeover(dupID, keptID, pspID, "nmi_42", "USD", 28_000_000)
+	require.Equal(t, ActionCreditAndTakeover, withCredit.RecommendedAction)
+	require.Equal(t, ActionCancelAndRefund, offers.RecommendedAction, "original Offers must not be mutated")
+	creditParams, ok := withCredit.Params(ActionCreditAndTakeover)
+	require.True(t, ok)
+	require.Equal(t, dupID.String(), creditParams["subscription_id"])
+	require.Equal(t, keptID.String(), creditParams["kept_subscription_id"])
+	require.Equal(t, pspID.String(), creditParams["psp_id"])
+	require.Equal(t, "nmi_42", creditParams["rail_subscription_id"])
+	require.Equal(t, "USD", creditParams["currency"])
+	require.Equal(t, "28000000", creditParams["credit_amount"])
 }

@@ -77,9 +77,10 @@ func openCLIControlPlane(ctx context.Context) (_ *commandControlPlane, err error
 	if h.SMTP != nil {
 		sender, err := hostdeps.NewEmailSender(*h.SMTP)
 		if err != nil {
-			return nil, err
+			slog.WarnContext(ctx, "SMTP email disabled", "error", err)
+		} else {
+			deps.Email = sender
 		}
-		deps.Email = sender
 	}
 	ak, err := authkit.New(ctx, akCfg, deps)
 	if err != nil {

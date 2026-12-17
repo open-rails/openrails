@@ -123,6 +123,11 @@ const routes = [
   page("/ops/pending-actions", () =>
     import("./pages/ops/pending-actions").then((m) => m.PendingActionsPage)
   ),
+  page("/ops/duplicate-resolutions", () =>
+    import("./pages/ops/duplicate-resolutions").then(
+      (m) => m.DuplicateResolutionsPage
+    )
+  ),
   page("/ops/connections/imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
   ),

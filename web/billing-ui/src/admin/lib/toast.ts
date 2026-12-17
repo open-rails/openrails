@@ -59,5 +59,29 @@ export function createToastHandlers(
     })
   }
 
-  return { toastApiError, toastStaleEdit }
+  // toastSaved reports a configuration write by what the engine serves: a
+  // saved revision can still be waiting to apply, or refused by its checks
+  // while the previous revision keeps serving.
+  function toastSaved(
+    result: { application_status?: "applied" | "pending" | "refused" } | undefined,
+    applied: string
+  ) {
+    if (result?.application_status === "pending") {
+      toast.info(`Saved, not applied yet: ${applied}`, {
+        description:
+          "The previous setting stays in effect until this change applies. Reload to check.",
+      })
+      return
+    }
+    if (result?.application_status === "refused") {
+      toast.error(`Saved, but not applied: ${applied}`, {
+        description:
+          "This change failed its checks, so the previous setting stays in effect. Findings explains why.",
+      })
+      return
+    }
+    toast.success(applied)
+  }
+
+  return { toastApiError, toastStaleEdit, toastSaved }
 }

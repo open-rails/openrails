@@ -77,6 +77,16 @@ func NotePSPHeld(ctx context.Context, log *slog.Logger, h *PSPHeld) {
 	log.WarnContext(ctx, "PSP held: credentials missing; what needs it waits until they are added", "merchant_id", h.MerchantID, "psp_id", h.PSPID, "psp", h.Key, "rail", h.Rail, "detail", h.Detail)
 }
 
+// NotedPSPHeld reports the merchant's psp this process holds.
+func NotedPSPHeld(merchant, psp uuid.UUID) (*PSPHeld, bool) {
+	v, ok := pspHeld.Load(heldKey{merchant, psp})
+	if !ok {
+		return nil, false
+	}
+	h := v.(PSPHeld)
+	return &h, true
+}
+
 // ClearPSPHeld records the merchant's psp usable again, logging once when it
 // was held.
 func ClearPSPHeld(ctx context.Context, log *slog.Logger, merchant, psp uuid.UUID) {

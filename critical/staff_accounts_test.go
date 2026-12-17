@@ -81,14 +81,17 @@ func TestStaffAccounts(t *testing.T) {
 `), 0o600))
 		out, err := staffCLI(t, w, keys, nil, "push-auth-bootstrap", "--file", manifest).CombinedOutput()
 		require.NoError(t, err, "the operator is seeded: %s", out)
-		s := startStaffServerWithKeys(t, w, keys)
+		smtp := map[string]any{"email_smtp": map[string]string{"host": "smtp.critical.invalid", "from": "not an address"}}
+		s := startStaffServerWithKeys(t, w, keys, smtp)
 		require.Empty(t, s.setupLinks(), "root holds an operator: no link is announced: %s", s.log)
+		require.Contains(t, s.log.String(), "email_smtp.from")
 
 		issue := func() string {
-			cmd := staffCLI(t, w, keys, nil, "setup-link")
+			cmd := staffCLI(t, w, keys, smtp, "setup-link")
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			require.NoError(t, cmd.Run(), stderr.String())
+			require.Contains(t, stderr.String(), "email_smtp.from")
 			require.Contains(t, stderr.String(), "single use")
 			return linkFragment(t, strings.TrimSpace(stdout.String()), "/admin/setup", "token")
 		}

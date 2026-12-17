@@ -51,7 +51,7 @@ describe("Incident items_dropped overflow UI", () => {
     assert.ok(html.includes("(+1,234 dropped)"))
     assert.ok(
       html.includes(
-        "1,234 additional items exceeded the 10,000-item display cap and were not stored"
+        "1,234 sightings past the 10,000-item cap were not stored. Repeats of one item count again"
       )
     )
   })
@@ -75,7 +75,7 @@ describe("Incident items_dropped overflow UI", () => {
     assert.ok(plural.includes('data-testid="incident-items-dropped-banner"'))
     assert.ok(
       plural.includes(
-        "2,500 additional items exceeded the 10,000-item display cap and were not stored."
+        "2,500 sightings past the 10,000-item cap were not stored. Repeats of one item count again, so this is not a count of distinct items."
       )
     )
 
@@ -86,7 +86,7 @@ describe("Incident items_dropped overflow UI", () => {
     )
     assert.ok(
       singular.includes(
-        "1 additional item exceeded the 10,000-item display cap and was not stored."
+        "1 sighting past the 10,000-item cap was not stored."
       )
     )
   })

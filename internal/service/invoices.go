@@ -462,7 +462,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		}
 		return out, s.markDelinquentPage(ctx, out.Items)
 	}
-	filter := invoices.ListFilter{ExcludeMerchantDrafts: excludeMerchantDrafts}
+	filter := invoices.ListFilter{Imported: params.Imported, ExcludeMerchantDrafts: excludeMerchantDrafts}
 	if !params.CustomerID.IsZero() {
 		filter.CustomerID = new(params.CustomerID.UUID())
 	}

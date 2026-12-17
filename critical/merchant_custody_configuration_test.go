@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -47,7 +49,9 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		t.Cleanup(gateway.Close)
 		gatewayTarget, err := url.Parse(gateway.URL())
 		require.NoError(t, err)
+		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) {
+			gate = gateVault(t, w)
 			w.deps.NMITransport = loopbackWire{target: gatewayTarget, wire: wire}
 			w.deps.BasisTheoryTransport = custodianProbeWire{loopback: loopbackWire{target: target, wire: wire}, wire: wire}
 		})
@@ -171,6 +175,29 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		var processor billing.PSP
 		require.NoError(t, json.Unmarshal(raw, &processor))
 		require.Equal(t, "owned", processor.CardVault)
+
+		t.Run("acknowledged rotation with failed readback", func(t *testing.T) {
+			spent := configurationActions(t, a)
+			gate.failReadsAfterWrite("custodians/owned")
+			request.ExpectedRevision = rotated.Revision
+			request.Settings = map[string]any{"public_api_key": "public-next"}
+			status, raw := a.request(t, http.MethodPut, "/v1/card-vaults/owned", a.alphaKey.Secret, request)
+			gate.intercept(nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Contains(t, string(raw), `"application_status":"pending"`)
+			require.NotContains(t, string(raw), "private-rotated")
+			var saved billing.CardVault
+			require.NoError(t, json.Unmarshal(raw, &saved))
+			require.Equal(t, rotated.Revision+1, saved.Revision)
+			require.Equal(t, saved.Revision, vaultVersion(t, a, "custodians/owned"))
+			require.Equal(t, append(spent, "succeeded"), configurationActions(t, a))
+			announceReload(t, a)
+			rt := internalengine.Graph(a.engine).Runtime
+			eventually(t, func() bool {
+				set, err := rt.MerchantConfig.Get(t.Context(), a.alpha.MerchantID())
+				return err == nil && set.Custodians["owned"].Revision == saved.Revision
+			}, 5*time.Second, 20*time.Millisecond)
+		})
 	})
 }
 

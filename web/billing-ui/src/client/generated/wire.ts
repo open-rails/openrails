@@ -338,6 +338,7 @@ export type CardEntry = {
 }
 
 export type CardVault = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "basis_theory" | "hyperswitch"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -1673,8 +1674,6 @@ export type DunningPlanCase = {
 }
 
 export type DunningPolicy = {
-  tiers: DunningTier[]
-  transient_retry_minutes?: number[]
   customer_retries?: number
   access_during_dunning?: "keep" | "suspend"
   access_while_renewal_held?: "keep" | "suspend"
@@ -1687,11 +1686,6 @@ export type DunningSummary = {
   waiting_on_new_card: DunningBucket
   aging: DunningAgingBucket[]
   non_recoverable_30d: DunningBucket
-}
-
-export type DunningTier = {
-  max_cycle_hours?: number
-  retry_after_hours?: number[]
 }
 
 export type DuplicateResolution = {
@@ -2161,6 +2155,8 @@ export type InvoiceUsage = {
   amount_due: string
   collection_method: "charge_automatically" | "send_invoice"
   next_collection_attempt_at: string | null
+  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "issuer_outage_backoff" | "network_advice" | "payday_window"
+  scheduled_window?: string
   po_number: string | null
   memo: string | null
   tax: Record<string, unknown> | null
@@ -2288,6 +2284,7 @@ export type MerchantCheckoutSettings = {
 
 export type MerchantConfigurationState = {
   revision: number
+  application_status?: "applied" | "pending" | "refused"
   refused_revision: number | null
   environment: "live" | "test"
   paired_merchant_id: string | null
@@ -2301,6 +2298,7 @@ export type MerchantConfigurationState = {
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"
   psp_routing?: PSPRoutingRule[]
+  payment_failover?: PaymentFailoverSettings
   dunning_policy?: DunningPolicy
   resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings
@@ -2333,6 +2331,17 @@ export type MerchantProfile = {
   terms_url?: string
   privacy_url?: string
   statement_descriptor?: string
+}
+
+export type MerchantProfilePatch = {
+  logo_url?: string | null
+  from_email?: string | null
+  support_url?: string | null
+  subscribe_url?: string | null
+  billing_url?: string | null
+  terms_url?: string | null
+  privacy_url?: string | null
+  statement_descriptor?: string | null
 }
 
 export type Meter = {
@@ -2461,6 +2470,7 @@ export type MetricsPageAnswer = {
   currencies: string[]
   currency: string | null
   products: MetricsPageProduct[]
+  cleared_products: string[]
   freshness: PSPKnownThrough[]
 }
 
@@ -2586,6 +2596,7 @@ export type NextAction = {
 }
 
 export type PSP = {
+  application_status?: "applied" | "pending" | "refused"
   id: string
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
@@ -2628,6 +2639,14 @@ export type PSPCatchUp = {
   failed: number
   canceled: number
   unconfirmed: number
+}
+
+export type PSPCircuitBreakerSettings = {
+  enabled?: boolean
+  window_seconds?: number
+  min_samples?: number
+  error_rate_percent?: number
+  cooldown_seconds?: number
 }
 
 export type PSPCredential = {
@@ -2887,12 +2906,32 @@ export type PaymentAttempt = {
   payment_id: string | null
   mandate_id: string | null
   sent_initial_transaction_id: string
+  failover_group_id: string | null
+  attempt_index: number
+  failover_from_attempt_id: string | null
+  outcome_certainty: "definitive" | "pre_dispatch_refused" | "unknown"
 }
 
 export type PaymentConfig = {
   psps: PSPPaymentConfig[]
   billing_fields: BillingFieldSettings
   solana: SolanaPaymentConfig | null
+}
+
+export type PaymentFailoverRule = {
+  match?: PSPRoutingMatch
+  failover_psp_keys: string[]
+}
+
+export type PaymentFailoverSettings = {
+  enabled?: boolean
+  max_hops?: number
+  failover_psp_keys?: string[]
+  rules?: PaymentFailoverRule[]
+  cascade_reasons?: ("authentication_required" | "blocked_by_psp" | "brand_not_accepted" | "call_issuer" | "card_not_supported" | "communication_error" | "currency_not_supported" | "do_not_honor" | "duplicate_transaction" | "expired_card" | "fraudulent" | "gateway_rejected" | "generic_decline" | "incorrect_address" | "incorrect_cvc" | "incorrect_number" | "incorrect_zip" | "insufficient_funds" | "invalid_account" | "invalid_expiry" | "invalid_pin" | "invalid_request" | "issuer_unavailable" | "lost_card" | "merchant_config" | "no_such_issuer" | "over_limit" | "payment_page_expired" | "pickup_card" | "processing_error" | "restricted_card" | "retry_later" | "security_violation" | "stolen_card" | "stop_recurring" | "suspected_fraud" | "transaction_not_allowed" | "try_again_later" | "unknown" | "update_cardholder_data")[]
+  cascade_insufficient_funds?: boolean
+  allow_mit?: boolean
+  circuit_breaker?: PSPCircuitBreakerSettings
 }
 
 export type PaymentFailure = {
@@ -3804,6 +3843,7 @@ export type ShippingAddress = {
 }
 
 export type ShippingProviderConfig = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "easypost"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -4064,6 +4104,8 @@ export type SubscriptionDunning = {
   amount: string | null
   currency: string | null
   resumed: boolean
+  retry_reason?: "business_hours_shift" | "daily_limit_reset" | "issuer_outage_backoff" | "network_advice" | "payday_window"
+  scheduled_window?: string
 }
 
 export type SubscriptionExplanation = {
@@ -4299,6 +4341,7 @@ export type TaxLine = {
 }
 
 export type TaxProviderConfig = {
+  application_status?: "applied" | "pending" | "refused"
   key: string
   kind: "anrok" | "avalara" | "http" | "numeral" | "sphere"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -4422,12 +4465,13 @@ export type UpdateMerchantConfigurationParams = {
   expected_revision?: number | null
   display_name?: string
   usage_billing?: UsageBillingSettings
-  profile?: MerchantProfile
+  profile?: MerchantProfilePatch
   billing_period_boundary?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"
   psp_routing?: PSPRoutingRule[]
+  payment_failover?: PaymentFailoverSettings
   dunning_policy?: DunningPolicy
   resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings

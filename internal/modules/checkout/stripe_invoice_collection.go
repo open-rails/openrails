@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -122,15 +123,19 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 				deploymentURL = cfg.HyperSwitch.APIBaseURL
 			}
 		}
+		expectedRail := p.Rail
+		if p.Instrument.Proxied() {
+			expectedRail = ""
+		}
 		if _, err := ValidateAndFenceInstrument(ctx, txdb, q, instrumentFenceParams{
 			MerchantID:         in.MerchantID,
 			CustomerID:         p.CustomerID,
 			PaymentMethodID:    p.PaymentMethodID,
 			Instrument:         p.Instrument,
 			MissingAsChanged:   true,
-			ExpectedRail:       p.Rail,
+			ExpectedRail:       expectedRail,
 			CheckMayCharge:     true,
-			RequireAgreement:   p.Initiator == charge.InitiatorMerchant,
+			RequireAgreement:   p.Initiator == charge.InitiatorMerchant && !(in.FailoverHop > 0 && p.Instrument.Proxied()),
 			CheckCustodianBind: true,
 			Custodians:         reg,
 			DeploymentURL:      deploymentURL,
@@ -201,6 +206,7 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 		return h.finalizeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
 	if err != nil {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe engine submission requires receipt recovery")
 	}
 	if result.PaymentIntentID == "" {

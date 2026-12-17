@@ -31,6 +31,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -599,6 +600,12 @@ func TestWithoutLeases(t *testing.T) {
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
 		since, until := sale.At.Add(-time.Hour), sale.At.Add(time.Hour)
+		a.clock.Advance(time.Second)
+		query := billing.QueryMetricsParams{Measures: []string{"cash", "payments"}, Filters: map[string][]string{"currency": {"USD"}},
+			Range: &billing.MetricsRange{From: sale.At.Add(-time.Minute).Format(time.RFC3339), To: sale.At.Add(time.Minute).Format(time.RFC3339)}}
+		before := only(t, metricTable(t, a.alpha, query))
+		require.EqualValues(t, 10_000_000, whole(t, before["cash"]))
+		require.EqualValues(t, 1, whole(t, before["payments"]))
 		// NMI no longer lists the sale, but lists another in the window, and
 		// the sale's receipt lands while the prune reads NMI.
 		p.core.AddSale(nmimock.Sale{Vault: sale.Vault, Amount: "5.00", At: sale.At.Add(-30 * time.Minute)})
@@ -612,7 +619,13 @@ func TestWithoutLeases(t *testing.T) {
 		plan := nmiPrune(t, a, since, until, nil, landed)
 		require.Empty(t, plan.PaymentIDs, "a row younger than the read is not one NMI dropped")
 		// The next prune reads after it landed: unlisted, it is excess.
-		require.Equal(t, []uuid.UUID{receipt.ID.UUID()}, nmiPrune(t, a, since, until, nil).PaymentIDs)
+		require.Equal(t, []uuid.UUID{receipt.ID.UUID()}, nmiPrune(t, a, since, until, ptr(1)).PaymentIDs)
+		receipts, err = invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		require.NoError(t, err)
+		require.Empty(t, receipts.Items)
+		after := only(t, metricTable(t, a.alpha, query))
+		assert.Zero(t, whole(t, after["cash"]), "pruned cash")
+		assert.Zero(t, whole(t, after["payments"]), "pruned payment count")
 	})
 
 	t.Run("OR-J38-S135/a-paced-refresh-of-a-psp-no-longer-paced-reads-nothing-and-the-merchants-refresh-reads-it", func(t *testing.T) {

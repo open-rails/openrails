@@ -284,11 +284,13 @@ RETURNING *;
 -- One page of a subscription list, newest first; after_at/after_id is the
 -- last row of the previous page.
 -- name: ListSubscriptionsPage :many
+-- Awaiting method mirrors the dunning view: the derived case state or the
+-- latest eligible decline of the current renewal, including before a resume.
 SELECT sub.* FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE sqlc.narg(dunning_state)::text IS NOT NULL
+     WHERE (sqlc.narg(dunning_state)::text IS NOT NULL OR sqlc.arg(awaiting_method)::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -317,6 +319,30 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
+  AND (sqlc.narg(renewing_from)::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= sqlc.narg(renewing_from)::timestamptz
+  ))
+  AND CASE
+      WHEN NOT sqlc.arg(awaiting_method)::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
   AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
@@ -332,9 +358,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The subscriptions with a current period, the soonest end first.
 SELECT sub.* FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE sqlc.narg(dunning_state)::text IS NOT NULL
+     WHERE (sqlc.narg(dunning_state)::text IS NOT NULL OR sqlc.arg(awaiting_method)::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -363,6 +389,30 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
+  AND (sqlc.narg(renewing_from)::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= sqlc.narg(renewing_from)::timestamptz
+  ))
+  AND CASE
+      WHEN NOT sqlc.arg(awaiting_method)::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
   AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
@@ -379,9 +429,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The canceled subscriptions, the latest cancellation first.
 SELECT sub.* FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE sqlc.narg(dunning_state)::text IS NOT NULL
+     WHERE (sqlc.narg(dunning_state)::text IS NOT NULL OR sqlc.arg(awaiting_method)::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -410,6 +460,30 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
+  AND (sqlc.narg(renewing_from)::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= sqlc.narg(renewing_from)::timestamptz
+  ))
+  AND CASE
+      WHEN NOT sqlc.arg(awaiting_method)::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
   AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
@@ -428,9 +502,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- date never bury active subscriptions.
 SELECT sub.* FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE sqlc.narg(dunning_state)::text IS NOT NULL
+     WHERE (sqlc.narg(dunning_state)::text IS NOT NULL OR sqlc.arg(awaiting_method)::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -459,6 +533,30 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
+  AND (sqlc.narg(renewing_from)::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= sqlc.narg(renewing_from)::timestamptz
+  ))
+  AND CASE
+      WHEN NOT sqlc.arg(awaiting_method)::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
   AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)

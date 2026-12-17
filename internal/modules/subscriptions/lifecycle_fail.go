@@ -413,7 +413,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return errors.New("engine failure cadence contradicts its accepted agreement")
 			}
 		}
-
 		var c collection.Case
 		if unpaidDue {
 			c, err = openCaseAt(ctx, txdb, subscription, periodStart, now)

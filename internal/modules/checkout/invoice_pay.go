@@ -34,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -553,11 +554,12 @@ type newCard struct {
 }
 
 type resolvedCardSource struct {
-	chosen    *InvoiceOption
-	card      *newCard
-	methodID  uuid.UUID
-	collected string
-	target    railTarget
+	options     []InvoiceOption
+	chosen      *InvoiceOption
+	card        *newCard
+	savedMethod *models.PaymentMethod
+	methodID    uuid.UUID
+	collected   string
 }
 
 func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
@@ -591,21 +593,48 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		invoiceID = document.id
 	}
 	operationKey := NMISaleIdempotencyKey("order:" + attemptID.String())
-	owns := func(intent gen.BillingAction) error {
-		p, err := payments.DecodeNMISalePayload(intent)
-		if err != nil {
-			return err
+	ownsHop := func(expectedID uuid.UUID) func(gen.BillingAction) error {
+		return func(intent gen.BillingAction) error {
+			p, err := payments.DecodeNMISalePayload(intent)
+			if err != nil {
+				return err
+			}
+			if intent.ID != expectedID || p.InvoiceID != invoiceID || p.CheckoutSessionID != sessionID || p.UserID != document.customer.String() || p.RequestFingerprint != fingerprint {
+				return fmt.Errorf("%w: %w", ErrCollectionConflict, billing.ErrIdempotencyKeyReused)
+			}
+			return nil
 		}
-		if intent.ID != attemptID || p.InvoiceID != invoiceID || p.CheckoutSessionID != sessionID || p.UserID != document.customer.String() || p.RequestFingerprint != fingerprint {
-			return fmt.Errorf("%w: %w", ErrCollectionConflict, billing.ErrIdempotencyKeyReused)
-		}
-		return nil
 	}
+	owns := ownsHop(attemptID)
 	prior, err := intents.NewStore(s.deps.db).GetByIdempotencyKey(ctx, operationKey)
 	switch {
 	case err == nil:
 		if err := owns(prior); err != nil {
 			return InvoiceCharge{}, err
+		}
+		if prior.FailoverGroupID != nil {
+			latest, lerr := intents.NewStore(s.deps.db).GetLatestByFailoverGroup(ctx, *prior.FailoverGroupID)
+			if lerr != nil && !db.IsNotFound(lerr) {
+				return InvoiceCharge{}, lerr
+			}
+			if lerr == nil {
+				if intents.EvidenceBool(latest, "answer_booked") ||
+					latest.Status == intents.StatusSucceeded ||
+					latest.Status == intents.StatusFailedTerminal ||
+					latest.Status == intents.StatusUnknownNeedsVerify ||
+					latest.Status == intents.StatusInFlight {
+					return s.afterCardCharge(ctx, document, latest.ID, latest)
+				}
+				execCtx := ctx
+				if in.Card != nil && in.Card.Card != nil {
+					execCtx = cardguard.WithCard(ctx, in.Card.Card)
+				}
+				latest, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(latest), ownsHop(latest.ID))
+				if err != nil {
+					return InvoiceCharge{}, err
+				}
+				return s.afterCardCharge(ctx, document, latest.ID, latest)
+			}
 		}
 		execCtx := ctx
 		if in.Card != nil && in.Card.Card != nil {
@@ -641,19 +670,158 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	intent, err := s.enqueueCardSale(ctx, mid.UUID(), in, document, attemptID, invoiceID, sessionID, description, fingerprint, operationKey, src)
+	plan := s.resolveCITFailoverPlan(ctx, document, in, src.options, *src.chosen, src.card, src.savedMethod)
+	defer plan.releaseUnusedProbes(s.deps.breaker, mid.UUID(), 0)
+
+	hop0Opt := plan.candidates[0].Option
+	target, err := s.resolveRailTargetForPSP(ctx, hop0Opt.Rail, hop0Opt.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	execCtx := ctx
-	if in.Card != nil && in.Card.Card != nil {
-		execCtx = cardguard.WithCard(ctx, in.Card.Card)
+	if err := s.requireArmed(ctx, target); err != nil {
+		return InvoiceCharge{}, err
 	}
+	intent, err := s.enqueueCardSale(ctx, mid.UUID(), in, document, attemptID, invoiceID, sessionID, description, fingerprint, operationKey, src, plan, hop0Opt, target)
+	if err != nil {
+		return InvoiceCharge{}, err
+	}
+	if len(plan.skipped) > 0 {
+		recordFailoverSkippedEvidence(ctx, s.deps.db, intent.ID, plan.skipped)
+	}
+	execBaseCtx := ctx
+	if in.Card != nil && in.Card.Card != nil {
+		execBaseCtx = cardguard.WithCard(ctx, in.Card.Card)
+	}
+	probes := make(map[uuid.UUID]uint64)
+	useProbe := func(pspID uuid.UUID) {
+		for i := range plan.candidates {
+			candidate := &plan.candidates[i]
+			if candidate.Option.PSPID == pspID && candidate.ProbeToken != 0 {
+				probes[pspID] = candidate.ProbeToken
+				candidate.ProbeToken = 0
+				break
+			}
+		}
+	}
+	execCtx := withSaleFailoverCtx(execBaseCtx, saleFailoverCtx{request: ctx, probeTokens: probes})
+	useProbe(hop0Opt.PSPID)
 	intent, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(intent), owns)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	return s.afterCardCharge(ctx, document, attemptID, intent)
+	for intent.Status == intents.StatusFailedTerminal && intent.FailoverGroupID != nil && ctx.Err() == nil {
+		next, err := intents.NewStore(s.deps.db).GetLatestByFailoverGroup(ctx, *intent.FailoverGroupID)
+		if err != nil {
+			return InvoiceCharge{}, err
+		}
+		if next.ID == intent.ID {
+			break
+		}
+		useProbe(*next.PspID)
+		intent, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(next), ownsHop(next.ID))
+		if err != nil {
+			return InvoiceCharge{}, err
+		}
+	}
+
+	return s.afterCardCharge(ctx, document, intent.ID, intent)
+}
+
+func (s *Collector) buildSalePayload(
+	ctx context.Context,
+	d *db.DB,
+	merchantID uuid.UUID,
+	document payable,
+	in InvoicePayInput,
+	fingerprint, description string,
+	invoiceID, sessionID uuid.UUID,
+	network string,
+	amount int64,
+	currency string,
+	now time.Time,
+	opt InvoiceOption,
+	target railTarget,
+	card *newCard,
+	methodID uuid.UUID,
+	collected string,
+	allowFailoverCITStoring bool,
+) (payments.NMISalePayload, *uuid.UUID, uuid.UUID, error) {
+	payload := payments.NMISalePayload{
+		InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
+		RequestFingerprint:     fingerprint, Provider: target.Rail, PSP: target.PSP,
+		Amount: amount, Currency: currency, Description: description,
+		UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now,
+		InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
+		ClientNetwork: network, KeepDefault: in.KeepDefault,
+	}
+	var charged *uuid.UUID
+	if card != nil {
+		inst := card.instrument
+		inst.PSPID = opt.PSPID
+		payload.PaymentMethodID, payload.Instrument, payload.NewCard, payload.DirectCard = uuidutil.NewV7(), inst, true, card.directCard
+		payload.Token, payload.Billing, payload.Card, payload.Fingerprint = card.token, card.billing, card.card, card.fingerprint
+		payload.Reuse, payload.PurchaseScoped = card.reuse, !payload.Recurring && !card.reuse
+	} else {
+		payload.PaymentMethodID, payload.Token = methodID, collected
+		if err := s.bindSavedSale(ctx, d, merchantID, document.customer, opt.PSPID, &payload, allowFailoverCITStoring); err != nil {
+			return payments.NMISalePayload{}, nil, uuid.Nil, err
+		}
+		charged = &methodID
+	}
+	custodianID := uuid.Nil
+	if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
+		custodianID = payload.Instrument.CustodianID
+	}
+	return payload, charged, custodianID, nil
+}
+
+func (s *Collector) bindSavedSale(ctx context.Context, d *db.DB, merchantID, customer, pspID uuid.UUID, payload *payments.NMISalePayload, allowFailoverCITStoring bool) error {
+	q := d.Gen(ctx)
+	row, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: merchantID, ID: payload.PaymentMethodID})
+	if err == nil && payload.Instrument.PSPID != uuid.Nil &&
+		(!payments.Chargeable(row) || payload.Instrument.Matches(row) != nil) {
+		return ErrPaymentMethodStale
+	}
+	if err != nil {
+		return err
+	}
+	payload.ReuseConsent = nil
+	instrument, agreement := payments.FreezeInstrument(row, pspID), charge.AgreementCardOnFile
+	if payload.Recurring {
+		agreement = charge.AgreementRecurring
+	}
+	rowDesc, _ := custodians.DescriptorOf(row.Custodian)
+	if rowDesc.CaptureMode == custodians.CaptureTokenIntent && payload.Token == "" {
+		consent, err := payments.CitableMandateOf(ctx, q, merchantID, customer, payload.PaymentMethodID, pspID, []string{string(charge.AgreementCardOnFile)})
+		if err != nil {
+			return err
+		}
+		if consent == nil && !allowFailoverCITStoring {
+			return invoices.ErrOptionMissing
+		}
+		if consent != nil {
+			if payload.Recurring {
+				payload.ReuseConsent = consent
+			} else {
+				instrument.Mandate = consent
+			}
+		}
+	} else if !(payload.Recurring && payload.Provider == string(models.RailStripe)) {
+		if instrument.Mandate, err = payments.CitableMandate(ctx, q, merchantID, customer, payload.PaymentMethodID, pspID, payload.Provider, agreement); err != nil {
+			return err
+		}
+	}
+	var deploymentURL string
+	if cfg := s.deps.effectiveConfig(); cfg != nil {
+		deploymentURL = cfg.HyperSwitch.APIBaseURL
+	}
+	binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, q, payments.CustodyOf(d), row, pspID, deploymentURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
+	}
+	payload.CustodianBinding = binding
+	payload.Instrument = instrument
+	return nil
 }
 
 func (s *Collector) resolveCardSource(ctx context.Context, merchantID uuid.UUID, in InvoicePayInput, document payable) (resolvedCardSource, error) {
@@ -661,7 +829,7 @@ func (s *Collector) resolveCardSource(ctx context.Context, merchantID uuid.UUID,
 	if err != nil {
 		return resolvedCardSource{}, err
 	}
-	src := resolvedCardSource{methodID: in.PaymentMethodID}
+	src := resolvedCardSource{options: options, methodID: in.PaymentMethodID}
 	if in.Card != nil {
 		if src.chosen, err = NewCardOption(options, in.Card.PSPID); err != nil {
 			return resolvedCardSource{}, err
@@ -674,20 +842,13 @@ func (s *Collector) resolveCardSource(ctx context.Context, merchantID uuid.UUID,
 		}
 	}
 	if src.card == nil {
-		chosen, err := s.selectCardOption(ctx, merchantID, in.User.ID, document, options, src.methodID, src.collected, src.chosen)
+		chosen, savedMethod, err := s.selectCardOption(ctx, merchantID, in.User.ID, document, options, src.methodID, src.collected, src.chosen)
 		if err != nil {
 			return resolvedCardSource{}, err
 		}
 		src.chosen = chosen
+		src.savedMethod = savedMethod
 	}
-	target, err := s.resolveRailTargetForPSP(ctx, src.chosen.Rail, src.chosen.PSPID)
-	if err != nil {
-		return resolvedCardSource{}, err
-	}
-	if err := s.requireArmed(ctx, target); err != nil {
-		return resolvedCardSource{}, err
-	}
-	src.target = target
 	return src, nil
 }
 
@@ -700,16 +861,16 @@ func (s *Collector) selectCardOption(
 	methodID uuid.UUID,
 	collected string,
 	chosen *InvoiceOption,
-) (*InvoiceOption, error) {
+) (*InvoiceOption, *models.PaymentMethod, error) {
 	method, err := payments.NewPaymentMethodRepo(s.deps.db).ValidatePaymentMethodOperation(ctx, methodID, userID)
 	if err != nil {
 		if errors.Is(err, payments.ErrPaymentMethodNotFound) || errors.Is(err, payments.ErrPaymentMethodAccessDenied) {
-			return nil, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
+			return nil, nil, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if method.Status != payments.CardStatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
-		return nil, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
+		return nil, nil, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
 	}
 	// A HyperSwitch-held card pays an invoice that opens a subscription
 	// (its proxy takes no one-time card-on-file charge); a Basis Theory
@@ -719,7 +880,7 @@ func (s *Collector) selectCardOption(
 		// A fresh collection presents the saved card on the PSP it was
 		// collected for.
 		if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), merchantID, method, chosen.PSPID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	methodDesc, _ := custodians.DescriptorOf(method.Custodian)
@@ -728,16 +889,16 @@ func (s *Collector) selectCardOption(
 	case methodDesc.CaptureMode == custodians.CaptureSession && document.recurring && collected == "":
 	case methodDesc.CaptureMode == custodians.CaptureTokenIntent:
 	default:
-		return nil, invoices.ErrOptionMissing
+		return nil, nil, invoices.ErrOptionMissing
 	}
 	if collected != "" {
-		return chosen, nil
+		return chosen, method, nil
 	}
 	var refused error
 	for i, o := range options {
 		if methodDesc.CaptureMode == custodians.CaptureTokenIntent {
 			if slices.Contains(o.SavedPaymentMethodIDs, methodID) {
-				return &options[i], nil
+				return &options[i], method, nil
 			}
 			continue
 		}
@@ -750,14 +911,14 @@ func (s *Collector) selectCardOption(
 			refused = err
 			continue
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &options[i], nil
+		return &options[i], method, nil
 	}
 	if refused != nil {
-		return nil, refused
+		return nil, nil, refused
 	}
-	return nil, invoices.ErrOptionMissing
+	return nil, nil, invoices.ErrOptionMissing
 }
 
 func (s *Collector) enqueueCardSale(
@@ -768,7 +929,15 @@ func (s *Collector) enqueueCardSale(
 	attemptID, invoiceID, sessionID uuid.UUID,
 	description, fingerprint, operationKey string,
 	src resolvedCardSource,
+	plan citFailoverPlan,
+	hop0Opt InvoiceOption,
+	target railTarget,
 ) (gen.BillingAction, error) {
+	var failoverGroupID *uuid.UUID
+	if plan.eligible {
+		gid := attemptID
+		failoverGroupID = &gid
+	}
 	network := s.clientNetwork(ctx, in.User)
 	var intent gen.BillingAction
 	err := s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -779,42 +948,29 @@ func (s *Collector) enqueueCardSale(
 			return err
 		}
 		now := attempt.Now
-		payload := payments.NMISalePayload{
-			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
-			RequestFingerprint:     fingerprint, Provider: src.target.Rail, PSP: src.target.PSP,
-			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
-			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
-			ClientNetwork: network, KeepDefault: in.KeepDefault,
+		payload, charged, custodianID, err := s.buildSalePayload(ctx, d, merchantID, document, in, fingerprint, description, invoiceID, sessionID, network, attempt.Amount, attempt.Currency, now, hop0Opt, target, src.card, src.methodID, src.collected, failoverGroupID != nil && hop0Opt.PSPID != src.chosen.PSPID)
+		if err != nil {
+			return err
 		}
-		var charged *uuid.UUID
-		if src.card != nil {
-			// The charge saves the card: the method exists once it succeeds.
-			payload.PaymentMethodID, payload.Instrument, payload.NewCard, payload.DirectCard = uuidutil.NewV7(), src.card.instrument, true, src.card.directCard
-			payload.Token, payload.Billing, payload.Card, payload.Fingerprint = src.card.token, src.card.billing, src.card.card, src.card.fingerprint
-			payload.Reuse, payload.PurchaseScoped = src.card.reuse, !payload.Recurring && !src.card.reuse
-		} else {
-			if err := s.populateSavedCardSalePayload(ctx, d, q, merchantID, document, src, &payload); err != nil {
-				return err
-			}
-			charged = &src.methodID
-		}
-		custodianID := uuid.Nil
-		if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
-			custodianID = payload.Instrument.CustodianID
+		for _, candidate := range plan.candidates[1:] {
+			payload.FailoverRoutes = append(payload.FailoverRoutes, payments.SaleFailoverRoute{
+				PSPID: candidate.Option.PSPID, PSP: candidate.Option.PSPKey, Rail: candidate.Option.Rail,
+			})
 		}
 		nextAttemptAt := now
 		if src.card != nil && src.card.directCard {
 			nextAttemptAt = now.Add(cardSaleAttendance)
 		}
 		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
-			MerchantID: merchantID, Provider: src.target.Rail, PspID: src.chosen.PSPID, CustodianID: custodianID,
+			MerchantID: merchantID, Provider: target.Rail, PspID: hop0Opt.PSPID, CustodianID: custodianID,
 			IntentType: payments.TypeCardSale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey,
 			NextAttemptAt: nextAttemptAt, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true,
+			FailoverGroupID: failoverGroupID, FailoverHop: 0,
 		})
 		if err != nil {
 			return err
 		}
-		return startActionPayable(ctx, q, merchantID, document, intent.ID, src.chosen.PSPID, charged, now)
+		return startActionPayable(ctx, q, merchantID, document, intent.ID, hop0Opt.PSPID, charged, now)
 	})
 	if err != nil {
 		var pgErr interface{ SQLState() string }
@@ -824,61 +980,6 @@ func (s *Collector) enqueueCardSale(
 		return gen.BillingAction{}, err
 	}
 	return intent, nil
-}
-
-func (s *Collector) populateSavedCardSalePayload(
-	ctx context.Context,
-	d *db.DB,
-	q *gen.Queries,
-	merchantID uuid.UUID,
-	document payable,
-	src resolvedCardSource,
-	payload *payments.NMISalePayload,
-) error {
-	row, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: merchantID, ID: src.methodID})
-	if err != nil {
-		return err
-	}
-	// The customer pays in person: a recurring line opens a recurring
-	// agreement, a one-time invoice reuses the card on file; each cites
-	// the card's lineage, or this charge stores it. On Stripe an invoice
-	// that starts a subscription stores its own agreement
-	// (setup_future_usage), as an enrollment does, and Stripe links the
-	// rest.
-	instrument, agreement := payments.FreezeInstrument(row, src.chosen.PSPID), charge.AgreementCardOnFile
-	if document.recurring {
-		agreement = charge.AgreementRecurring
-	}
-	rowDesc, _ := custodians.DescriptorOf(row.Custodian)
-	if rowDesc.CaptureMode == custodians.CaptureTokenIntent && src.collected == "" {
-		consent, err := payments.CitableMandateOf(ctx, q, merchantID, document.customer, src.methodID, src.chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
-		if err != nil {
-			return err
-		}
-		if consent == nil {
-			return invoices.ErrOptionMissing
-		}
-		if document.recurring {
-			payload.ReuseConsent = consent
-		} else {
-			instrument.Mandate = consent
-		}
-	} else if !(document.recurring && row.Rail == string(models.RailStripe)) {
-		if instrument.Mandate, err = payments.CitableMandate(ctx, q, merchantID, document.customer, src.methodID, src.chosen.PSPID, row.Rail, agreement); err != nil {
-			return err
-		}
-	}
-	var deploymentURL string
-	if cfg := s.deps.effectiveConfig(); cfg != nil {
-		deploymentURL = cfg.HyperSwitch.APIBaseURL
-	}
-	binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, q, payments.CustodyOf(d), row, src.chosen.PSPID, deploymentURL)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
-	}
-	payload.CustodianBinding = binding
-	payload.PaymentMethodID, payload.Instrument, payload.Token = src.methodID, instrument, src.collected
-	return nil
 }
 
 // NewCardOption is the PSP a new card's token belongs to: the one named, or
@@ -1379,7 +1480,7 @@ func uuidOrNil(id *uuid.UUID) uuid.UUID {
 
 // completeCardSale settles the verified card result in the intent's transaction.
 // saved is the payment method created by this charge, when there is one.
-func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, receipt *intents.CollectedReceipt, success bool, evidence map[string]any, outcome intents.Outcome, now time.Time, saved *models.PaymentMethod) error {
+func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, receipt *intents.CollectedReceipt, evidence map[string]any, now time.Time, saved *models.PaymentMethod) error {
 	if h.Collector.deps.invoices == nil || (p.CheckoutSessionID != uuid.Nil && h.Collector.sessions == nil) {
 		return errors.New("card sale settlement is unavailable")
 	}
@@ -1390,96 +1491,129 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 	if !p.NewCard {
 		method = &p.PaymentMethodID
 	}
-	if success {
-		var metadata map[string]any
-		storing := receipt.TransactionID()
-		if stripe {
-			if p.ZeroVerify() {
-				storing = receipt.StripeSetupIntentID()
-				metadata = map[string]any{"stripe_setup_intent_id": storing}
-			} else {
-				storing = receipt.StripeEnginePaymentIntentID()
-				metadata = map[string]any{"stripe_payment_intent_id": storing}
-			}
-		}
-		// A saved card's storing one-click charge establishes its card-on-file
-		// agreement (a Stripe-vaulted card has its own from its setup); a new
-		// card is kept for one-click buys when the customer keeps it.
-		reuse := !p.Recurring && p.Instrument.Mandate == nil && (!stripe || p.Instrument.Proxied())
-		if p.NewCard {
-			// A card a custodian could not keep pays without being kept.
-			reuse = p.Reuse && saved != nil
-			if saved != nil {
-				// Saved at the sale's instant, the clock every reader dates it by.
-				saved.CreatedAt, saved.UpdatedAt = now, now
-				if saved.NetworkTransactionID == "" {
-					saved.NetworkTransactionID = receipt.NetworkTransactionID()
-				}
-				if err := payments.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
-					return err
-				}
-				method = &saved.ID
-			}
-		}
-		if p.ZeroVerify() && method == nil {
-			return errors.New("zero-amount recurring verification requires a saved payment method")
-		}
-		paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
-			TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,
-			TokenType: saleTokenType(in.Rail, p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing,
-			NetworkTransactionID: receipt.NetworkTransactionID(), Reuse: reuse, KeepDefault: p.KeepDefault}
-		switch {
-		case method != nil:
-			paid.PaymentMethodID = *method
-		case p.Card != nil:
-			paid.Card = *p.Card
-		default:
-			paid.Card = receipt.NMICard()
-		}
-		if p.CheckoutSessionID != uuid.Nil {
-			if _, err := h.Collector.sessions.Settle(ctx, d, p.CheckoutSessionID, &paid); err != nil {
-				return err
-			}
+	var metadata map[string]any
+	storing := receipt.TransactionID()
+	if stripe {
+		if p.ZeroVerify() {
+			storing = receipt.StripeSetupIntentID()
+			metadata = map[string]any{"stripe_setup_intent_id": storing}
 		} else {
-			if _, err := h.Collector.deps.invoices.Paid(ctx, d, p.InvoiceID, paid); err != nil {
+			storing = receipt.StripeEnginePaymentIntentID()
+			metadata = map[string]any{"stripe_payment_intent_id": storing}
+		}
+	}
+	// A saved card's storing one-click charge establishes its card-on-file
+	// agreement (a Stripe-vaulted card has its own from its setup); a new
+	// card is kept for one-click buys when the customer keeps it.
+	reuse := !p.Recurring && p.Instrument.Mandate == nil && (!stripe || p.Instrument.Proxied())
+	if p.NewCard {
+		// A card a custodian could not keep pays without being kept.
+		reuse = p.Reuse && saved != nil
+		if saved != nil {
+			// Saved at the sale's instant, the clock every reader dates it by.
+			saved.CreatedAt, saved.UpdatedAt = now, now
+			if saved.NetworkTransactionID == "" {
+				saved.NetworkTransactionID = receipt.NetworkTransactionID()
+			}
+			if err := payments.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
 				return err
 			}
-			if saved != nil {
-				if _, err := d.Gen(ctx).SetInvoicePaymentMethod(ctx, gen.SetInvoicePaymentMethodParams{MerchantID: in.MerchantID, ID: p.InvoiceID, PaymentMethodID: saved.ID, Now: now}); err != nil {
-					return err
-				}
-			}
+			method = &saved.ID
 		}
-		// The payment names the subscription an invoice of one bought; so does
-		// its attempt.
-		payment, err := d.Gen(ctx).GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: in.MerchantID, ID: p.PaymentID})
-		if err != nil {
+	}
+	if p.ZeroVerify() && method == nil {
+		return errors.New("zero-amount recurring verification requires a saved payment method")
+	}
+	paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
+		TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,
+		TokenType: saleTokenType(in.Rail, p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing,
+		NetworkTransactionID: receipt.NetworkTransactionID(), Reuse: reuse, KeepDefault: p.KeepDefault}
+	switch {
+	case method != nil:
+		paid.PaymentMethodID = *method
+	case p.Card != nil:
+		paid.Card = *p.Card
+	default:
+		paid.Card = receipt.NMICard()
+	}
+	if p.CheckoutSessionID != uuid.Nil {
+		if _, err := h.Collector.sessions.Settle(ctx, d, p.CheckoutSessionID, &paid); err != nil {
 			return err
 		}
-		if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{Approved: true, TransactionID: receipt.TransactionID(), PaymentID: &p.PaymentID, SubscriptionID: payment.SubscriptionID}, now); err != nil {
+	} else {
+		if _, err := h.Collector.deps.invoices.Paid(ctx, d, p.InvoiceID, paid); err != nil {
 			return err
 		}
-		// The agreements the charge stored on its card name its attempt.
-		if method != nil {
-			if err := d.Gen(ctx).LinkMandateStoringAttempt(ctx, gen.LinkMandateStoringAttemptParams{MerchantID: in.MerchantID, PaymentMethodID: *method, PspID: *in.PspID, InitialTransactionID: storing}); err != nil {
+		if saved != nil {
+			if _, err := d.Gen(ctx).SetInvoicePaymentMethod(ctx, gen.SetInvoicePaymentMethodParams{MerchantID: in.MerchantID, ID: p.InvoiceID, PaymentMethodID: saved.ID, Now: now}); err != nil {
 				return err
 			}
 		}
-		evidence["transaction_id"], evidence["payment_id"] = receipt.TransactionID(), p.PaymentID.String()
-		return nil
 	}
-	for key, value := range outcome.Evidence {
-		evidence[key] = value
+	// The payment names the subscription an invoice of one bought; so does
+	// its attempt.
+	payment, err := d.Gen(ctx).GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: in.MerchantID, ID: p.PaymentID})
+	if err != nil {
+		return err
 	}
-	if evidence["declined"] == true {
+	if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{Approved: true, TransactionID: receipt.TransactionID(), PaymentID: &p.PaymentID, SubscriptionID: payment.SubscriptionID}, now); err != nil {
+		return err
+	}
+	// The agreements the charge stored on its card name its attempt.
+	if method != nil {
+		if err := d.Gen(ctx).LinkMandateStoringAttempt(ctx, gen.LinkMandateStoringAttemptParams{MerchantID: in.MerchantID, PaymentMethodID: *method, PspID: *in.PspID, InitialTransactionID: storing}); err != nil {
+			return err
+		}
+	}
+	evidence["transaction_id"], evidence["payment_id"] = receipt.TransactionID(), p.PaymentID.String()
+	return nil
+}
+
+func (h *CardSaleIntentHandler) completeSaleRefusal(ctx context.Context, d *db.DB, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, evidence map[string]any, now time.Time) error {
+	intermediate, err := h.admitSaleFailover(ctx, d, in, p, customer, evidence, now)
+	if err != nil {
+		return err
+	}
+	_, certainty := canCascadeSaleEvidence(in.Rail, evidence, decline.FailoverPolicy{})
+	var method *uuid.UUID
+	if !p.NewCard {
+		method = &p.PaymentMethodID
+	}
+	if evidence["declined"] == true || (in.FailoverGroupID != nil && (evidence["gateway_refused"] == true || evidence["request_refused"] == true && evidence["duplicate_refused"] != true)) {
 		code := evidenceText(evidence, "localization_id")
 		if code == "" {
 			code = evidenceText(evidence, "decline_code")
 		}
-		answer := decline.Evidence{Code: code, AVS: evidenceText(evidence, "avs_response"), CVV: evidenceText(evidence, "cvv_response"), CardBrand: evidenceText(evidence, "card_brand"), CardLast4: evidenceText(evidence, "card_last4")}
-		if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{Answer: answer, TransactionID: evidenceText(evidence, "decline_transaction_id")}, now); err != nil {
+		if code == "" || code == "0" || evidence["gateway_refused"] == true {
+			if rc := evidenceText(evidence, "response_code"); rc != "" && rc != "0" {
+				code = rc
+			}
+		}
+		if code == "" && evidence["request_refused"] == true {
+			code = "processing_error"
+		}
+		answer := decline.Evidence{
+			Code:          code,
+			Text:          evidenceText(evidence, "response_text"),
+			AVS:           evidenceText(evidence, "avs_response"),
+			CVV:           evidenceText(evidence, "cvv_response"),
+			Advice:        evidenceText(evidence, "advice_code"),
+			NetworkAdvice: evidenceText(evidence, "network_advice_code"),
+			IssuerCode:    evidenceText(evidence, "network_decline_code"),
+			CardBrand:     evidenceText(evidence, "card_brand"),
+			CardLast4:     evidenceText(evidence, "card_last4"),
+		}
+		if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{
+			Answer:               answer,
+			TransactionID:        evidenceText(evidence, "decline_transaction_id"),
+			OutcomeCertainty:     certainty,
+			IntermediateFailover: intermediate,
+		}, now); err != nil {
 			return err
 		}
+	}
+	if intermediate {
+		return nil
 	}
 	failure := invoiceFailure(in.Rail, evidence)
 	if p.CheckoutSessionID != uuid.Nil {
@@ -1536,9 +1670,21 @@ func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billin
 		}
 	}
 	if b := p.Billing; b != nil {
+		var details billing.BillingDetails
 		if name := cardguard.CanonicalCardholderName("", b.FirstName, b.LastName); name != "" {
-			method.BillingDetails = &billing.BillingDetails{Name: &name}
+			details.Name = &name
 		}
+		details.Email = normalize.OptionalString(b.Email)
+		details.Phone = normalize.OptionalString(b.Phone)
+		details.Address = &billing.BillingAddress{
+			Line1:      normalize.OptionalString(b.Address1),
+			Line2:      normalize.OptionalString(b.Address2),
+			City:       normalize.OptionalString(b.City),
+			State:      normalize.OptionalString(b.State),
+			PostalCode: normalize.OptionalString(b.Zip),
+			Country:    normalize.OptionalString(b.Country),
+		}
+		method.BillingDetails = models.NormalizeBillingDetails(&details)
 	}
 	return method, nil
 }

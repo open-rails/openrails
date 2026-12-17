@@ -83,9 +83,12 @@ type RenewMembershipParams struct {
 	// PaymentCustodian stamps the credential form actually used by an accepted
 	// engine charge; empty preserves the native provider default.
 	PaymentCustodian string
-	// PaymentPSPID is the accepted platform renewal account, independent of
-	// Prepared.PSPID, which retains the subscription identity.
+	// PaymentPSPID is the accepted platform/neutral-vault renewal account,
+	// independent of Prepared.PSPID, which retains the subscription identity.
 	PaymentPSPID uuid.UUID
+	// PaymentRail is the rail that actually settled a neutral-vault failover
+	// renewal when it differs from the subscription's own Rail.
+	PaymentRail models.Rail
 	// PaymentMethodID is the saved method an accepted engine charge used; its
 	// card stamps the payment.
 	PaymentMethodID uuid.UUID

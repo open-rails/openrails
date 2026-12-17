@@ -241,12 +241,18 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	spec := families[FamEntries]
 	from, to, asOf := b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
 	source, product, sc := "mrr_mv m", "", productScope{}
+	union := !byCurrency(plan)
+	byPlan := byDim(plan, "plan")
 	if byProducts(plan) {
 		sc = bindProducts(plan, b)
+	}
+	if union {
+		source = "(" + subscriberMovements(plan, b, sc, m, to, asOf) + ") m"
+	} else if byProducts(plan) {
 		source = "(" + lineMovements(sc, m, to, asOf) + ") m"
-		if sc.by != "" {
-			product = ", m.product"
-		}
+	}
+	if sc.by != "" {
+		product = ", m.product"
 	}
 	bucket := "NULL::timestamptz"
 	if plan.HasTime {
@@ -255,28 +261,40 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	bounds := func(a string) string {
 		return a + ".merchant_id = " + m + " AND " + a + ".occurred_at >= " + from + " AND " + a + ".occurred_at < " + to + " AND " + a + ".occurred_at <= " + asOf
 	}
-	currency := ""
+	selection, lineCurrency := "", ""
 	if f := plan.Filters["currency"]; f != nil {
-		currency = " AND m.currency = ANY(" + b.arg(f) + ")"
+		if !union {
+			selection = " AND m.currency = ANY(" + b.arg(f) + ")"
+		} else if byPlan {
+			lineCurrency = " AND l.currency = ANY(" + b.arg(f) + ")"
+		}
+	}
+	amount := "m.delta"
+	if union {
+		amount = "0::bigint"
 	}
 	sql := `WITH mv AS MATERIALIZED (
-  SELECT m.id, m.currency, m.delta` + product + `, ` + bucket + ` AS b FROM ` + source + `
-  WHERE ` + bounds("m") + ` AND m.kind = 'new'` + currency + `
+  SELECT m.id, m.customer_id, m.occurred_at, m.currency, ` + amount + ` AS delta` + product + `, ` + bucket + ` AS b FROM ` + source + `
+  WHERE ` + bounds("m") + ` AND m.kind = 'new'` + selection + `
 )`
 	x := `SELECT mv.*, mv.id AS movement, mv.delta AS mrr FROM mv`
-	if slices.Contains(plan.Dims, "plan") || plan.Filters["plan"] != nil {
+	if byPlan {
 		key, same := "", ""
 		if sc.by != "" {
 			key, same = sc.keyCol("l"), " AND ln.product = mv.product"
 		}
+		attach := "ln.attach = mv.id"
+		if union {
+			attach = "ln.customer_id = mv.customer_id AND ln.occurred_at = mv.occurred_at"
+		}
 		sql += `, ln AS MATERIALIZED (
-  SELECT COALESCE(l.movement_id, l.id) AS attach, l.price_id, l.mrr_after AS mrr` + key + ` FROM mrr_ln l
-  WHERE ` + bounds("l") + ` AND l.mrr_before = 0` + sc.in("l") + `
+  SELECT COALESCE(l.movement_id, l.id) AS attach, l.customer_id, l.occurred_at, l.price_id, l.mrr_after AS mrr` + key + ` FROM mrr_ln l
+  WHERE ` + bounds("l") + ` AND l.mrr_before = 0` + sc.in("l") + lineCurrency + `
 ), pl AS MATERIALIZED (
   ` + planPrices(m) + `
 )`
 		x = `SELECT mv.*, mv.id AS movement, ln.mrr, pl.plan
-  FROM mv JOIN ln ON ln.attach = mv.id` + same + ` JOIN pl ON pl.id = ln.price_id`
+  FROM mv JOIN ln ON ` + attach + same + ` JOIN pl ON pl.id = ln.price_id`
 	}
 	sql += `, x AS (
   ` + x + `

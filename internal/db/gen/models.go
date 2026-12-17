@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed; all other actions are permanent.
+// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed, except provider stops referenced by open incident items; all other actions are permanent.
 type BillingAction struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -88,6 +88,14 @@ type BillingAction struct {
 	CheckoutSessionID *uuid.UUID
 	// When this action became its invoice's or checkout session's live direct collection, on the application's clock; NULL for non-collection actions or staged charges not yet bound.
 	CollectionBoundAt *time.Time
+	// Logical failover chain shared by hop 0 and any cascaded follow-up actions.
+	FailoverGroupID *uuid.UUID
+	// Zero-based hop ordinal within failover_group_id (0 = primary, 1..2 = cascaded backup).
+	FailoverHop int16
+	// The terminal prior-hop action that authorized cascading to this hop.
+	FailoverFromActionID *uuid.UUID
+	// The earliest dispatch slot after a hold releases this action, on the database clock.
+	DispatchAt *time.Time
 }
 
 // A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
@@ -659,6 +667,8 @@ type BillingCustomer struct {
 	DefaultAddressID *uuid.UUID
 	// A customer's own amounts on the merchant's limits by limit key, in native units of each limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
 	Limits []byte
+	// First contact erasure admission that ran. Permanently suppresses customer notices.
+	ErasedAt *time.Time
 }
 
 // Merchant-scoped saved postal/shipping addresses for a customer; deleted on customer erasure.
@@ -1088,6 +1098,18 @@ type BillingIncidentItem struct {
 	UpdatedAt time.Time
 }
 
+// The current inbox cycle and withdrawal progress of a merchant incident group.
+type BillingIncidentNoticeGroup struct {
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	Type             string
+	PspID            *uuid.UUID
+	Cycle            int64
+	OpenedAt         time.Time
+	Open             bool
+	WithdrawnThrough int64
+}
+
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
 type BillingInvoice struct {
 	MerchantID uuid.UUID
@@ -1214,6 +1236,10 @@ type BillingInvoice struct {
 	TaxValuation []byte
 	// The direct charge action last started for the invoice.
 	CollectionActionID *uuid.UUID
+	// Why next_collection_attempt_at was scheduled: fixed_schedule, payday_window, issuer_outage_backoff, daily_limit_reset, business_hours_shift, network_advice, or transient_ladder. NULL when no retry is scheduled or on non-dunned invoices.
+	DunningRetryReason *string
+	// Human-readable local scheduling window of the planned dunning retry (at most 128 bytes, zero PII). NULL when no retry is scheduled or on non-dunned invoices.
+	DunningScheduledWindow *string
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice (a draft usage invoice's grow until it is issued), and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -1580,6 +1606,14 @@ type BillingPaymentAttempt struct {
 	NetworkAdviceCode *string
 	// A keyed hash (HMAC-SHA256, its first 16 bytes in unpadded base64url) of the client network the customer attempted from: an IPv6 /64, an IPv4 /24. Its key is the merchant's for the attempt's UTC day, kept in the abuse state (never here) and gone within two days: equal hashes on one day are one network; no address can be read back. NULL when no customer was present or the address was unknown.
 	ClientNetwork *string
+	// Logical failover chain shared across attempts of one cascading charge.
+	FailoverGroupID *uuid.UUID
+	// Zero-based attempt position within failover_group_id.
+	AttemptIndex int16
+	// Prior attempt in failover_group_id whose refusal triggered this attempt.
+	FailoverFromAttemptID *uuid.UUID
+	// Certainty of the recorded outcome: definitive, pre_dispatch_refused, or unknown.
+	OutcomeCertainty string
 }
 
 // Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.

@@ -145,32 +145,11 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	keptCurrency := duplicateRowCurrency(kept)
 	dupCurrency := duplicateRowCurrency(dup)
 	if dupCurrency == "" && len(charges) > 0 {
-		dupCurrency = charges[0].Currency
+		dupCurrency = moneyutil.NormalizeCurrency(charges[0].Currency)
 	}
-	var overlapNetTotal, refundable180dTotal int64
-	var refundable180dCount int
-	for _, c := range charges {
-		if keptCurrency != "" && !strings.EqualFold(c.Currency, keptCurrency) {
-			continue
-		}
-		net := max(c.Amount-c.Returned, 0)
-		if net <= 0 {
-			continue
-		}
-		overlapNetTotal += net
-		rail := models.DerefStr(c.Rail)
-		railRefundable := rail != string(models.RailCCBill) || ccbillOne
-		if railRefundable && incidents.WithinRefundWindow(c.OccurredAt, now) {
-			refundable180dTotal += net
-			refundable180dCount++
-		}
-	}
-	nonRefundableOlderTotal := max(overlapNetTotal-refundable180dTotal, 0)
+	overlap := computeDuplicateOverlapBreakdown(charges, keptCurrency, ccbillOne, now)
 	blastEv := blast.EvidenceMap()
-	blastEv["overlap_net_total"] = strconv.FormatInt(overlapNetTotal, 10)
-	blastEv["refundable_180d_total"] = strconv.FormatInt(refundable180dTotal, 10)
-	blastEv["refundable_180d_count"] = refundable180dCount
-	blastEv["non_refundable_older_total"] = strconv.FormatInt(nonRefundableOlderTotal, 10)
+	overlap.applyToBlastEvidence(blastEv)
 
 	var latestRefundableID billing.PaymentID
 	if blast.LatestTargeted != nil {
@@ -196,13 +175,13 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
 		latestRefundableID, recommendedAction,
 	)
-	keptConvertible := (kept.CollectionPolicy == string(models.CollectionPolicyEngine) && (kept.Rail == string(models.RailNMI) || kept.Rail == string(models.RailStripe))) ||
-		(kept.CollectionPolicy == string(models.CollectionPolicyNMISchedule) && kept.Rail == string(models.RailNMI) && strings.TrimSpace(models.DerefStr(kept.RailSubscriptionID)) != "")
-	sameFiatCurrency := keptCurrency != "" && strings.EqualFold(keptCurrency, dupCurrency) && moneyutil.RequireFiatCurrency(keptCurrency) == nil
-	if keptConvertible && sameFiatCurrency && overlapNetTotal > 0 {
+	if canOfferCreditAndTakeover(
+		kept.Status, kept.CollectionPolicy, kept.Rail, models.DerefStr(kept.RailSubscriptionID),
+		keptCurrency, dupCurrency, overlap.netTotal,
+	) {
 		offers = offers.WithCreditAndTakeover(
 			dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
-			keptCurrency, overlapNetTotal,
+			keptCurrency, overlap.netTotal,
 		)
 	}
 	offers.Apply(ev)
@@ -210,7 +189,10 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		ev["provider_schedule"] = psEv
 	}
 	var action string
-	if blast.RefundableCount > 0 {
+	if offers.RecommendedAction == recommend.ActionCreditAndTakeover {
+		action = fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: stop duplicate billing, move %s to OpenRails billing if needed, issue %s in same-currency prepaid credit for the full overlap, and email the customer so they can request a card refund if preferred (credit_and_takeover). Alternatively, cancel %s and refund its most recent charge within the last month (cancel_and_refund), cancel only its schedule without refunding (cancel_provider_schedule), or dismiss this record.",
+			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), keptID, moneyutil.FormatAmount(overlap.netTotal, keptCurrency), dupID)
+	} else if blast.RefundableCount > 0 {
 		action = fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its most recent charge within the last month (cancel_and_refund), cancel only its schedule without refunding (cancel_provider_schedule), or dismiss this record.",
 			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID)
 	} else {
@@ -223,6 +205,61 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
 		RecommendedAction: action,
 	}, nil
+}
+
+type duplicateOverlapBreakdown struct {
+	netTotal                int64
+	refundable180dTotal     int64
+	refundable180dCount     int
+	nonRefundableOlderTotal int64
+}
+
+func computeDuplicateOverlapBreakdown(charges []gen.DuplicateSubscriptionChargesRow, keptCurrency string, ccbillOne bool, now time.Time) duplicateOverlapBreakdown {
+	var out duplicateOverlapBreakdown
+	for _, c := range charges {
+		if keptCurrency != "" && !strings.EqualFold(c.Currency, keptCurrency) {
+			continue
+		}
+		net := max(c.Amount-c.Returned, 0)
+		if net <= 0 {
+			continue
+		}
+		out.netTotal += net
+		rail := models.DerefStr(c.Rail)
+		railRefundable := rail != string(models.RailCCBill) || ccbillOne
+		if railRefundable && incidents.WithinRefundWindow(c.OccurredAt, now) {
+			out.refundable180dTotal += net
+			out.refundable180dCount++
+		}
+	}
+	out.nonRefundableOlderTotal = max(out.netTotal-out.refundable180dTotal, 0)
+	return out
+}
+
+func (b duplicateOverlapBreakdown) applyToBlastEvidence(blastEv map[string]any) {
+	if blastEv == nil {
+		return
+	}
+	blastEv["overlap_net_total"] = strconv.FormatInt(b.netTotal, 10)
+	blastEv["refundable_180d_total"] = strconv.FormatInt(b.refundable180dTotal, 10)
+	blastEv["refundable_180d_count"] = b.refundable180dCount
+	blastEv["non_refundable_older_total"] = strconv.FormatInt(b.nonRefundableOlderTotal, 10)
+}
+
+func canOfferCreditAndTakeover(
+	keptStatus, keptCollectionPolicy, keptRail, keptRailSubID string,
+	keptCurrency, dupCurrency string,
+	overlapNetTotal int64,
+) bool {
+	if overlapNetTotal <= 0 || keptStatus != string(models.StatusActive) {
+		return false
+	}
+	keptConvertible := (keptCollectionPolicy == string(models.CollectionPolicyEngine) && (keptRail == string(models.RailNMI) || keptRail == string(models.RailStripe))) ||
+		(keptCollectionPolicy == string(models.CollectionPolicyNMISchedule) && keptRail == string(models.RailNMI) && strings.TrimSpace(keptRailSubID) != "")
+	if !keptConvertible {
+		return false
+	}
+	return keptCurrency != "" && strings.EqualFold(keptCurrency, dupCurrency) && moneyutil.RequireFiatCurrency(keptCurrency) == nil
 }
 
 func duplicateRowCurrency(s gen.ConDuplicateSubscriptionsRow) string {

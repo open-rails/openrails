@@ -95,3 +95,6 @@ func Degrade(cfg *billing.Config) []Degradation {
 	cfg.TrustedProxies = keep("trusted_proxies", cfg.TrustedProxies, validateSourceCIDR)
 	return out
 }
+
+// ValidateSourceCIDR checks a CIDR used to trust a request source.
+func ValidateSourceCIDR(raw string) error { return validateSourceCIDR(raw) }

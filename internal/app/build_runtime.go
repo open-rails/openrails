@@ -67,6 +67,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/railresolve"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -661,6 +662,12 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 		}
 	}
 
+	breakerOpts := []psphealth.BreakerOption{psphealth.WithClock(clock)}
+	if rt.AbuseState != nil {
+		breakerOpts = append(breakerOpts, psphealth.WithSharedStore(rt.AbuseState))
+	}
+	pspBreaker := psphealth.NewBreaker(breakerOpts...)
+
 	checkouts, collector := checkout.New(checkout.Deps{
 		DB:                    database,
 		Clock:                 clock,
@@ -682,6 +689,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 		Merchants:             func() *merchants.Service { return rt.Merchants },
 		Posture:               rt.Posture(),
 		PSPDisarmed:           rt.PSPPostureDisarmed,
+		Breaker:               pspBreaker,
 		CardFailures:          rt.CardFailureLedger,
 		DestructiveAdmissions: rt.DestructiveAdmissions,
 		// Redirect PSPs and bank challenges come back to the payment page itself.

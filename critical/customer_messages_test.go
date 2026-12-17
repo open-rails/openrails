@@ -1300,6 +1300,57 @@ func TestRenewalReminderMessages(t *testing.T) {
 		messageJobsSettled(t, a.world, -1)
 		require.Len(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"), 1, "same period must never notify twice")
 		require.Len(t, scheduledNotices(t, a.alpha, "subscription_renewal_upcoming", sub.CustomerID), 1)
+
+		holdReminder := func(t *testing.T) (*authorityWorld, *billing.Subscription, *signedEndpoint, func()) {
+			t.Helper()
+			var endpoint *signedEndpoint
+			a, _, sub := purchasedMembershipWith(t, 365*24, notificationsEndpoint(t, &endpoint))
+			fleet, held := heldFleet(t, a.world)
+			held.send(t, fleet)
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-20 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			facts := loggedFacts(t, a.world, "subscription_renewal_upcoming")
+			require.Len(t, facts, 1)
+			eventually(t, func() bool {
+				for _, job := range customerNoticeJobs(t, a.world, rivertype.JobStateScheduled) {
+					var args notice.Args
+					require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+					if args.EventID == facts[0].ID && snoozed(job) {
+						return true
+					}
+				}
+				return false
+			}, 20*time.Second, 20*time.Millisecond, "the captured reminder waits for publication")
+			return a, sub, endpoint, func() {
+				held.send(t, fleet)
+				noticesDelivered(t, a.world)
+				require.True(t, noticeJobsCompleted(t, a.world, facts[0].ID))
+			}
+		}
+
+		t.Run("held-reminder-skips-after-cancellation", func(t *testing.T) {
+			a, sub, endpoint, release := holdReminder(t)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			canceled, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.True(t, canceled.CancelAtPeriodEnd)
+			release()
+			var kinds []string
+			for _, change := range endpoint.to(a.alice.ID) {
+				kinds = append(kinds, change.Kind)
+			}
+			require.Contains(t, kinds, "openrails.subscription_canceled")
+			require.NotContains(t, kinds, "openrails.subscription_renewal_upcoming", "the canceled renewal is no longer upcoming")
+		})
+
+		t.Run("held-reminder-skips-after-renewal-instant", func(t *testing.T) {
+			a, sub, endpoint, release := holdReminder(t)
+			before := len(endpoint.to(a.alice.ID))
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Second))
+			release()
+			require.Len(t, endpoint.to(a.alice.ID), before, "the held reminder is too late to publish")
+		})
 	})
 
 	t.Run("OR-J39-S96/non-annual-and-canceled-subscriptions-skip-annual-reminders-and-opt-in-lead-time-honors-config", func(t *testing.T) {

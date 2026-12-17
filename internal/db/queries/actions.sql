@@ -18,7 +18,8 @@ INSERT INTO billing.actions (
     payment_method_id, customer_id, invoice_id, amount, currency,
     payload, idempotency_key, status, next_attempt_at, origin, origin_reason,
     actor, last_failure_reason, subject, credential, expires_at, psp_id, card_vault_id, destructive_action_id,
-    blocked_by, lease_expires_at, created_at
+    blocked_by, lease_expires_at, created_at,
+    failover_group_id, failover_hop, failover_from_action_id
 ) VALUES (
     COALESCE(sqlc.narg(id)::uuid, uuidv7()), sqlc.arg(merchant_id), sqlc.arg(rail), sqlc.arg(intent_type),
     sqlc.narg(subscription_id), sqlc.narg(payment_id), sqlc.narg(price_id),
@@ -29,7 +30,8 @@ INSERT INTO billing.actions (
     sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(last_failure_reason), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
     sqlc.narg(psp_id)::uuid, sqlc.narg(card_vault_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
     sqlc.narg(blocked_by)::uuid,
-    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp()
+    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp(),
+    sqlc.narg(failover_group_id)::uuid, sqlc.arg(failover_hop)::smallint, sqlc.narg(failover_from_action_id)::uuid
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
@@ -141,6 +143,7 @@ SET status = 'in_flight',
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
   AND pi.status IN ('pending', 'failed_retryable')
   AND (pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
+  AND (pi.dispatch_at IS NULL OR pi.dispatch_at <= now())
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
@@ -161,6 +164,7 @@ SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::fl
     updated_at = now()
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = 'unknown_needs_verify'
+  AND (dispatch_at IS NULL OR dispatch_at <= now())
   AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 RETURNING *;
 
@@ -1031,10 +1035,9 @@ SELECT EXISTS (
       AND lease_expires_at > now() + make_interval(secs => sqlc.arg(hold_seconds)::float8)
 );
 
--- name: ActionLeaseLeft :one
--- How long the operation's lease still holds on the database's clock; zero
--- when it holds none.
-SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+-- name: ActionDispatchWait :one
+-- The later of the release slot and lease on the database's clock.
+SELECT GREATEST(EXTRACT(EPOCH FROM GREATEST(lease_expires_at, dispatch_at) - now()), 0)::float8 AS seconds
 FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
@@ -1098,8 +1101,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 
 -- name: ListOverdueProviderOperations :many
 -- CROSS-MERCHANT: live operations whose next attempt ended before before (on
--- the business clock) and whose lease, if any, ended more than
--- lease_grace_seconds ago (on the database clock), oldest first from the
+-- the business clock) and whose lease and release slot, if any, ended more
+-- than lease_grace_seconds ago (on the database clock), oldest first from the
 -- (after_at, after_id) cursor: each one's wake should have run it by then.
 -- Operations blocked on a cause have no wake.
 SELECT merchant_id, id, next_attempt_at FROM billing.actions
@@ -1107,6 +1110,7 @@ WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_veri
   AND next_attempt_at < sqlc.arg(before)::timestamptz
   AND (next_attempt_at, id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
   AND (lease_expires_at IS NULL OR lease_expires_at < now() - make_interval(secs => sqlc.arg(lease_grace_seconds)::float8))
+  AND (dispatch_at IS NULL OR dispatch_at < now() - make_interval(secs => sqlc.arg(lease_grace_seconds)::float8))
 ORDER BY next_attempt_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -1294,3 +1298,22 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND intent_type = 'nmi_schedule_takeover'
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
 LIMIT 1;
+
+-- name: GetLatestActionByFailoverGroup :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND failover_group_id = sqlc.arg(failover_group_id)::uuid
+ORDER BY failover_hop DESC
+LIMIT 1;
+
+-- name: ListActionsByFailoverGroup :many
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND failover_group_id = sqlc.arg(failover_group_id)::uuid
+ORDER BY failover_hop ASC;
+
+-- name: LockActionForFailover :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+FOR UPDATE;

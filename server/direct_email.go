@@ -44,10 +44,24 @@ func directEmailGreeting(name, _ string) string {
 }
 
 func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Pool, sender message.Sender) error {
+	schema := directEmailSchema(&s.cfg.Engine)
 	if sender == nil {
+		if pool == nil {
+			return nil
+		}
+		ob, err := outbox.New(outbox.Config{
+			Pool:     pool,
+			ReadPool: readPool,
+			Schema:   schema,
+			Logger:   s.log,
+		})
+		if err != nil {
+			return err
+		}
+		s.directEmailOutbox = ob
+		s.directEmailPool = pool
 		return nil
 	}
-	schema := directEmailSchema(&s.cfg.Engine)
 	de, err := inbox.NewDirectEmail(inbox.DirectEmailConfig{
 		Pool:             pool,
 		ReadPool:         readPool,
@@ -80,6 +94,36 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 		}
 	}
 	s.directEmail = de
+	s.directEmailOutbox = de.Outbox()
+	s.directEmailPool = pool
+	return nil
+}
+
+// eraseDirectEmailCustomer deletes all direct-email outbox records (queued,
+// held, sent, failed, and suppressions) for (mid, customerID) in
+// <schema>_messages.outbox. When Deps.Email is nil, it still erases historical
+// rows if the outbox table exists from an earlier configuration.
+func (s *Server) eraseDirectEmailCustomer(ctx context.Context, mid billing.MerchantID, customerID billing.CustomerID) error {
+	if s == nil || s.directEmailOutbox == nil || mid.IsZero() || customerID.IsZero() {
+		return nil
+	}
+	if s.directEmail == nil && s.directEmailPool != nil {
+		var exists bool
+		table := pgx.Identifier{directEmailSchema(&s.cfg.Engine), "outbox"}.Sanitize()
+		if err := s.directEmailPool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
+			return fmt.Errorf("server: check direct email outbox: %w", err)
+		}
+		if !exists {
+			return nil
+		}
+	}
+	scoped, err := s.directEmailOutbox.ForScope(mid.String())
+	if err != nil {
+		return fmt.Errorf("server: scope direct email outbox: %w", err)
+	}
+	if err := scoped.EraseUser(ctx, customerID.String()); err != nil {
+		return fmt.Errorf("server: erase direct email outbox: %w", err)
+	}
 	return nil
 }
 

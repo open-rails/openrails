@@ -115,19 +115,16 @@ func projectCustodianCredentials(kind string, hasSecret func(string) bool) map[s
 	return credentials
 }
 
-func projectCustodianDoc(key string, doc merchantdocs.Doc[merchantdocs.Custodian]) billing.CardVault {
-	c := doc.Value
+func cardVaultView(scope CustodianScope) billing.CardVault {
 	return billing.CardVault{
-		Key:         key,
-		Kind:        billing.CardVaultKind(c.Kind),
-		Environment: billing.Environment(c.Environment),
-		AccountID:   c.AccountID,
-		Settings:    maps.Clone(c.Settings),
-		Credentials: projectCustodianCredentials(c.Kind, func(name string) bool {
-			return strings.TrimSpace(c.Secrets[name]) != ""
-		}),
-		Archived: c.Archived,
-		Revision: doc.Revision,
+		Key:         scope.Key,
+		Kind:        billing.CardVaultKind(scope.Kind),
+		Environment: billing.Environment(scope.Environment),
+		AccountID:   scope.AccountID,
+		Settings:    maps.Clone(scope.Settings),
+		Credentials: projectCustodianCredentials(scope.Kind, func(name string) bool { return scope.Secret(name) != "" }),
+		Archived:    scope.Archived,
+		Revision:    scope.Revision,
 	}
 }
 
@@ -143,16 +140,7 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 		if desc, ok := custodians.DescriptorOf(scope.Kind); ok && desc.Hosted {
 			continue
 		}
-		out = append(out, billing.CardVault{
-			Key:         scope.Key,
-			Kind:        billing.CardVaultKind(scope.Kind),
-			Environment: billing.Environment(scope.Environment),
-			AccountID:   scope.AccountID,
-			Settings:    maps.Clone(scope.Settings),
-			Credentials: projectCustodianCredentials(scope.Kind, func(name string) bool { return scope.Secret(name) != "" }),
-			Archived:    scope.Archived,
-			Revision:    scope.Revision,
-		})
+		out = append(out, cardVaultView(scope))
 	}
 	slices.SortFunc(out, func(a, b billing.CardVault) int { return strings.Compare(a.Key, b.Key) })
 	return out, nil
@@ -292,12 +280,10 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	if err != nil {
 		return zero, err
 	}
-	if _, rejected := written.Rejected[merchantdocs.CustodianDoc(key)]; rejected {
-		return zero, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "custodian configuration could not be applied")
-	}
-	doc, ok := written.Custodians[key]
-	if !ok {
-		return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "custodian configuration unavailable")
-	}
-	return projectCustodianDoc(key, doc), nil
+	out := cardVaultView(CustodianScope{
+		Key: key, Kind: next.Kind, Environment: next.Environment, AccountID: next.AccountID,
+		Settings: next.Settings, Archived: next.Archived, Revision: written.Revision, secrets: next.Secrets,
+	})
+	out.ApplicationStatus = written.Status
+	return out, nil
 }

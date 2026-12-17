@@ -182,7 +182,7 @@ func (q *Queries) ListChangeLog(ctx context.Context, arg ListChangeLogParams) ([
 
 const listConfigurationChangeLog = `-- name: ListConfigurationChangeLog :many
 SELECT object_type, object_id, action, changes FROM billing.merchant_config_changes
-WHERE merchant_id = $1::uuid AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
+WHERE merchant_id = $1::uuid AND object_type IN ('merchant', 'messages', 'psp', 'custodian', 'tax_provider', 'shipping_provider')
 ORDER BY occurred_at, id
 `
 

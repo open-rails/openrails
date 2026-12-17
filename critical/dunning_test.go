@@ -50,6 +50,20 @@ func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionI
 	return result
 }
 
+func scheduledRenewalRetry(t *testing.T, a *authorityWorld, id billing.SubscriptionID, attempts int) time.Time {
+	t.Helper()
+	var next time.Time
+	eventually(t, func() bool {
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
+		if err != nil || sub.Dunning == nil || sub.Dunning.Attempts != attempts || sub.Dunning.NextRetryAt == nil {
+			return false
+		}
+		next = *sub.Dunning.NextRetryAt
+		return next.After(a.clock.Now())
+	}, 20*time.Second, 20*time.Millisecond, "failure %d schedules the next renewal retry", attempts)
+	return next
+}
+
 func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status, dunningState string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription
@@ -108,14 +122,19 @@ func TestDunning(t *testing.T) {
 		require.NotNil(t, declined.Dunning)
 		require.Equal(t, 1, declined.Dunning.Attempts)
 		require.Equal(t, 2, *declined.Dunning.RetriesLeft)
-		sameInstant(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
-		sameInstant(t, due.Add(48*time.Hour), *declined.Dunning.FinalRetryAt)
+		require.NotNil(t, declined.Dunning.NextRetryAt)
+		nextRetry := *declined.Dunning.NextRetryAt
+		require.False(t, nextRetry.Before(due.Add(24*time.Hour)), "retry must wait at least 24h")
+		require.True(t, nextRetry.Before(due.Add(6*24*time.Hour)), "retry must fit inside the weekly window")
+		require.NotNil(t, declined.Dunning.RetryReason)
+		require.Equal(t, billing.DunningRetryReasonPaydayWindow, *declined.Dunning.RetryReason)
+		require.NotNil(t, declined.Dunning.FinalRetryAt)
 		require.Equal(t, billing.DeclineInsufficientFunds, *declined.Dunning.LastFailureReason)
 		require.Len(t, p.effects(t), 1, "a declined renewal is not a debit")
 		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		attemptCount := len(attempts.Items)
-		a.clock.Advance(24*time.Hour - time.Microsecond)
+		a.clock.advanceTo(nextRetry.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		before, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)

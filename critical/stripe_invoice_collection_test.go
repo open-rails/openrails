@@ -125,9 +125,7 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 		})
 
 		t.Run("decline-cancels-pi-duns-and-retries", func(t *testing.T) {
-			a, p, customer, _ := stripeUsageBillingWorld(t, dunningPolicy(billing.DunningPolicy{
-				Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {RetryAfterHours: []int{12, 36}}},
-			}))
+			a, p, customer, _ := stripeUsageBillingWorld(t)
 			p.core.SetDecline("4242", "insufficient_funds")
 			oneUsage(t, a.alpha, usageInput(customer, "stripe-pi-decline", 3))
 			a.clock.Advance(time.Second)

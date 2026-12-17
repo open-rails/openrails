@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/open-rails/authkit"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
@@ -26,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/server/internal/controlplane"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/open-rails/openrails/server/internal/hostdeps"
+	"github.com/open-rails/openrails/server/internal/lifecycle"
 )
 
 func main() {
@@ -83,7 +83,7 @@ func newRootCmd() *cobra.Command {
 
 	serverCmd := &cobra.Command{
 		Use:   "run-server",
-		RunE:  runServer,
+		RunE:  servingCommand(runServer),
 		Short: "Start the OpenRails server",
 	}
 	serverCmd.Flags().Bool("no-workers", false, "Only serve: run-worker processes work the jobs")
@@ -91,7 +91,7 @@ func newRootCmd() *cobra.Command {
 
 	workerCmd := &cobra.Command{
 		Use:   "run-worker",
-		RunE:  runWorker,
+		RunE:  servingCommand(runWorker),
 		Short: "Start OpenRails background workers",
 	}
 	workerCmd.Flags().String("merchant-manifest", "", "Merchant manifest converged before starting workers (default: the conventional "+bootstrap.DefaultMerchantConfigManifestPath+" when present; an explicit path must exist)")
@@ -138,7 +138,34 @@ func newRootCmd() *cobra.Command {
 	return rootCmd
 }
 
-func runServer(cmd *cobra.Command, args []string) error {
+// servingCommand also bounds startup interrupted by a signal and cleanup of
+// the dependencies the command opened.
+func servingCommand(run func(*cobra.Command) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		ctx, shutdownStarted := lifecycle.WithShutdownDeadline(ctx)
+		cmd.SetContext(ctx)
+		done := make(chan error, 1)
+		go func() { done <- run(cmd) }()
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+		case <-shutdownStarted:
+		}
+		closeCtx, cancel := lifecycle.ShutdownContext(ctx)
+		defer cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-closeCtx.Done():
+			return fmt.Errorf("server: shutdown: %w", closeCtx.Err())
+		}
+	}
+}
+
+func runServer(cmd *cobra.Command) error {
 	noWorkers, err := cmd.Flags().GetBool("no-workers")
 	if err != nil {
 		return fmt.Errorf("failed to read no-workers flag: %w", err)
@@ -152,8 +179,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// The boot waits through a failover or slow database start; refused
 	// credentials or a missing database fail it. Meanwhile the process is
 	// not listening, which is what "not ready" means to a probe.
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx := cmd.Context()
 	srv, graph, cp, closeDeps, err := openServer(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -164,7 +190,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 	defer closeDeps()
 	closeOnError := func(err error) error {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		closeCtx, cancel := lifecycle.ShutdownContext(ctx)
 		defer cancel()
 		return errors.Join(err, srv.Close(closeCtx))
 	}
@@ -197,16 +223,14 @@ func runServer(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runWorker(cmd *cobra.Command, args []string) error {
+func runWorker(cmd *cobra.Command) error {
 	manifestPath, err := cmd.Flags().GetString("merchant-manifest")
 	if err != nil {
 		return fmt.Errorf("failed to read merchant-manifest flag: %w", err)
 	}
 	// As in runServer, the database wait ends on a stop signal.
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	// The same server as run-server, without a listener: AuthKit's jobs run
-	// in the same fleet.
+	ctx := cmd.Context()
+	// The same background work as run-server, without a listener.
 	srv, graph, cp, closeDeps, err := openServer(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -216,23 +240,12 @@ func runWorker(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer closeDeps()
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := srv.Close(closeCtx); err != nil {
-			slog.Default().ErrorContext(ctx, "Application shutdown encountered issues", logx.Err(err))
-		}
-	}()
 	if err := bootstrap.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifestPath); err != nil {
-		return err
+		closeCtx, cancel := lifecycle.ShutdownContext(ctx)
+		defer cancel()
+		return errors.Join(err, srv.Close(closeCtx))
 	}
-	// Background workers only (no HTTP server); fail fast if River cannot start.
-	if err := srv.Start(ctx); err != nil {
-		return err
-	}
-	<-ctx.Done()
-	slog.Default().InfoContext(ctx, "Shutdown signal received, stopping workers...")
-	return nil
+	return srv.RunWorkers(ctx)
 }
 
 // applyStandaloneMigrations prepares both schemas without constructing a

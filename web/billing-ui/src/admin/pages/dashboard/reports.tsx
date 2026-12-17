@@ -661,6 +661,11 @@ function RevenueReportCard({
   const showCreditsSold = rows.some(
     (r) => Number(r.figures.credits_sold ?? 0) !== 0
   )
+  const showUsageOwed = rows.some(
+    (r) =>
+      Number(r.figures.usage_owed_opening ?? 0) !== 0 ||
+      Number(r.figures.usage_owed_closing ?? 0) !== 0
+  )
   const excludedPSPs = partialExcludedPSPs(
     freshness ? ({ freshness } as MetricsResult) : undefined
   )
@@ -680,7 +685,7 @@ function RevenueReportCard({
           </span>
         ) : null
       }
-      description="Net recognized revenue and opening and closing deferred revenue per currency and product for an accounting month (credit columns appear when active). Download CSV for the full breakdown by revenue account, credits, and usage owed. Past months read the same every time."
+      description="Monthly figures by currency and product, including net revenue, deferred revenue, and any credits or usage owed. Download CSV for the full breakdown."
       canDownload={!!report.data}
       onDownload={() => {
         if (!report.data) return
@@ -754,6 +759,12 @@ function RevenueReportCard({
               {showCreditsSold ? (
                 <TableHead className="text-right">Credits sold</TableHead>
               ) : null}
+              {showUsageOwed ? (
+                <>
+                  <TableHead className="text-right">Opening usage owed</TableHead>
+                  <TableHead className="text-right">Closing usage owed</TableHead>
+                </>
+              ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -772,6 +783,9 @@ function RevenueReportCard({
                 r.figures.deferred_revenue_closing,
                 ...(showUnspentCredit ? [r.figures.credit_closing] : []),
                 ...(showCreditsSold ? [r.figures.credits_sold] : []),
+                ...(showUsageOwed
+                  ? [r.figures.usage_owed_opening, r.figures.usage_owed_closing]
+                  : []),
               ]
               return (
                 <TableRow key={`${r.currency}|${r.product ?? ""}`}>
@@ -811,6 +825,9 @@ function RevenueReportCard({
                 t.deferred_revenue_closing,
                 ...(showUnspentCredit ? [t.credit_closing] : []),
                 ...(showCreditsSold ? [t.credits_sold] : []),
+                ...(showUsageOwed
+                  ? [t.usage_owed_opening, t.usage_owed_closing]
+                  : []),
               ]
               return (
                 <TableRow key={`total-${t.currency}`} data-revenue-total={t.currency}>

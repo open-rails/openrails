@@ -15,11 +15,12 @@ import (
 const closeSubscriptionCase = `-- name: CloseSubscriptionCase :exec
 UPDATE billing.invoices
 SET next_collection_attempt_at = NULL, dunning_advised_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, dunning_resumed_at = NULL,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND collection_owner IN ('engine', 'nmi_schedule')
   AND period_starts_at = $4::timestamptz AND status = 'open' AND dunning_declines IS NOT NULL
-  AND num_nonnulls(next_collection_attempt_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) > 0
+  AND num_nonnulls(next_collection_attempt_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, dunning_retry_reason, dunning_scheduled_window) > 0
 `
 
 type CloseSubscriptionCaseParams struct {
@@ -43,7 +44,7 @@ func (q *Queries) CloseSubscriptionCase(ctx context.Context, arg CloseSubscripti
 }
 
 const getSubscriptionCaseAt = `-- name: GetSubscriptionCaseAt :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, dunning_retry_reason, dunning_scheduled_window FROM billing.invoices
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND origin = 'subscription'
@@ -150,119 +151,10 @@ func (q *Queries) GetSubscriptionCaseAt(ctx context.Context, arg GetSubscription
 		&i.TaxBehavior,
 		&i.TaxValuation,
 		&i.CollectionActionID,
+		&i.DunningRetryReason,
+		&i.DunningScheduledWindow,
 	)
 	return i, err
-}
-
-const listDunningReplans = `-- name: ListDunningReplans :many
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id FROM billing.invoices
-WHERE merchant_id = $1::uuid AND status = 'open'
-  AND ((next_collection_attempt_at IS NOT NULL AND payment_status <> 'processing' AND dunning_declines > 0 AND dunning_declined_at IS NOT NULL)
-       OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
-ORDER BY id
-FOR UPDATE
-`
-
-// A merchant's open dunning cases a policy edit re-plans: a retry scheduled
-// after a charged decline, and a renewal's wait (its card wait re-ended, its
-// member's access re-granted). Locked, on the due and wait indexes: as many
-// as cases are open.
-func (q *Queries) ListDunningReplans(ctx context.Context, merchantID uuid.UUID) ([]BillingInvoice, error) {
-	rows, err := q.db.Query(ctx, listDunningReplans, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingInvoice
-	for rows.Next() {
-		var i BillingInvoice
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.CustomerID,
-			&i.Origin,
-			&i.Status,
-			&i.Currency,
-			&i.Total,
-			&i.Number,
-			&i.IdempotencyKey,
-			&i.RequestDigest,
-			&i.PaymentMethodID,
-			&i.PspID,
-			&i.CollectionID,
-			&i.PaymentID,
-			&i.ReopensPaymentID,
-			&i.LastPaymentError,
-			&i.CompletedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.PaymentStatus,
-			&i.PayUrlSecretHash,
-			&i.PayUrlExpiresAt,
-			&i.SuccessUrl,
-			&i.CancelUrl,
-			&i.SavedPaymentMethods,
-			&i.SubscriptionID,
-			&i.PeriodStartsAt,
-			&i.PeriodEndsAt,
-			&i.DueAt,
-			&i.VoidedAt,
-			&i.AmountPaid,
-			&i.UncollectibleAt,
-			&i.CollectionMethod,
-			&i.PoNumber,
-			&i.Memo,
-			&i.Tax,
-			&i.BillingContacts,
-			&i.NextCollectionAttemptAt,
-			&i.DunningDeclines,
-			&i.DunningTransientDeclines,
-			&i.DunningDeclinedAt,
-			&i.DunningAdvisedAt,
-			&i.DunningWait,
-			&i.DunningEndsAt,
-			&i.DunningResumedAt,
-			&i.CollectionOwner,
-			&i.SubscriptionBillKind,
-			&i.Embedded,
-			&i.CheckoutSessionID,
-			&i.SourceKind,
-			&i.SourceKey,
-			&i.Subtotal,
-			&i.DiscountAmount,
-			&i.DiscountID,
-			&i.DiscountCodeID,
-			&i.DiscountSnapshot,
-			&i.FinalizedAt,
-			&i.Metadata,
-			&i.CreditedAmount,
-			&i.TaxAmount,
-			&i.TaxInclusiveAmount,
-			&i.TaxProvider,
-			&i.TaxCalculationID,
-			&i.ExternalTaxTransactionID,
-			&i.ExternalTaxVoidReversalID,
-			&i.TaxAddress,
-			&i.TaxExempt,
-			&i.CustomerTaxID,
-			&i.ShippingAddress,
-			&i.BillingAddress,
-			&i.ShippingOption,
-			&i.ShippingAmount,
-			&i.ShippingProvider,
-			&i.TaxProviderKey,
-			&i.TaxBehavior,
-			&i.TaxValuation,
-			&i.CollectionActionID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listHeldRenewalCustomers = `-- name: ListHeldRenewalCustomers :many
@@ -296,7 +188,7 @@ func (q *Queries) ListHeldRenewalCustomers(ctx context.Context, merchantID uuid.
 }
 
 const listSubscriptionCases = `-- name: ListSubscriptionCases :many
-SELECT DISTINCT ON (i.subscription_id) i.merchant_id, i.id, i.customer_id, i.origin, i.status, i.currency, i.total, i.number, i.idempotency_key, i.request_digest, i.payment_method_id, i.psp_id, i.collection_id, i.payment_id, i.reopens_payment_id, i.last_payment_error, i.completed_at, i.created_at, i.updated_at, i.payment_status, i.pay_url_secret_hash, i.pay_url_expires_at, i.success_url, i.cancel_url, i.saved_payment_methods, i.subscription_id, i.period_starts_at, i.period_ends_at, i.due_at, i.voided_at, i.amount_paid, i.uncollectible_at, i.collection_method, i.po_number, i.memo, i.tax, i.billing_contacts, i.next_collection_attempt_at, i.dunning_declines, i.dunning_transient_declines, i.dunning_declined_at, i.dunning_advised_at, i.dunning_wait, i.dunning_ends_at, i.dunning_resumed_at, i.collection_owner, i.subscription_bill_kind, i.embedded, i.checkout_session_id, i.source_kind, i.source_key, i.subtotal, i.discount_amount, i.discount_id, i.discount_code_id, i.discount_snapshot, i.finalized_at, i.metadata, i.credited_amount, i.tax_amount, i.tax_inclusive_amount, i.tax_provider, i.tax_calculation_id, i.external_tax_transaction_id, i.external_tax_void_reversal_id, i.tax_address, i.tax_exempt, i.customer_tax_id, i.shipping_address, i.billing_address, i.shipping_option, i.shipping_amount, i.shipping_provider, i.tax_provider_key, i.tax_behavior, i.tax_valuation, i.collection_action_id
+SELECT DISTINCT ON (i.subscription_id) i.merchant_id, i.id, i.customer_id, i.origin, i.status, i.currency, i.total, i.number, i.idempotency_key, i.request_digest, i.payment_method_id, i.psp_id, i.collection_id, i.payment_id, i.reopens_payment_id, i.last_payment_error, i.completed_at, i.created_at, i.updated_at, i.payment_status, i.pay_url_secret_hash, i.pay_url_expires_at, i.success_url, i.cancel_url, i.saved_payment_methods, i.subscription_id, i.period_starts_at, i.period_ends_at, i.due_at, i.voided_at, i.amount_paid, i.uncollectible_at, i.collection_method, i.po_number, i.memo, i.tax, i.billing_contacts, i.next_collection_attempt_at, i.dunning_declines, i.dunning_transient_declines, i.dunning_declined_at, i.dunning_advised_at, i.dunning_wait, i.dunning_ends_at, i.dunning_resumed_at, i.collection_owner, i.subscription_bill_kind, i.embedded, i.checkout_session_id, i.source_kind, i.source_key, i.subtotal, i.discount_amount, i.discount_id, i.discount_code_id, i.discount_snapshot, i.finalized_at, i.metadata, i.credited_amount, i.tax_amount, i.tax_inclusive_amount, i.tax_provider, i.tax_calculation_id, i.external_tax_transaction_id, i.external_tax_void_reversal_id, i.tax_address, i.tax_exempt, i.customer_tax_id, i.shipping_address, i.billing_address, i.shipping_option, i.shipping_amount, i.shipping_provider, i.tax_provider_key, i.tax_behavior, i.tax_valuation, i.collection_action_id, i.dunning_retry_reason, i.dunning_scheduled_window
 FROM billing.invoices i
 JOIN billing.subscriptions s ON s.merchant_id = i.merchant_id AND s.id = i.subscription_id
 WHERE i.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
@@ -399,6 +291,8 @@ func (q *Queries) ListSubscriptionCases(ctx context.Context, arg ListSubscriptio
 			&i.TaxBehavior,
 			&i.TaxValuation,
 			&i.CollectionActionID,
+			&i.DunningRetryReason,
+			&i.DunningScheduledWindow,
 		); err != nil {
 			return nil, err
 		}
@@ -412,7 +306,7 @@ func (q *Queries) ListSubscriptionCases(ctx context.Context, arg ListSubscriptio
 
 const lockSubscriptionCase = `-- name: LockSubscriptionCase :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, dunning_retry_reason, dunning_scheduled_window FROM billing.invoices
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND collection_owner IN ('engine', 'nmi_schedule')
   AND period_starts_at = $3::timestamptz AND status = 'open'
@@ -513,6 +407,8 @@ func (q *Queries) LockSubscriptionCase(ctx context.Context, arg LockSubscription
 		&i.TaxBehavior,
 		&i.TaxValuation,
 		&i.CollectionActionID,
+		&i.DunningRetryReason,
+		&i.DunningScheduledWindow,
 	)
 	return i, err
 }
@@ -528,8 +424,10 @@ SET collection_method = $1::text,
     dunning_wait = $7::text,
     dunning_ends_at = $8::timestamptz,
     dunning_resumed_at = $9::timestamptz,
-    updated_at = $10::timestamptz
-WHERE merchant_id = $11::uuid AND id = $12::uuid AND dunning_declines IS NOT NULL
+    dunning_retry_reason = $10::text,
+    dunning_scheduled_window = $11::text,
+    updated_at = $12::timestamptz
+WHERE merchant_id = $13::uuid AND id = $14::uuid AND dunning_declines IS NOT NULL
 `
 
 type SaveDunningCaseParams struct {
@@ -542,6 +440,8 @@ type SaveDunningCaseParams struct {
 	Wait              *string
 	EndsAt            *time.Time
 	ResumedAt         *time.Time
+	RetryReason       *string
+	ScheduledWindow   *string
 	Now               time.Time
 	MerchantID        uuid.UUID
 	ID                uuid.UUID
@@ -559,6 +459,8 @@ func (q *Queries) SaveDunningCase(ctx context.Context, arg SaveDunningCaseParams
 		arg.Wait,
 		arg.EndsAt,
 		arg.ResumedAt,
+		arg.RetryReason,
+		arg.ScheduledWindow,
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,

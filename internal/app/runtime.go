@@ -362,6 +362,9 @@ type Runtime struct {
 	Verifier *reconcile.Verifier
 	// changes are the watchers of committed merchant changes.
 	changes merchantChanges
+	// customerErasureHooks run after a merchant customer is erased.
+	customerErasureMu    sync.RWMutex
+	customerErasureHooks []func(context.Context, billing.MerchantID, billing.CustomerID) error
 }
 
 // MerchantConfigManageable reports whether merchant configuration can change at

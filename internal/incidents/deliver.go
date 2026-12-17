@@ -71,6 +71,7 @@ const NoticeKindOf = "openrails.incident"
 type notice struct {
 	id        string
 	previous  string
+	group     *gen.BillingIncidentNoticeGroup
 	withdrawn bool
 	readAt    time.Time
 	severity  string
@@ -110,15 +111,14 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		}
 		// Read it again under its notice's lock: what was read before may
 		// be older than a delivery that took the lock first.
-		key := noticeKey(row, args.Episode)
-		if err := q.LockNotice(ctx, "openrails.incident_notice:"+key); err != nil {
+		if err := q.LockNotice(ctx, noticeLockKey(row, args.Episode)); err != nil {
 			return err
 		}
 		if row, err = get(); err != nil {
 			return err
 		}
 		typ = row.Type
-		n, err = read(ctx, q, row, args.Episode, key, consoleURL)
+		n, err = read(ctx, q, row, args.Episode, consoleURL)
 		return err
 	})
 	if err != nil || !found {
@@ -154,42 +154,67 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 	}
 	changes := make([]Notice, 0, len(operators))
 	sequence := n.readAt.UnixMicro()
-	for _, op := range operators {
-		c := Notice{Recipient: op, ID: n.id, Sequence: sequence, Withdrawn: n.withdrawn}
+	var retireThrough int64
+	if n.group != nil {
+		retireThrough = n.group.Cycle
 		if !n.withdrawn {
-			c.Kind, c.Data, c.CreatedAt, c.Severity = NoticeKindOf, data, n.createdAt, n.severity
+			retireThrough--
 		}
-		changes = append(changes, c)
+	}
+	for _, op := range operators {
+		if n.group == nil || !n.withdrawn {
+			c := Notice{Recipient: op, ID: n.id, Sequence: sequence, Withdrawn: n.withdrawn}
+			if !n.withdrawn {
+				c.Kind, c.Data, c.CreatedAt, c.Severity = NoticeKindOf, data, n.createdAt, n.severity
+			}
+			changes = append(changes, c)
+		}
 		if n.previous != "" {
 			// The episode before may have closed where no job could tell.
 			changes = append(changes, Notice{Recipient: op, ID: n.previous, Sequence: sequence, Withdrawn: true})
 		}
+		if n.group != nil {
+			for cycle := n.group.WithdrawnThrough + 1; cycle <= retireThrough; cycle++ {
+				changes = append(changes, Notice{Recipient: op, ID: groupedNoticeID(n.group.ID, cycle), Sequence: sequence, Withdrawn: true})
+			}
+		}
 	}
-	return failure(inbox.Send(ctx, changes))
+	if err := inbox.Send(ctx, changes); err != nil {
+		return failure(err)
+	}
+	if n.group != nil && retireThrough > n.group.WithdrawnThrough {
+		return d.Gen(ctx).RecordIncidentGroupWithdrawals(ctx, gen.RecordIncidentGroupWithdrawalsParams{
+			MerchantID: n.group.MerchantID, ID: n.group.ID, Through: retireThrough,
+		})
+	}
+	return nil
 }
 
-// noticeKey is the inbox id of row's notice in episode: one per incident and
-// episode, or for a grouped type one per type and PSP.
-func noticeKey(row gen.BillingIncident, episode int32) string {
+func noticeLockKey(row gen.BillingIncident, episode int32) string {
+	const prefix = "openrails.incident_notice:"
 	if t, _ := Lookup(row.Type); t.Grouped {
 		psp := "none"
 		if row.PspID != nil {
 			psp = row.PspID.String()
 		}
-		return "incidents:" + row.Type + ":" + psp
+		return prefix + row.MerchantID.String() + ":" + row.Type + ":" + psp
 	}
-	return NoticeID(row.ID, episode)
+	return prefix + NoticeID(row.ID, episode)
+}
+
+func groupedNoticeID(id uuid.UUID, cycle int64) string {
+	return fmt.Sprintf("incidents:%s:%d", id, cycle)
 }
 
 // read is row's notice in episode, read under its lock with the clock that
 // orders it: an episode that is over is withdrawn.
-func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode int32, key, consoleURL string) (notice, error) {
+func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode int32, consoleURL string) (notice, error) {
 	t, _ := Lookup(row.Type)
 	at, err := q.NoticeClock(ctx)
 	if err != nil {
 		return notice{}, err
 	}
-	n := notice{id: key, readAt: at, severity: row.Severity, createdAt: row.OpenedAt}
+	n := notice{id: NoticeID(row.ID, episode), readAt: at, severity: row.Severity, createdAt: row.OpenedAt}
 	n.data = map[string]any{"incident_id": billing.IncidentID(row.ID).String(), "type": row.Type, "label": t.Label, "fix": t.Fix,
 		"title": t.Label, "body": t.Fix,
 		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil,
@@ -211,8 +236,16 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	if err != nil {
 		return notice{}, err
 	}
-	n.withdrawn = group.Open == 0
+	cycle, err := q.GetIncidentNoticeGroup(ctx, gen.GetIncidentNoticeGroupParams{Type: row.Type, MerchantID: *row.MerchantID, PspID: row.PspID})
+	if err != nil {
+		return notice{}, err
+	}
+	n.group = &cycle
+	n.id = groupedNoticeID(cycle.ID, cycle.Cycle)
+	n.createdAt = cycle.OpenedAt
+	n.withdrawn = !cycle.Open
 	n.severity = group.Severity
+	n.data["severity"] = group.Severity
 	n.data["open"] = group.Open
 	n.data["link"] = incidentLink(consoleURL, "/ops/incidents?"+url.Values{"type": {row.Type}}.Encode(), row.MerchantID)
 	return n, nil

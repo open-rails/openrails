@@ -1029,11 +1029,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.EqualValues(t, 30_000_000, parseUSD(t, revoked.UsageInvoices[0].Total))
 		require.Equal(t, revoked.UsageInvoices[0].ID, oneUsageInvoice(t, a, customer).ID)
 	})
-	t.Run("OR-J26-S59/a-declined-usage-collection-retries-on-the-merchants-dunning-policy", func(t *testing.T) {
-		// Every tier's first retry differs from the built-in schedule's (1 and 2 days).
-		a, p, customer := usageBillingWorld(t, false, dunningPolicy(billing.DunningPolicy{Tiers: []billing.DunningTier{
-			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{12, 36}}, {RetryAfterHours: []int{36, 84, 132, 204}},
-		}}))
+	t.Run("OR-J26-S59/a-declined-usage-collection-retries-automatically-on-the-smart-dunning-schedule", func(t *testing.T) {
+		a, p, customer := usageBillingWorld(t, false)
 		p.core.SetDecline("4242", "202")
 		oneUsage(t, a.alpha, usageInput(customer, "declined-collection", 3))
 		a.clock.Advance(time.Second)
@@ -1050,12 +1047,11 @@ func TestUsageBillingContracts(t *testing.T) {
 			return invoice.Payment.LastPaymentError != nil
 		}, 15*time.Second, 20*time.Millisecond, "the collection is declined")
 		require.Equal(t, billing.InvoiceOpen, invoice.Status, "a retryable decline keeps the invoice open")
-		retry := 12 * time.Hour
-		if cycle := invoice.Usage.PeriodEndsAt.Sub(invoice.Usage.PeriodStartsAt); cycle >= 672*time.Hour {
-			retry = 36 * time.Hour
-		}
 		require.NotNil(t, invoice.Usage.NextCollectionAttemptAt)
-		sameInstant(t, declinedAt.Add(retry), *invoice.Usage.NextCollectionAttemptAt, "the merchant's schedule sets the retry")
+		require.False(t, invoice.Usage.NextCollectionAttemptAt.Before(declinedAt.Add(24*time.Hour)), "automatic smart retry must wait at least 24h")
+		require.NotNil(t, invoice.Usage.RetryReason)
+		require.Equal(t, billing.DunningRetryReasonPaydayWindow, *invoice.Usage.RetryReason)
+		require.NotNil(t, invoice.Usage.ScheduledWindow)
 	})
 	t.Run("OR-J26-S60/a-currencys-delinquency-floor-holds-only-debt-in-it", func(t *testing.T) {
 		// The euro terms' floor is a million euros; the debt is in dollars.

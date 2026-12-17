@@ -5,16 +5,24 @@ package critical_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/stretchr/testify/require"
 )
@@ -78,6 +86,53 @@ func TestUnarmedCancels(t *testing.T) {
 			require.False(t, accessAt(t, a, sub.CustomerID, "nmi:member", due), "and ends there")
 			noHeldCancel(t, a)
 			p.money(t, 1, 1000)
+		})
+		t.Run("nmi-stop-verification-requires-the-target-tombstone", func(t *testing.T) {
+			a, p, sub := nmiMembershipWithAccess(t, catalog.Value(168))
+			schedule := *sub.RailSubscriptionID
+			customerCancel(t, a, sub.ID)
+			var operation uuid.UUID
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND subscription_id=$2 AND intent_type=$3",
+				a.alpha.MerchantID().UUID(), sub.ID.UUID(), intents.TypeProviderCancel).Scan(&operation))
+			path := "/api/v5/subscriptions/" + url.PathEscape(schedule)
+			p.core.Intercept(func(r *http.Request) bool {
+				return r.Method == http.MethodDelete && r.URL.EscapedPath() == path
+			}, func(_ *http.Request, _ func() *http.Response) (*http.Response, error) {
+				return nil, io.ErrUnexpectedEOF
+			})
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Add(time.Minute))
+			runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
+			require.True(t, p.core.ScheduleLive(schedule), "the timed-out delete never acted")
+
+			p.core.Intercept(func(r *http.Request) bool {
+				return r.Method == http.MethodGet && r.URL.EscapedPath() == path
+			}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(rec, `{"id":"different-schedule","delayed_condition":"inactive"}`)
+				result := rec.Result()
+				result.Request = r
+				return result, nil
+			})
+			runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+			ctx := nmiint.WithOrderBatch(merchant.WithID(t.Context(), a.alpha.MerchantID()), &nmiint.OrderBatch{
+				MerchantID: a.alpha.MerchantID().UUID(), PSPID: sub.PSPID.UUID(), ScheduleIDs: map[string]bool{schedule: true},
+			})
+			verified, err := runner.VerifyByID(ctx, operation)
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, verified.Status, "another schedule's tombstone cannot finalize this stop")
+			require.NotNil(t, verified.LastFailureReason)
+			require.Contains(t, *verified.LastFailureReason, "different-schedule")
+			var pending *time.Time
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT deletion_scheduled_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+				a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&pending))
+			require.NotNil(t, pending)
+
+			p.core.ClearIntercepts()
+			p.core.DeleteSchedule(schedule)
+			runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		})
 		t.Run("ccbill", func(t *testing.T) {
 			dataLink := ccbillmock.New()

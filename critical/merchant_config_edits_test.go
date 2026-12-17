@@ -155,6 +155,7 @@ type vaultGate struct {
 	mu    sync.Mutex
 	held  func(*http.Request) bool
 	opens chan struct{}
+	fault func(http.ResponseWriter, *http.Request, http.Handler) bool
 }
 
 func (g *vaultGate) hold(held func(*http.Request) bool) {
@@ -188,6 +189,27 @@ func (g *vaultGate) pass(r *http.Request) bool {
 	}
 }
 
+func (g *vaultGate) intercept(fault func(http.ResponseWriter, *http.Request, http.Handler) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.fault = fault
+}
+
+func (g *vaultGate) failReadsAfterWrite(name string) *atomic.Int32 {
+	writes := new(atomic.Int32)
+	g.intercept(func(out http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/"+name) {
+			writes.Add(1)
+		}
+		if r.Method == http.MethodGet && writes.Load() > 0 {
+			http.Error(out, "readback unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	return writes
+}
+
 // gateVault routes the world's Vault client through a gate.
 func gateVault(t *testing.T, w *world) *vaultGate {
 	t.Helper()
@@ -201,7 +223,13 @@ func gateVault(t *testing.T, w *world) *vaultGate {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if gate.pass(r) {
+		if !gate.pass(r) {
+			return
+		}
+		gate.mu.Lock()
+		fault := gate.fault
+		gate.mu.Unlock()
+		if fault == nil || !fault(out, r, proxy) {
 			proxy.ServeHTTP(out, r)
 		}
 	}))
@@ -534,28 +562,141 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Contains(t, *notServed("merchant").Action, "psp_routing[0].match empty")
 		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the merchant's previous revision serves")
 	})
-	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
-		var gate *vaultGate
-		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
-		before := merchantConfigState(t, a)
-		spent := configurationActions(t, a)
-		var wrote atomic.Bool
-		gate.hold(func(r *http.Request) bool {
-			if r.Method != http.MethodGet {
-				wrote.Store(true)
-				return false
-			}
-			return wrote.Load()
-		})
-		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
-		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
-		gate.release()
+	t.Run("OR-J06-S152/a-saved-configuration-edit-returns-its-revision-while-reload-is-unavailable", func(t *testing.T) {
+		t.Run("merchant", func(t *testing.T) {
+			var gate *vaultGate
+			a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+			before := merchantConfigState(t, a)
+			spent := configurationActions(t, a)
+			var wrote atomic.Bool
+			gate.hold(func(r *http.Request) bool {
+				if r.Method != http.MethodGet {
+					wrote.Store(true)
+					return false
+				}
+				return wrote.Load()
+			})
+			defer gate.release()
+			status, raw, retryAfter, _ := timedEdit(t, a, http.MethodPatch, "/v1/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Empty(t, retryAfter)
+			require.Contains(t, string(raw), `"application_status":"pending"`)
+			var saved billing.MerchantConfigurationState
+			require.NoError(t, json.Unmarshal(raw, &saved))
+			require.Equal(t, int64(before["revision"].(float64))+1, saved.Revision)
+			gate.release()
 
-		require.Equal(t, int64(before["revision"].(float64))+1, vaultVersion(t, a, "merchant"))
-		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
-		require.NoError(t, err)
-		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
-		require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
+			require.Equal(t, saved.Revision, vaultVersion(t, a, "merchant"))
+			held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
+			require.NoError(t, err)
+			require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
+			require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
+			eventuallyServed(t, a, func(state map[string]any) bool {
+				return state["revision"] == float64(saved.Revision) && state["billing_period_boundary"] == "calendar_month"
+			}, "the refresh serves the saved configuration after Vault reads resume")
+		})
+		t.Run("providers", func(t *testing.T) {
+			var gate *vaultGate
+			a := newGatedNMIConfigWorld(t, &gate)
+			psp := takingPSP(t, a.alphaRemote, nmiAccount("receipt", "critical-gateway-receipt"))
+			for _, tc := range []struct {
+				method, path, doc string
+				revision          int64
+				body              map[string]any
+			}{
+				{http.MethodPatch, "/v1/psps/" + psp.ID.String(), "psps/receipt", psp.Revision,
+					map[string]any{"expected_revision": psp.Revision, "takes_new_payments": false}},
+				{http.MethodPut, "/v1/tax-providers/receipt", "tax_providers/receipt", 0,
+					map[string]any{"expected_revision": 0, "kind": "http", "environment": "test",
+						"settings": map[string]any{"endpoint_url": "https://tax.example"}, "credentials": map[string]any{"api_key": "tax-test-key"}}},
+				{http.MethodPut, "/v1/shipping-providers/receipt", "shipping_providers/receipt", 0,
+					map[string]any{"expected_revision": 0, "kind": "easypost", "environment": "test",
+						"credentials": map[string]any{"api_key": "EZTK-test-key"}}},
+			} {
+				writes := gate.failReadsAfterWrite(tc.doc)
+				spent := configurationActions(t, a)
+				status, raw := a.request(t, tc.method, tc.path, a.alphaKey.Secret, tc.body)
+				gate.intercept(nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), `"application_status":"pending"`)
+				var saved struct{ Revision int64 }
+				require.NoError(t, json.Unmarshal(raw, &saved))
+				require.Equal(t, tc.revision+1, saved.Revision)
+				require.Equal(t, saved.Revision, vaultVersion(t, a, tc.doc))
+				require.EqualValues(t, 1, writes.Load())
+				require.Equal(t, append(spent, "succeeded"), configurationActions(t, a))
+				announceReload(t, a)
+				rt := internalengine.Graph(a.engine).Runtime
+				eventually(t, func() bool {
+					set, err := rt.MerchantConfig.Get(t.Context(), a.alpha.MerchantID())
+					return err == nil && set.Revisions()[tc.doc] == saved.Revision
+				}, 5*time.Second, 20*time.Millisecond)
+			}
+		})
+		t.Run("messages", func(t *testing.T) {
+			var gate *vaultGate
+			a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+			rt := internalengine.Graph(a.engine).Runtime
+			gate.failReadsAfterWrite("messages")
+			ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+			saved, err := rt.MerchantConfig.PutMessages(ctx, a.alpha.MerchantID(), billing.MessageSettings{}, 0)
+			gate.intercept(nil)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, saved.Revision)
+			require.Equal(t, billing.ConfigurationPending, saved.Status)
+			require.Equal(t, saved.Revision, vaultVersion(t, a, "messages"))
+			announceReload(t, a)
+			eventually(t, func() bool {
+				set, err := rt.MerchantConfig.Get(t.Context(), a.alpha.MerchantID())
+				return err == nil && set.HasMessages && set.Messages.Revision == saved.Revision
+			}, 5*time.Second, 20*time.Millisecond)
+		})
+		t.Run("admission finish fails", func(t *testing.T) {
+			a, _ := newPSPWorld(t)
+			servedMerchantDoc(t, a)
+			rt := internalengine.Graph(a.engine).Runtime
+			table := pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()
+			_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+table+" ADD CONSTRAINT test_finish CHECK (state <> 'succeeded') NOT VALID")
+			require.NoError(t, err)
+			spent := configurationActions(t, a)
+			before := vaultVersion(t, a, "merchant")
+			status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+				map[string]any{"reprice_notice_window_days": 31})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Contains(t, string(raw), `"application_status":"applied"`)
+			require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+			require.Equal(t, append(spent, "started"), configurationActions(t, a))
+			_, err = a.pool.Exec(t.Context(), "ALTER TABLE "+table+" DROP CONSTRAINT test_finish")
+			require.NoError(t, err)
+			rt.MerchantConfig.Invalidate(a.alpha.MerchantID())
+			status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+				map[string]any{"reprice_notice_window_days": 31})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+			require.Equal(t, append(spent, "succeeded"), configurationActions(t, a))
+		})
+		t.Run("response enrichment fails", func(t *testing.T) {
+			a, _ := newPSPWorld(t)
+			servedMerchantDoc(t, a)
+			rt := internalengine.Graph(a.engine).Runtime
+			table := pgx.Identifier{a.schema, "merchants"}.Sanitize()
+			altered := make(chan error, 1)
+			rt.MerchantConfig.SetAnnounce(func(ctx context.Context, _ billing.MerchantID) error {
+				_, err := a.pool.Exec(ctx, "ALTER TABLE "+table+" RENAME COLUMN paired_merchant_id TO hidden_pair")
+				altered <- err
+				return err
+			})
+			before := vaultVersion(t, a, "merchant")
+			status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+				map[string]any{"display_name": "Saved Alpha"})
+			require.NoError(t, <-altered)
+			_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+table+" RENAME COLUMN hidden_pair TO paired_merchant_id")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Contains(t, string(raw), `"application_status":"applied"`)
+			require.Contains(t, string(raw), `"display_name":"Saved Alpha"`)
+			require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+		})
 	})
 
 	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {
@@ -606,6 +747,186 @@ func TestMerchantConfigEdits(t *testing.T) {
 		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+
+		t.Run("PSP retries from the source after a stale revision", func(t *testing.T) {
+			var gate *vaultGate
+			a := newGatedNMIConfigWorld(t, &gate)
+			psp := takingPSP(t, a.alphaRemote, nmiAccount("retry", "critical-gateway-retry"))
+			name := "psps/retry"
+			path := "/v1/psps/" + psp.ID.String()
+			held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
+			require.NoError(t, err)
+			data := held.Data["data"].(map[string]any)
+			data["takes_new_payments"] = false
+			_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "data", name),
+				map[string]any{"data": data, "options": map[string]any{"cas": psp.Revision}})
+			require.NoError(t, err)
+			status, raw := a.request(t, http.MethodPatch, path, a.alphaKey.Secret,
+				map[string]any{"expected_revision": psp.Revision, "tokenization_key": "new-public-key"})
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+			status, raw = a.request(t, http.MethodPatch, path, a.alphaKey.Secret,
+				map[string]any{"tokenization_key": "new-public-key"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var saved billing.PSP
+			require.NoError(t, json.Unmarshal(raw, &saved))
+			require.Equal(t, psp.Revision+2, saved.Revision)
+			require.False(t, saved.TakesNewPayments)
+			require.Contains(t, string(raw), `"tokenization_key":"new-public-key"`)
+		})
+
+		t.Run("uncertain retry requires the whole edit", func(t *testing.T) {
+			for _, committed := range []bool{false, true} {
+				var gate *vaultGate
+				a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+				servedMerchantDoc(t, a)
+				before := vaultVersion(t, a, "merchant")
+				spent := configurationActions(t, a)
+				patch := map[string]any{"display_name": "New Alpha", "reprice_notice_window_days": 31,
+					"profile": map[string]any{"logo_url": "https://alpha.example/new-logo.png"}}
+				var forwarded atomic.Bool
+				gate.intercept(func(out http.ResponseWriter, r *http.Request, proxy http.Handler) bool {
+					if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/merchant") {
+						return false
+					}
+					if committed && forwarded.CompareAndSwap(false, true) {
+						proxy.ServeHTTP(httptest.NewRecorder(), r)
+					}
+					http.Error(out, "Vault response unavailable", http.StatusServiceUnavailable)
+					return true
+				})
+				status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch)
+				gate.intercept(nil)
+				require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+				require.Equal(t, append(spent, "uncertain"), configurationActions(t, a))
+				if committed {
+					require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+				} else {
+					require.Equal(t, before, vaultVersion(t, a, "merchant"))
+					status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+						map[string]any{"reprice_notice_window_days": 31})
+					require.Equal(t, http.StatusOK, status, string(raw))
+				}
+				status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch)
+				require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+				if committed {
+					require.Equal(t, http.StatusOK, status, string(raw))
+					require.Contains(t, string(raw), `"display_name":"New Alpha"`)
+					require.Contains(t, string(raw), `"logo_url":"https://alpha.example/new-logo.png"`)
+					require.Equal(t, append(spent, "succeeded"), configurationActions(t, a))
+				} else {
+					require.Equal(t, http.StatusConflict, status, string(raw))
+					require.Equal(t, "Alpha", merchantConfigState(t, a)["display_name"])
+					require.Equal(t, append(spent, "uncertain", "succeeded"), configurationActions(t, a))
+				}
+			}
+		})
+
+		t.Run("replay cannot overtake its admission owner", func(t *testing.T) {
+			var gate *vaultGate
+			a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+			servedMerchantDoc(t, a)
+			before := vaultVersion(t, a, "merchant")
+			spent := configurationActions(t, a)
+			rt := internalengine.Graph(a.engine).Runtime
+			ownerParked, resumeOwner, replayWrote := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var release sync.Once
+			unpark := func() { release.Do(func() { close(resumeOwner) }) }
+			defer unpark()
+			defer gate.release()
+			var attempts atomic.Int32
+			rt.MerchantConfig.SetRecord(func(ctx context.Context, mid billing.MerchantID, name string, held merchantdocs.Set, next any, put func() (int64, error)) error {
+				if attempts.Add(1) == 1 {
+					close(ownerParked)
+					select {
+					case <-resumeOwner:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					return rt.Merchants.RecordConfigWrite(ctx, mid, name, held, next, put)
+				}
+				err := rt.Merchants.RecordConfigWrite(ctx, mid, name, held, next, put)
+				gate.hold(func(r *http.Request) bool { return r.Method == http.MethodGet })
+				close(replayWrote)
+				return err
+			})
+			type reply struct {
+				status int
+				raw    []byte
+				err    error
+			}
+			ctx := t.Context()
+			patch := map[string]any{"expected_revision": before, "reprice_notice_window_days": 31}
+			edit := func(out chan<- reply) {
+				status, raw, err := a.do(ctx, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch)
+				out <- reply{status, raw, err}
+			}
+			owner, replay := make(chan reply, 1), make(chan reply, 1)
+			go edit(owner)
+			select {
+			case <-ownerParked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("owner did not start its admission")
+			}
+			require.Equal(t, append(spent, "started"), configurationActions(t, a))
+			go edit(replay)
+			var follower, first reply
+			select {
+			case <-replayWrote:
+				unpark()
+				first = <-owner
+				gate.release()
+				follower = <-replay
+			case follower = <-replay:
+				unpark()
+				first = <-owner
+			case <-time.After(5 * time.Second):
+				t.Fatal("replay neither reached Vault nor returned a response")
+			}
+			require.NoError(t, first.err)
+			require.NoError(t, follower.err)
+			require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
+			require.Equal(t, append(spent, "succeeded"), configurationActions(t, a))
+			require.Equal(t, http.StatusOK, first.status, string(first.raw))
+			require.Equal(t, http.StatusConflict, follower.status, string(follower.raw))
+			require.EqualValues(t, 1, attempts.Load())
+		})
+	})
+
+	t.Run("OR-J06-S193/profile-patch-sets-clears-and-preserves-named-fields", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{
+				"logo_url":    "https://alpha.example/logo.png",
+				"support_url": "https://alpha.example/support",
+				"terms_url":   "https://alpha.example/terms",
+			},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		before := merchantConfigState(t, a)
+		for _, mode := range clientModes(a) {
+			_, err := mode.c.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
+				DisplayName: ptr("Should be refused"),
+				MerchantSettings: &billing.MerchantSettings{
+					Profile: &billing.MerchantProfile{LogoURL: "https://alpha.example/rejected.png"},
+				},
+			})
+			refusal := requireCode(t, err, billing.CodeInvalidParam)
+			require.Equal(t, http.StatusBadRequest, refusal.Status, mode.name)
+			require.NotNil(t, refusal.Param, mode.name)
+			require.Equal(t, "profile", *refusal.Param, mode.name)
+			require.Contains(t, refusal.Message, "UpdateMerchantConfigurationParams.Profile", mode.name)
+		}
+		require.Equal(t, before, merchantConfigState(t, a), "refused updates write nothing")
+
+		status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"logo_url": "https://alpha.example/new-logo.png", "support_url": nil},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, map[string]any{
+			"logo_url":  "https://alpha.example/new-logo.png",
+			"terms_url": "https://alpha.example/terms",
+		}, merchantConfigState(t, a)["profile"])
 	})
 
 	t.Run("OR-J06-S191/an-edit-that-waits-out-the-edit-lock-answers-retry-not-internal-error", func(t *testing.T) {

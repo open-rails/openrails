@@ -22,6 +22,7 @@ import (
 )
 
 type fakeShippingProviderSource struct {
+	merchantdocs.FileSource
 	mu   sync.Mutex
 	docs map[string]merchantdocs.Doc[merchantdocs.ShippingProvider]
 }
@@ -185,7 +186,7 @@ func TestSetShippingProviderValidationProjectionAndDocs(t *testing.T) {
 	}))
 
 	// Projection exposes credential presence only (never raw secret values).
-	proj := projectProviderDoc("primary", providerkit.ProviderDocument(validDoc).ToDoc("primary", 1), svc.shippingProviderOps())
+	proj := projectProviderDoc("primary", providerkit.ProviderDocument(validDoc).ToDoc("primary", 1), svc.shippingProviderOps(), "")
 	require.Equal(t, "primary", proj.Key)
 	require.Equal(t, billing.ShippingProviderKind("stub_merchant_shipping"), proj.Kind)
 	require.Equal(t, billing.EnvironmentSandbox, proj.Environment)

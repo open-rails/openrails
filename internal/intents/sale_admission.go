@@ -68,8 +68,13 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingAc
 			if err != nil {
 				return err
 			}
-			if method.CustomerID != customer || method.Rail != p.Provider || !payments.Chargeable(method) {
+			if method.CustomerID != customer || !payments.Chargeable(method) {
 				return apperr.Conflictf("sale instrument changed before admission")
+			}
+			if method.Rail != p.Provider {
+				if err := payments.MayCharge(ctx, d.Gen(ctx), method, target); err != nil {
+					return apperr.Conflictf("sale instrument changed before admission")
+				}
 			}
 			if err := terms.Instrument.Matches(method); err != nil {
 				return err

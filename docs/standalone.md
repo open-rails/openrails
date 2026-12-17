@@ -215,10 +215,10 @@ Every route group is served: public, customer (`/v1/me`), payment and webhook ro
 |---|---|---|
 | `public_url` | none: boot refuses without it | where browsers and PSPs reach the server, without `/v1` (`http://localhost:3053` locally). Provider callbacks and billing links are built on it; Stripe webhook registration needs it public https |
 | `checkout_origin` | none | needed only to serve OpenRails' own hosted pay page: its separate origin ([the payment page](#the-payment-page)). Leave it unset with the embedded checkout or your own card form; pay URLs then answer `pay_url_unavailable` |
-| `trusted_proxies` | none | CIDRs of your own proxies, whose `X-Forwarded-For` is walked; Cloudflare's published ranges are trusted too ([proxies](#tls-proxies-cors-and-webhooks)). It also decides the sender address a CCBill webhook is checked against, so list only the proxy itself |
+| `trusted_proxies` | none | CIDRs of your own proxies, used by both OpenRails and AuthKit. A malformed CIDR or `/0` prefix refuses startup. Cloudflare's published ranges are built in ([proxies](#tls-proxies-cors-and-webhooks)) |
 | `outbound_ips` | none | static egress IP addresses or CIDRs (`OUTBOUND_IPS`, comma-separated or JSON array) exposed to authenticated staff on `GET /v1/configuration` (`outbound_ips_source: "configured"`) and shown with copy buttons in the console for provider IP allowlists (such as CCBill DataLink). When unset, OpenRails falls back to a cached, fail-open lookup of this server's current public IPv4 egress (`outbound_ips_source: "detected"`). Editable live in Vault Deployment Settings unless pinned in `config.yaml`, a secret file, or the environment; rejects invalid, unspecified (`0.0.0.0`, `::`), or `/0` entries |
 | `pci_compliance` | `saq_a` | deployment-level PCI DSS compliance posture (`PCI_COMPLIANCE`): `saq_a` (default, raw card input refused with `403 direct_card_not_enabled`) or `saq_d` (enables ephemeral direct-card pass-through on supported non-custodial card PSPs such as NMI; raw PAN and CVV are never persisted or logged) |
-| `network.enabled` | `false` | opt-in deployment-global customer profiles (`NETWORK_ENABLED`, Shop Pay model). Off by default: `<database.schema>_network` is not migrated and `/v1/network/*` routes are not mounted. When `true`, migrates the sibling network schema, mounts `/v1/network/*`, and enables `customer_account_mode: "shared"` merchants |
+| `network.enabled` | `false` | opt-in deployment-global customer profiles (`NETWORK_ENABLED`). The stock `run-server` and `run-worker` refuse `true` before connecting to dependencies. A Go host embedding `server.New` supplies a network authenticator in its engine dependencies to enable the sibling schema, the `/v1/network/*` routes and `customer_account_mode: "shared"` |
 | `network.schema` | `<database.schema>_network` | PostgreSQL sibling schema holding opt-in network profile tables (`NETWORK_SCHEMA`, defaults to `billing_network`); ignored when `network.enabled` is `false` |
 
 A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `return_url`, the Stripe billing portal's return) may name only the billing origin, the origin of the merchant's issuer, or one of its `checkout.embed_origins`, so one merchant's checkout never returns to another's site.
@@ -280,7 +280,7 @@ A renamed merchant answers only at its new name: its former name resolves nothin
 |---|---|
 | `email_smtp.host`, `email_smtp.port` | any SMTP server; port 465 is implicit TLS, others STARTTLS. An empty host sends no mail |
 | `email_smtp.username`, `email_smtp.password` | credentials (`EMAIL_SMTP_PASSWORD` from a secret) |
-| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set |
+| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set. A malformed SMTP configuration logs a warning and leaves email off. `openrails setup-link` still prints the link |
 
 The server wires `helpers/message/email` over this SMTP server into AuthKit (for account emails) and into User Intelligence's `inbox.NewDirectEmail` (in `<database.schema>_messages`) for direct customer billing email delivery — holding outbound mail under `outbox.DeliveryModeHold` while a merchant's `writes = readonly`, capping transactional sends at 6 per 24 hours per customer, and expiring queued sends after 72 hours. It sends no text messages: OpenRails holds no customer phone number. A merchant whose document names notifications endpoints has its customers' notices published there instead, by each customer's issuer, to the User Intelligence of its own application, which decides inbox, email or SMS ([merchant configuration](merchant-configuration.md)).
 
@@ -716,15 +716,15 @@ and never restart a stale source as a rollback.
 
 ## Upgrades and migrations
 
-`run-server` and `run-worker` migrate OpenRails', AuthKit's and River's schemas
-under an advisory lock before serving: one instance migrates, the rest wait, and
-a failed migration fails the start. `openrails migrate up` runs the same step on
-its own, as a deploy step; `openrails migrate status [--json]` compares the
-applied ledger with the binary's chain and exits non-zero on any mismatch. With ClickHouse, the same step creates or upgrades the event store's database, under the same lock.
+**The supported upgrade floor is v0.296.3.** Databases created by v0.296.0–v0.296.2 cannot be upgraded in place. Recreate them on the new release and re-import their data.
+
+`run-server` and `run-worker` migrate OpenRails', AuthKit's and River's schemas under an advisory lock before serving. One instance migrates, the rest wait, and a failed migration fails the start. `openrails migrate up` runs the same step on its own as a deploy step. With ClickHouse configured it also creates or upgrades the event store's database.
+
+`openrails migrate status [--json]` reads only the OpenRails PostgreSQL migration ledger. It compares that ledger with the binary's chain and exits non-zero on a mismatch. AuthKit, River and ClickHouse have separate ledgers that startup checks.
 
 With `database.skip_migrations` the start applies nothing: it checks every ledger and is refused with `openrails: database migrations are required` (`authkit: …` for AuthKit's schema) until `openrails migrate up` has run for the binary, which migrates whatever the key says.
 
-A database that applied a migration whose file differs from the binary's by even a byte is refused, and nothing is applied. From v0.293.0 the baselines (OpenRails' schema and the event store's) never change and both grow by numbered migrations applied in place, so an upgrade keeps the data; a database built before v0.293.0 is rebuilt (dropped, migrated fresh, its data imported again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced. From v1.0.0 each migration is an addition, so the previous build runs on a schema the next one migrated and rolling upgrades are safe. Migrations are never reversed.
+Startup refuses a database whose applied migration differs from the binary's file. Supported releases grow their schemas with numbered migrations applied in place. For a breaking migration (a PostgreSQL file ending in `_contract.up.sql`), stop all old API and worker instances before migrating. Run `openrails migrate up` with the new binary, then start the new API and workers. Rolling upgrades are for additive releases. Migrations are never reversed.
 
 **Consolidated CCBill PSPs (0.296).** CCBill PSPs are now one per `client_accnum` with a list of `subaccounts`, a `default_subaccount`, per-subaccount salts (`secrets.salt.<subaccount>`), and an account-level DataLink user; the server refuses a Vault PSP document or merchant manifest that still sets `client_subacc` or `datalink_account_level`. Update legacy CCBill Vault PSP documents (`client_subacc`, `datalink_account_level`, and `secrets.salt`) and merge same-account subaccount documents in Vault or the merchant manifest.
 
@@ -753,11 +753,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 
 `openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before the start of yesterday (UTC). Every replica reads the same queue, so every replica answers the same. `openrails_replicas` fails while the replicas disagree on what they must share ([scaling](#scaling-and-redis)).
 
-On SIGTERM the server fails readiness at once, keeps serving for 5 seconds,
-then stops within 20 seconds; give it a grace period of at least 25 seconds
-(Kubernetes' default is 30). `run-server --no-workers` serves and is ready without workers;
-`run-worker` has no listener. The image's health check is for `run-server`: disable it
-for a `run-worker` container (`docker run --no-healthcheck`, or Compose `healthcheck: {disable: true}`).
+On SIGTERM the server fails readiness and the billing fleet stops claiming jobs. The HTTP listener stays open for 5 seconds while load balancers remove the replica, then stops accepting connections and lets admitted requests finish. AuthKit stops its own fleet during cleanup. The same 45-second cap covers the readiness delay, HTTP drain, and cleanup. Long archive transfers are also subject to the cap. Set the container grace period above 45 seconds. `run-server --no-workers` serves and is ready without workers. `run-worker` has no listener and starts draining billing workers immediately. Disable the image's HTTP health check for a `run-worker` container (`docker run --no-healthcheck`, or Compose `healthcheck: {disable: true}`).
 
 Healthy is a near-empty `openrails intents`, no open incidents and no overrunning
 or discarded jobs. [River jobs](river-jobs.md) lists every job kind, what queues
@@ -1097,7 +1093,7 @@ the merchant the token is bound to.
 | `openrails run-server [--no-workers] [--merchant-manifest PATH]` | serve the API and work jobs; `--no-workers` only serves |
 | `openrails run-worker [--merchant-manifest PATH]` | work jobs only |
 | `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations, and the event store's when ClickHouse is configured |
-| `openrails migrate status [--json]` | compare the applied ledger with the binary's; non-zero on any mismatch |
+| `openrails migrate status [--json]` | compare only the OpenRails PostgreSQL migration ledger with the binary's chain |
 | `openrails version` | the version, commit and build date |
 | `openrails setup-link` | print a single-use link, valid 24 hours, that creates an owner account, replacing a live one; works while operators exist (break-glass) |
 | `openrails push-auth-bootstrap [--file] [--dry-run] [--startup-only]` | create AuthKit root authority from a bootstrap manifest (`/etc/openrails/bootstrap.yaml`); `--startup-only` applies it at most once, as `run-server` does with a mounted one |
@@ -1186,7 +1182,7 @@ ingress:
 | `resources` | requests 100m and 256Mi, limits one CPU and 768Mi |
 | `podSecurityContext`, `securityContext` | UID and GID 10001, non-root, read-only root filesystem, no capabilities |
 | `startupProbe`, `livenessProbe`, `readinessProbe` | `/health/live` (startup allows 10 minutes for migrations) and `/health/ready` |
-| `terminationGracePeriodSeconds` | 30: the server drains 5 seconds, then stops within 20 |
+| `terminationGracePeriodSeconds` | 60 seconds, above the 45-second shutdown cap |
 | `strategy` | the Deployment's rollout strategy |
 | `podDisruptionBudget` | off; `maxUnavailable: 1` when enabled |
 | `serviceAccount` | created, no token mounted unless `config.vault.auth_method` is `kubernetes` |
@@ -1221,11 +1217,7 @@ accepting; no `preStop` hook is needed. Every pod runs `run-server`, so a replic
 adds both API and workers; the chart runs neither `--no-workers` nor
 `run-worker`.
 
-**Upgrades** are `helm upgrade` with a new chart version: each new pod migrates
-under the advisory lock while old pods serve, and a pod whose migration fails
-never becomes ready, stopping the rollout. `helm rollback` returns the previous
-image; migrations are never reversed, so a pre-v1 release that breaks the schema
-has no rollback past it.
+**Upgrades.** Use a rolling `helm upgrade` for additive releases. For a breaking migration, scale every old API and worker Deployment to zero and wait for the pods to exit before running the new image's `openrails migrate up`, then deploy the new pods. A `Recreate` strategy can enforce the same ordering for a single combined Deployment using startup migrations. Stop any separately managed workers before that rollout. `helm rollback` changes the image only. An older image that needs removed schema objects cannot run against the migrated database.
 
 **Backups.** With CloudNativePG archive WAL and take base backups to object
 storage for point-in-time recovery. For one merchant's archive, scale the
@@ -1236,6 +1228,8 @@ against the database. Operator commands run in a pod:
 kubectl -n openrails exec deploy/openrails -- \
   openrails --config /etc/openrails/config.yaml intents --merchant shop
 ```
+
+`openrails prune` writes its report to the writable `/tmp/openrails-prune-logs` directory in the chart's pods by default. Copy the report out before the pod is deleted or use `--log-dir` on a writable persistent volume.
 
 ## Troubleshooting
 
