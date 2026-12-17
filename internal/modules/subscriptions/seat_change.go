@@ -229,20 +229,14 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 	if _, err := ReprojectEngine(ctx, txDB, sub, maxTime(now, lastFactAt), by); err != nil {
 		return err
 	}
-	if err := s.resizeAccess(ctx, txDB, sub, terms.PeriodStart); err != nil || staff == nil {
-		return err
+	if staff == nil {
+		return nil
 	}
 	_, err = QueueStaffChangeNotice(ctx, txDB, sub, StaffChangeNotice{
 		Key: terms.PaymentID.String(), PriceID: terms.PriceID, ProductName: terms.ProductName, Quantity: terms.Quantity,
 		Charged: terms.Amount, Currency: terms.Currency, TransactionID: transaction, NextAmount: terms.RecurringAmount, EffectiveAt: terms.AcceptedAt,
 	})
 	return err
-}
-
-// resizeAccess is a no-op because subscription seat access is derived on read
-// from billing.subscription_items and billing.subscriptions.
-func (s *SubscriptionLifecycleService) resizeAccess(_ context.Context, _ *db.DB, _ *models.Subscription, _ time.Time) error {
-	return nil
 }
 
 // RenewalChange is what a deferred change asks the next renewal of an engine

@@ -310,9 +310,3 @@ func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, be
 	}
 	return nil
 }
-
-// ReapplyHeldRenewalAccess is a no-op because held-renewal access is derived
-// on read directly from the merchant's current policy.
-func ReapplyHeldRenewalAccess(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
-	return nil
-}

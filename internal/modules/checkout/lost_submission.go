@@ -70,11 +70,8 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 		if policy, err := subscriptions.DunningPolicy(ctx, d); err != nil || !policy.SuspendWhenHeld {
 			return err
 		}
-		first, err := intents.NewStore(d).RecordProgressIfAbsent(ctx, in.ID, unresolvedRenewalGraceKey, h.now().Format(time.RFC3339Nano))
-		if err != nil || !first {
-			return err
-		}
-		return h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, true)
+		_, err = intents.NewStore(d).RecordProgressIfAbsent(ctx, in.ID, unresolvedRenewalGraceKey, h.now().Format(time.RFC3339Nano))
+		return err
 	})
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -26,8 +27,8 @@ type pendingImportEnd struct {
 // import cancel fact when the pending end supplies a missing end reason or
 // cancel date, or the end shows the ones it took from the pending end. A
 // chargeback keeps all its own while still spending pending_end.
-// Returns (true, factAt, nil) when a fact was appended and the caller should
-// reproject the subscription.
+// Returns (true, fact, nil) when a fact was appended and the caller should
+// re-derive the subscription.
 func claimAndAppendPendingImportEnd(
 	ctx context.Context,
 	q *gen.Queries,
@@ -36,28 +37,28 @@ func claimAndAppendPendingImportEnd(
 	curEndReason *models.EndReason,
 	curCanceledAt, curEndedAt *time.Time,
 	now time.Time,
-) (bool, time.Time, error) {
+) (bool, subscriptionderive.Fact, error) {
 	if status != models.StatusEnded {
-		return false, time.Time{}, nil
+		return false, subscriptionderive.Fact{}, nil
 	}
 	ends, err := q.ListPendingImportEnds(ctx, gen.ListPendingImportEndsParams{
 		MerchantID:     merchantID,
 		SubscriptionID: subscriptionID,
 	})
 	if err != nil {
-		return false, time.Time{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
+		return false, subscriptionderive.Fact{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
 	}
 	if len(ends) == 0 {
-		return false, time.Time{}, nil
+		return false, subscriptionderive.Fact{}, nil
 	}
 	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{
 		MerchantID:     merchantID,
 		SubscriptionID: subscriptionID,
 	}); err != nil {
-		return false, time.Time{}, fmt.Errorf("spend pending import end of %s: %w", subscriptionID, err)
+		return false, subscriptionderive.Fact{}, fmt.Errorf("spend pending import end of %s: %w", subscriptionID, err)
 	}
 	if curEndReason != nil && *curEndReason == models.EndReasonChargeback {
-		return false, time.Time{}, nil
+		return false, subscriptionderive.Fact{}, nil
 	}
 	unstated := curEndReason == nil || !curEndReason.Reasoned()
 	var (
@@ -67,7 +68,7 @@ func claimAndAppendPendingImportEnd(
 	for _, raw := range ends {
 		var e pendingImportEnd
 		if err := json.Unmarshal(raw, &e); err != nil {
-			return false, time.Time{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
+			return false, subscriptionderive.Fact{}, fmt.Errorf("pending import end of %s: %w", subscriptionID, err)
 		}
 		// Derivation can take the book's reason and the provider's date.
 		reasonFromBook := !unstated && models.EndReason(e.EndReason) == *curEndReason
@@ -81,7 +82,7 @@ func claimAndAppendPendingImportEnd(
 		}
 	}
 	if resolvedReason == "" && resolvedCanceled == nil {
-		return false, time.Time{}, nil
+		return false, subscriptionderive.Fact{}, nil
 	}
 	er := string(resolvedReason)
 	if er == "" {
@@ -93,7 +94,7 @@ func claimAndAppendPendingImportEnd(
 	}
 	factAt, err := monotonicFactTime(ctx, q, merchantID, subscriptionID, now, subscriptionlog.FactCancelRequested)
 	if err != nil {
-		return false, time.Time{}, err
+		return false, subscriptionderive.Fact{}, err
 	}
 	imm := false
 	payload := map[string]any{
@@ -116,7 +117,19 @@ func claimAndAppendPendingImportEnd(
 		Immediate:      &imm,
 		Payload:        payload,
 	}); err != nil {
-		return false, time.Time{}, fmt.Errorf("append pending import end fact for %s: %w", subscriptionID, err)
+		return false, subscriptionderive.Fact{}, fmt.Errorf("append pending import end fact for %s: %w", subscriptionID, err)
 	}
-	return true, factAt, nil
+	return true, subscriptionderive.Fact{
+		ID:          uuidutil.NewV7(),
+		Type:        subscriptionderive.FactCancelRequested,
+		EffectiveAt: factAt,
+		ObservedAt:  now.UTC(),
+		Source:      "import",
+		Cancel: &subscriptionderive.CancelRequestPayload{
+			Reason:     models.EndReason(er),
+			Immediate:  imm,
+			CanceledAt: resolvedCanceled,
+			ReasonOnly: true,
+		},
+	}, nil
 }

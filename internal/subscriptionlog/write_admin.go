@@ -11,9 +11,9 @@ import (
 // PruneSoftDelete soft-deletes an excess or wrong-account subscription row and
 // records the deletion through Changed.
 func PruneSoftDelete(ctx context.Context, q *gen.Queries, by Attribution, p gen.PruneSoftDeleteSubscriptionByIDParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.PruneSoftDeleteSubscriptionByID(ctx, p)
-	})
+	}, emitPrunedFact)
 }
 
 // PurgeMerchant hard-deletes all billing.subscriptions rows belonging to a

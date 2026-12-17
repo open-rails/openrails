@@ -15,18 +15,17 @@ import (
 
 // RecoverStart records a provider-confirmed earlier start date on a subscription.
 func RecoverStart(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverSubscriptionStartParams) ([]gen.BillingSubscription, error) {
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RecoverSubscriptionStart(ctx, p)
-	})
+	}, emitStartedAtFact)
 }
 
 // Materialize inserts a local subscription row for a discovered remote
 // provider subscription, idempotently returning no rows if it already exists.
 func Materialize(ctx context.Context, q *gen.Queries, by Attribution, p gen.ReconcileMaterializeSubscriptionParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "materialize"
-	return writeLocked(ctx, q, p.MerchantID, nil, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, p.MerchantID, nil, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ReconcileMaterializeSubscription(ctx, p)
-	})
+	}, emitMaterializedOpeningFacts)
 }
 
 // AcceptTerms records the accepted provider billing terms snapshot on a
@@ -78,19 +77,17 @@ func AcceptTerms(ctx context.Context, q *gen.Queries, p gen.AcceptSubscriptionTe
 // Respell updates a single subscription's rail_subscription_id to the
 // provider's canonical spelling.
 func Respell(ctx context.Context, q *gen.Queries, by Attribution, p gen.RespellSubscriptionParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "schedule_bound"
-	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RespellSubscription(ctx, p)
-	})
+	}, emitScheduleBoundFact)
 }
 
 // RespellBatch updates a batch of subscriptions on a PSP to the provider's
 // canonical rail_subscription_id spelling.
 func RespellBatch(ctx context.Context, q *gen.Queries, by Attribution, p gen.RespellPSPSubscriptionsParams) ([]gen.BillingSubscription, error) {
-	by.factKind = "schedule_bound"
-	return writeLocked(ctx, q, p.MerchantID, p.Ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLockedWithFacts(ctx, q, p.MerchantID, p.Ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.RespellPSPSubscriptions(ctx, p)
-	})
+	}, emitScheduleBoundFact)
 }
 
 // SetRailState replaces a subscription's rail_state JSONB metadata.

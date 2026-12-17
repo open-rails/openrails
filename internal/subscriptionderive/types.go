@@ -586,4 +586,10 @@ type DerivedSubscription struct {
 	ChargeAfterCancelIDs []uuid.UUID
 	DesiredIntents       []DesiredIntent
 	BookOnlyEnd          bool // The current end comes from the import book.
+
+	// Explicit field-clear and pending-change provenance computed during Stage 1
+	// so shadow-row projection never re-sorts or re-scans Input.Facts.
+	PaymentMethodCleared bool
+	QuantityCleared      bool
+	PendingClearDecision string
 }

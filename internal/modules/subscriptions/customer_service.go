@@ -186,15 +186,34 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 			return err
 		}
 	}
+	// Batch NMI book-only end provenance checks into a single read transaction
+	// instead of opening a MerchantTx + ReprojectInTx per canceling subscription.
+	var cancelingNMIIDs []uuid.UUID
+	var cancelingNMIMerchant uuid.UUID
+	for _, resp := range responses {
+		sub := resp.Subscription
+		if CancelModeFor(sub, at) != CancelModeExternalPortal &&
+			providerCancellable(sub.Status) &&
+			sub.CancelAtPeriodEnd &&
+			sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			cancelingNMIIDs = append(cancelingNMIIDs, sub.ID)
+			cancelingNMIMerchant = sub.MerchantID
+		}
+	}
+	var bookOnlyNMI map[uuid.UUID]bool
+	if len(cancelingNMIIDs) > 0 && s.SubscriptionRepo != nil && s.SubscriptionRepo.Database() != nil {
+		var err error
+		bookOnlyNMI, err = subscriptionlog.BookOnlyNMIEnds(ctx, s.SubscriptionRepo.Database(), cancelingNMIMerchant, cancelingNMIIDs, at)
+		if err != nil {
+			return err
+		}
+	}
 	ids := make([]uuid.UUID, 0, 2*len(responses))
 	for _, resp := range responses {
 		resp.EvaluatedAt = at
 		if CancelModeFor(resp.Subscription, at) != CancelModeExternalPortal {
-			err := checkCustomerCancel(ctx, s.SubscriptionRepo.Database(), resp.Subscription, at)
-			if err != nil && !errors.Is(err, ErrSubscriptionNotActive) {
-				return err
-			}
-			resp.CanCancel = err == nil
+			sub := resp.Subscription
+			resp.CanCancel = providerCancellable(sub.Status) && (!sub.CancelAtPeriodEnd || bookOnlyNMI[sub.ID])
 		}
 		if resp.Subscription.PriceID != uuid.Nil {
 			ids = append(ids, resp.Subscription.PriceID)

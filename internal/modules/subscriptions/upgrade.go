@@ -137,7 +137,7 @@ func upgradeAlreadyApplied(ctx context.Context, txDB *db.DB, sub *models.Subscri
 // payment method links; clears any pending scheduled change; updates price,
 // product, seats, access snapshot, and the fresh period [PeriodStart, PeriodEnd);
 // revokes prior subscription/grace windows at PeriodStart and grants the fresh
-// period's access via subscriptionAccessForPeriod + EnsureRenewalGrace; and
+// period's access is derived on read; and
 // records the prorated adjustment invoice (and payment when Amount > 0) linked
 // to the existing SubscriptionID. Replaying the same upgrade terms is idempotent
 // even after subsequent mutations on the subscription.
@@ -146,7 +146,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if txDB == nil || txDB.Pool() != nil || terms.Replaces == nil {
 		return nil, errors.New("engine upgrade requires its transaction and accepted terms")
 	}
-	if err := terms.ValidateRecorded(); err != nil {
+	if err := terms.Validate(); err != nil {
 		return nil, err
 	}
 	if (terms.Amount > 0) != (strings.TrimSpace(transaction) != "") {

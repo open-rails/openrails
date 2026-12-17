@@ -519,197 +519,42 @@ func shouldSkipFactDualEmit(ctx context.Context) bool {
 	return v
 }
 
-func emitFactsForChange(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+// emitOpeningFacts appends the immutable opening facts for a newly inserted
+// subscription row (used by Create and Materialize when the caller did not
+// opt out via WithSkipFactDualEmit).
+func emitOpeningFacts(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, by Attribution, defaultOrigin string) error {
 	if s == nil || shouldSkipFactDualEmit(ctx) {
 		return nil
 	}
-	sourceFallback := "system"
-	if by.ProviderEnd {
-		sourceFallback = "provider"
+	openSource := NormalizeFactSource(by.Origin, defaultOrigin)
+	eff := firstTime(s.StartedAt, &s.CreatedAt)
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:      s.MerchantID,
+		SubscriptionID:  s.ID,
+		FactType:        FactOpeningAgreement,
+		EffectiveAt:     eff,
+		ObservedAt:      s.CreatedAt,
+		DedupeKey:       "create:" + s.ID.String(),
+		Source:          openSource,
+		Actor:           by.Actor,
+		Executor:        by.Executor,
+		OperationID:     by.OperationID,
+		PriceID:         s.PriceID,
+		ProductID:       &s.ProductID,
+		PaymentMethodID: s.PaymentMethodID,
+		Payload:         openingAgreementPayload(s),
+	}); err != nil {
+		return fmt.Errorf("append opening_agreement fact for %s: %w", s.ID, err)
 	}
-	source := NormalizeFactSource(by.Origin, sourceFallback)
-
-	// Insert path: opening_agreement or import_declared.
-	if old == nil {
-		if by.factKind == "import_landed" {
-			eff := firstTime(s.StartedAt, &s.CreatedAt)
-			if err := AppendFact(ctx, q, FactParams{
-				MerchantID:      s.MerchantID,
-				SubscriptionID:  s.ID,
-				FactType:        FactImportDeclared,
-				EffectiveAt:     eff,
-				ObservedAt:      s.UpdatedAt,
-				DedupeKey:       "import:land:" + s.ID.String(),
-				Source:          "import",
-				Actor:           by.Actor,
-				Executor:        by.Executor,
-				OperationID:     by.OperationID,
-				EndReason:       s.EndReason,
-				PriceID:         s.PriceID,
-				ProductID:       &s.ProductID,
-				PaymentMethodID: s.PaymentMethodID,
-				Payload:         importDeclaredPayload(s),
-			}); err != nil {
-				return fmt.Errorf("append import_declared fact for %s: %w", s.ID, err)
-			}
-			return nil
-		}
-
-		openSource := source
-		if by.factKind == "materialize" {
-			openSource = NormalizeFactSource(by.Origin, "provider")
-		} else if by.Origin == "" {
-			openSource = "checkout"
-		}
-		eff := firstTime(s.StartedAt, &s.CreatedAt)
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:      s.MerchantID,
-			SubscriptionID:  s.ID,
-			FactType:        FactOpeningAgreement,
-			EffectiveAt:     eff,
-			ObservedAt:      s.CreatedAt,
-			DedupeKey:       "create:" + s.ID.String(),
-			Source:          openSource,
-			Actor:           by.Actor,
-			Executor:        by.Executor,
-			OperationID:     by.OperationID,
-			PriceID:         s.PriceID,
-			ProductID:       &s.ProductID,
-			PaymentMethodID: s.PaymentMethodID,
-			Payload:         openingAgreementPayload(s),
-		}); err != nil {
-			return fmt.Errorf("append opening_agreement fact for %s: %w", s.ID, err)
-		}
-		if s.ProviderReadAt != nil {
-			readAt := s.ProviderReadAt.UTC()
-			if err := AppendFact(ctx, q, FactParams{
-				MerchantID:     s.MerchantID,
-				SubscriptionID: s.ID,
-				FactType:       FactProviderReadSettled,
-				EffectiveAt:    readAt,
-				ObservedAt:     s.UpdatedAt,
-				DedupeKey:      "provider_read:" + readAt.Format(time.RFC3339Nano),
-				Source:         NormalizeFactSource(by.Origin, "provider"),
-				Actor:          by.Actor,
-				Executor:       by.Executor,
-				OperationID:    by.OperationID,
-				Payload: map[string]any{
-					"read_at":    readAt,
-					"started_at": utcPtr(s.StartedAt),
-				},
-			}); err != nil {
-				return fmt.Errorf("append provider_read_settled fact for %s: %w", s.ID, err)
-			}
-		}
-		if s.Status == string(models.StatusEnded) || s.CancelAtPeriodEnd {
-			imm := isImmediateCancel(nil, s)
-			er := cancelEndReasonOrUnknown(s.EndReason)
-			if err := AppendFact(ctx, q, FactParams{
-				MerchantID:     s.MerchantID,
-				SubscriptionID: s.ID,
-				FactType:       FactCancelRequested,
-				EffectiveAt:    firstTime(s.CanceledAt, s.EndedAt, &s.CreatedAt),
-				ObservedAt:     s.CreatedAt,
-				DedupeKey:      "create_cancel:" + s.ID.String(),
-				Source:         openSource,
-				Actor:          by.Actor,
-				Executor:       by.Executor,
-				OperationID:    by.OperationID,
-				EndReason:      &er,
-				Immediate:      &imm,
-				Reason:         by.CancelReason,
-				Payload:        cancelRequestPayload(s, er, imm, by.CancelReason),
-			}); err != nil {
-				return fmt.Errorf("append initial cancel_requested fact for %s: %w", s.ID, err)
-			}
-		}
-		return nil
-	}
-
-	// Update path.
-	if old.DeletedAt == nil && s.DeletedAt != nil {
-		delAt := s.DeletedAt.UTC()
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactPruned,
-			EffectiveAt:    delAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("pruned:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Reason:         by.Decision,
-			Payload: map[string]any{
-				"deleted_at": delAt,
-				"decision":   by.Decision,
-			},
-		}); err != nil {
-			return fmt.Errorf("append pruned fact for %s: %w", s.ID, err)
-		}
-	}
-
-	oldRailSub := derefStr(old.RailSubscriptionID)
-	newRailSub := derefStr(s.RailSubscriptionID)
-	if by.factKind == "takeover_completed" || (old.CollectionPolicy != string(models.CollectionPolicyEngine) && s.CollectionPolicy == string(models.CollectionPolicyEngine)) {
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:      s.MerchantID,
-			SubscriptionID:  s.ID,
-			FactType:        FactTakeoverCompleted,
-			EffectiveAt:     occurredAt,
-			ObservedAt:      occurredAt,
-			DedupeKey:       fmt.Sprintf("takeover:%d", s.RowVersion),
-			Source:          NormalizeFactSource(by.Origin, "action"),
-			Actor:           by.Actor,
-			Executor:        by.Executor,
-			OperationID:     by.OperationID,
-			PaymentMethodID: s.PaymentMethodID,
-			Payload: map[string]any{
-				"old_rail_subscription_id": oldRailSub,
-				"new_collection_policy":    s.CollectionPolicy,
-				"payment_method_id":        s.PaymentMethodID,
-				"open":                     false,
-			},
-		}); err != nil {
-			return fmt.Errorf("append takeover_completed fact for %s: %w", s.ID, err)
-		}
-	}
-
-	if (oldRailSub == "" && newRailSub != "") ||
-		(by.factKind == "schedule_bound" && newRailSub != "" && oldRailSub != newRailSub) {
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactScheduleBound,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("schedule_bound:%s:%d", newRailSub, s.RowVersion),
-			Source:         NormalizeFactSource(by.Origin, "provider"),
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"rail_subscription_id": newRailSub,
-				"psp_id":               s.PspID,
-			},
-		}); err != nil {
-			return fmt.Errorf("append schedule_bound fact for %s: %w", s.ID, err)
-		}
-	}
-
-	if by.factKind == "provider_read_settled" || (old.ProviderReadAt == nil && s.ProviderReadAt != nil) {
-		readAt := occurredAt
-		if s.ProviderReadAt != nil {
-			readAt = s.ProviderReadAt.UTC()
-		}
+	if s.ProviderReadAt != nil {
+		readAt := s.ProviderReadAt.UTC()
 		if err := AppendFact(ctx, q, FactParams{
 			MerchantID:     s.MerchantID,
 			SubscriptionID: s.ID,
 			FactType:       FactProviderReadSettled,
 			EffectiveAt:    readAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("provider_read:%s:%d", readAt.Format(time.RFC3339Nano), s.RowVersion),
+			ObservedAt:     s.UpdatedAt,
+			DedupeKey:      "provider_read:" + readAt.Format(time.RFC3339Nano),
 			Source:         NormalizeFactSource(by.Origin, "provider"),
 			Actor:          by.Actor,
 			Executor:       by.Executor,
@@ -721,64 +566,18 @@ func emitFactsForChange(ctx context.Context, q *gen.Queries, old, s *gen.Billing
 		}); err != nil {
 			return fmt.Errorf("append provider_read_settled fact for %s: %w", s.ID, err)
 		}
-	} else if s.StartedAt != nil && !sameTime(old.StartedAt, s.StartedAt) {
-		startedAt := s.StartedAt.UTC()
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactProviderReadSettled,
-			EffectiveAt:    startedAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("started_at:%s:%d", startedAt.Format(time.RFC3339Nano), s.RowVersion),
-			Source:         NormalizeFactSource(by.Origin, "provider"),
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"started_at": startedAt,
-				"start_only": true,
-			},
-		}); err != nil {
-			return fmt.Errorf("append started_at provider_read_settled fact for %s: %w", s.ID, err)
-		}
 	}
-
-	if by.factKind == "import_end_unread" || by.factKind == "import_fill_cancels" {
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:      s.MerchantID,
-			SubscriptionID:  s.ID,
-			FactType:        FactImportDeclared,
-			EffectiveAt:     firstTime(s.CanceledAt, s.EndedAt, &occurredAt),
-			ObservedAt:      occurredAt,
-			DedupeKey:       fmt.Sprintf("%s:%d", by.factKind, s.RowVersion),
-			Source:          "import",
-			Actor:           by.Actor,
-			Executor:        by.Executor,
-			OperationID:     by.OperationID,
-			EndReason:       s.EndReason,
-			PriceID:         s.PriceID,
-			ProductID:       &s.ProductID,
-			PaymentMethodID: s.PaymentMethodID,
-			Payload:         importDeclaredPayload(s),
-		}); err != nil {
-			return fmt.Errorf("append import_declared fact for %s: %w", s.ID, err)
-		}
-	}
-
-	if by.factKind == "end_canceled_access" {
-		er := string(models.EndReasonMerchant)
-		if s.EndReason != nil && *s.EndReason == string(models.EndReasonChargeback) {
-			er = *s.EndReason
-		}
-		imm := true
+	if s.Status == string(models.StatusEnded) || s.CancelAtPeriodEnd {
+		imm := isImmediateCancel(s)
+		er := cancelEndReasonOrUnknown(s.EndReason)
 		if err := AppendFact(ctx, q, FactParams{
 			MerchantID:     s.MerchantID,
 			SubscriptionID: s.ID,
 			FactType:       FactCancelRequested,
-			EffectiveAt:    firstTime(s.EndedAt, &occurredAt),
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("end_canceled_access:%d", s.RowVersion),
-			Source:         NormalizeFactSource(by.Origin, "staff"),
+			EffectiveAt:    firstTime(s.CanceledAt, s.EndedAt, &s.CreatedAt),
+			ObservedAt:     s.CreatedAt,
+			DedupeKey:      "create_cancel:" + s.ID.String(),
+			Source:         openSource,
 			Actor:          by.Actor,
 			Executor:       by.Executor,
 			OperationID:    by.OperationID,
@@ -787,358 +586,190 @@ func emitFactsForChange(ctx context.Context, q *gen.Queries, old, s *gen.Billing
 			Reason:         by.CancelReason,
 			Payload:        cancelRequestPayload(s, er, imm, by.CancelReason),
 		}); err != nil {
-			return fmt.Errorf("append end_canceled_access fact for %s: %w", s.ID, err)
+			return fmt.Errorf("append initial cancel_requested fact for %s: %w", s.ID, err)
 		}
 	}
-
-	wasCanceled := old.Status == string(models.StatusEnded) || old.CancelAtPeriodEnd
-	isCanceled := s.Status == string(models.StatusEnded) || s.CancelAtPeriodEnd
-	isImportCancelWrite := by.factKind == "import_end_unread" || by.factKind == "import_fill_cancels" || by.factKind == "end_canceled_access"
-
-	if !isImportCancelWrite && isCanceled {
-		emitCancel := false
-		switch {
-		case !wasCanceled:
-			emitCancel = true
-		case by.Decision == "cancel" && old.CancelAtPeriodEnd && !s.CancelAtPeriodEnd && s.Status == string(models.StatusEnded):
-			emitCancel = true
-		case by.Decision == "provider_paid_through" || by.factKind == "recover_chargeback_end_reason":
-			emitCancel = true
-		}
-		if by.Decision == "period_ended" && old.CancelAtPeriodEnd && !s.CancelAtPeriodEnd && s.Status == string(models.StatusEnded) {
-			emitCancel = false
-		}
-		if emitCancel {
-			imm := isImmediateCancel(old, s)
-			er := cancelEndReasonOrUnknown(s.EndReason)
-			if err := AppendFact(ctx, q, FactParams{
-				MerchantID:     s.MerchantID,
-				SubscriptionID: s.ID,
-				FactType:       FactCancelRequested,
-				EffectiveAt:    firstTime(s.CanceledAt, s.EndedAt, &occurredAt),
-				ObservedAt:     occurredAt,
-				DedupeKey:      fmt.Sprintf("cancel:%d:%s", s.RowVersion, by.Decision),
-				Source:         source,
-				Actor:          by.Actor,
-				Executor:       by.Executor,
-				OperationID:    by.OperationID,
-				EndReason:      &er,
-				Immediate:      &imm,
-				Reason:         by.CancelReason,
-				Payload:        cancelRequestPayload(s, er, imm, by.CancelReason),
-			}); err != nil {
-				return fmt.Errorf("append cancel_requested fact for %s: %w", s.ID, err)
-			}
-		}
-	}
-
-	switch by.Decision {
-	case "resume":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactResumeRequested,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("resume:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-		}); err != nil {
-			return fmt.Errorf("append resume_requested fact for %s: %w", s.ID, err)
-		}
-	case "reinstate":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactReinstateRequested,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("reinstate:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"period_start": utcPtr(s.CurrentPeriodStartsAt),
-				"period_end":   utcPtr(s.CurrentPeriodEndsAt),
-			},
-		}); err != nil {
-			return fmt.Errorf("append reinstate_requested fact for %s: %w", s.ID, err)
-		}
-	case "renewal_reanchored":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactRenewalReanchored,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("renewal_reanchored:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"at":               utcPtr(s.CurrentPeriodEndsAt),
-				"new_period_start": utcPtr(s.CurrentPeriodStartsAt),
-				"calendar_anchor":  s.CalendarAnchorAt != nil,
-			},
-		}); err != nil {
-			return fmt.Errorf("append renewal_reanchored fact for %s: %w", s.ID, err)
-		}
-	case "collection_resumed":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactCollectionResumed,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("collection_resumed:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"period_start": utcPtr(s.CurrentPeriodStartsAt),
-				"due":          utcPtr(s.CurrentPeriodEndsAt),
-				"resumed_at":   occurredAt,
-			},
-		}); err != nil {
-			return fmt.Errorf("append collection_resumed fact for %s: %w", s.ID, err)
-		}
-	case "renewal_skipped":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactRenewalSkipped,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("renewal_skipped:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"period_start": utcPtr(s.CurrentPeriodEndsAt),
-			},
-		}); err != nil {
-			return fmt.Errorf("append renewal_skipped fact for %s: %w", s.ID, err)
-		}
-	case "nmi_pass_over", "pass_over_wait_provider":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactNMIPassOver,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("nmi_pass_over:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"from_due":        utcPtr(old.CurrentPeriodEndsAt),
-				"next_billing_at": utcPtr(s.CurrentPeriodEndsAt),
-			},
-		}); err != nil {
-			return fmt.Errorf("append nmi_pass_over fact for %s: %w", s.ID, err)
-		}
-	case "terminal_held":
-		reason := by.CancelReason
-		if reason == "" {
-			reason = "terminal_held"
-		}
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactTerminalHoldRecorded,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("terminal_hold:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Reason:         reason,
-			Payload: map[string]any{
-				"reason": reason,
-				"stale":  false,
-			},
-		}); err != nil {
-			return fmt.Errorf("append terminal_hold_recorded fact for %s: %w", s.ID, err)
-		}
-	case "notice_disputed":
-		payload := map[string]any{}
-		reason := ""
-		if by.Held != nil {
-			payload["end_reason"] = by.Held.EndReason
-			payload["reason"] = by.Held.Reason
-			reason = by.Held.Reason
-		}
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactNoticeDisputed,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("notice_disputed:%d", s.RowVersion),
-			Source:         NormalizeFactSource(by.Origin, "provider"),
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Reason:         reason,
-			Payload:        payload,
-		}); err != nil {
-			return fmt.Errorf("append notice_disputed fact for %s: %w", s.ID, err)
-		}
-	case "recurring_agreement_restored":
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactRecurringAgreementRestored,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("recurring_restored:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-		}); err != nil {
-			return fmt.Errorf("append recurring_agreement_restored fact for %s: %w", s.ID, err)
-		}
-	default:
-		if wasCanceled && !isCanceled && by.Decision != "renewal_paid" {
-			if err := AppendFact(ctx, q, FactParams{
-				MerchantID:     s.MerchantID,
-				SubscriptionID: s.ID,
-				FactType:       FactResumeRequested,
-				EffectiveAt:    occurredAt,
-				ObservedAt:     occurredAt,
-				DedupeKey:      fmt.Sprintf("resume:%d", s.RowVersion),
-				Source:         source,
-				Actor:          by.Actor,
-				Executor:       by.Executor,
-				OperationID:    by.OperationID,
-			}); err != nil {
-				return fmt.Errorf("append resume_requested fact for %s: %w", s.ID, err)
-			}
-		}
-	}
-
-	if s.PriceID != nil && (!sameID(old.PriceID, s.PriceID) || !sameInt(old.Quantity, s.Quantity) || old.ProductID != s.ProductID) {
-		factType := FactPlanChanged
-		if old.PendingPriceID != nil && s.PendingPriceID == nil && sameID(old.PendingPriceID, s.PriceID) {
-			factType = FactScheduledChangeApplied
-		}
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       factType,
-			EffectiveAt:    occurredAt,
-			ObservedAt:     occurredAt,
-			DedupeKey:      fmt.Sprintf("plan_change:%d", s.RowVersion),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			PriceID:        s.PriceID,
-			ProductID:      &s.ProductID,
-			Payload: map[string]any{
-				"price_id":                         s.PriceID,
-				"product_id":                       s.ProductID,
-				"quantity":                         s.Quantity,
-				"calendar_anchor_at":               utcPtr(s.CalendarAnchorAt),
-				"access_duration_hours_snapshot":   s.AccessDurationHoursSnapshot,
-				"provider_access_default_snapshot": s.ProviderAccessDefaultSnapshot,
-				"period_start":                     utcPtr(s.CurrentPeriodStartsAt),
-				"period_end":                       utcPtr(s.CurrentPeriodEndsAt),
-			},
-		}); err != nil {
-			return fmt.Errorf("append %s fact for %s: %w", factType, s.ID, err)
-		}
-	}
-
-	if !sameID(old.PaymentMethodID, s.PaymentMethodID) || by.Decision == "method_replaced" {
-		replaced := by.Decision == "method_replaced"
-		if err := AppendFact(ctx, q, FactParams{
-			MerchantID:      s.MerchantID,
-			SubscriptionID:  s.ID,
-			FactType:        FactPaymentMethodUpdated,
-			EffectiveAt:     occurredAt,
-			ObservedAt:      occurredAt,
-			DedupeKey:       fmt.Sprintf("pm:%d:%s", s.RowVersion, by.Decision),
-			Source:          source,
-			Actor:           by.Actor,
-			Executor:        by.Executor,
-			OperationID:     by.OperationID,
-			PaymentMethodID: s.PaymentMethodID,
-			Payload: map[string]any{
-				"payment_method_id": s.PaymentMethodID,
-				"replaced":          replaced,
-			},
-		}); err != nil {
-			return fmt.Errorf("append payment_method_updated fact for %s: %w", s.ID, err)
-		}
-	}
-
 	return nil
 }
 
-func emitFactForDunningPhase(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, at time.Time, by Attribution) error {
+func emitImportDeclaredFact(ctx context.Context, q *gen.Queries, _, s *gen.BillingSubscription, _ time.Time, by Attribution) error {
 	if s == nil {
 		return nil
 	}
-	source := NormalizeFactSource(by.Origin, "system")
-	at = at.UTC()
-	switch by.Decision {
-	case "method_replaced":
-		return AppendFact(ctx, q, FactParams{
-			MerchantID:      s.MerchantID,
-			SubscriptionID:  s.ID,
-			FactType:        FactPaymentMethodUpdated,
-			EffectiveAt:     at,
-			ObservedAt:      at,
-			DedupeKey:       fmt.Sprintf("dunning_pm:%d:%s", s.RowVersion, at.Format(time.RFC3339Nano)),
-			Source:          source,
-			Actor:           by.Actor,
-			Executor:        by.Executor,
-			OperationID:     by.OperationID,
-			PaymentMethodID: s.PaymentMethodID,
-			Payload: map[string]any{
-				"payment_method_id": s.PaymentMethodID,
-				"replaced":          true,
-			},
-		})
-	case "recurring_agreement_restored":
-		return AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactRecurringAgreementRestored,
-			EffectiveAt:    at,
-			ObservedAt:     at,
-			DedupeKey:      fmt.Sprintf("dunning_recurring_restored:%d:%s", s.RowVersion, at.Format(time.RFC3339Nano)),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-		})
-	case "pass_over_wait_provider":
-		return AppendFact(ctx, q, FactParams{
-			MerchantID:     s.MerchantID,
-			SubscriptionID: s.ID,
-			FactType:       FactNMIPassOver,
-			EffectiveAt:    at,
-			ObservedAt:     at,
-			DedupeKey:      fmt.Sprintf("dunning_pass_over:%d:%s", s.RowVersion, at.Format(time.RFC3339Nano)),
-			Source:         source,
-			Actor:          by.Actor,
-			Executor:       by.Executor,
-			OperationID:    by.OperationID,
-			Payload: map[string]any{
-				"from_due": utcPtr(s.CurrentPeriodEndsAt),
-			},
-		})
+	eff := firstTime(s.StartedAt, &s.CreatedAt)
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:      s.MerchantID,
+		SubscriptionID:  s.ID,
+		FactType:        FactImportDeclared,
+		EffectiveAt:     eff,
+		ObservedAt:      s.UpdatedAt,
+		DedupeKey:       "import:land:" + s.ID.String(),
+		Source:          "import",
+		Actor:           by.Actor,
+		Executor:        by.Executor,
+		OperationID:     by.OperationID,
+		EndReason:       s.EndReason,
+		PriceID:         s.PriceID,
+		ProductID:       &s.ProductID,
+		PaymentMethodID: s.PaymentMethodID,
+		Payload:         importDeclaredPayload(s),
+	}); err != nil {
+		return fmt.Errorf("append import_declared fact for %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+func emitMaterializedOpeningFacts(ctx context.Context, q *gen.Queries, _, s *gen.BillingSubscription, _ time.Time, by Attribution) error {
+	return emitOpeningFacts(ctx, q, s, by, "provider")
+}
+
+func emitPrunedFact(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if s == nil || s.DeletedAt == nil || (old != nil && old.DeletedAt != nil) {
+		return nil
+	}
+	delAt := s.DeletedAt.UTC()
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:     s.MerchantID,
+		SubscriptionID: s.ID,
+		FactType:       FactPruned,
+		EffectiveAt:    delAt,
+		ObservedAt:     occurredAt,
+		DedupeKey:      fmt.Sprintf("pruned:%d", s.RowVersion),
+		Source:         NormalizeFactSource(by.Origin, "system"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		Reason:         by.Decision,
+		Payload: map[string]any{
+			"deleted_at": delAt,
+			"decision":   by.Decision,
+		},
+	}); err != nil {
+		return fmt.Errorf("append pruned fact for %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+func emitScheduleBoundFact(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if s == nil {
+		return nil
+	}
+	newRailSub := derefStr(s.RailSubscriptionID)
+	if newRailSub == "" || (old != nil && derefStr(old.RailSubscriptionID) == newRailSub) {
+		return nil
+	}
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:     s.MerchantID,
+		SubscriptionID: s.ID,
+		FactType:       FactScheduleBound,
+		EffectiveAt:    occurredAt,
+		ObservedAt:     occurredAt,
+		DedupeKey:      fmt.Sprintf("schedule_bound:%s:%d", newRailSub, s.RowVersion),
+		Source:         NormalizeFactSource(by.Origin, "provider"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		Payload: map[string]any{
+			"rail_subscription_id": newRailSub,
+			"psp_id":               s.PspID,
+		},
+	}); err != nil {
+		return fmt.Errorf("append schedule_bound fact for %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+func emitStartedAtFact(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if s == nil || s.StartedAt == nil || (old != nil && sameTime(old.StartedAt, s.StartedAt)) {
+		return nil
+	}
+	startedAt := s.StartedAt.UTC()
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:     s.MerchantID,
+		SubscriptionID: s.ID,
+		FactType:       FactProviderReadSettled,
+		EffectiveAt:    startedAt,
+		ObservedAt:     occurredAt,
+		DedupeKey:      fmt.Sprintf("started_at:%s:%d", startedAt.Format(time.RFC3339Nano), s.RowVersion),
+		Source:         NormalizeFactSource(by.Origin, "provider"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		Payload: map[string]any{
+			"started_at": startedAt,
+			"start_only": true,
+		},
+	}); err != nil {
+		return fmt.Errorf("append started_at provider_read_settled fact for %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+func emitPriceBackfillFact(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if s == nil || s.PriceID == nil {
+		return nil
+	}
+	if old != nil && sameID(old.PriceID, s.PriceID) && sameInt(old.Quantity, s.Quantity) && old.ProductID == s.ProductID {
+		return nil
+	}
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:     s.MerchantID,
+		SubscriptionID: s.ID,
+		FactType:       FactPlanChanged,
+		EffectiveAt:    occurredAt,
+		ObservedAt:     occurredAt,
+		DedupeKey:      fmt.Sprintf("plan_change:%d", s.RowVersion),
+		Source:         NormalizeFactSource(by.Origin, "system"),
+		Actor:          by.Actor,
+		Executor:       by.Executor,
+		OperationID:    by.OperationID,
+		PriceID:        s.PriceID,
+		ProductID:      &s.ProductID,
+		Payload: map[string]any{
+			"price_id":                         s.PriceID,
+			"product_id":                       s.ProductID,
+			"quantity":                         s.Quantity,
+			"calendar_anchor_at":               utcPtr(s.CalendarAnchorAt),
+			"access_duration_hours_snapshot":   s.AccessDurationHoursSnapshot,
+			"provider_access_default_snapshot": s.ProviderAccessDefaultSnapshot,
+			"period_start":                     utcPtr(s.CurrentPeriodStartsAt),
+			"period_end":                       utcPtr(s.CurrentPeriodEndsAt),
+		},
+	}); err != nil {
+		return fmt.Errorf("append plan_changed fact for %s: %w", s.ID, err)
+	}
+	return nil
+}
+
+func emitPaymentMethodUpdatedFact(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, occurredAt time.Time, by Attribution) error {
+	if s == nil {
+		return nil
+	}
+	if old != nil && sameID(old.PaymentMethodID, s.PaymentMethodID) {
+		return nil
+	}
+	payload := map[string]any{
+		"payment_method_id": s.PaymentMethodID,
+		"replaced":          false,
+	}
+	if s.PaymentMethodID == nil {
+		payload["clear"] = true
+	}
+	if err := AppendFact(ctx, q, FactParams{
+		MerchantID:      s.MerchantID,
+		SubscriptionID:  s.ID,
+		FactType:        FactPaymentMethodUpdated,
+		EffectiveAt:     occurredAt,
+		ObservedAt:      occurredAt,
+		DedupeKey:       fmt.Sprintf("pm:%d:%s", s.RowVersion, by.Decision),
+		Source:          NormalizeFactSource(by.Origin, "system"),
+		Actor:           by.Actor,
+		Executor:        by.Executor,
+		OperationID:     by.OperationID,
+		PaymentMethodID: s.PaymentMethodID,
+		Payload:         payload,
+	}); err != nil {
+		return fmt.Errorf("append payment_method_updated fact for %s: %w", s.ID, err)
 	}
 	return nil
 }
@@ -1207,7 +838,7 @@ func cancelEndReasonOrUnknown(r *string) string {
 	return string(models.EndReasonUnknown)
 }
 
-func isImmediateCancel(old, s *gen.BillingSubscription) bool {
+func isImmediateCancel(s *gen.BillingSubscription) bool {
 	if s.CancelAtPeriodEnd {
 		return false
 	}
@@ -1217,13 +848,8 @@ func isImmediateCancel(old, s *gen.BillingSubscription) bool {
 	if s.Status != string(models.StatusEnded) {
 		return false
 	}
-	if s.EndedAt != nil {
-		if old != nil && old.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*old.CurrentPeriodEndsAt) {
-			return true
-		}
-		if s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt) {
-			return true
-		}
+	if s.EndedAt != nil && s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt) {
+		return true
 	}
 	return false
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -546,9 +545,7 @@ func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingAction
 			now.UTC(),
 			subscriptionlog.WithSkipActions(),
 			subscriptionlog.WithSkipVerification(),
-			subscriptionlog.WithInputMutator(func(in *subscriptionderive.Input) {
-				in.Controls.PSPStale = false
-			}),
+			subscriptionlog.WithIgnorePSPStale(),
 		)
 		return err
 	}
@@ -565,9 +562,7 @@ func reprojectProviderStop(ctx context.Context, d *db.DB, merchantID, subID uuid
 	opts := []subscriptionlog.ReprojectOption{
 		subscriptionlog.WithSkipActions(),
 		subscriptionlog.WithSkipVerification(),
-		subscriptionlog.WithInputMutator(func(in *subscriptionderive.Input) {
-			in.Controls.PSPStale = false
-		}),
+		subscriptionlog.WithIgnorePSPStale(),
 	}
 	if d.Pool() == nil {
 		return subscriptionlog.ReprojectInTx(ctx, d, merchantID, []uuid.UUID{subID}, now.UTC(), opts...)

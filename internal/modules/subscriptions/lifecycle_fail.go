@@ -18,13 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -316,7 +313,9 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 // cancellation was refused, an item each.
 const TerminalHeld = incidents.RenewalEndingsHeld
 
-// FailMembership records a failed charge on a subscription.
+// FailMembership records a failed renewal charge (or card-advice pause) as an
+// immutable primary fact and projects the resulting lifecycle, dunning case,
+// outbound intents, customer notices, and incidents through ReprojectAndSync.
 func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, params *FailMembershipParams) error {
 	if params == nil || params.SubscriptionID == nil || *params.SubscriptionID == uuid.Nil {
 		return fmt.Errorf("subscription_id is required")
@@ -325,32 +324,20 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		return fmt.Errorf("failure_id is required")
 	}
 
-	notifications := make([]*models.NotificationEvent, 0, 1)
-
-	// Variables to capture from transaction for the deferred-delete log
-	var subscriptionID uuid.UUID
-	var userID string
-	// Set inside the tx when a terminal cancellation must also stop the
-	// remote NMI recurring subscription; the job is enqueued after commit.
-	var scheduleDeferredDelete bool
-	// Bucket 2: the customer must fix their card; drives the
-	// payment_method_update_required notification below.
-	var needsPaymentMethodUpdate bool
 	var unknownCycle uuid.UUID
 
 	s.Log.DebugContext(ctx, "Starting membership failure flow", "rail", params.Rail, "rail_subscription_id", params.SubscriptionID, "failure_reason", normalize.FromPtr(params.FailureReason), "failure_code", normalize.FromPtr(params.FailureCode))
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		db := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(db)
-		subRepo := NewSubscriptionRepo(db, s.Clock())
+		txdb := db.NewWithPgxTx(s.Log, tx)
+		subRepo := NewSubscriptionRepo(txdb, s.Clock())
 
 		observed, err := subRepo.GetByID(ctx, *params.SubscriptionID)
 		if err != nil {
 			s.Log.WarnContext(ctx, "Failed to locate subscription for failure flow", logx.Err(err))
 			return fmt.Errorf("subscription not found: %w", err)
 		}
-		if _, err := db.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		subscription, err := subRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
@@ -364,7 +351,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			return nil
 		}
 		if params.Expect != nil {
-			c, _, err := LockCase(ctx, db, subscription)
+			c, _, err := LockCase(ctx, txdb, subscription)
 			if err != nil {
 				return err
 			}
@@ -373,41 +360,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 		}
 
-		subscriptionID = subscription.ID
-		userID = subscription.CustomerID.String()
-		scheduleDeferredDelete = false // reset in case the tx is retried
-		needsPaymentMethodUpdate = false
-
 		now := s.now()
 		declined := now
 		if !params.DeclinedAt.IsZero() && params.DeclinedAt.Before(now) {
 			declined = params.DeclinedAt.UTC()
 		}
 
-		// Ending access requires a named certainty leg and a current record.
-		// The provider operation applies its own write controls when it runs.
-		terminalRefusal := func(leg string) (TerminalHold, error) {
-			if leg == "" {
-				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
-					Remedy: terminalVerificationRemedy}, nil
-			}
-			return StaleRecord(ctx, db.Gen(ctx), subscription, now)
-		}
-		// Schedule exhaustion is certainty only when every failure was a real,
-		// recorded charge attempt; attempts skipped for missing data exhaust
-		// nothing.
-		scheduleExhaustionLeg := func() string {
-			if params.TerminalCertainty != "" {
-				return params.TerminalCertainty
-			}
-			if params.AttemptRecorded {
-				return collection.CertaintyDunningExhausted
-			}
-			return ""
-		}
-		// The state machine decides the status; the dunning decision
-		// (collection.Decline) decides the case on the due's renewal invoice,
-		// always under the merchant's current policy.
 		periodStart := time.Time{}
 		if subscription.CurrentPeriodEndsAt != nil {
 			periodStart = subscription.CurrentPeriodEndsAt.UTC()
@@ -419,7 +377,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			subscription.CurrentPeriodEndsAt != nil &&
 			params.UnpaidDue.UTC().Before(*subscription.CurrentPeriodEndsAt) {
 			candidateDue := params.UnpaidDue.UTC()
-			charges, cerr := db.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
+			charges, cerr := txdb.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
 				MerchantID:      subscription.MerchantID,
 				SubscriptionIds: []uuid.UUID{subscription.ID},
 				Since:           candidateDue.Add(-24 * time.Hour),
@@ -455,66 +413,29 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return errors.New("engine failure cadence contradicts its accepted agreement")
 			}
 		}
-		policy, err := DunningPolicy(ctx, db)
-		if err != nil {
-			return err
-		}
+
 		var c collection.Case
 		if unpaidDue {
-			c, err = openCaseAt(ctx, db, subscription, periodStart, now)
+			c, err = openCaseAt(ctx, txdb, subscription, periodStart, now)
 		} else {
-			c, err = openCase(ctx, db, subscription, now)
+			c, err = openCase(ctx, txdb, subscription, now)
 		}
 		if err != nil {
+			if errors.Is(err, collection.ErrUnknownCycle) {
+				unknownCycle = subscription.MerchantID
+			}
 			return err
 		}
-		// The provider's whole answer, classified, as the usage engine reads
-		// it; its decline code alone when the caller has no more.
+		if c.CycleHours() <= 0 && !params.Terminal && params.Decline != decline.NonRecoverable && params.Decline != decline.FixPaymentMethod {
+			unknownCycle = subscription.MerchantID
+			return fmt.Errorf("fail membership %s: %w", subscription.ID, &collection.UnknownCycleError{})
+		}
+
 		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
 		if params.Classified != nil {
 			classified = *params.Classified
 		}
-		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
-			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
-			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})
-		if err != nil {
-			// An unknown cycle fails closed: nothing is retried or ended on a
-			// guessed cadence; the caller raises the operator finding.
-			if errors.Is(err, collection.ErrUnknownCycle) {
-				unknownCycle = subscription.MerchantID
-			}
-			return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
-		}
-		var held TerminalHold
-		var leg string
-		switch decision.Outcome {
-		case collection.AwaitMethod:
-			// Bucket 2: the customer's fixable card. Charging stops, access and
-			// the stored card are untouched, and a replaced card resumes
-			// dunning. Not terminal, so no certainty leg is needed.
-			needsPaymentMethodUpdate = true
-		case collection.NonRecoverable, collection.Exhausted:
-			// Bucket 3, or a spent schedule: cancel at the rail, unless the kill
-			// switch or a missing certainty leg holds the outcome.
-			leg = params.TerminalCertainty
-			if decision.Outcome == collection.Exhausted && !params.Terminal {
-				leg = scheduleExhaustionLeg()
-			}
-			if held, err = terminalRefusal(leg); err != nil {
-				return err
-			}
-		}
-		if held.Reason != "" {
-			s.Log.WarnContext(ctx, "Terminal cancellation REFUSED; the subscription waits with access intact and no provider delete queued", "subscription_id", subscription.ID, "failure_reason", normalize.FromPtr(params.FailureReason), "terminal_certainty", params.TerminalCertainty, "refusal", held.Reason)
-		}
-
-		deferred := decision.IssuerDeferred && !params.Terminal
-		q := db.Gen(ctx)
-		beforeVersion := subscription.RowVersion
-		declinesBefore := c.Declines
-		fromDunning := collection.DeriveDunningState(subscription.Status, subscription.CollectionPolicy, c, c.InvoiceID != uuid.Nil)
-
-		var attemptID uuid.UUID
+		q := txdb.Gen(ctx)
 		if !params.AttemptRecorded && params.Decline == decline.FixPaymentMethod {
 			reason := normalize.FromPtr(params.FailureCode)
 			if reason == "" {
@@ -535,246 +456,22 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return fmt.Errorf("fail membership %s: append card advice: %w", subscription.ID, err)
 			}
 		} else {
-			var err error
-			attemptID, err = ensureDeclineAttempt(ctx, q, subscription, c.InvoiceID, periodStart, declinesBefore, declined, classified, params)
-			if err != nil {
+			if _, err := ensureDeclineAttempt(ctx, q, subscription, c.InvoiceID, periodStart, c.Declines, declined, classified, params); err != nil {
 				return fmt.Errorf("fail membership %s: record decline attempt: %w", subscription.ID, err)
 			}
 		}
 
-		lastFactAt := now.UTC()
-		if held.Reason != "" {
-			holdAt, err := monotonicFactTime(ctx, q, subscription.MerchantID, subscription.ID, maxTime(now, declined), subscriptionlog.FactTerminalHoldRecorded)
-			if err != nil {
-				return err
-			}
-			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
-				MerchantID:     subscription.MerchantID,
-				SubscriptionID: subscription.ID,
-				FactType:       subscriptionlog.FactTerminalHoldRecorded,
-				EffectiveAt:    holdAt,
-				ObservedAt:     now.UTC(),
-				DedupeKey:      "terminal_hold:" + params.FailureID.String(),
-				Source:         "system",
-				Reason:         held.Reason,
-				CertaintyLeg:   strPtrIfNonEmpty(leg),
-				Payload: map[string]any{
-					"reason":    held.Reason,
-					"certainty": leg,
-					"stale":     held.Stale,
-				},
-			}); err != nil {
-				return fmt.Errorf("fail membership %s: append terminal hold: %w", subscription.ID, err)
-			}
-			lastFactAt = maxTime(lastFactAt, holdAt)
-		}
-
-		c = decision.Case
-		willEnd := held.Reason == "" && (decision.Outcome == collection.NonRecoverable || decision.Outcome == collection.Exhausted)
-		if held.Reason != "" && subscription.CollectionPolicy == models.CollectionPolicyEngine {
-			// The due pass rechecks a held engine case.
-			c.Wait, c.EndsAt = collection.WaitHeld, &now
-		}
-		decisionName := "renewal_declined"
-		if held.Reason != "" {
-			decisionName = "terminal_held"
-		} else if decision.Outcome == collection.Exhausted {
-			decisionName = "dunning_exhausted"
-		}
-		by := subscriptionlog.By(ctx, decisionName)
-		by.FromDunningState = string(fromDunning)
-		if willEnd {
-			reason := normalize.FromPtr(params.FailureReason)
-			if reason == "" {
-				reason = "transaction_failure"
-			}
-			if deferred {
-				reason = CancelIssuerDeferred
-			}
-			by.CancelReason = reason
-		}
-
-		if !willEnd {
-			// Save the case first so subscriptionlog derives the new dunning_state
-			// directly from billing.invoices when projecting billing.subscriptions.
-			if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
-				return err
-			}
-		}
-
-		var extraOpts []subscriptionlog.ReprojectOption
-		if attemptID != uuid.Nil {
-			extraOpts = append(extraOpts, subscriptionlog.WithInputMutator(func(in *subscriptionderive.Input) {
-				for i := range in.Attempts {
-					if in.Attempts[i].ID != attemptID {
-						continue
-					}
-					if params.Classified != nil {
-						cl := *params.Classified
-						in.Attempts[i].Classified = &cl
-					}
-					if params.Decline != "" {
-						in.Attempts[i].ActionOverride = params.Decline
-					}
-					if params.RetryAfter > 0 {
-						in.Attempts[i].RetryAfter = params.RetryAfter
-					}
-					if params.Terminal {
-						in.Attempts[i].Terminal = true
-					}
-					if params.CustomerAttempt && !params.Terminal {
-						in.Attempts[i].CustomerAttempt = true
-					}
-					if !params.AttemptRecorded && params.TerminalCertainty == "" {
-						in.Attempts[i].Unrecorded = true
-					}
-					break
-				}
-			}))
-		}
-
-		derived, err := ReprojectEngine(ctx, db, subscription, maxTime(now, lastFactAt), by, extraOpts...)
+		out, err := s.ReprojectAndSync(ctx, txdb, subscription.ID, now, ReprojectOptions{
+			IgnorePSPStale: !RecordHoldsEnds(subscription),
+			FailureContext: params,
+		})
 		if err != nil {
 			s.Log.ErrorContext(ctx, "Failed to reproject subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
-		if subscription.Status == models.StatusPastDue {
-			preserveAwaitMethod := c.Wait == collection.WaitPaymentMethod && (derived.Dunning == nil || derived.Dunning.Wait != collection.WaitPaymentMethod)
-			if !preserveAwaitMethod && derived.Dunning != nil && derived.Dunning.Open && dunningCaseDiffers(c, *derived.Dunning) {
-				applyDerivedDunningToCase(&c, *derived.Dunning)
-				if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
-					return err
-				}
-				subscription.DunningState = collection.DeriveDunningStatePtr(subscription.Status, subscription.CollectionPolicy, c, true)
-			} else if preserveAwaitMethod {
-				subscription.DunningState = collection.DeriveDunningStatePtr(subscription.Status, subscription.CollectionPolicy, c, true)
-			}
-			if subscription.RowVersion == beforeVersion {
-				toDunning := dunningStateOf(subscription)
-				if fromDunning != toDunning {
-					if err := RecordCasePhaseChange(ctx, db, subscription, fromDunning, toDunning, now, by); err != nil {
-						return err
-					}
-				}
-			}
-		} else {
-			if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
-				return err
-			}
+		if out.After != nil {
+			s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", out.After.ID, "user_id", out.After.CustomerID.String(), "status", out.After.Status, "invoice_id", c.InvoiceID)
 		}
-
-		if held.Reason != "" && subscription.CollectionPolicy != models.CollectionPolicyEngine && !derived.UnverifiedRisk {
-			if _, err := subscriptionlog.QueueVerification(ctx, db.Gen(ctx), subscription.MerchantID, subscription.ID, subscription.PspID, now); err != nil {
-				return fmt.Errorf("queue verification for %s: %w", subscription.ID, err)
-			}
-		}
-
-		// A terminal cancel of an NMI-backed subscription must also stop the
-		// rail schedule, or NMI rebills forever. The DeletionScheduledAt marker
-		// and the nmi_delete intent commit in this transaction.
-		if subscription.Status == models.StatusEnded &&
-			rails.RemoteDeleteOnTerminalCancel(subscription.Rail) &&
-			subscription.RailSubscriptionID != "" {
-			if s.providerCancel != nil {
-				deferredDeleteAt := SystemDeferredDeleteAt(subscription, now)
-				if subscription.DeletionScheduledAt != nil {
-					deferredDeleteAt = subscription.DeletionScheduledAt.UTC()
-				}
-				if err := s.providerCancel.WithTx(tx).ScheduleNMIDelete(ctx, subscription.CustomerID.String(), subscription.ID, deferredDeleteAt); err != nil {
-					return fmt.Errorf("enqueue deferred NMI delete with cancellation: %w", err)
-				}
-				scheduleDeferredDelete = true
-			} else {
-				s.Log.WarnContext(ctx, "no deferred-delete scheduler wired: nmi_delete intent NOT queued; remote rail subscription left alive (wiring gap)", "subscription_id", subscription.ID, "rail", subscription.Rail, "rail_subscription_id", subscription.RailSubscriptionID)
-			}
-		}
-
-		// NMI charges a schedule's card every cycle whatever it declined: one
-		// the customer must replace is paused there until a new card pays.
-		if subscription.Status == models.StatusPastDue && c.Wait == collection.WaitPaymentMethod && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
-			if err := s.providerCancel.WithTx(tx).HoldNMISchedule(ctx, subscription, true, params.FailureID.String(), now); err != nil {
-				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
-			}
-		}
-
-		if held.Reason != "" && !held.Stale {
-			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
-			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
-				return err
-			}
-		}
-		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "invoice_id", c.InvoiceID, "declines", c.Declines, "next_attempt_at", c.NextAttemptAt)
-
-		// The ending is its own fact, naming its cause: failed payments, and
-		// the payment that failed. It is the customer's confirmation.
-		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
-		if subscription.Status == models.StatusEnded {
-			reason := SubscriptionEndReasonExpired
-			if params.Decline == decline.NonRecoverable {
-				reason = SubscriptionEndReasonNonRecoverable
-			}
-			notice := models.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
-			ended, err := s.queueNotice(ctx, db, subscription, models.NotificationSubscriptionEnded, nil, NoticeOptions{EndedReason: reason, Notice: notice}, s.now())
-			if err != nil {
-				return err
-			}
-			notifications = append(notifications, ended)
-		}
-
-		// A collection failure is a payment fact even when retries stop. The
-		// access ledger independently publishes the actual membership expiry.
-		eventType := models.NotificationPaymentMethodFailed
-		data := subscriptionFailureNotice(subscription, c, params, held.Reason != "")
-		data.AmountDue, data.Currency = amountDue, currency
-		switch {
-		case needsPaymentMethodUpdate:
-			eventType = models.NotificationPaymentMethodUpdateRequired
-		}
-
-		// A decline that says the card was reissued first asks a holder that
-		// must be asked (a vault charged by its own number) for the new card.
-		// Every other holder charged its current card, so its customer is
-		// asked now.
-		charged, err := PaymentMethodOf(ctx, db.Gen(ctx), subscription)
-		if err != nil {
-			return err
-		}
-		var args payments.StoredCardRefreshArgs
-		refresh := needsPaymentMethodUpdate && charged != nil &&
-			(decline.HolderMayHoldNewCard(billing.DeclineReason(data.FailureReason)) ||
-				decline.HolderMayHoldNewCard(billing.DeclineReason(decline.ReasonFor(string(subscription.Rail), data.FailureCode))))
-		if refresh {
-			args, refresh = declinedCardRefresh(ctx, db, subscription.MerchantID, *charged, params.DeclinedMethodRef)
-		}
-		if refresh {
-			if err := queueDeclinedRefresh(ctx, s.DB, tx, args); err != nil {
-				return fmt.Errorf("queue declined card refresh: %w", err)
-			}
-			// The decline is real, but the holder may have a reissued card.
-			// Record the failure without declaring a customer fix required.
-			eventType = models.NotificationPaymentMethodFailed
-			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
-			data.NextAttemptAt = nil
-		}
-		if data.RetriesLeft, err = retriesLeft(policy, c); err != nil {
-			return err
-		}
-		// One payment-issue fact and email a case: its first failed
-		// attempt's. Each attempt while the case lasts updates its inbox
-		// notice in place.
-		notification := &models.NotificationEvent{
-			ID:         PaymentIssueNoticeID(subscription),
-			CustomerID: subscription.CustomerID,
-			EventType:  eventType,
-			Data:       data,
-			CreatedAt:  now,
-			Ongoing:    inDunningStatus(subscription.Status),
-		}
-		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
-			return fmt.Errorf("create payment failed notification: %w", err)
-		}
-		notifications = append(notifications, notification)
-
 		return nil
 	})
 
@@ -785,12 +482,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 		}
 		return err
-	}
-
-	if scheduleDeferredDelete {
-		// Enqueued inside the failure-flow transaction above; this is just
-		// the operator-visible confirmation.
-		s.Log.InfoContext(ctx, "scheduled deferred NMI delete after terminal payment failure (committed with the cancellation)", "subscription_id", subscriptionID, "user_id", userID)
 	}
 
 	return nil
