@@ -2942,6 +2942,44 @@ func TestDerivationFixesBatch(t *testing.T) {
 		require.NoError(t, ValidateDerivedInvariants(gotStale))
 		require.Equal(t, models.StatusActive, gotStale.Status)
 		require.Nil(t, gotStale.Dunning)
+
+		// NMI schedule already open in resumed_backlog transitions to awaiting_method
+		// and emits IntentNMISchedulePause when FactCardAdviceObserved arrives.
+		nmiNow := due.Add(20 * 24 * time.Hour)
+		resumedAt := nmiNow.Add(-24 * time.Hour)
+		inNMI := baseInput(models.CollectionPolicyNMISchedule, models.RailNMI, nmiNow)
+		inNMI.Payments = []PaymentFact{
+			{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_nmi_p1")), TransactionID: "tx_nmi_1", OccurredAt: start, AmountCents: 1999, Currency: "USD", Succeeded: true},
+		}
+		inNMI.Facts = []Fact{
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_nmi_resumed")),
+				Type:        FactCollectionResumed,
+				EffectiveAt: resumedAt,
+				CollectionResumed: &CollectionResumedPayload{
+					Due:       due,
+					ResumedAt: &resumedAt,
+				},
+			},
+			{
+				ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("fix_adv_nmi_advice")),
+				Type:        FactCardAdviceObserved,
+				EffectiveAt: nmiNow,
+				CardAdvice:  &CardAdvicePayload{Reason: billing.DeclineReason("payment_method_unusable")},
+			},
+		}
+		gotNMI := Derive(inNMI)
+		require.NoError(t, ValidateDerivedInvariants(gotNMI))
+		require.Equal(t, models.StatusPastDue, gotNMI.Status)
+		require.NotNil(t, gotNMI.Dunning)
+		require.Equal(t, collection.WaitPaymentMethod, gotNMI.Dunning.Wait)
+		require.NotNil(t, gotNMI.DunningState)
+		require.Equal(t, models.DunningStateAwaitingMethod, *gotNMI.DunningState)
+		require.Nil(t, gotNMI.Dunning.NextAttemptAt)
+		require.NotNil(t, gotNMI.Dunning.EndsAt)
+		pauseIntent := findIntent(gotNMI.DesiredIntents, IntentNMISchedulePause)
+		require.NotNil(t, pauseIntent)
+		require.True(t, pauseIntent.Pause)
 	})
 
 	t.Run("provider_dunning_mirror_grace_window_and_post_grace_exit", func(t *testing.T) {
