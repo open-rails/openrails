@@ -329,8 +329,9 @@ type InvoiceLineUsage struct {
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.
 // PriceID names invoices with a line on that price; SubscriptionID a
-// subscription's renewals; Overdue the open invoices past their due date. A
-// customer's own list ignores CustomerID. IDs instead reads 1 to
+// subscription's renewals; Overdue the open invoices past their due date.
+// Imported keeps invoices whose source kind starts with import_. A customer's
+// own list ignores CustomerID. IDs instead reads 1 to
 // MaxBatchItems named invoices in one page; unknown ones are absent.
 type InvoiceListParams struct {
 	IDs            []InvoiceID    `form:"ids,comma"`
@@ -339,6 +340,7 @@ type InvoiceListParams struct {
 	SubscriptionID SubscriptionID `form:"subscription_id"`
 	Status         InvoiceStatus  `form:"status"`
 	Origin         InvoiceOrigin  `form:"origin"`
+	Imported       bool           `form:"imported"`
 	Overdue        bool           `form:"overdue"`
 	PageRequest
 }

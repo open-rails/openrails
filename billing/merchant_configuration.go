@@ -2,6 +2,9 @@ package billing
 
 import (
 	"encoding/json"
+	"net/http"
+
+	"github.com/open-rails/openrails/catalog"
 )
 
 // UpdateMerchantConfigurationParams merges into the merchant's configuration:
@@ -11,15 +14,35 @@ import (
 type UpdateMerchantConfigurationParams struct {
 	ExpectedRevision *int64  `json:"expected_revision"`
 	DisplayName      *string `json:"display_name,omitempty"`
-	// MerchantSettings are the settings to merge, beside display_name; nil
-	// keeps them all.
+	// MerchantSettings supplies settings other than profile and display_name.
+	// A non-nil MerchantSettings.Profile is refused. Use Profile for edits.
 	*MerchantSettings
+	Profile *MerchantProfilePatch `json:"profile,omitempty"`
+}
+
+// MerchantProfilePatch updates the fields it names. An explicit null clears
+// that field. An omitted field keeps its value.
+type MerchantProfilePatch struct {
+	LogoURL             catalog.Field[string] `json:"logo_url,omitzero"`
+	FromEmail           catalog.Field[string] `json:"from_email,omitzero"`
+	SupportURL          catalog.Field[string] `json:"support_url,omitzero"`
+	SubscribeURL        catalog.Field[string] `json:"subscribe_url,omitzero"`
+	BillingURL          catalog.Field[string] `json:"billing_url,omitzero"`
+	TermsURL            catalog.Field[string] `json:"terms_url,omitzero"`
+	PrivacyURL          catalog.Field[string] `json:"privacy_url,omitzero"`
+	StatementDescriptor catalog.Field[string] `json:"statement_descriptor,omitzero"`
 }
 
 // MarshalJSON preserves explicit empty lists and maps across both Client
 // transports. MerchantSettings omitempty tags otherwise turn a clear into
 // omission, which means keep.
 func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
+	if p.MerchantSettings != nil && p.MerchantSettings.Profile != nil {
+		return nil, &StatusError{Status: http.StatusBadRequest, ErrorDetails: ErrorDetails{
+			Type: ErrorTypeInvalidRequest, Code: CodeInvalidParam, Param: new("profile"),
+			Message: "set the profile patch in UpdateMerchantConfigurationParams.Profile",
+		}}
+	}
 	type plain UpdateMerchantConfigurationParams
 	body, err := json.Marshal(plain(p))
 	if err != nil || p.MerchantSettings == nil {

@@ -55,7 +55,9 @@ function invoiceAmountDue(invoice: Invoice): string | null {
 }
 
 function invoiceDueDate(invoice: Invoice): string | null {
-  return invoice.usage?.due_at ?? invoice.renewal?.due_at ?? null
+  return (
+    invoice.due_at ?? invoice.usage?.due_at ?? invoice.renewal?.due_at ?? null
+  )
 }
 
 export function InvoicesPanel({

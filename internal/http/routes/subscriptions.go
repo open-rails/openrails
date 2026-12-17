@@ -36,7 +36,7 @@ var (
 // merchant's price migrations.
 var subscriptionsRoutes = []Route{
 	{Method: GET, Path: "/v1/subscriptions", Group: Admin, Auth: AuthMerchant, Name: "ListSubscriptions", Level: LevelRead,
-		Doc:   "ListSubscriptions returns one page of the merchant's subscriptions matching params, newest first.",
+		Doc:   "ListSubscriptions returns one page of the merchant's subscriptions. View renewing_soon selects active subscriptions renewing from UTC midnight today through UTC midnight seven days from today, soonest first by default. View awaiting_method selects past-due subscriptions waiting for a new payment method.",
 		Query: billing.SubscriptionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Subscription]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.GetAdminSubscriptions), Service: (*service.Service).ListSubscriptions},
 	{Method: GET, Path: "/v1/subscriptions/dunning-plan", Group: Admin, Auth: AuthMerchant, Name: "GetDunningPlan", Level: LevelRead,
 		Doc: "GetDunningPlan returns the merchant's dunning recoverability and aging summary alongside the resumed " +

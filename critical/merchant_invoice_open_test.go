@@ -5,6 +5,7 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +200,49 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, staff.Status)
 		require.Nil(t, staff.InvoiceID)
+	})
+
+	t.Run("OR-J08-S158/imported-invoice-filter-applies-before-pagination", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		_, price := publicSale(t, a, "imported-bills", amount("9.99 USD"), nil)
+		bill := billFor(t, a, "ordinary-bill", price.ID)
+		mid := a.alpha.MerchantID().UUID()
+		psp := railPSP(t, a.world, "stripe")
+		older := bill.CreatedAt.Add(-time.Hour)
+		imported, otherImported := uuid.New(), uuid.New()
+		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "invoices")+` (
+			merchant_id, id, customer_id, psp_id, origin, status, collection_method, collection_owner,
+			currency, subtotal, total, number, payment_status, finalized_at, completed_at, created_at, source_kind, source_key)
+			VALUES ($1, $4, $2, $3, 'merchant', 'paid', 'charge_automatically', 'provider', 'USD', 0, 0, 10001, 'succeeded', $6::timestamptz, $6, $6, 'import_payment', 'receipt-one'),
+			       ($1, $5, $2, $3, 'merchant', 'paid', 'charge_automatically', 'provider', 'USD', 0, 0, 10002, 'succeeded', $6, $6, $6 - interval '1 second', 'import_receipt', 'receipt-two'),
+			       ($1, uuidv7(), $2, $3, 'merchant', 'paid', 'charge_automatically', 'provider', 'USD', 0, 0, 10003, 'succeeded', $6, $6, $6 + interval '1 second', 'importXreceipt', 'receipt-three')`,
+			mid, bill.CustomerID.UUID(), psp, imported, otherImported, older)
+		require.NoError(t, err)
+
+		page := func(query string) billing.ListPage[billing.Invoice] {
+			t.Helper()
+			status, raw := a.request(t, http.MethodGet, "/v1/invoices?limit=1"+query, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var got billing.ListPage[billing.Invoice]
+			require.NoError(t, json.Unmarshal(raw, &got))
+			return got
+		}
+		for _, query := range []string{"", "&imported=false"} {
+			unfiltered := page(query)
+			require.Len(t, unfiltered.Items, 1)
+			require.Equal(t, bill.ID, unfiltered.Items[0].ID)
+		}
+		first := page("&imported=true&origin=merchant")
+		require.Len(t, first.Items, 1)
+		require.Equal(t, billing.InvoiceID(imported), first.Items[0].ID)
+		require.NotEmpty(t, first.Next)
+		second := page("&imported=true&origin=merchant&cursor=" + url.QueryEscape(first.Next))
+		require.Len(t, second.Items, 1)
+		require.Equal(t, billing.InvoiceID(otherImported), second.Items[0].ID)
+		require.Empty(t, second.Next)
+		require.Empty(t, page("&imported=true&origin=checkout").Items)
+		status, raw := a.request(t, http.MethodGet, "/v1/invoices?origin=imported", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_query"`)
 	})
 }
