@@ -103,25 +103,19 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	}
 	merchants := make([]uuid.UUID, 0, len(events))
 	byMerchant := make(map[uuid.UUID][]Event)
-	seenByMerchant := make(map[uuid.UUID]map[string]bool)
-	hostMerchants := map[uuid.UUID]bool{}
-	told := map[uuid.UUID]bool{}
+	noticeByMerchant := make(map[uuid.UUID]map[string]bool)
 	for _, e := range events {
-		seen := seenByMerchant[e.MerchantID]
-		if seen == nil {
-			seen = make(map[string]bool)
-			seenByMerchant[e.MerchantID] = seen
+		notices := noticeByMerchant[e.MerchantID]
+		if notices == nil {
+			notices = make(map[string]bool)
+			noticeByMerchant[e.MerchantID] = notices
 			merchants = append(merchants, e.MerchantID)
 		}
-		if seen[e.ID] {
+		if _, duplicate := notices[e.ID]; duplicate {
 			continue
 		}
-		seen[e.ID] = true
+		notices[e.ID] = e.notice
 		byMerchant[e.MerchantID] = append(byMerchant[e.MerchantID], e)
-		if e.Source == "host" {
-			hostMerchants[e.MerchantID] = true
-		}
-		told[e.MerchantID] = told[e.MerchantID] || e.notice
 	}
 	slices.SortFunc(merchants, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	for _, m := range merchants {
@@ -137,12 +131,8 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 				return fmt.Errorf("event log: lock stream of %s: %w", m, err)
 			}
 		}
-		if hostMerchants[m] {
-			if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
-				return fmt.Errorf("event log: notify stream of %s: %w", m, err)
-			}
-		}
 	}
+	var told []uuid.UUID
 	for _, m := range merchants {
 		batch := byMerchant[m]
 		ids := make([]string, len(batch))
@@ -161,7 +151,7 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			subjectIDs[i] = e.SubjectID
 			datas[i] = e.Data
 		}
-		if err := q.AppendEventLogEvents(ctx, gen.AppendEventLogEventsParams{
+		inserted, err := q.AppendEventLogEvents(ctx, gen.AppendEventLogEventsParams{
 			MerchantID:   m,
 			Ids:          ids,
 			Sources:      sources,
@@ -170,30 +160,42 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			SubjectTypes: subjectTypes,
 			SubjectIds:   subjectIDs,
 			Datas:        datas,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("event log: append %d events for %s: %w", len(batch), m, err)
 		}
+		if len(inserted) == 0 {
+			continue
+		}
+		if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
+			return fmt.Errorf("event log: notify stream of %s: %w", m, err)
+		}
+		notices := noticeByMerchant[m]
+		if slices.ContainsFunc(inserted, func(id string) bool { return notices[id] }) {
+			told = append(told, m)
+		}
 	}
-	for _, m := range merchants {
-		if told[m] {
-			if err := eventnotice.Queue(ctx, q, m); err != nil {
-				return err
-			}
+	for _, m := range told {
+		if err := eventnotice.Queue(ctx, q, m); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// EraseCustomer clears a customer's notification facts in q's transaction
-// and returns them as they were, in log order (ID, Type and Data). It takes
-// the stream's lock first, so a fact committing beside it is cleared too; as
-// with appends, that is the last lock a transaction takes.
+// EraseCustomer scrubs checkout attribution and clears a customer's
+// notification facts in q's transaction. It returns those notification facts
+// as they were, in log order. It takes the stream's lock first, so a fact
+// that committed beside it is cleared too.
 func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]Event, error) {
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != merchantID {
 		return nil, fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
 	}
 	if err := q.LockEventLogStream(ctx, merchantID); err != nil {
 		return nil, fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
+	}
+	if err := q.EraseCustomerCheckoutEventAttribution(ctx, gen.EraseCustomerCheckoutEventAttributionParams{MerchantID: merchantID, CustomerID: customerID}); err != nil {
+		return nil, err
 	}
 	rows, err := q.ListCustomerNotificationFacts(ctx, gen.ListCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
 	if err != nil {

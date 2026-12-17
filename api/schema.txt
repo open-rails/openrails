@@ -16,7 +16,7 @@ migration 0012_drop_global_invoice_cycle_uniqueness.up.sql sha256:b6c7d0bef1dbf8
 migration 0013_dunning_retry_metadata.up.sql sha256:a79b9c27ae1ed7d1d21e08667339ca16bd62efa3a0adf6582795408ec61930ff
 migration 0014_payment_failover.up.sql sha256:5766037168e510659d43a9bc4318fce1b60b9844caa64832bcffac62d517ddba
 migration 0015_shipping_provider_history.up.sql sha256:b47ff96b536308b7a2f76871b6399c717b199feda40841836fb6651ad5fa66cb
-migration 0018_incident_dispatch_and_notices.up.sql sha256:74d9adf48626fe69255a35a6f37e0bdf00ba104556df6a1ecd95ed4966685c22
+migration 0016_eventlog_checkout_attribution.up.sql sha256:7656fe86ffd83c07997228942a6775307d936cbe4b6b82d398b8536654a9534e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -68,7 +68,6 @@ table billing.actions
   column failover_group_id uuid
   column failover_hop smallint NOT NULL DEFAULT 0
   column failover_from_action_id uuid
-  column dispatch_at timestamp with time zone
   constraint actions_addressed_check CHECK (((rail <> 'local'::text) AND (intent_type <> ALL (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) AND ((psp_id IS NOT NULL) OR (card_vault_id IS NOT NULL))))
   constraint actions_amount_check CHECK ((amount >= 0))
   constraint actions_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) = (approval_reason IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
@@ -1403,6 +1402,7 @@ table billing.eventlog_events
   constraint eventlog_events_subject_id_check CHECK ((subject_id <> ''::text))
   index CREATE UNIQUE INDEX eventlog_events_id_key ON billing.eventlog_events USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX eventlog_events_pkey ON billing.eventlog_events USING btree (merchant_id, "position")
+  index CREATE INDEX eventlog_host_position ON billing.eventlog_events USING btree (merchant_id, "position") WHERE ((source = 'host'::text) AND (erased_at IS NULL))
   index CREATE INDEX eventlog_merchant_retention ON billing.eventlog_events USING btree (merchant_id, recorded_at, "position")
   index CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events USING btree (merchant_id, subject_id, event_type) WHERE ((subject_id IS NOT NULL) AND ((source = 'notification'::text) OR (event_type = 'customer.erased'::text)))
   trigger CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable()
@@ -1577,24 +1577,6 @@ table billing.incident_items
   index CREATE INDEX incident_items_open_idx ON billing.incident_items USING btree (type, key) WHERE (cleared_at IS NULL)
   index CREATE INDEX incident_items_open_incident_idx ON billing.incident_items USING btree (incident_id) WHERE (cleared_at IS NULL)
   index CREATE UNIQUE INDEX incident_items_pkey ON billing.incident_items USING btree (incident_id, key)
-
-table billing.incident_notice_groups
-  column merchant_id uuid NOT NULL
-  column id uuid NOT NULL DEFAULT uuidv7()
-  column type text NOT NULL
-  column psp_id uuid
-  column cycle bigint NOT NULL
-  column opened_at timestamp with time zone NOT NULL
-  column open boolean NOT NULL
-  column withdrawn_through bigint NOT NULL
-  constraint incident_notice_groups_check CHECK (((withdrawn_through >= 0) AND (withdrawn_through <= cycle)))
-  constraint incident_notice_groups_cycle_check CHECK ((cycle > 0))
-  constraint incident_notice_groups_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
-  constraint incident_notice_groups_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE CASCADE
-  constraint incident_notice_groups_merchant_id_type_psp_id_key UNIQUE NULLS NOT DISTINCT (merchant_id, type, psp_id)
-  constraint incident_notice_groups_pkey PRIMARY KEY (merchant_id, id)
-  index CREATE UNIQUE INDEX incident_notice_groups_merchant_id_type_psp_id_key ON billing.incident_notice_groups USING btree (merchant_id, type, psp_id) NULLS NOT DISTINCT
-  index CREATE UNIQUE INDEX incident_notice_groups_pkey ON billing.incident_notice_groups USING btree (merchant_id, id)
 
 table billing.incidents
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -4182,6 +4164,12 @@ function billing.eventlog_immutable()
   BEGIN
       IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id IS NULL AND NEW.data = '{}'::jsonb
          AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data'] THEN
+          RETURN NEW;
+      END IF;
+      IF OLD.source = 'host' AND OLD.event_type LIKE 'checkout.session.%'
+         AND jsonb_typeof(OLD.data) = 'object' AND OLD.data ? 'attribution'
+         AND NEW.data = OLD.data - 'attribution'
+         AND to_jsonb(NEW) - 'data' = to_jsonb(OLD) - 'data' THEN
           RETURN NEW;
       END IF;
       RAISE EXCEPTION 'retained event facts are immutable';

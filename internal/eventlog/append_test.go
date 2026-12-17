@@ -14,7 +14,7 @@ func TestAppendEventLogEventsQueryInvariants(t *testing.T) {
 
 	require.NotContains(t, sql, "hev_", "pre-v1.0 hev_ dedupe shim must be removed")
 	require.NotContains(t, sql, "regexp_replace", "pre-v1.0 regexp_replace shim must be removed")
-	require.Contains(t, sql, "-- name: AppendEventLogEvents :exec")
+	require.Contains(t, sql, "-- name: AppendEventLogEvents :many")
 	require.Contains(t, sql, "WITH ORDINALITY")
 	require.Contains(t, sql, "row_number() OVER (ORDER BY i.ord) AS seq")
 	require.Contains(t, sql, "SET position = st.position + sm.added")
