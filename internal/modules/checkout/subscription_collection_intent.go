@@ -398,39 +398,6 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 				return errEngineObligationChanged
 			}
 		}
-		if p.Instrument.Proxied() {
-			handle := payments.CustodianHandle{Custodian: p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
-			if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
-				return err
-			}
-			if err := payments.RequireCustodianHandleAvailable(ctx, q, in.MerchantID, handle); err != nil {
-				return errors.Join(payments.ErrInstrumentChanged, err)
-			}
-		}
-		method, err = q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
-		if err != nil {
-			return err
-		}
-		if method.CustomerID != p.Renewal.CustomerID || !payments.Chargeable(method) || method.ChargeVia != "pan_proxy" {
-			return payments.ErrInstrumentChanged
-		}
-		if err := p.Instrument.Matches(method); err != nil {
-			return err
-		}
-		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.PortableAcrossPSPs {
-			agreement, err := payments.SubscriptionAgreement(ctx, q, in.MerchantID, p.Renewal.CustomerID, sub.ID, method.ID)
-			if err != nil {
-				return errors.Join(payments.ErrInstrumentChanged, err)
-			}
-			if *payments.MandateLineage(agreement) != *p.Instrument.Mandate {
-				return payments.ErrInstrumentChanged
-			}
-			if err := charge.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
-				return err
-			}
-		} else if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(payments.ErrInstrumentChanged, err)
-		}
 		var reg *custodians.Registry
 		var deploymentURL string
 		if h.Resolver != nil {
@@ -439,7 +406,21 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 				deploymentURL = cfg.HyperSwitch.APIBaseURL
 			}
 		}
-		if err := payments.RecheckCustodianBinding(ctx, reg, q, payments.CustodyOf(h.DB), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+		subID := sub.ID
+		method, err = ValidateAndFenceInstrument(ctx, d, q, instrumentFenceParams{
+			MerchantID:         in.MerchantID,
+			CustomerID:         p.Renewal.CustomerID,
+			PaymentMethodID:    p.PaymentMethodID,
+			Instrument:         p.Instrument,
+			LockProxiedHandle:  true,
+			RequirePANProxy:    true,
+			PortableSubID:      &subID,
+			CheckCustodianBind: true,
+			Custodians:         reg,
+			DeploymentURL:      deploymentURL,
+			CustodianBinding:   p.CustodianBinding,
+		})
+		if err != nil {
 			return err
 		}
 		if fence != nil {

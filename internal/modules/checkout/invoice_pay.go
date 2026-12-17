@@ -552,6 +552,14 @@ type newCard struct {
 	collected string
 }
 
+type resolvedCardSource struct {
+	chosen    *InvoiceOption
+	card      *newCard
+	methodID  uuid.UUID
+	collected string
+	target    railTarget
+}
+
 func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
 	if in.Card != nil {
 		defer in.Card.Card.Zero()
@@ -629,185 +637,12 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		return InvoiceCharge{}, invoices.ErrOptionMissing
 	}
 
-	options, err := s.CustomerInvoiceOptions(ctx, document.customer, in.Prices, in.Products)
+	src, err := s.resolveCardSource(ctx, mid.UUID(), in, document)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	var chosen *InvoiceOption
-	var card *newCard
-	methodID := in.PaymentMethodID
-	// collected is a custodian's fresh collection of a card the customer
-	// already holds: the charge presents it on that PSP.
-	var collected string
-	if in.Card != nil {
-		if chosen, err = NewCardOption(options, in.Card.PSPID); err != nil {
-			return InvoiceCharge{}, err
-		}
-		if card, err = s.prepareNewCard(ctx, in, document.customer, *chosen); err != nil {
-			return InvoiceCharge{}, err
-		}
-		if card.saved != uuid.Nil {
-			methodID, collected, card = card.saved, card.collected, nil
-		}
-	}
-	if card == nil {
-		method, err := payments.NewPaymentMethodRepo(s.deps.db).ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
-		if err != nil {
-			if errors.Is(err, payments.ErrPaymentMethodNotFound) || errors.Is(err, payments.ErrPaymentMethodAccessDenied) {
-				return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
-			}
-			return InvoiceCharge{}, err
-		}
-		if method.Status != payments.CardStatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
-			return InvoiceCharge{}, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
-		}
-		// A HyperSwitch-held card pays an invoice that opens a subscription
-		// (its proxy takes no one-time card-on-file charge); a Basis Theory
-		// card pays after collection, or by saved platform consent. Only platform
-		// custody supports recurring invoices through the proxy.
-		if collected != "" {
-			// A fresh collection presents the saved card on the PSP it was
-			// collected for.
-			if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), mid.UUID(), method, chosen.PSPID); err != nil {
-				return InvoiceCharge{}, err
-			}
-		}
-		methodDesc, _ := custodians.DescriptorOf(method.Custodian)
-		switch {
-		case method.InPSPVault():
-		case methodDesc.CaptureMode == custodians.CaptureSession && document.recurring && collected == "":
-		case methodDesc.CaptureMode == custodians.CaptureTokenIntent:
-		default:
-			return InvoiceCharge{}, invoices.ErrOptionMissing
-		}
-		if collected == "" {
-			chosen = nil
-			var refused error
-			for i, o := range options {
-				if methodDesc.CaptureMode == custodians.CaptureTokenIntent {
-					if slices.Contains(o.SavedPaymentMethodIDs, methodID) {
-						chosen = &options[i]
-						break
-					}
-					continue
-				}
-				// A card in a PSP's own vault is charged only on that rail/PSP; a
-				// neutral vault's card through any PSP serving that vault.
-				if method.InPSPVault() && !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
-					continue
-				}
-				if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), mid.UUID(), method, o.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
-					refused = err
-					continue
-				} else if err != nil {
-					return InvoiceCharge{}, err
-				}
-				chosen = &options[i]
-				break
-			}
-			if chosen == nil && refused != nil {
-				return InvoiceCharge{}, refused
-			}
-			if chosen == nil {
-				return InvoiceCharge{}, invoices.ErrOptionMissing
-			}
-		}
-	}
-	target, err := s.resolveRailTargetForPSP(ctx, chosen.Rail, chosen.PSPID)
+	intent, err := s.enqueueCardSale(ctx, mid.UUID(), in, document, attemptID, invoiceID, sessionID, description, fingerprint, operationKey, src)
 	if err != nil {
-		return InvoiceCharge{}, err
-	}
-	if err := s.requireArmed(ctx, target); err != nil {
-		return InvoiceCharge{}, err
-	}
-	network := s.clientNetwork(ctx, in.User)
-	var intent gen.BillingAction
-	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.deps.db.NewWithPgxTx(tx)
-		q := d.Gen(ctx)
-		attempt, err := s.lockPayable(ctx, d, mid.UUID(), document, attemptID)
-		if err != nil {
-			return err
-		}
-		now := attempt.Now
-		payload := payments.NMISalePayload{
-			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
-			RequestFingerprint:     fingerprint, Provider: target.Rail, PSP: target.PSP,
-			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
-			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
-			ClientNetwork: network, KeepDefault: in.KeepDefault,
-		}
-		var charged *uuid.UUID
-		if card != nil {
-			// The charge saves the card: the method exists once it succeeds.
-			payload.PaymentMethodID, payload.Instrument, payload.NewCard, payload.DirectCard = uuidutil.NewV7(), card.instrument, true, card.directCard
-			payload.Token, payload.Billing, payload.Card, payload.Fingerprint = card.token, card.billing, card.card, card.fingerprint
-			payload.Reuse, payload.PurchaseScoped = card.reuse, !payload.Recurring && !card.reuse
-		} else {
-			row, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: mid.UUID(), ID: methodID})
-			if err != nil {
-				return err
-			}
-			// The customer pays in person: a recurring line opens a recurring
-			// agreement, a one-time invoice reuses the card on file; each cites
-			// the card's lineage, or this charge stores it. On Stripe an invoice
-			// that starts a subscription stores its own agreement
-			// (setup_future_usage), as an enrollment does, and Stripe links the
-			// rest.
-			instrument, agreement := payments.FreezeInstrument(row, chosen.PSPID), charge.AgreementCardOnFile
-			if document.recurring {
-				agreement = charge.AgreementRecurring
-			}
-			rowDesc, _ := custodians.DescriptorOf(row.Custodian)
-			if rowDesc.CaptureMode == custodians.CaptureTokenIntent && collected == "" {
-				consent, err := payments.CitableMandateOf(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
-				if err != nil {
-					return err
-				}
-				if consent == nil {
-					return invoices.ErrOptionMissing
-				}
-				if document.recurring {
-					payload.ReuseConsent = consent
-				} else {
-					instrument.Mandate = consent
-				}
-			} else if !(document.recurring && row.Rail == string(models.RailStripe)) {
-				if instrument.Mandate, err = payments.CitableMandate(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, row.Rail, agreement); err != nil {
-					return err
-				}
-			}
-			var deploymentURL string
-			if cfg := s.deps.effectiveConfig(); cfg != nil {
-				deploymentURL = cfg.HyperSwitch.APIBaseURL
-			}
-			binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, q, payments.CustodyOf(d), row, chosen.PSPID, deploymentURL)
-			if err != nil {
-				return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
-			}
-			payload.CustodianBinding = binding
-			payload.PaymentMethodID, payload.Instrument, payload.Token, charged = methodID, instrument, collected, &methodID
-		}
-		custodianID := uuid.Nil
-		if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
-			custodianID = payload.Instrument.CustodianID
-		}
-		nextAttemptAt := now
-		if card != nil && card.directCard {
-			nextAttemptAt = now.Add(cardSaleAttendance)
-		}
-		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: target.Rail, PspID: chosen.PSPID, CustodianID: custodianID,
-			IntentType: payments.TypeCardSale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: nextAttemptAt, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
-		if err != nil {
-			return err
-		}
-		return startActionPayable(ctx, q, mid.UUID(), document, intent.ID, chosen.PSPID, charged, now)
-	})
-	if err != nil {
-		var pgErr interface{ SQLState() string }
-		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
-			return InvoiceCharge{}, invoices.ErrInProgress
-		}
 		return InvoiceCharge{}, err
 	}
 	execCtx := ctx
@@ -819,6 +654,231 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		return InvoiceCharge{}, err
 	}
 	return s.afterCardCharge(ctx, document, attemptID, intent)
+}
+
+func (s *Collector) resolveCardSource(ctx context.Context, merchantID uuid.UUID, in InvoicePayInput, document payable) (resolvedCardSource, error) {
+	options, err := s.CustomerInvoiceOptions(ctx, document.customer, in.Prices, in.Products)
+	if err != nil {
+		return resolvedCardSource{}, err
+	}
+	src := resolvedCardSource{methodID: in.PaymentMethodID}
+	if in.Card != nil {
+		if src.chosen, err = NewCardOption(options, in.Card.PSPID); err != nil {
+			return resolvedCardSource{}, err
+		}
+		if src.card, err = s.prepareNewCard(ctx, in, document.customer, *src.chosen); err != nil {
+			return resolvedCardSource{}, err
+		}
+		if src.card.saved != uuid.Nil {
+			src.methodID, src.collected, src.card = src.card.saved, src.card.collected, nil
+		}
+	}
+	if src.card == nil {
+		chosen, err := s.selectCardOption(ctx, merchantID, in.User.ID, document, options, src.methodID, src.collected, src.chosen)
+		if err != nil {
+			return resolvedCardSource{}, err
+		}
+		src.chosen = chosen
+	}
+	target, err := s.resolveRailTargetForPSP(ctx, src.chosen.Rail, src.chosen.PSPID)
+	if err != nil {
+		return resolvedCardSource{}, err
+	}
+	if err := s.requireArmed(ctx, target); err != nil {
+		return resolvedCardSource{}, err
+	}
+	src.target = target
+	return src, nil
+}
+
+func (s *Collector) selectCardOption(
+	ctx context.Context,
+	merchantID uuid.UUID,
+	userID string,
+	document payable,
+	options []InvoiceOption,
+	methodID uuid.UUID,
+	collected string,
+	chosen *InvoiceOption,
+) (*InvoiceOption, error) {
+	method, err := payments.NewPaymentMethodRepo(s.deps.db).ValidatePaymentMethodOperation(ctx, methodID, userID)
+	if err != nil {
+		if errors.Is(err, payments.ErrPaymentMethodNotFound) || errors.Is(err, payments.ErrPaymentMethodAccessDenied) {
+			return nil, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
+		}
+		return nil, err
+	}
+	if method.Status != payments.CardStatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
+		return nil, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
+	}
+	// A HyperSwitch-held card pays an invoice that opens a subscription
+	// (its proxy takes no one-time card-on-file charge); a Basis Theory
+	// card pays after collection, or by saved platform consent. Only platform
+	// custody supports recurring invoices through the proxy.
+	if collected != "" {
+		// A fresh collection presents the saved card on the PSP it was
+		// collected for.
+		if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), merchantID, method, chosen.PSPID); err != nil {
+			return nil, err
+		}
+	}
+	methodDesc, _ := custodians.DescriptorOf(method.Custodian)
+	switch {
+	case method.InPSPVault():
+	case methodDesc.CaptureMode == custodians.CaptureSession && document.recurring && collected == "":
+	case methodDesc.CaptureMode == custodians.CaptureTokenIntent:
+	default:
+		return nil, invoices.ErrOptionMissing
+	}
+	if collected != "" {
+		return chosen, nil
+	}
+	var refused error
+	for i, o := range options {
+		if methodDesc.CaptureMode == custodians.CaptureTokenIntent {
+			if slices.Contains(o.SavedPaymentMethodIDs, methodID) {
+				return &options[i], nil
+			}
+			continue
+		}
+		// A card in a PSP's own vault is charged only on that rail/PSP; a
+		// neutral vault's card through any PSP serving that vault.
+		if method.InPSPVault() && !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
+			continue
+		}
+		if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), merchantID, method, o.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
+			refused = err
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		return &options[i], nil
+	}
+	if refused != nil {
+		return nil, refused
+	}
+	return nil, invoices.ErrOptionMissing
+}
+
+func (s *Collector) enqueueCardSale(
+	ctx context.Context,
+	merchantID uuid.UUID,
+	in InvoicePayInput,
+	document payable,
+	attemptID, invoiceID, sessionID uuid.UUID,
+	description, fingerprint, operationKey string,
+	src resolvedCardSource,
+) (gen.BillingAction, error) {
+	network := s.clientNetwork(ctx, in.User)
+	var intent gen.BillingAction
+	err := s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		attempt, err := s.lockPayable(ctx, d, merchantID, document, attemptID)
+		if err != nil {
+			return err
+		}
+		now := attempt.Now
+		payload := payments.NMISalePayload{
+			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
+			RequestFingerprint:     fingerprint, Provider: src.target.Rail, PSP: src.target.PSP,
+			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
+			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
+			ClientNetwork: network, KeepDefault: in.KeepDefault,
+		}
+		var charged *uuid.UUID
+		if src.card != nil {
+			// The charge saves the card: the method exists once it succeeds.
+			payload.PaymentMethodID, payload.Instrument, payload.NewCard, payload.DirectCard = uuidutil.NewV7(), src.card.instrument, true, src.card.directCard
+			payload.Token, payload.Billing, payload.Card, payload.Fingerprint = src.card.token, src.card.billing, src.card.card, src.card.fingerprint
+			payload.Reuse, payload.PurchaseScoped = src.card.reuse, !payload.Recurring && !src.card.reuse
+		} else {
+			if err := s.populateSavedCardSalePayload(ctx, d, q, merchantID, document, src, &payload); err != nil {
+				return err
+			}
+			charged = &src.methodID
+		}
+		custodianID := uuid.Nil
+		if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
+			custodianID = payload.Instrument.CustodianID
+		}
+		nextAttemptAt := now
+		if src.card != nil && src.card.directCard {
+			nextAttemptAt = now.Add(cardSaleAttendance)
+		}
+		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
+			MerchantID: merchantID, Provider: src.target.Rail, PspID: src.chosen.PSPID, CustodianID: custodianID,
+			IntentType: payments.TypeCardSale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey,
+			NextAttemptAt: nextAttemptAt, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true,
+		})
+		if err != nil {
+			return err
+		}
+		return startActionPayable(ctx, q, merchantID, document, intent.ID, src.chosen.PSPID, charged, now)
+	})
+	if err != nil {
+		var pgErr interface{ SQLState() string }
+		if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
+			return gen.BillingAction{}, invoices.ErrInProgress
+		}
+		return gen.BillingAction{}, err
+	}
+	return intent, nil
+}
+
+func (s *Collector) populateSavedCardSalePayload(
+	ctx context.Context,
+	d *db.DB,
+	q *gen.Queries,
+	merchantID uuid.UUID,
+	document payable,
+	src resolvedCardSource,
+	payload *payments.NMISalePayload,
+) error {
+	row, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: merchantID, ID: src.methodID})
+	if err != nil {
+		return err
+	}
+	// The customer pays in person: a recurring line opens a recurring
+	// agreement, a one-time invoice reuses the card on file; each cites
+	// the card's lineage, or this charge stores it. On Stripe an invoice
+	// that starts a subscription stores its own agreement
+	// (setup_future_usage), as an enrollment does, and Stripe links the
+	// rest.
+	instrument, agreement := payments.FreezeInstrument(row, src.chosen.PSPID), charge.AgreementCardOnFile
+	if document.recurring {
+		agreement = charge.AgreementRecurring
+	}
+	rowDesc, _ := custodians.DescriptorOf(row.Custodian)
+	if rowDesc.CaptureMode == custodians.CaptureTokenIntent && src.collected == "" {
+		consent, err := payments.CitableMandateOf(ctx, q, merchantID, document.customer, src.methodID, src.chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
+		if err != nil {
+			return err
+		}
+		if consent == nil {
+			return invoices.ErrOptionMissing
+		}
+		if document.recurring {
+			payload.ReuseConsent = consent
+		} else {
+			instrument.Mandate = consent
+		}
+	} else if !(document.recurring && row.Rail == string(models.RailStripe)) {
+		if instrument.Mandate, err = payments.CitableMandate(ctx, q, merchantID, document.customer, src.methodID, src.chosen.PSPID, row.Rail, agreement); err != nil {
+			return err
+		}
+	}
+	var deploymentURL string
+	if cfg := s.deps.effectiveConfig(); cfg != nil {
+		deploymentURL = cfg.HyperSwitch.APIBaseURL
+	}
+	binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, q, payments.CustodyOf(d), row, src.chosen.PSPID, deploymentURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
+	}
+	payload.CustodianBinding = binding
+	payload.PaymentMethodID, payload.Instrument, payload.Token = src.methodID, instrument, src.collected
+	return nil
 }
 
 // NewCardOption is the PSP a new card's token belongs to: the one named, or

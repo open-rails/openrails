@@ -5,15 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/jobargs"
-
-	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -93,8 +88,8 @@ type EnqueueParams struct {
 	Inline bool
 }
 
-// Enqueue records the intent (idempotent) and returns the canonical row for
-// its idempotency key.
+// Enqueue records the intent (idempotent) via its intent-specific Admitter
+// and returns the canonical row for its idempotency key.
 func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
 	scope, err := merchant.Require(ctx)
 	if err != nil {
@@ -103,224 +98,13 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 	if scope.UUID() != p.MerchantID {
 		return gen.BillingAction{}, errors.New("intent merchant does not match context")
 	}
-	if p.IntentType == subscriptions.TypeInitialMembership {
-		return s.enqueueInitialMembership(ctx, p)
-	}
-	if p.IntentType == TypeMethodDelete {
-		if p.Provider == string(models.RailNMI) && p.CustodianID == uuid.Nil {
-			return s.enqueueNMIMethodDelete(ctx, p)
-		}
-		return gen.BillingAction{}, errors.New("custodian deletion requires owned method admission")
-	}
-	if p.IntentType == "card_sale" {
-		return s.enqueueSale(ctx, p)
-	}
-	if p.OperationID != uuid.Nil {
-		return gen.BillingAction{}, errors.New("only a sale names its operation id")
-	}
-	if p.IntentType == TypeInvoiceCollection {
-		if p.InvoiceID == nil || *p.InvoiceID == uuid.Nil {
-			return gen.BillingAction{}, errors.New("invoice collection requires an invoice")
-		}
-		target := p.PspID
-		if target == uuid.Nil {
-			target, err = db.RequirePSPID(ctx)
-			if err != nil {
-				return gen.BillingAction{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
-			}
-			p.PspID = target
-		}
-		p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
-	}
-	isNMITierChange := p.IntentType == TypeTierChange && p.Provider == string(models.RailNMI)
-	if !isNMITierChange && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
-		return s.enqueue(ctx, p)
-	}
-	if p.SubscriptionID == nil {
-		return gen.BillingAction{}, errors.New("recurring operation requires a subscription")
-	}
-	var engineCustomer uuid.UUID
-	if p.IntentType == subscriptions.TypeSubscriptionCollection {
-		observed, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, *p.SubscriptionID)
-		if err != nil {
-			return gen.BillingAction{}, err
-		}
-		engineCustomer = observed.CustomerID
-	}
-	var row gen.BillingAction
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
-		if engineCustomer != uuid.Nil {
-			if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: p.MerchantID, ID: engineCustomer}); err != nil {
-				return err
-			}
-		}
-		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, *p.SubscriptionID)
-		if err != nil {
-			return err
-		}
-		if sub.MerchantID != p.MerchantID {
-			return errors.New("recurring operation merchant does not match subscription")
-		}
-		bound := s.withTxDB(d)
-		// Existing keys still return their original operation; the caller's owned
-		// payload validation decides whether it is the same accepted request.
-		prior, err := bound.GetByIdempotencyKey(ctx, p.IdempotencyKey)
-		if err == nil {
-			row = prior
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if p.IntentType == subscriptions.TypeSubscriptionCollection {
-			if sub.CollectionPolicy != "engine" || sub.CustomerID != engineCustomer {
-				return errors.New("engine operation requires engine scheduling ownership")
-			}
-			owner, err := d.Gen(ctx).GetUnresolvedSubscriptionCollection(ctx, gen.GetUnresolvedSubscriptionCollectionParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-			if err == nil {
-				return fmt.Errorf("subscription already owned by accepted engine operation %s", owner.ID)
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			payload, ok := p.Payload.(subscriptions.SubscriptionCollectionPayload)
-			if !ok || p.PspID == uuid.Nil || ((p.Origin != OriginSystem || payload.Initiator != charge.InitiatorMerchant) && (p.Origin != OriginUser || payload.Initiator != charge.InitiatorCustomer || p.Actor != engineCustomer.String())) {
-				return errors.New("engine admission requires typed system-owned terms")
-			}
-			if p.CustodianID != uuid.Nil {
-				handle := payments.CustodianHandle{Custodian: p.CustodianID, Method: payload.Instrument.RailMethodRef}
-				if err := payments.LockCustodianHandles(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
-					return err
-				}
-				if err := payments.RequireCustodianHandleAvailable(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
-					return err
-				}
-			}
-			method, err := d.Gen(ctx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: p.MerchantID, ID: payload.PaymentMethodID})
-			if err != nil {
-				return err
-			}
-			charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-			if err != nil {
-				return err
-			}
-			if charged == nil || method.ID != *charged || method.CustomerID != engineCustomer || !payments.Chargeable(method) {
-				return errors.New("engine admission payment method changed")
-			}
-			if err := payload.Instrument.Matches(method); err != nil {
-				return err
-			}
-			if err := payments.RecheckMandate(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
-				return err
-			}
-			c, hasCase, err := subscriptions.LockCase(ctx, d, sub)
-			if err != nil {
-				return err
-			}
-			if !subscriptions.EngineCollectionDue(sub, c, hasCase, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
-				return errors.New("engine admission is not a due obligation")
-			}
-			failures := c.Declines
-			if payload.FailureCount != failures {
-				return errors.New("engine admission changed the accepted failure count")
-			}
-			terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, payload.AcceptedAt)
-			if err != nil {
-				return err
-			}
-			terms, err = subscriptions.SelectEngineRenewalPeriod(terms, sub.Status, payload.AcceptedAt)
-			if err != nil {
-				return err
-			}
-			if !reflect.DeepEqual(terms, payload.Renewal) {
-				return errors.New("engine admission differs from the accepted recurring agreement")
-			}
-			latest, err := d.Gen(ctx).GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PreviousPeriodEnd: payload.PreviousPeriodEnd})
-			ordinal := 0
-			if err == nil {
-				if latest.Status != StatusFailedTerminal && latest.Status != StatusDiscarded && latest.Status != StatusSuperseded {
-					return errors.New("previous engine obligation has not been released")
-				}
-				if err := ValidateSubscriptionCollectionTerminal(latest); err != nil {
-					return err
-				}
-				previous, err := subscriptions.DecodeSubscriptionCollectionPayload(latest)
-				if err != nil {
-					return err
-				}
-				ordinal = previous.Attempt + 1
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if payload.Attempt != ordinal {
-				return errors.New("engine admission changed its accepted attempt ordinal")
-			}
-			p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
-		}
-		// A price migration push writing the schedule finishes first.
-		if pushing, err := d.Gen(ctx).SubscriptionSchedulePushInFlight(ctx, gen.SubscriptionSchedulePushInFlightParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, BeforeID: uuid.Max}); err != nil {
-			return err
-		} else if pushing {
-			return subscriptions.ErrRebillTermsCommitted
-		}
-		if isNMITierChange {
-			if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
-				return err
-			}
-		} else {
-			_, err := d.Gen(ctx).GetLiveTierChangeAction(ctx, gen.GetLiveTierChangeActionParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-			if err == nil {
-				return subscriptions.ErrRebillTermsCommitted
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		row, err = bound.enqueue(ctx, p)
-		if err == nil && p.IntentType == subscriptions.TypeSubscriptionCollection {
-			accepted, decodeErr := subscriptions.DecodeSubscriptionCollectionPayload(row)
-			if decodeErr != nil {
-				return decodeErr
-			}
-			charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-			if err != nil {
-				return err
-			}
-			if accepted.Renewal.CustomerID != sub.CustomerID || charged == nil || accepted.PaymentMethodID != *charged || accepted.Renewal.PSPID != sub.PspID {
-				return errors.New("engine admission contradicts locked subscription")
-			}
-		}
-		if err != nil || !isNMITierChange {
-			return err
-		}
-		// A different subscription can win the merchant-wide key while this
-		// subscription is locked. Return its untouched canonical row to the
-		// caller's mandatory ownership check before reading its instrument.
-		if row.IntentType != p.IntentType || row.SubscriptionID == nil || *row.SubscriptionID != *p.SubscriptionID ||
-			(p.PriceID != nil && (row.PriceID == nil || *row.PriceID != *p.PriceID)) {
-			return nil
-		}
-		accepted, err := subscriptions.DecodeNMIUpgradePayload(row)
-		if err != nil {
-			return err
-		}
-		// This share lock participates in the same short admission transaction.
-		// A remap that won first causes rollback; a later remap observes the
-		// committed operation and cannot alter its accepted instrument.
-		method, err := d.Gen(ctx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: row.MerchantID, ID: accepted.PaymentMethodID})
-		if err != nil {
-			return err
-		}
-		if method.CustomerID.String() != accepted.UserID || method.Rail != row.Rail || !payments.Chargeable(method) {
-			return apperr.Conflictf("payment method changed before upgrade admission")
-		}
-		if accepted.Instrument.Matches(method) != nil || payments.RecheckMandate(ctx, d.Gen(ctx), row.MerchantID, accepted.Instrument.Mandate) != nil {
-			return apperr.Conflictf("payment method changed before upgrade admission")
-		}
-		return nil
-	})
-	return row, err
+	return admitterFor(p.IntentType, p.Provider)(ctx, s, p)
+}
+
+// InsertAction performs pure intent persistence (stage-time holds, River wake,
+// destructive-action check) without re-running intent-specific admission logic.
+func (s *Store) InsertAction(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
+	return s.enqueue(ctx, p)
 }
 
 // ErrSubscriptionOperationInFlight is returned when an unresolved subscription
@@ -448,14 +232,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 				return fmt.Errorf("intents: allocate action id: %w", idErr)
 			}
 		}
-		// Stage-time blocked_by: when the merchant's controls (or an already-open
-		// hold.controls incident) hold this work, ensure the holding incident is
-		// open, share-lock it so a concurrent release sees this row, stamp
-		// blocked_by and its hold reason at insert time, and skip enqueuing an
-		// immediate River wakeup.
-		var blockedBy *uuid.UUID
-		var blockedReason *string
-		candidate := gen.BillingAction{
+		blockedBy, blockedReason, err := resolveStageHold(ctx, q, gen.BillingAction{
 			ID:             id,
 			MerchantID:     p.MerchantID,
 			Rail:           p.Provider,
@@ -466,39 +243,10 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			PspID:          uuidPtrOrNil(p.PspID),
 			CardVaultID:    uuidPtrOrNil(p.CustodianID),
 			Actor:          actorPtr,
+		})
+		if err != nil {
+			return err
 		}
-		work := Work(ctx, candidate)
-		c, cerr := controls.Load(ctx, q, p.MerchantID)
-		if cerr != nil {
-			return cerr
-		}
-		if c.Writes != controls.Full {
-			if ctrlHolds := holds.Controls(c, work); len(ctrlHolds) > 0 && ctrlHolds[0].Type == incidents.HoldControls {
-				h := ctrlHolds[0]
-				if lockedID, lerr := holds.Park(ctx, q, h); lerr == nil {
-					blockedBy = &lockedID
-					blockedReason = textOrNil(h.Reason)
-				} else if !errors.Is(lerr, pgx.ErrNoRows) {
-					return lerr
-				}
-			}
-		}
-		if blockedBy == nil {
-			if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
-				MerchantID:    p.MerchantID,
-				MerchantTypes: []string{incidents.HoldControls},
-			}); herr != nil {
-				return herr
-			} else if matched, ok := matchOpenControlHold(openHolds, work); ok {
-				if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
-					blockedBy = &lockedID
-					blockedReason = textOrNil(holds.Of(matched).Reason)
-				} else if !errors.Is(lerr, pgx.ErrNoRows) {
-					return lerr
-				}
-			}
-		}
-		var err error
 		row, err = q.EnqueueAction(ctx, gen.EnqueueActionParams{
 			ID:                  &id,
 			DestructiveActionID: p.DestructiveActionID,
@@ -531,7 +279,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(row.DestructiveActionID, p.DestructiveActionID) && !(p.DestructiveActionID == nil && row.ApprovedAt != nil) {
+		if !sameOptionalID(row.DestructiveActionID, p.DestructiveActionID) && !(p.DestructiveActionID == nil && row.ApprovedAt != nil) {
 			return errors.New("provider operation belongs to another destructive command")
 		}
 		if row.Status == StatusDiscarded {
@@ -555,6 +303,42 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		return jobargs.QueueProviderOperation(ctx, s.db, tx, row)
 	})
 	return row, err
+}
+
+// resolveStageHold determines whether merchant controls or an already-open
+// hold.controls incident hold candidate at stage time, share-locking the hold
+// row so concurrent releases observe the newly inserted action.
+func resolveStageHold(ctx context.Context, q *gen.Queries, candidate gen.BillingAction) (*uuid.UUID, *string, error) {
+	work := Work(ctx, candidate)
+	c, err := controls.Load(ctx, q, candidate.MerchantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.Writes != controls.Full {
+		if ctrlHolds := holds.Controls(c, work); len(ctrlHolds) > 0 && ctrlHolds[0].Type == incidents.HoldControls {
+			h := ctrlHolds[0]
+			if lockedID, lerr := holds.Park(ctx, q, h); lerr == nil {
+				return &lockedID, textOrNil(h.Reason), nil
+			} else if !errors.Is(lerr, pgx.ErrNoRows) {
+				return nil, nil, lerr
+			}
+		}
+	}
+	openHolds, err := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
+		MerchantID:    candidate.MerchantID,
+		MerchantTypes: []string{incidents.HoldControls},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if matched, ok := matchOpenControlHold(openHolds, work); ok {
+		if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
+			return &lockedID, textOrNil(holds.Of(matched).Reason), nil
+		} else if !errors.Is(lerr, pgx.ErrNoRows) {
+			return nil, nil, lerr
+		}
+	}
+	return nil, nil, nil
 }
 
 // SupersedeBySubject marks every live (pending / failed_retryable /

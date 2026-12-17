@@ -1,7 +1,6 @@
 package intents
 
 import (
-	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
@@ -15,30 +14,19 @@ func ValidateNMISaleTerminal(in gen.BillingAction) error {
 	if _, err := payments.DecodeNMISalePayload(in); err != nil {
 		return err
 	}
-	receipt, paid, err := LoadCollectedReceipt(in)
+	if len(in.ResultEvidence) == 0 {
+		return errors.New("sale terminal evidence is required")
+	}
+	evidence, err := ParseActionOutcome(in)
 	if err != nil {
-		return err
-	}
-	var evidence struct {
-		TransactionID  string    `json:"transaction_id"`
-		PaymentID      uuid.UUID `json:"payment_id"`
-		Declined       bool      `json:"declined"`
-		NotExecuted    bool      `json:"not_executed"`
-		RequestRefused bool      `json:"request_refused"`
-		Submitted      bool      `json:"sale_submitted"`
-		Released       bool      `json:"released_unconfirmed"`
-		AnswerBooked   bool      `json:"answer_booked"`
-		AnswerChecked  string    `json:"answer_checked"`
-	}
-	if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {
 		return err
 	}
 	switch in.Status {
 	case StatusSucceeded:
-		if !paid || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || evidence.Released || evidence.PaymentID == uuid.Nil || evidence.TransactionID != receipt.TransactionID() {
+		if !evidence.HasReceipt || evidence.HasAnyRefusal() || evidence.PaymentID == uuid.Nil || evidence.TransactionID != evidence.Receipt.TransactionID() {
 			return errors.New("sale terminal result contradicts its qualified payment")
 		}
-		if receipt.FromAnswer() {
+		if evidence.Receipt.FromAnswer() {
 			if !evidence.AnswerBooked {
 				return errors.New("sale answer has no completed booking")
 			}
@@ -49,7 +37,7 @@ func ValidateNMISaleTerminal(in gen.BillingAction) error {
 			}
 		}
 	case StatusFailedTerminal:
-		if paid || (!evidence.Declined && !evidence.NotExecuted && !evidence.RequestRefused && !evidence.Released) || (evidence.NotExecuted && evidence.Submitted) {
+		if evidence.HasReceipt || !evidence.HasAnyRefusal() || (evidence.NotExecuted && evidence.SaleSubmitted) {
 			return errors.New("sale refusal is unqualified or contradicts retained payment")
 		}
 	default:

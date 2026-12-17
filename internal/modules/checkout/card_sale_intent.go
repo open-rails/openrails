@@ -430,26 +430,24 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 // recheckSaleInstrument verifies the accepted payment method and mandates still
 // match before a first submission or armed Stripe resend.
 func (h *CardSaleIntentHandler) recheckSaleInstrument(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) error {
+	// A new card is saved by the sale itself: no method exists yet.
+	if p.NewCard {
+		return nil
+	}
+	customerID, err := uuid.Parse(p.UserID)
+	if err != nil {
+		return payments.ErrInstrumentChanged
+	}
 	return h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		// A new card is saved by the sale itself: no method exists yet.
-		if p.NewCard {
-			return nil
-		}
-		method, err := h.database().NewWithPgxTx(tx).Gen(ctx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
-		if err != nil {
-			return err
-		}
-		if method.CustomerID.String() != p.UserID || !payments.Chargeable(method) {
-			return errors.New("sale method changed before submission")
-		}
-		if err := p.Instrument.Matches(method); err != nil {
-			return err
-		}
-		q := h.database().NewWithPgxTx(tx).Gen(ctx)
-		if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.ReuseConsent); err != nil {
-			return err
-		}
-		return payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate)
+		txdb := h.database().NewWithPgxTx(tx)
+		_, err := ValidateAndFenceInstrument(ctx, txdb, txdb.Gen(ctx), instrumentFenceParams{
+			MerchantID:      in.MerchantID,
+			CustomerID:      customerID,
+			PaymentMethodID: p.PaymentMethodID,
+			Instrument:      p.Instrument,
+			ExtraMandate:    p.ReuseConsent,
+		})
+		return err
 	})
 }
 

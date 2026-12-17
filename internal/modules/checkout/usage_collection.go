@@ -292,30 +292,21 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 		if live, found, lerr := findLiveInvoiceCollection(ctx, q, tid.UUID(), invoiceID); lerr != nil {
 			return lerr
 		} else if found {
-			if !opts.manual {
+			res, cerr := intents.ResolveConflict(ctx, q, tid.UUID(), live, intents.ConflictPolicy{
+				CustomerInitiated: opts.manual,
+				SupersedeReason:   "superseded by customer self-service usage payment",
+				InProgressError:   ErrCollectionInProgress,
+				UnknownError:      ErrCollectionOutcomeUnknown,
+			})
+			switch res {
+			case intents.ConflictSuperseded:
+				// Superseded cleanly; proceed to admit customer payment below.
+			default:
+				if cerr != nil {
+					return cerr
+				}
 				intentID, replayed = live.ID, true
 				return nil
-			}
-			if live.Origin == string(intents.OriginSystem) {
-				n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
-					MerchantID: tid.UUID(),
-					ID:         live.ID,
-					Reason:     "superseded by customer self-service usage payment",
-				})
-				if serr != nil {
-					return fmt.Errorf("supersede held system invoice collection: %w", serr)
-				}
-				if n == 0 {
-					if live.Status == intents.StatusUnknownNeedsVerify {
-						return ErrCollectionOutcomeUnknown
-					}
-					return ErrCollectionInProgress
-				}
-			} else {
-				if live.Status == intents.StatusUnknownNeedsVerify {
-					return ErrCollectionOutcomeUnknown
-				}
-				return ErrCollectionInProgress
 			}
 		}
 		next, err := s.usageCharge(ctx, q, tid.UUID(), customer.UUID(), invoice, opts, now)

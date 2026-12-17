@@ -64,128 +64,16 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 	if binding != accepted {
 		return errors.New("collection completion no longer names the accepted operation")
 	}
-	receipt, found, err := LoadCollectedReceipt(current)
+	parsed, err := ParseActionOutcome(current)
 	if err != nil {
-		return fmt.Errorf("invalid retained collection receipt: %w", err)
-	}
-	var nonexecution CollectionNonexecutionProof
-	var hasNonexecution bool
-	if current.IntentType == TypeInvoiceCollection || current.IntentType == subscriptions.TypeSubscriptionCollection {
-		nonexecution, hasNonexecution, err = LoadCollectionNonexecution(current)
-		if err != nil {
-			return err
-		}
-		if found && hasNonexecution {
-			return errors.New("qualified payment contradicts qualified nonexecution")
-		}
+		return err
 	}
 	operatorNotExecuted := current.IntentType == subscriptions.TypeSubscriptionCollection && current.Rail == "nmi" && OperatorResolutionRecord(ctx)["not_executed"] == true
-	status := StatusFailedTerminal
-	evidence := map[string]any{}
-	reason := outcome.Reason
-	if outcome.Class == OutcomeSucceeded {
-		if !found {
-			return errors.New("collection cannot succeed without qualified receipt custody")
-		}
-		status = StatusSucceeded
-		reason = ""
-		evidence["transaction_id"] = receipt.TransactionID()
-		evidence["rail"] = current.Rail
-		evidence["verified_existing"] = true
-		evidence[qualifiedReceiptKey] = receipt.data
-	} else {
-		if found {
-			return errors.New("qualified collected payment cannot become nonexecution or refusal")
-		}
-		if (current.IntentType == TypeInvoiceCollection || current.IntentType == subscriptions.TypeSubscriptionCollection) && outcome.Evidence["not_executed"] == true {
-			var canonical map[string]json.RawMessage
-			if len(current.ResultEvidence) > 0 {
-				if err := json.Unmarshal(current.ResultEvidence, &canonical); err != nil {
-					return err
-				}
-			}
-			_, fenced := canonical["submitted_at"]
-			if fenced && !hasNonexecution && !operatorNotExecuted {
-				return errCollectionNonexecutionUnproven
-			}
-			if hasNonexecution {
-				code, reason := nonexecution.Refusal()
-				if outcome.Evidence["not_executed_code"] != code || outcome.Reason != reason {
-					return errors.New("collection nonexecution contradicts sealed proof")
-				}
-			}
-		}
-		for key, value := range outcome.Evidence {
-			evidence[key] = value
-		}
+	if err := ValidateCollectionCompletion(current, parsed, outcome, operatorNotExecuted); err != nil {
+		return err
 	}
-	// Operator attribution is prepared by the runner before invoking the handler.
-	// A verifier finishing an earlier operator attempt retains that attribution.
-	var existing map[string]json.RawMessage
-	if len(current.ResultEvidence) > 0 {
-		if err := json.Unmarshal(current.ResultEvidence, &existing); err != nil {
-			return err
-		}
-	}
-	if current.IntentType == subscriptions.TypeManualRebill || current.IntentType == subscriptions.TypeSubscriptionCollection {
-		for _, key := range []string{rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey} {
-			if value, ok := existing[key]; ok {
-				evidence[key] = value
-			}
-		}
-		if outcome.Class == OutcomeTerminal {
-			refusal, found, err := loadRebillDecline(current)
-			if err != nil {
-				return err
-			}
-			stripeRefusal, stripeFound, err := LoadStripeRecurringDecline(current)
-			if err != nil {
-				return err
-			}
-			if stripeFound {
-				if outcome.Evidence["declined"] != true || outcome.Evidence["failure_code"] != stripeRefusal.Code || outcome.Evidence["stripe_payment_intent_id"] != stripeRefusal.PaymentIntentID {
-					return errors.New("Stripe terminal result contradicts canceled payment custody")
-				}
-			} else if found {
-				if outcome.Evidence["declined"] != true || outcome.Evidence["response_code"] != refusal.ResponseCode {
-					return errors.New("rebill terminal result contradicts retained refusal")
-				}
-			} else if (EvidenceString(current, rebillSubmittedAt) != "" && !hasNonexecution && !operatorNotExecuted) || outcome.Evidence["not_executed"] != true {
-				return errors.New("submitted rebill cannot be released without a definitive refusal")
-			}
-		}
-	}
-	if current.IntentType == subscriptions.TypeSubscriptionCollection {
-		for _, key := range []string{"submitted_at", SubmittedDBAtKey, "cancel_revoked_access_at", qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
-			if value, ok := existing[key]; ok {
-				evidence[key] = value
-			}
-		}
-	}
-	if current.IntentType == TypeInvoiceCollection {
-		for _, key := range []string{"submitted_at", SubmittedDBAtKey, stripeRecurringDeclineKey, qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
-			if value, ok := existing[key]; ok {
-				evidence[key] = value
-			}
-		}
-		if outcome.Class == OutcomeTerminal {
-			stripeRefusal, stripeFound, err := LoadStripeRecurringDecline(current)
-			if err != nil {
-				return err
-			}
-			if stripeFound {
-				if outcome.Evidence["declined"] != true || outcome.Evidence["failure_code"] != stripeRefusal.Code || outcome.Evidence["stripe_payment_intent_id"] != stripeRefusal.PaymentIntentID {
-					return errors.New("Stripe terminal result contradicts canceled payment custody")
-				}
-			}
-		}
-	}
-	if record, ok := existing["operator_resolution"]; ok {
-		evidence["operator_resolution"] = record
-	}
-	if record, ok := ctx.Value(operatorResolutionContextKey{}).(map[string]any); ok {
-		evidence["operator_resolution"] = record
-	}
+
+	status, reason, evidence := buildCollectionEvidence(ctx, current, parsed, outcome)
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
@@ -194,33 +82,8 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 		if current.Status != status {
 			return errors.New("collection terminal result contradicts accepted completion")
 		}
-		// On terminal replay, compare the immutable result projection. Attribution
-		// stays as committed even when a caller supplies a later observer context.
-		delete(evidence, "operator_resolution")
-		delete(existing, "operator_resolution")
-		expected, err := json.Marshal(evidence)
-		if err != nil {
+		if err := compareTerminalReplayEvidence(evidence, parsed.RawFields); err != nil {
 			return err
-		}
-		actual, err := json.Marshal(existing)
-		if err != nil {
-			return err
-		}
-		var a, b any
-		da := json.NewDecoder(bytes.NewReader(expected))
-		da.UseNumber()
-		if err := da.Decode(&a); err != nil {
-			return err
-		}
-		db := json.NewDecoder(bytes.NewReader(actual))
-		db.UseNumber()
-		if err := db.Decode(&b); err != nil {
-			return err
-		}
-		expected, _ = json.Marshal(a)
-		actual, _ = json.Marshal(b)
-		if !bytes.Equal(expected, actual) {
-			return errors.New("collection terminal evidence contradicts accepted completion")
 		}
 		return nil
 	}
@@ -242,4 +105,100 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 		return fmt.Errorf("collection terminal write did not update its accepted operation: %w", ErrClaimLost)
 	}
 	return nil
+}
+
+func buildCollectionEvidence(ctx context.Context, current gen.BillingAction, parsed ActionOutcome, outcome Outcome) (status, reason string, evidence map[string]any) {
+	status = StatusFailedTerminal
+	reason = outcome.Reason
+	evidence = map[string]any{}
+	if outcome.Class == OutcomeSucceeded {
+		status = StatusSucceeded
+		reason = ""
+		evidence["transaction_id"] = parsed.Receipt.TransactionID()
+		evidence["rail"] = current.Rail
+		evidence["verified_existing"] = true
+		evidence[qualifiedReceiptKey] = parsed.Receipt.data
+	} else {
+		for key, value := range outcome.Evidence {
+			evidence[key] = value
+		}
+	}
+	for _, key := range preservedCollectionEvidenceKeys(current.IntentType) {
+		if value, ok := parsed.RawFields[key]; ok {
+			evidence[key] = value
+		}
+	}
+	// Operator attribution is prepared by the runner before invoking the handler.
+	// A verifier finishing an earlier operator attempt retains that attribution.
+	if record, ok := parsed.RawFields["operator_resolution"]; ok {
+		evidence["operator_resolution"] = record
+	}
+	if record, ok := ctx.Value(operatorResolutionContextKey{}).(map[string]any); ok {
+		evidence["operator_resolution"] = record
+	}
+	return status, reason, evidence
+}
+
+func preservedCollectionEvidenceKeys(intentType string) []string {
+	switch intentType {
+	case subscriptions.TypeManualRebill:
+		return []string{rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey}
+	case subscriptions.TypeSubscriptionCollection:
+		return []string{
+			rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey,
+			"submitted_at", SubmittedDBAtKey, "cancel_revoked_access_at",
+			qualifiedCollectionNonexecutionKey, collectionCandidateKey,
+		}
+	case TypeInvoiceCollection:
+		return []string{
+			"submitted_at", SubmittedDBAtKey, stripeRecurringDeclineKey,
+			qualifiedCollectionNonexecutionKey, collectionCandidateKey,
+		}
+	default:
+		return nil
+	}
+}
+
+// compareTerminalReplayEvidence compares the immutable result projection on
+// terminal replay. Attribution stays as committed even when a caller supplies
+// a later observer context.
+func compareTerminalReplayEvidence(evidence map[string]any, existing map[string]json.RawMessage) error {
+	expectedMap := make(map[string]any, len(evidence))
+	for k, v := range evidence {
+		if k != "operator_resolution" {
+			expectedMap[k] = v
+		}
+	}
+	actualMap := make(map[string]json.RawMessage, len(existing))
+	for k, v := range existing {
+		if k != "operator_resolution" {
+			actualMap[k] = v
+		}
+	}
+	expected, err := canonicalJSON(expectedMap)
+	if err != nil {
+		return err
+	}
+	actual, err := canonicalJSON(actualMap)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(expected, actual) {
+		return errors.New("collection terminal evidence contradicts accepted completion")
+	}
+	return nil
+}
+
+func canonicalJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var normalized any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&normalized); err != nil {
+		return nil, err
+	}
+	return json.Marshal(normalized)
 }

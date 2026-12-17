@@ -1,7 +1,6 @@
 package intents
 
 import (
-	"encoding/json"
 	"errors"
 
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -18,7 +17,7 @@ func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeSubscriptionCollectionPayload(in); err != nil {
 		return err
 	}
-	_, paid, err := LoadCollectedReceipt(in)
+	parsed, err := ParseActionOutcome(in)
 	if err != nil {
 		return err
 	}
@@ -30,65 +29,47 @@ func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 	if err != nil {
 		return err
 	}
-	proof, notExecuted, err := LoadCollectionNonexecution(in)
-	if err != nil {
-		return err
-	}
-	if paid && (declined || stripeDeclined || notExecuted) {
+	if parsed.HasReceipt && (declined || stripeDeclined || parsed.HasNonexecution) {
 		return errors.New("engine receipt contradicts retained refusal")
 	}
 	if in.Status == StatusSucceeded {
-		if !paid {
+		if !parsed.HasReceipt {
 			return errors.New("engine success has no qualified receipt")
 		}
 		return nil
 	}
 	if in.Status == StatusDiscarded || in.Status == StatusSuperseded {
-		if paid || declined || stripeDeclined || in.SentAttempt != nil || EvidenceString(in, "submitted_at") != "" {
+		if parsed.HasReceipt || declined || stripeDeclined || in.SentAttempt != nil || parsed.SubmittedAt != "" {
 			return errors.New("submitted or settled engine operation cannot be discarded or superseded")
 		}
 		return nil
 	}
-	if in.Status != StatusFailedTerminal || paid {
+	if in.Status != StatusFailedTerminal || parsed.HasReceipt || len(in.ResultEvidence) == 0 {
 		return errors.New("engine operation has no qualified terminal outcome")
 	}
-	var result struct {
-		Declined           bool   `json:"declined"`
-		ResponseCode       int    `json:"response_code"`
-		NotExecuted        bool   `json:"not_executed"`
-		NotExecutedCode    string `json:"not_executed_code"`
-		OperatorResolution struct {
-			Actor       string `json:"actor"`
-			Reason      string `json:"reason"`
-			NotExecuted bool   `json:"not_executed"`
-		} `json:"operator_resolution"`
-	}
-	if err := json.Unmarshal(in.ResultEvidence, &result); err != nil {
-		return err
-	}
 	if stripeDeclined {
-		if !result.Declined || result.NotExecuted || result.ResponseCode != 0 || EvidenceString(in, "failure_code") != stripeRefusal.Code || EvidenceString(in, "stripe_payment_intent_id") != stripeRefusal.PaymentIntentID {
+		if !parsed.Declined || parsed.NotExecuted || parsed.ResponseCode != 0 || parsed.FailureCode != stripeRefusal.Code || parsed.StripePaymentIntentID != stripeRefusal.PaymentIntentID {
 			return errors.New("Stripe decline projection contradicts custody")
 		}
 		return nil
 	}
 	if declined {
-		if !result.Declined || result.NotExecuted || result.ResponseCode != refusal.ResponseCode {
+		if !parsed.Declined || parsed.NotExecuted || parsed.ResponseCode != refusal.ResponseCode {
 			return errors.New("engine decline projection contradicts custody")
 		}
 		return nil
 	}
-	submitted := EvidenceString(in, "submitted_at") != ""
-	unsentExpiry := result.NotExecutedCode == NonexecutionRenewalExpired && !submitted && in.SentAttempt == nil
-	if !result.NotExecuted || result.Declined || (!validCollectionNonexecutionCode(result.NotExecutedCode) && !unsentExpiry) {
+	submitted := parsed.SubmittedAt != ""
+	unsentExpiry := parsed.NotExecutedCode == NonexecutionRenewalExpired && !submitted && in.SentAttempt == nil
+	if !parsed.NotExecuted || parsed.Declined || (!validCollectionNonexecutionCode(parsed.NotExecutedCode) && !unsentExpiry) {
 		return errors.New("engine nonexecution is unproven")
 	}
 	if submitted {
-		code, _ := proof.Refusal()
+		code, _ := parsed.Nonexecution.Refusal()
 		// An operator may release a submitted NMI renewal on an attested empty order.
-		operator := result.OperatorResolution
-		attested := in.Rail == "nmi" && result.NotExecutedCode == "not_executed" && operator.NotExecuted && operator.Actor != "" && operator.Reason != ""
-		if (!notExecuted && !attested) || (notExecuted && code != result.NotExecutedCode) {
+		operator := parsed.OperatorResolution
+		attested := in.Rail == "nmi" && parsed.NotExecutedCode == "not_executed" && operator.NotExecuted && operator.Actor != "" && operator.Reason != ""
+		if (!parsed.HasNonexecution && !attested) || (parsed.HasNonexecution && code != parsed.NotExecutedCode) {
 			return errors.New("fenced engine operation cannot be released without positive nonexecution")
 		}
 	}
