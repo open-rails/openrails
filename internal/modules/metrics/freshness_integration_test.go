@@ -392,17 +392,17 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, started_at, provider_read_at)
-				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
-				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, twoDaysAgo.AddDate(0, -1, 0))
+				status, started_at, provider_read_at, book_access_as_of)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL, $7)`,
+				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, twoDaysAgo.AddDate(0, -1, 0), twoDaysAgo)
 			require.NoError(t, err)
 			// Seamless access history + provisional grace anchored at twoDaysAgo (active) and one canceling at oneDayAgo.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, started_at, ended_at, canceled_at, end_reason, provider_read_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', $7, $8, $9, 'user', NULL)`,
+				status, started_at, ended_at, canceled_at, end_reason, provider_read_at, book_access_as_of)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', $7, $8, $9, 'user', NULL, $10)`,
 				mid.UUID(), subCancelGap, custCancelGap, prodID, priceID, pspNMI,
-				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour))
+				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour), twoDaysAgo)
 			require.NoError(t, err)
 			// Primary subscription items + book_history [twoDaysAgo-10d, twoDaysAgo);
 			// grace windows are derived on read from subscriptions + book_history.
@@ -640,9 +640,9 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 		// Unconfigured stale non-live CCBill subscription with price_id = NULL and product access.
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-			status, started_at, provider_read_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
-			mid.UUID(), subTest, custTest, prodID, pspTest, bookAsOf.AddDate(0, -1, 0))
+			status, started_at, provider_read_at, book_access_as_of)
+			VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL, $7)`,
+			mid.UUID(), subTest, custTest, prodID, pspTest, bookAsOf.AddDate(0, -1, 0), bookAsOf)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
 			VALUES ($1, $2, $3, $4, $5, NULL, NULL, true)`, mid.UUID(), uuid.New(), subTest, custTest, prodID)

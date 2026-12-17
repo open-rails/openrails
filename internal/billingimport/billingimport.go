@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // The book's vocabulary is the shared Client wire (billing.DeclaredBilling).
@@ -481,6 +482,21 @@ func (l *landing) writeRecords(ctx context.Context) error {
 		}
 		if err := l.q.UpsertImportOutcomes(ctx, p); err != nil {
 			return fmt.Errorf("record the import's outcomes: %w", err)
+		}
+		var subIDs []uuid.UUID
+		seenSub := make(map[uuid.UUID]struct{})
+		for _, o := range records {
+			if o.kind == recordSubscription && o.object != uuid.Nil {
+				if _, ok := seenSub[o.object]; !ok {
+					seenSub[o.object] = struct{}{}
+					subIDs = append(subIDs, o.object)
+				}
+			}
+		}
+		if len(subIDs) > 0 {
+			if err := subscriptionlog.SyncBookAccess(ctx, l.q, l.merchant, subIDs); err != nil {
+				return fmt.Errorf("materialize book access projection: %w", err)
+			}
 		}
 	}
 	return l.q.AddImportCounts(ctx, gen.AddImportCountsParams{MerchantID: l.merchant, ID: l.run,

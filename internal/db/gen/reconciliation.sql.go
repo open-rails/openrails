@@ -683,69 +683,40 @@ WHERE NOT EXISTS (
        AND s.deleted_at IS NULL
        AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $2::timestamptz))
       LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-      LEFT JOIN LATERAL (
-          SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
-          FROM billing.import_records ir
-          WHERE s.collection_policy <> 'engine'
-            AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
-            AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
-      ) book ON true
-      CROSS JOIN LATERAL (
-          SELECT
-              CASE WHEN s.status = 'ended' AND book.as_of IS NOT NULL
-                   THEN GREATEST(book.as_of, s.started_at)
-                   ELSE billing.derive_sub_item_window_start(
-                  s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
-                  si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                  s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
-                  pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
-                   ) END AS w_start,
-              billing.derive_sub_item_window_end(
-                  s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
-                  s.end_reason, s.ended_at, s.provider_read_at,
-                  si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                  s.calendar_anchor_at, si.is_primary,
-                  s.current_period_starts_at, s.current_period_ends_at,
-                  pr.billing_interval_months, pr.billing_interval_hours, book.as_of,
-                  CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL AND book.as_of IS NOT NULL THEN
-                      (NOT EXISTS (SELECT 1 FROM billing.product_access bh
-                                   WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-                                     AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
-                       OR EXISTS (SELECT 1 FROM billing.product_access bh
-                                  WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
-                                    AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
-                                    AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
-                  ELSE true END,
-                  (s.collection_policy = 'engine' AND s.status = 'active' AND $3::boolean AND EXISTS (
-                      SELECT 1 FROM billing.actions a
-                      WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
-                        AND a.intent_type = 'subscription_collection'
-                        AND a.status IN ('in_flight', 'unknown_needs_verify')
-                        AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
-                  )),
-                  COALESCE((
-                      SELECT EXISTS (
-                          SELECT 1 FROM billing.payments rp
-                          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-                            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                            AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
-                      )
-                      FROM billing.invoices o
-                      JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
-                      WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
-                        AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
-                        AND COALESCE(o.subscription_id, l.subscription_id) = s.id
-                      ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
-                      LIMIT 1
-                  ), false),
-                  $4::boolean,
-                  $3::boolean,
-                  $2::timestamptz
-              ) AS w_end
-      ) raw
-      CROSS JOIN LATERAL (
-          SELECT raw.w_start,
-                 CASE WHEN raw.w_end IS NOT NULL THEN LEAST(raw.w_end, s.grace_cutoff_at) END AS w_end
+      CROSS JOIN LATERAL billing.project_sub_item_windows(
+          s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+          s.end_reason, s.ended_at, s.provider_read_at, s.grace_cutoff_at,
+          si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+          s.calendar_anchor_at, si.is_primary,
+          s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
+          pr.billing_interval_months, pr.billing_interval_hours,
+          s.book_access_as_of, s.book_access_keeps_grace,
+          NULL::timestamptz, NULL::timestamptz,
+          (s.collection_policy = 'engine' AND s.status = 'active' AND $3::boolean AND EXISTS (
+              SELECT 1 FROM billing.actions a
+              WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+                AND a.intent_type = 'subscription_collection'
+                AND a.status IN ('in_flight', 'unknown_needs_verify')
+                AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+          )),
+          COALESCE((
+              SELECT EXISTS (
+                  SELECT 1 FROM billing.payments rp
+                  WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                    AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                    AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $2::timestamptz
+              )
+              FROM billing.invoices o
+              JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+              WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+                AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+                AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+              ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+              LIMIT 1
+          ), false),
+          $4::boolean,
+          $3::boolean,
+          $2::timestamptz
       ) d
       WHERE si.merchant_id = $1::uuid
         AND si.customer_id = e.customer_id
@@ -1844,7 +1815,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
         AND s.psp_id = $9::uuid
   )
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason, grace_cutoff_at, consolidate_with_usage
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason, grace_cutoff_at, consolidate_with_usage, book_access_as_of, book_access_keeps_grace
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -1944,6 +1915,8 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.EndReason,
 			&i.GraceCutoffAt,
 			&i.ConsolidateWithUsage,
+			&i.BookAccessAsOf,
+			&i.BookAccessKeepsGrace,
 		); err != nil {
 			return nil, err
 		}

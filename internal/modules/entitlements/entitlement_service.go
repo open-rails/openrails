@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // AccessEndedFunc records that revoking a product-access window closed the
@@ -450,6 +451,13 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		}
 		if err != nil {
 			return err
+		}
+		if len(changed) > 0 && row.SourceType == string(models.AccessSourceBookHistory) {
+			if subID, perr := uuid.Parse(row.SourceID); perr == nil {
+				if err := subscriptionlog.SyncBookAccess(ctx, q, mid.UUID(), []uuid.UUID{subID}); err != nil {
+					return err
+				}
+			}
 		}
 		return servicelog.EndAccess(ctx, q, mid.UUID(), changed)
 	}
