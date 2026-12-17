@@ -48,6 +48,8 @@ import (
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,6 +83,7 @@ func restoredDeclaration(source *world) billing.MerchantDeclaration {
 		Environment:      m.Environment,
 		DisplayName:      "Restored",
 		MerchantSettings: billing.MerchantSettings{PricingUnits: m.PricingUnits},
+		EventNotices:     m.EventNotices,
 	}}
 }
 
@@ -461,6 +464,7 @@ func TestBillingArchive(t *testing.T) {
 		_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 		var expired *billing.StatusError
 		require.ErrorAs(t, err, &expired)
+		require.Equal(t, http.StatusGone, expired.Status)
 		require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
 		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
@@ -478,6 +482,58 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, replay.AlreadyImported)
 		require.Equal(t, receipt.Digest, replay.Digest)
 		walletBalance(t, target, customer, 12345, 0, 12345)
+		t.Run("a-restored-stream-uses-a-new-wake-id", func(t *testing.T) {
+			var ep *noticeEndpoint
+			source := newWorld(t, fullWrites, eventNoticesTo(t, &ep))
+			mid := source.alpha.MerchantID()
+			hostFact(t, configuredDB(t, source), mid, "source-first")
+			sourceFleet := manualFleet(t, source)
+			noticesSettle(t, sourceFleet, ep, []int64{1})
+			first, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{})
+			require.NoError(t, err)
+			require.Len(t, first.Data, 1)
+			require.NoError(t, sourceFleet.Stop(t.Context()))
+			archive := archiveBytes(t, source.alpha)
+			require.NoError(t, source.engine.Close(t.Context()))
+
+			targetWorld, target := archiveTarget(t, source)
+			target = bindRestoredMerchant(t, source, targetWorld, mid)
+			_, err = importArchive(t.Context(), target, bytes.NewReader(archive))
+			require.NoError(t, err)
+			_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Cursor: first.NextCursor})
+			var expired *billing.StatusError
+			require.ErrorAs(t, err, &expired)
+			require.Equal(t, http.StatusGone, expired.Status)
+			require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
+
+			setWritePosture(t, targetWorld, "readonly", mid)
+			database := internalengine.Graph(targetWorld.engine).Runtime.DB
+			require.Zero(t, streamHead(t, database, mid), "restore starts a fresh stream")
+			hostFact(t, database, mid, "target-first")
+			require.Equal(t, int64(1), streamHead(t, database, mid))
+			targetFleet := manualFleet(t, targetWorld)
+			eventually(t, func() bool {
+				jobs := eventNoticeJobs(t, targetFleet)
+				return len(jobs) == 1 && jobs[0].State == rivertype.JobStateScheduled
+			}, 20*time.Second, 20*time.Millisecond, "the restored book holds its notice until armed")
+			require.Equal(t, []int64{1}, ep.accepted(), "the restored book is silent while held")
+			ep.fail(1)
+			setWritePosture(t, targetWorld, "full", mid)
+			noticesSettle(t, targetFleet, ep, []int64{1, 1})
+			got, _ := ep.deliveries()
+			require.Len(t, got, 3, "source, failed target attempt, and successful target retry")
+			require.False(t, got[1].accepted)
+			require.Equal(t, got[0].notice, got[2].notice, "both epochs deliver the same position and body")
+			require.Equal(t, got[1].id, got[2].id, "the target retries with the same ID")
+			assert.NotEqual(t, got[0].id, got[2].id, "source and target position 1 have different IDs")
+			scheduled := map[string]bool{}
+			for _, delivery := range got {
+				if delivery.accepted {
+					scheduled[delivery.id] = true
+				}
+			}
+			assert.Len(t, scheduled, 2, "a receiver deduplicating by ID schedules both wakes")
+		})
 	})
 	t.Run("OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically", func(t *testing.T) {
 		source := newWorld(t)

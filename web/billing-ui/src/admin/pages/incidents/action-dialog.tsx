@@ -26,6 +26,7 @@ import {
   usePendingActionsUpdates,
 } from "#orba/lib/capabilities"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
+import { formatStoredAmount } from "#orba/lib/format"
 import { useAdminUI } from "#orba/ui-context"
 import type { Incident, IncidentActionDone, IncidentItem } from "#orck/wire"
 
@@ -43,8 +44,10 @@ import {
   aggregateBlastRadius,
   extractFactsFromBody,
   formatBigIntTotals,
+  formatBlastCreditAmount,
   formatBlastRefundAmount,
   formatZeroAmount,
+  parsePositiveNativeBigInt,
   sanitizedRecord,
 } from "./summary"
 
@@ -96,6 +99,50 @@ export function useActionGrant(): (action: string) => boolean {
     pending: usePendingActionsUpdates(),
   }
   return (action) => config && grants[actionGrant(action)]
+}
+
+export function CreditTakeoverBlastSummary({
+  creditAmount,
+  refundable180d,
+  refundable180dCount,
+  olderCreditOnly,
+  currency,
+}: {
+  creditAmount: string | null
+  refundable180d: string | null
+  refundable180dCount: number
+  olderCreditOnly: string | null
+  currency?: string
+}) {
+  return (
+    <>
+      <p>
+        <span className="text-muted-foreground">Credit to issue: </span>
+        <span className="font-medium">
+          {creditAmount ?? formatZeroAmount(currency)}
+        </span>
+      </p>
+      <p>
+        <span className="text-muted-foreground">
+          180-day card-refundable:{" "}
+        </span>
+        <span className="font-medium">
+          {refundable180d ?? formatZeroAmount(currency)}
+          {refundable180dCount > 0
+            ? ` (${refundable180dCount} ${refundable180dCount === 1 ? "charge" : "charges"})`
+            : ""}
+        </span>
+      </p>
+      {olderCreditOnly && (
+        <p>
+          <span className="text-muted-foreground">
+            Older (&gt;180d, credit-only):{" "}
+          </span>
+          <span className="font-medium">{olderCreditOnly}</span>
+        </p>
+      )}
+    </>
+  )
 }
 
 // AskedDialog asks a person why before they approve an action, dismiss the
@@ -156,6 +203,29 @@ export function AskedDialog({
       ? actionConfirmSummaryBullets(singleFacts, actionRecordBody)
       : []
   const singleRefund = singleFacts ? formatBlastRefundAmount(singleFacts) : null
+  const singleCredit = singleFacts ? formatBlastCreditAmount(singleFacts) : null
+  const singleCurrency =
+    singleFacts?.blastRadius?.currency ?? singleFacts?.currency
+  const singleRefundable180d =
+    singleFacts?.blastRadius?.refundable180dTotal && singleCurrency
+      ? formatStoredAmount(
+          singleFacts.blastRadius.refundable180dTotal,
+          singleCurrency
+        )
+      : null
+  const singleRefundable180dCount =
+    singleFacts?.blastRadius?.refundable180dCount ?? 0
+  const singleOlderCreditOnly =
+    singleFacts?.blastRadius?.nonRefundableOlderTotal &&
+    parsePositiveNativeBigInt(
+      singleFacts.blastRadius.nonRefundableOlderTotal
+    ) > 0n &&
+    singleCurrency
+      ? formatStoredAmount(
+          singleFacts.blastRadius.nonRefundableOlderTotal,
+          singleCurrency
+        )
+      : null
   const bulkBlast =
     bulkItems.length > 0
       ? aggregateBlastRadius(bulkItems.map((item) => item.body))
@@ -165,6 +235,15 @@ export function AskedDialog({
     : null
   const bulkRefund = bulkBlast
     ? formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
+    : null
+  const bulkCredit = bulkBlast
+    ? formatBigIntTotals(bulkBlast.overlapNetByCurrency)
+    : null
+  const bulkRefundable180d = bulkBlast
+    ? formatBigIntTotals(bulkBlast.refundable180dByCurrency)
+    : null
+  const bulkOlderCreditOnly = bulkBlast
+    ? formatBigIntTotals(bulkBlast.nonRefundableOlderByCurrency)
     : null
 
   const { title, description, confirm } =
@@ -239,6 +318,7 @@ export function AskedDialog({
   const confirmVariant =
     asked.kind === "action"
       ? actionSide(asked.action) === "match_psp" ||
+        asked.action === "credit_and_takeover" ||
         asked.action === "grant_access" ||
         confirmingSale
         ? "default"
@@ -279,7 +359,14 @@ export function AskedDialog({
                   <span className="font-medium">{bulkTotalBilled}</span>
                 </p>
               )}
-              {asked.action === "cancel_and_refund" ? (
+              {asked.action === "credit_and_takeover" ? (
+                <CreditTakeoverBlastSummary
+                  creditAmount={bulkCredit}
+                  refundable180d={bulkRefundable180d}
+                  refundable180dCount={bulkBlast.refundable180dCount}
+                  olderCreditOnly={bulkOlderCreditOnly}
+                />
+              ) : asked.action === "cancel_and_refund" ? (
                 <p>
                   <span className="text-muted-foreground">
                     Estimated refund:{" "}
@@ -304,22 +391,26 @@ export function AskedDialog({
           )}
           {asked.kind === "action" &&
             singleFacts &&
-            (singleFacts.blastRadius || singleRefund) && (
+            (singleFacts.blastRadius || singleRefund || singleCredit) && (
               <div
-                className="rounded-md border bg-muted/30 px-2.5 py-2 text-xs"
+                className="grid gap-1 rounded-md border bg-muted/30 px-2.5 py-2 text-xs"
                 data-testid="action-blast-summary"
               >
-                {asked.action === "cancel_and_refund" ? (
+                {asked.action === "credit_and_takeover" ? (
+                  <CreditTakeoverBlastSummary
+                    creditAmount={singleCredit}
+                    refundable180d={singleRefundable180d}
+                    refundable180dCount={singleRefundable180dCount}
+                    olderCreditOnly={singleOlderCreditOnly}
+                    currency={singleCurrency}
+                  />
+                ) : asked.action === "cancel_and_refund" ? (
                   <p>
                     <span className="text-muted-foreground">
                       Refund to issue:{" "}
                     </span>
                     <span className="font-medium">
-                      {singleRefund ??
-                        formatZeroAmount(
-                          singleFacts.blastRadius?.currency ??
-                            singleFacts.currency
-                        )}
+                      {singleRefund ?? formatZeroAmount(singleCurrency)}
                     </span>
                   </p>
                 ) : asked.action === "cancel_provider_schedule" ||
@@ -329,11 +420,7 @@ export function AskedDialog({
                       Refund issued:{" "}
                     </span>
                     <span className="font-medium">
-                      {formatZeroAmount(
-                        singleFacts.blastRadius?.currency ??
-                          singleFacts.currency
-                      )}{" "}
-                      (no refund)
+                      {formatZeroAmount(singleCurrency)} (no refund)
                     </span>
                   </p>
                 ) : null}

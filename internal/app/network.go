@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"slices"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
@@ -49,26 +51,45 @@ func (r *Runtime) OnMerchantRetired(ctx context.Context, merchantID billing.Merc
 	return nil
 }
 
+// AddCustomerErasedHook registers idempotent cleanup to run after erasure commits.
+// Register the same hooks on each worker replica before starting workers.
+func (r *Runtime) AddCustomerErasedHook(fn func(context.Context, billing.MerchantID, billing.CustomerID) error) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.customerErasureMu.Lock()
+	defer r.customerErasureMu.Unlock()
+	r.customerErasureHooks = append(r.customerErasureHooks, fn)
+}
+
 // OnCustomerErased propagates a merchant customer erasure (customer.erased) to
-// the opt-in network layer so that merchant's customer_links row is revoked
-// (revoked_by='merchant_erased') and its provisioned_methods rows are marked
-// removed=true without affecting any other merchant. No-op when Network is disabled.
+// the opt-in network layer and any registered host erasure hooks.
 func (r *Runtime) OnCustomerErased(ctx context.Context, merchantID billing.MerchantID, customerID billing.CustomerID) error {
-	if !r.NetworkEnabled() || merchantID.IsZero() || customerID.IsZero() {
+	if r == nil || merchantID.IsZero() || customerID.IsZero() {
 		return nil
 	}
-	res, err := r.Network.HandleMerchantCustomerErased(ctx, merchantID, customerID)
-	if err != nil {
-		r.Log.ErrorContext(ctx, "network: customer erasure cleanup failed", logx.Err(err), "merchant_id", merchantID.String(), "customer_id", customerID.String())
-		return err
+	var errs []error
+	if r.NetworkEnabled() {
+		res, err := r.Network.HandleMerchantCustomerErased(ctx, merchantID, customerID)
+		if err != nil {
+			r.Log.ErrorContext(ctx, "network: customer erasure cleanup failed", logx.Err(err), "merchant_id", merchantID.String(), "customer_id", customerID.String())
+			errs = append(errs, err)
+		} else if res.LinksRevoked > 0 || res.ProvisionedMethodsMarkedRemoved > 0 {
+			r.Log.InfoContext(ctx, "network: cleaned up erased merchant customer",
+				"merchant_id", merchantID.String(),
+				"customer_id", customerID.String(),
+				"links_revoked", res.LinksRevoked,
+				"provisioned_methods_marked_removed", res.ProvisionedMethodsMarkedRemoved,
+			)
+		}
 	}
-	if res.LinksRevoked > 0 || res.ProvisionedMethodsMarkedRemoved > 0 {
-		r.Log.InfoContext(ctx, "network: cleaned up erased merchant customer",
-			"merchant_id", merchantID.String(),
-			"customer_id", customerID.String(),
-			"links_revoked", res.LinksRevoked,
-			"provisioned_methods_marked_removed", res.ProvisionedMethodsMarkedRemoved,
-		)
+	r.customerErasureMu.RLock()
+	hooks := slices.Clone(r.customerErasureHooks)
+	r.customerErasureMu.RUnlock()
+	for _, fn := range hooks {
+		if err := fn(ctx, merchantID, customerID); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

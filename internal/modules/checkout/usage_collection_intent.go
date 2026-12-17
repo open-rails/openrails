@@ -21,15 +21,19 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -79,11 +83,13 @@ type InvoiceCollectionHandler struct {
 	Verifier *MerchantCollectionAdapterBuilder
 	// Invoices settles a paid merchant invoice: its payment, number and
 	// fulfilment.
-	Invoices *invoices.Service
-	Config   intents.ModeView
-	Clock    clockwork.Clock
-	Policy   intents.BackoffPolicy
-	Log      *slog.Logger
+	Invoices    *invoices.Service
+	Config      intents.ModeView
+	Clock       clockwork.Clock
+	Policy      intents.BackoffPolicy
+	Log         *slog.Logger
+	Breaker     *psphealth.Breaker
+	PSPDisarmed func(uuid.UUID) bool
 }
 
 func NewInvoiceCollectionHandler(database *db.DB, charger *ScopedCharger, verifier *MerchantCollectionAdapterBuilder, bills *invoices.Service, cfg intents.ModeView, clock clockwork.Clock) *InvoiceCollectionHandler {
@@ -191,6 +197,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	}
 	if err != nil {
 		if errors.Is(err, rails.ErrCredentialsRejected) {
+			recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), true)
 			return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials")
 		}
 		// Nothing reached the provider: park without consuming the attempt.
@@ -238,6 +245,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return h.finalizeNotExecuted(ctx, intent, p, "instrument_changed", err.Error(), proof)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), true)
 		return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials", collectionEvidenceSubmittedAt, intents.SubmittedDBAtKey)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
@@ -275,6 +283,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 		return contradicted(err)
 	}
 	if err != nil {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("collection outcome unknown: " + err.Error())
 	}
 	rail := normalizeRail(res.Rail)
@@ -635,6 +644,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 	if err != nil {
 		return intents.AmbiguousWithEvidence("collection charged, but local settlement failed: "+err.Error(), evidence)
 	}
+	recordBreakerSuccess(ctx, h.Breaker, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID))
 	return intents.Succeeded(evidence)
 }
 
@@ -660,13 +670,17 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 	var action collection.Decision
 	var invoice *gen.BillingInvoice
 	classified := decline.ClassifyEvidence(answer)
+	recordBreakerVerdict(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), classified)
+	var nextHop *invoiceFailoverNext
+	var nextActionID uuid.UUID
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := h.DB.NewWithPgxTx(tx)
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
 		complete := func() error {
-			return intents.NewStore(h.DB.NewWithPgxTx(tx)).CompleteInvoiceCollection(ctx, intent, intents.TerminalWithEvidence("collection refused: "+failureCode, evidence), now)
+			return intents.NewStore(txdb).CompleteInvoiceCollection(ctx, intent, intents.TerminalWithEvidence("collection refused: "+failureCode, evidence), now)
 		}
 		if settled, err := invoicePaymentRecorded(ctx, q, intent, p); err != nil {
 			return err
@@ -681,30 +695,60 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 			return complete()
 		}
 		invoice = &row
-		policy, err := subscriptions.DunningPolicy(ctx, h.DB.NewWithPgxTx(tx))
+		if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, &classified); ferr != nil {
+			return ferr
+		} else if cand != nil {
+			nextHop = cand
+			groupID := cand.groupID
+			if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{
+				Answer:               answer,
+				TransactionID:        transactionID,
+				FailoverGroupID:      &groupID,
+				OutcomeCertainty:     billing.AttemptCertaintyDefinitive,
+				IntermediateFailover: true,
+			}, now); err != nil {
+				return err
+			}
+			if err := complete(); err != nil {
+				return err
+			}
+			var eerr error
+			nextActionID, eerr = h.enqueueInvoiceFailoverHop(ctx, txdb, intent, p, cand, now)
+			return eerr
+		}
+		policy, merchantTZ, err := subscriptions.DunningPolicyAndTimezone(ctx, txdb)
 		if err != nil {
 			return err
 		}
 		// One engine with renewals: the transient ladder, network advice and
 		// retries spaced from the decline, under the current policy.
 		c, _ := collection.CaseOf(row)
-		action, err = collection.Decline(policy, c, collection.Answer{Decline: classified, At: now, RetryAfter: classified.RetryAfter,
-			Customer: p.Initiator == charge.InitiatorCustomer})
+		pmID := p.PaymentMethodID
+		var pmPtr *uuid.UUID
+		if pmID != uuid.Nil {
+			pmPtr = &pmID
+		}
+		retryTZ, err := subscriptions.ResolveCustomerTimezone(ctx, q, intent.MerchantID, p.CustomerID, pmPtr, merchantTZ)
 		if err != nil {
 			return err
 		}
-		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Answer: answer, TransactionID: transactionID}, now); err != nil {
+		action, err = collection.Decline(policy, c, collection.Answer{Decline: classified, At: now, RetryAfter: classified.RetryAfter,
+			Customer: p.Initiator == charge.InitiatorCustomer, Timezone: retryTZ, JitterSeed: c.InvoiceID})
+		if err != nil {
+			return err
+		}
+		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Answer: answer, TransactionID: transactionID, OutcomeCertainty: billing.AttemptCertaintyDefinitive}, now); err != nil {
 			return err
 		}
 		failure := classified.Reason.Failure()
-		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal(), action.Case, now); err != nil {
+		if err := usage.DeclineCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal(), action.Case, now); err != nil {
 			return err
 		}
-		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
+		if err := ledger.ResolveWonReopened(ctx, txdb, intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
 		}
 		// The collection names its outcome: a replay records it once.
-		if err := queueCollectionOutcome(ctx, h.DB.NewWithPgxTx(tx), uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
+		if err := queueCollectionOutcome(ctx, txdb, uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
 			return err
 		}
 		return complete()
@@ -715,9 +759,17 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		}
 	}
 	if err != nil {
+		if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
+			h.Breaker.ReleaseProbe(intent.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
+		}
 		return intents.AmbiguousWithEvidence("collection refused, but local record failed: "+err.Error(), evidence)
 	}
-	if invoice != nil {
+	if nextHop != nil && nextActionID != uuid.Nil {
+		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
+		if len(nextHop.skipped) > 0 {
+			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
+		}
+	} else if invoice != nil {
 		logCollectionDecline(ctx, h.Log, p.InvoiceID, rail, &failureCode, classified, action)
 	}
 	return intents.TerminalWithEvidence("collection refused: "+failureCode, evidence)
@@ -738,16 +790,24 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 			return intents.Ambiguous("retain nonexecution proof: " + err.Error())
 		}
 	}
+	if code == "not_dispatched" {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), false)
+	} else if tok := consumeActionProbeToken(intent.ID); tok != 0 && h.Breaker != nil {
+		h.Breaker.ReleaseProbe(intent.MerchantID, p.Instrument.PSPID, tok)
+	}
 	evidence := map[string]any{collectionEvidenceNotExecuted: true, collectionEvidenceDeclined: false,
 		collectionEvidenceFailureCodeNotExecuted: code, collectionEvidenceFailureMsg: reason}
 	now := h.now()
+	var nextHop *invoiceFailoverNext
+	var nextActionID uuid.UUID
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := h.DB.NewWithPgxTx(tx)
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
 		complete := func() error {
-			return intents.NewStore(h.DB.NewWithPgxTx(tx)).CompleteInvoiceCollection(ctx, intent, intents.TerminalWithEvidence(reason, evidence), now)
+			return intents.NewStore(txdb).CompleteInvoiceCollection(ctx, intent, intents.TerminalWithEvidence(reason, evidence), now)
 		}
 		if settled, err := invoicePaymentRecorded(ctx, q, intent, p); err != nil {
 			return err
@@ -759,20 +819,221 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		} else if !owned {
 			return complete()
 		}
-		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
+		if code == "not_dispatched" {
+			if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, nil); ferr != nil {
+				return ferr
+			} else if cand != nil {
+				nextHop = cand
+				if err := complete(); err != nil {
+					return err
+				}
+				var eerr error
+				nextActionID, eerr = h.enqueueInvoiceFailoverHop(ctx, txdb, intent, p, cand, now)
+				return eerr
+			}
+		}
+		if err := usage.EndCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
 			return err
 		}
-		if err := ledger.ResolveWonReopened(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
+		if err := ledger.ResolveWonReopened(ctx, txdb, intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
 		}
 		return complete()
 	})
 	if err != nil {
+		if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
+			h.Breaker.ReleaseProbe(intent.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
+		}
 		// Only sealed custody can survive a failed local transaction. Never
 		// promote an arbitrary or stale outcome map to replayable proof.
 		return intents.Ambiguous("collection nonexecution could not commit: " + err.Error())
 	}
+	if nextHop != nil && nextActionID != uuid.Nil {
+		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
+		if len(nextHop.skipped) > 0 {
+			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
+		}
+	}
 	return intents.TerminalWithEvidence(reason, evidence)
+}
+
+type invoiceFailoverNext struct {
+	groupID uuid.UUID
+	cand    mitFailoverCandidate
+	method  gen.BillingPaymentMethod
+	binding custodians.FrozenBinding
+	skipped []failoverSkippedPSP
+}
+
+func (h *InvoiceCollectionHandler) prepareInvoiceFailoverHop(
+	ctx context.Context,
+	d *db.DB,
+	current gen.BillingAction,
+	p intents.InvoiceCollectionPayload,
+	verdict *decline.Result,
+) (*invoiceFailoverNext, error) {
+	if !p.Instrument.Proxied() || h.Verifier == nil {
+		return nil, nil
+	}
+	fc := loadPaymentFailoverConfig(ctx, d)
+	if fc == nil || !fc.Enabled || int(current.FailoverHop) >= fc.MaxHops {
+		return nil, nil
+	}
+	if p.Initiator == charge.InitiatorMerchant && !fc.AllowMIT {
+		return nil, nil
+	}
+	if verdict != nil && !decline.ShouldCascade(*verdict, merchantconfig.FailoverPolicyOf(fc)) {
+		return nil, nil
+	}
+	configuration := merchants.Of(h.DB)
+	if configuration == nil {
+		return nil, nil
+	}
+	q := d.Gen(ctx)
+	method, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{
+		MerchantID: current.MerchantID,
+		ID:         p.PaymentMethodID,
+	})
+	if err != nil || method.PspID != nil || !payments.Chargeable(method) {
+		return nil, nil
+	}
+	tried, err := triedPSPsInGroup(ctx, d, current.FailoverGroupID, p.Instrument.PSPID)
+	if err != nil {
+		return nil, err
+	}
+	ri := RoutingInput{Mode: models.PurchaseOneOff, Price: &models.Price{Currency: p.Currency}}
+	var cands []mitFailoverCandidate
+	var skipped []failoverSkippedPSP
+	if p.Initiator == charge.InitiatorCustomer {
+		cands, skipped, err = resolveCITInvoiceFailoverCandidates(ctx, d, configuration, h.Breaker, h.PSPDisarmed, fc, method, ri, tried)
+	} else {
+		cands, skipped, err = resolveMITFailoverCandidates(ctx, d, configuration, h.Breaker, h.PSPDisarmed, fc, method, p.Instrument.Mandate, charge.AgreementUnscheduled, ri, tried)
+	}
+	if err != nil || len(cands) == 0 {
+		return nil, err
+	}
+	deploymentURL := ""
+	if cfg := h.Verifier.effectiveConfig(); cfg != nil {
+		deploymentURL = cfg.HyperSwitch.APIBaseURL
+	}
+	for i, cand := range cands {
+		binding, bindErr := engineCollectionBinding(ctx, h.Verifier.Custodians, q, configuration, method, cand.PSPID, deploymentURL)
+		if bindErr != nil {
+			if cand.ProbeToken != 0 && h.Breaker != nil {
+				h.Breaker.ReleaseProbe(current.MerchantID, cand.PSPID, cand.ProbeToken)
+			}
+			continue
+		}
+		for j := i + 1; j < len(cands); j++ {
+			if cands[j].ProbeToken != 0 && h.Breaker != nil {
+				h.Breaker.ReleaseProbe(current.MerchantID, cands[j].PSPID, cands[j].ProbeToken)
+			}
+		}
+		groupID := current.ID
+		if current.FailoverGroupID != nil && *current.FailoverGroupID != uuid.Nil {
+			groupID = *current.FailoverGroupID
+		}
+		return &invoiceFailoverNext{
+			groupID: groupID,
+			cand:    cand,
+			method:  method,
+			binding: binding,
+			skipped: skipped,
+		}, nil
+	}
+	return nil, nil
+}
+
+func (h *InvoiceCollectionHandler) enqueueInvoiceFailoverHop(
+	ctx context.Context,
+	d *db.DB,
+	prev gen.BillingAction,
+	p intents.InvoiceCollectionPayload,
+	next *invoiceFailoverNext,
+	now time.Time,
+) (uuid.UUID, error) {
+	store := intents.NewStore(d)
+	lockedPrev, err := store.LockForFailover(ctx, prev.ID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if _, err := intents.CheckFailoverFence(lockedPrev); err != nil {
+		return uuid.Nil, err
+	}
+	rootKey, ok := intents.BaseFailoverIdempotencyKey(lockedPrev.IdempotencyKey, lockedPrev.FailoverHop)
+	if !ok {
+		return uuid.Nil, errors.New("invoice failover prior key invalid")
+	}
+	nextHop := lockedPrev.FailoverHop + 1
+	nextKey := intents.FailoverHopIdempotencyKey(rootKey, nextHop)
+
+	inst := payments.FreezeInstrument(next.method, next.cand.PSPID)
+	inst.Mandate = next.cand.Mandate
+	if next.cand.NetworkTransactionID != "" {
+		inst.NetworkTransactionID = next.cand.NetworkTransactionID
+	}
+	nextPayload := p
+	nextPayload.PaymentID = uuidutil.NewV7()
+	nextPayload.Rail = next.cand.Rail
+	nextPayload.Instrument = inst
+	nextPayload.CustodianBinding = next.binding
+	nextPayload.ProviderCustomerRef = ""
+
+	groupID := next.groupID
+	prevID := lockedPrev.ID
+	actor := ""
+	if lockedPrev.Actor != nil {
+		actor = *lockedPrev.Actor
+	}
+	enqueued, err := store.Enqueue(ctx, intents.EnqueueParams{
+		MerchantID:           lockedPrev.MerchantID,
+		Provider:             next.cand.Rail,
+		IntentType:           TypeInvoiceCollection,
+		CustomerID:           &p.CustomerID,
+		InvoiceID:            &p.InvoiceID,
+		PaymentMethodID:      &p.PaymentMethodID,
+		Amount:               &p.Amount,
+		Currency:             p.Currency,
+		PspID:                next.cand.PSPID,
+		Payload:              nextPayload,
+		IdempotencyKey:       nextKey,
+		NextAttemptAt:        now,
+		Origin:               intents.Origin(lockedPrev.Origin),
+		Actor:                actor,
+		OriginReason:         "invoice collection failover",
+		Inline:               p.Initiator == charge.InitiatorCustomer,
+		FailoverGroupID:      &groupID,
+		FailoverHop:          nextHop,
+		FailoverFromActionID: &prevID,
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	q := d.Gen(ctx)
+	bound, err := q.BindActionCollection(ctx, gen.BindActionCollectionParams{
+		MerchantID: lockedPrev.MerchantID,
+		ID:         enqueued.ID,
+		CustomerID: p.CustomerID,
+		InvoiceID:  &p.InvoiceID,
+		Amount:     p.Amount,
+		Currency:   p.Currency,
+		Now:        now,
+	})
+	if err != nil || bound != 1 {
+		return uuid.Nil, errors.Join(err, fmt.Errorf("bind failover invoice collection %s", p.InvoiceID))
+	}
+	n, err := q.AdvanceInvoiceActionCollection(ctx, gen.AdvanceInvoiceActionCollectionParams{
+		MerchantID:      lockedPrev.MerchantID,
+		ID:              p.InvoiceID,
+		OperationID:     enqueued.ID,
+		PspID:           next.cand.PSPID,
+		PrevOperationID: prevID,
+		Now:             now,
+	})
+	if err != nil || n != 1 {
+		return uuid.Nil, errors.Join(err, fmt.Errorf("advance failover invoice collection %s", p.InvoiceID))
+	}
+	return enqueued.ID, nil
 }
 
 // logCollectionDecline names the bucket and its consequence on every
@@ -850,6 +1111,10 @@ func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.Billing
 	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID, a.InvoiceID = p.Amount, p.Currency, &p.PaymentMethodID, &in.ID, &p.InvoiceID
 	a.TokenType = payments.DefaultTokenType(rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
+	if a.FailoverGroupID == nil {
+		a.FailoverGroupID = in.FailoverGroupID
+	}
+	a.AttemptIndex = int(in.FailoverHop)
 	return payments.RecordAttempt(ctx, q, a)
 }
 

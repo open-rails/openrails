@@ -147,14 +147,16 @@ const (
 // stored in Vault under tax_providers/<key>. Credentials report presence only;
 // secret values are write-only and never returned.
 type TaxProviderConfig struct {
-	Key         string                   `json:"key"`
-	Kind        TaxProviderKind          `json:"kind"`
-	Environment Environment              `json:"environment"`
-	Settings    map[string]any           `json:"settings"`
-	Credentials map[string]PSPCredential `json:"credentials"`
-	Active      bool                     `json:"active"`
-	Archived    bool                     `json:"archived"`
-	Revision    int64                    `json:"revision"`
+	// ApplicationStatus appears on edits, where Revision names the saved revision.
+	ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
+	Key               string                         `json:"key"`
+	Kind              TaxProviderKind                `json:"kind"`
+	Environment       Environment                    `json:"environment"`
+	Settings          map[string]any                 `json:"settings"`
+	Credentials       map[string]PSPCredential       `json:"credentials"`
+	Active            bool                           `json:"active"`
+	Archived          bool                           `json:"archived"`
+	Revision          int64                          `json:"revision"`
 }
 
 // SetTaxProviderParams creates or updates one merchant-owned external tax

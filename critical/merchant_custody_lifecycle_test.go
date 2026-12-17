@@ -33,15 +33,16 @@ import (
 // The vendor fixture owns collected intents, durable cards and conversion
 // idempotency. The separate NMI journal owns actual gateway debit evidence.
 type merchantBT struct {
-	mu            sync.Mutex
-	server        *httptest.Server
-	intents       map[string]basistheory.TokenIntent
-	tokens        map[string]basistheory.CardToken
-	conversions   int
-	deletions     int
-	dropSaleReply bool
-	gateway       http.RoundTripper
-	stripeGateway http.RoundTripper
+	mu                        sync.Mutex
+	server                    *httptest.Server
+	intents                   map[string]basistheory.TokenIntent
+	tokens                    map[string]basistheory.CardToken
+	conversions               int
+	deletions                 int
+	dropSaleReply             bool
+	omitSaleDestinationStatus bool
+	gateway                   http.RoundTripper
+	stripeGateway             http.RoundTripper
 	// numbers are the card numbers held behind intents and tokens; absent
 	// is 4242424242424242.
 	numbers map[string]string
@@ -290,13 +291,19 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 		if drop {
 			b.dropSaleReply = false
 		}
+		omitStatus := b.omitSaleDestinationStatus && r.Form.Get("type") == "sale"
+		if omitStatus {
+			b.omitSaleDestinationStatus = false
+		}
 		b.mu.Unlock()
 		if drop {
 			_, _ = io.Copy(io.Discard, response.Body)
 			http.Error(w, "gateway response lost", 502)
 			return
 		}
-		w.Header().Set("BT-PROXY-DESTINATION-STATUS", "200")
+		if !omitStatus {
+			w.Header().Set("BT-PROXY-DESTINATION-STATUS", "200")
+		}
 		w.Header().Set("Content-Type", "application/x-www-form-urlencoded")
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
@@ -337,9 +344,17 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 			Containers []string          `json:"containers"`
 			Metadata   map[string]string `json:"metadata"`
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID == "" || r.Header.Get("BT-IDEMPOTENCY-KEY") == "" {
+		idemKey := r.Header.Get("BT-IDEMPOTENCY-KEY")
+		if json.NewDecoder(r.Body).Decode(&body) != nil || idemKey == "" {
 			w.WriteHeader(400)
 			return
+		}
+		if body.ID == "" {
+			if reply, ok := b.replies["tok:"+idemKey]; ok {
+				_, _ = w.Write(reply)
+				return
+			}
+			body.ID = uuid.NewString()
 		}
 		if saved, ok := b.tokens[body.ID]; ok {
 			_ = json.NewEncoder(w).Encode(saved)
@@ -356,7 +371,9 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 			b.numbers[body.ID] = number
 		}
 		b.conversions++
-		_ = json.NewEncoder(w).Encode(saved)
+		reply, _ := json.Marshal(saved)
+		b.replies["tok:"+idemKey] = reply
+		_, _ = w.Write(reply)
 	case strings.HasPrefix(r.URL.Path, "/tokens/"):
 		id := strings.TrimPrefix(r.URL.Path, "/tokens/")
 		saved, ok := b.tokens[id]

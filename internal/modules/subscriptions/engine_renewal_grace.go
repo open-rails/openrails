@@ -44,7 +44,7 @@ const EngineAuthenticationWindow = time.Hour
 // merchant's own account or request: no dunning, access by the held-renewal
 // policy, and no send before retryAt (nil: the schedule stands). The caller
 // owns the transaction and subscription lock.
-func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, retryAt *time.Time, _ bool) error {
+func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, retryAt *time.Time) error {
 	if sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
 		return nil
 	}

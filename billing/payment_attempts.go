@@ -3,6 +3,7 @@ package billing
 import (
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -69,6 +70,14 @@ type PaymentAttempt struct {
 	// (empty where the provider links its own, as Stripe does).
 	MandateID                *MandateID `json:"mandate_id"`
 	SentInitialTransactionID string     `json:"sent_initial_transaction_id"`
+	// FailoverGroupID links attempts belonging to one cascading failover chain.
+	FailoverGroupID *uuid.UUID `json:"failover_group_id"`
+	// AttemptIndex is the zero-based position of this attempt within its failover chain.
+	AttemptIndex int `json:"attempt_index"`
+	// FailoverFromAttemptID is the prior attempt whose refusal triggered this attempt.
+	FailoverFromAttemptID *PaymentAttemptID `json:"failover_from_attempt_id"`
+	// OutcomeCertainty records whether the outcome is definitive, pre_dispatch_refused, or unknown.
+	OutcomeCertainty AttemptCertainty `json:"outcome_certainty"`
 }
 
 // PaymentAttemptListParams selects attempts, newest first; every field is
@@ -79,27 +88,28 @@ type PaymentAttempt struct {
 // ones are absent.
 type PaymentAttemptListParams struct {
 	PageRequest
-	IDs            []PaymentAttemptID `form:"ids,comma"`
-	Kind           []string           `form:"kind,comma"`
-	Owner          []string           `form:"owner,comma"`
-	Outcome        []AttemptOutcome   `form:"outcome,comma"`
-	DeclineCause   []DeclineCause     `form:"decline_cause,comma"`
-	Reason         []string           `form:"reason,comma"`
-	ResponseCode   []string           `form:"response_code,comma"`
-	CardEntry      []string           `form:"card_entry,comma"`
-	Source         []string           `form:"source,comma"`
-	ObservedVia    []string           `form:"observed_via,comma"`
-	AVSResult      []string           `form:"avs_result,comma"`
-	CVVResult      []string           `form:"cvv_result,comma"`
-	PSPID          PSPID              `form:"psp_id"`
-	CustomerID     CustomerID         `form:"customer_id"`
-	PaymentID      PaymentID          `form:"payment_id"`
-	InvoiceID      InvoiceID          `form:"invoice_id"`
-	SubscriptionID SubscriptionID     `form:"subscription_id"`
-	RenewalDueAt   time.Time          `form:"renewal_due_at"`
-	TransactionID  []string           `form:"transaction_id,comma"`
-	From           time.Time          `form:"from"`
-	To             time.Time          `form:"to"`
+	IDs             []PaymentAttemptID `form:"ids,comma"`
+	Kind            []string           `form:"kind,comma"`
+	Owner           []string           `form:"owner,comma"`
+	Outcome         []AttemptOutcome   `form:"outcome,comma"`
+	DeclineCause    []DeclineCause     `form:"decline_cause,comma"`
+	Reason          []string           `form:"reason,comma"`
+	ResponseCode    []string           `form:"response_code,comma"`
+	CardEntry       []string           `form:"card_entry,comma"`
+	Source          []string           `form:"source,comma"`
+	ObservedVia     []string           `form:"observed_via,comma"`
+	AVSResult       []string           `form:"avs_result,comma"`
+	CVVResult       []string           `form:"cvv_result,comma"`
+	PSPID           PSPID              `form:"psp_id"`
+	CustomerID      CustomerID         `form:"customer_id"`
+	PaymentID       PaymentID          `form:"payment_id"`
+	InvoiceID       InvoiceID          `form:"invoice_id"`
+	SubscriptionID  SubscriptionID     `form:"subscription_id"`
+	FailoverGroupID *uuid.UUID         `form:"failover_group_id"`
+	RenewalDueAt    time.Time          `form:"renewal_due_at"`
+	TransactionID   []string           `form:"transaction_id,comma"`
+	From            time.Time          `form:"from"`
+	To              time.Time          `form:"to"`
 }
 
 // Renewal is one paid period that came due and what its attempts decided: a

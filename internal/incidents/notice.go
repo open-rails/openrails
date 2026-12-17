@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -29,6 +30,7 @@ type NoticeArgs struct {
 	Episode    int32      `json:"episode"`
 	Severity   string     `json:"severity"`
 	State      string     `json:"state"`
+	GroupCycle int64      `json:"group_cycle,omitempty"`
 }
 
 func (NoticeArgs) Kind() string { return NoticeKind }
@@ -71,6 +73,16 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 		return nil
 	}
 	args := NoticeArgs{MerchantID: after.MerchantID, IncidentID: after.ID, Episode: after.Episode, Severity: after.Severity, State: after.State}
+	if t, _ := Lookup(after.Type); t.Grouped {
+		cycle, err := changeNoticeGroup(ctx, q, after)
+		if err != nil {
+			return err
+		}
+		args.GroupCycle = cycle
+		if !is && after.State == StateOpen {
+			args.State = StateResolved
+		}
+	}
 	// A process that binds no River (an operator command) tells no one; the
 	// next episode's notice withdraws this one's.
 	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
@@ -89,6 +101,37 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	}
 	return hostevents.Record(ctx, q, hostevents.Fact{MerchantID: *after.MerchantID, EventType: string(event), SubjectType: "incident",
 		SubjectID: after.ID, OccurredAt: after.UpdatedAt, Data: data, DedupeKey: key})
+}
+
+// changeNoticeGroup records the group's zero-to-open transition where the
+// incident changes, while serializing decisions about the same group.
+func changeNoticeGroup(ctx context.Context, q *gen.Queries, row gen.BillingIncident) (int64, error) {
+	if err := q.LockNotice(ctx, noticeLockKey(row, row.Episode)); err != nil {
+		return 0, err
+	}
+	group, err := q.GetIncidentNoticeGroup(ctx, gen.GetIncidentNoticeGroupParams{
+		MerchantID: *row.MerchantID, Type: row.Type, PspID: row.PspID,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	current, err := q.IncidentGroup(ctx, gen.IncidentGroupParams{MerchantID: row.MerchantID, Type: row.Type, PspID: row.PspID})
+	if err != nil {
+		return 0, err
+	}
+	open := current.Open > 0
+	if group.Cycle > 0 && group.Open == open {
+		return group.Cycle, nil
+	}
+	if group.Cycle == 0 || open {
+		group.Cycle++
+		group.OpenedAt = row.UpdatedAt
+	}
+	err = q.SetIncidentNoticeGroup(ctx, gen.SetIncidentNoticeGroupParams{
+		MerchantID: *row.MerchantID, Type: row.Type, PspID: row.PspID,
+		Cycle: group.Cycle, OpenedAt: group.OpenedAt, Open: open,
+	})
+	return group.Cycle, err
 }
 
 // resetNoticeEndpoints closes the merchant's notice circuits and wakes its

@@ -210,9 +210,15 @@ func sentinelRefusal(err error) *api.APIError {
 	switch {
 	// Configuration & infrastructure availability.
 	case errors.Is(err, merchantdocs.ErrUnavailable):
-		out := api.Coded(billing.CodeServiceUnavailable, "merchant configuration is unavailable").WithCause(err)
+		message := "merchant configuration is unavailable"
+		if errors.Is(err, merchantdocs.ErrWriteUncertain) {
+			message = merchantdocs.ErrWriteUncertain.Error()
+		}
+		out := api.Coded(billing.CodeServiceUnavailable, message).WithCause(err)
 		out.RetryAfter = merchantdocs.UnavailableRetryAfter
 		return out
+	case errors.Is(err, merchantdocs.ErrWriteUncertain):
+		return api.Coded(billing.CodeResourceConflict, merchantdocs.ErrWriteUncertain.Error())
 	case errors.Is(err, deploymentdocs.ErrReadOnly):
 		return api.Coded(billing.CodeDeploymentConfigReadOnly, err.Error())
 	case errors.Is(err, deploymentdocs.ErrUnavailable):

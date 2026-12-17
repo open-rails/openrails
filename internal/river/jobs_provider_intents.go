@@ -132,7 +132,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 			delay, done = heldWake(row, now)
 			return nil
 		}
-		// The next attempt is on business time, a lease on the database's.
+		// The next attempt is on business time, leases and release slots on the database's.
 		if delay, err = operationWait(ctx, store, row, now); err != nil || delay > 0 {
 			return err
 		}
@@ -223,18 +223,17 @@ func heldWake(row gen.BillingAction, now time.Time) (time.Duration, bool) {
 	return row.ExpiresAt.Sub(now), false
 }
 
-// operationWait is how long row's operation waits: until its next attempt,
-// on business time, and while a lease holds it (an executor's, or on a
-// pending one a producer's), on the database's clock.
+// operationWait waits until the next attempt on business time and until any
+// lease or release slot on the database's clock.
 func operationWait(ctx context.Context, store *intents.Store, row gen.BillingAction, now time.Time) (time.Duration, error) {
 	wait := row.NextAttemptAt.Sub(now)
 	if row.Status == intents.StatusInFlight {
 		wait = 0
 	}
-	if row.LeaseExpiresAt == nil {
+	if row.LeaseExpiresAt == nil && row.DispatchAt == nil {
 		return max(wait, 0), nil
 	}
-	left, err := store.LeaseLeft(ctx, row.ID)
+	left, err := store.DispatchWait(ctx, row.ID)
 	if err != nil {
 		return 0, err
 	}

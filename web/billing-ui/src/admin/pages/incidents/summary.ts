@@ -784,6 +784,17 @@ export function formatBlastRefundAmount(facts: IncidentFacts): string | null {
   return formatRefundableTotals(facts.refundableTotals)
 }
 
+export function formatBlastCreditAmount(facts: IncidentFacts): string | null {
+  const br = facts.blastRadius
+  if (!br) return null
+  const amount = parsePositiveNativeBigInt(br.overlapNetTotal)
+  const currency = br.currency ?? facts.currency
+  if (amount > 0n && currency) {
+    return formatStoredAmount(amount.toString(), currency)
+  }
+  return null
+}
+
 export function formatAfterCancelGap(
   chargedAt?: string,
   canceledAt?: string
@@ -843,6 +854,10 @@ export interface AggregateBlastRadius {
   totalBilledByCurrency: Record<string, bigint>
   recommendedRefundByCurrency: Record<string, bigint>
   refundableChargeCount: number
+  overlapNetByCurrency: Record<string, bigint>
+  refundable180dByCurrency: Record<string, bigint>
+  refundable180dCount: number
+  nonRefundableOlderByCurrency: Record<string, bigint>
 }
 
 function addCurrencyBigInt(
@@ -860,8 +875,12 @@ export function aggregateBlastRadius(
 ): AggregateBlastRadius {
   const totalBilledByCurrency: Record<string, bigint> = {}
   const recommendedRefundByCurrency: Record<string, bigint> = {}
+  const overlapNetByCurrency: Record<string, bigint> = {}
+  const refundable180dByCurrency: Record<string, bigint> = {}
+  const nonRefundableOlderByCurrency: Record<string, bigint> = {}
   let itemCount = 0
   let refundableChargeCount = 0
+  let refundable180dCount = 0
 
   for (const record of records) {
     if (!record) continue
@@ -882,6 +901,22 @@ export function aggregateBlastRadius(
       refundableChargeCount += facts.blastRadius.refundableCharges.filter(
         (c) => c.refundable
       ).length
+      addCurrencyBigInt(
+        overlapNetByCurrency,
+        currency,
+        parsePositiveNativeBigInt(facts.blastRadius.overlapNetTotal)
+      )
+      addCurrencyBigInt(
+        refundable180dByCurrency,
+        currency,
+        parsePositiveNativeBigInt(facts.blastRadius.refundable180dTotal)
+      )
+      refundable180dCount += facts.blastRadius.refundable180dCount ?? 0
+      addCurrencyBigInt(
+        nonRefundableOlderByCurrency,
+        currency,
+        parsePositiveNativeBigInt(facts.blastRadius.nonRefundableOlderTotal)
+      )
     } else if (facts.refundableTotals) {
       itemCount += 1
       for (const [currency, amount] of Object.entries(facts.refundableTotals)) {
@@ -899,6 +934,10 @@ export function aggregateBlastRadius(
     totalBilledByCurrency,
     recommendedRefundByCurrency,
     refundableChargeCount,
+    overlapNetByCurrency,
+    refundable180dByCurrency,
+    refundable180dCount,
+    nonRefundableOlderByCurrency,
   }
 }
 
@@ -1085,10 +1124,10 @@ const AUDIENCE_PREFIX_RE =
   /^(?:The merchant's operator|The deployment's operator|Engineering):\s*/i
 
 const PAREN_ACTION_CODE_RE =
-  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription|soft_delete_subscription|confirm_sale|release_sale)\)/g
+  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|credit_and_takeover|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription|soft_delete_subscription|confirm_sale|release_sale)\)/g
 
 const INLINE_ACTION_CODE_RE =
-  /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|end_subscription|soft_delete_subscription)\b/g
+  /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|credit_and_takeover|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|end_subscription|soft_delete_subscription)\b/g
 
 const END_REASON_PAREN_RE =
   /\bafter cancellation \((user|merchant|dunning_exhausted|unpaid_cutoff|provider_ended|chargeback|refund|upgrade|abandoned|unknown)\)/gi

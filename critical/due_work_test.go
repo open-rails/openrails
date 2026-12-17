@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -27,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -475,6 +477,35 @@ func TestDueWork(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, accessEndedNotices(t, w, customer), "the access-ended pass records no end of an erased customer's")
 		}
+
+		erasure := loggedFacts(t, w, erasedEvent)
+		require.Len(t, erasure, 1)
+		w.clock.advanceTo(time.UnixMicro(erasure[0].Sequence).Add(91 * 24 * time.Hour))
+		_, err = eventlog.Prune(t.Context(), database, w.clock.Now(), 1000)
+		require.NoError(t, err)
+		require.Empty(t, loggedFacts(t, w, erasedEvent))
+
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		require.NoError(t, err)
+		grant := func(key string) billing.EntitlementGrantID {
+			t.Helper()
+			granted, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(key))
+			require.NoError(t, err)
+			require.Len(t, granted, 1)
+			return granted[0].ID
+		}
+		revoked := grant("grant-to-revoke")
+		w.clock.Advance(time.Minute)
+		_, err = w.alpha.Entitlements().Revoke(t.Context(), revoked, billing.RevokeEntitlementGrantParams{Reason: "Comp withdrawn"})
+		require.NoError(t, err)
+		beforeLapse := accessEndedNotices(t, w, customer)
+		assert.Zero(t, beforeLapse, "revocation records no access end for the erased customer after cleanup")
+
+		grant("grant-to-lapse")
+		w.clock.Advance(2 * time.Hour)
+		_, err = repair.Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		require.Equal(t, beforeLapse, accessEndedNotices(t, w, customer), "a lapse records no access end for the erased customer after cleanup")
 	})
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {

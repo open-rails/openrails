@@ -78,7 +78,11 @@ func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error)
 		params.Instrument = toEngineInstrument(p.Instrument)
 		params.AmountMinor = p.AmountMinor
 		params.Currency = p.Renewal.Currency
-		if in.ID != subscriptions.SubscriptionCollectionOperationID(in.MerchantID, *in.PspID, p) {
+		expectedID := subscriptions.SubscriptionCollectionOperationID(in.MerchantID, *in.PspID, p)
+		if in.FailoverHop > 0 && in.FailoverGroupID != nil {
+			expectedID = FailoverHopOperationID(*in.FailoverGroupID, in.FailoverHop)
+		}
+		if in.ID != expectedID {
 			return params, errors.New("renewal operation id does not name its obligation")
 		}
 		renewal, err := subscriptions.NewStripeRenewal(p)
@@ -91,7 +95,11 @@ func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error)
 		if err != nil {
 			return params, err
 		}
-		if in.ID != InvoiceCollectionOperationID(in.MerchantID, *in.PspID, p.InvoiceID, in.IdempotencyKey) {
+		expectedID := InvoiceCollectionOperationID(in.MerchantID, *in.PspID, p.InvoiceID, in.IdempotencyKey)
+		if in.FailoverHop > 0 && in.FailoverGroupID != nil {
+			expectedID = FailoverHopOperationID(*in.FailoverGroupID, in.FailoverHop)
+		}
+		if in.ID != expectedID {
 			return params, errors.New("invoice collection operation id does not name its obligation")
 		}
 		inst := toEngineInstrument(p.Instrument)

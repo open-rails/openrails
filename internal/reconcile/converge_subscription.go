@@ -111,7 +111,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, _ *slog.Logge
 		if mcErr != nil {
 			return out, fmt.Errorf("converge subscription %s: load merchant context: %w", sub.ID, mcErr)
 		}
-		mc.Policy = subscriptionderive.LoadDunningPolicy(ctx, database)
+		mc.ApplyMerchantConfig(ctx, database)
 		mc.Controls.EvidenceFloor = floor.UTC()
 		opts.MerchantContext = mc
 	}

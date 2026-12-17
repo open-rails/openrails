@@ -48,14 +48,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 	if set.Rejected == nil {
 		set.Rejected = map[string]string{}
 	}
-	rejectCodes := map[string]pspRejectionCode{}
 	reject := func(path, why string) { set.Rejected[path] = why }
-	rejectTyped := func(path, why string, code pspRejectionCode) {
-		set.Rejected[path] = why
-		if code != pspRejectNone {
-			rejectCodes[path] = code
-		}
-	}
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		merchantEnv := billing.MerchantEnvironmentLive
@@ -114,7 +107,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				activeShippingKey = key
 			}
 		}
-		if err := s.syncPlatformCustody(ctx, q, id, set, rejectTyped); err != nil {
+		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
 			return err
 		}
 		rows, err := q.ListPSPsForMerchant(ctx, id.UUID())
@@ -143,7 +136,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 			// Refused before any label moves: an account another merchant
 			// owns never costs this merchant's PSP its label.
 			if err := s.AssertPSPUnowned(ctx, q, id.UUID(), p.Rail, p.Environment, p.AccountID); errors.Is(err, ErrPSPOwnedByAnotherMerchant) {
-				rejectTyped(merchantdocs.PSPDoc(key), "the account belongs to another merchant's PSP", pspRejectOwnership)
+				reject(merchantdocs.PSPDoc(key), "the account belongs to another merchant's PSP")
 				continue
 			} else if err != nil {
 				return err
@@ -162,7 +155,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 			}
 			candidates[docIdentity(p)] = append(candidates[docIdentity(p)], key)
 		}
-		labels := oneLabelPerAccount(rows, candidates, rejectTyped)
+		labels := oneLabelPerAccount(rows, candidates, reject)
 		accepted := slices.Sorted(maps.Values(labels))
 		if err := moveLabels(ctx, s.Log, q, id, rows, labels, set.PSPs); err != nil {
 			return err
@@ -174,7 +167,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				return err
 			}
 			if why != "" {
-				rejectTyped(merchantdocs.PSPDoc(key), why, pspRejectOwnership)
+				reject(merchantdocs.PSPDoc(key), why)
 				continue
 			}
 			if p.Archived {
@@ -209,7 +202,6 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 	if len(set.Rejected) == 0 {
 		set.Rejected = nil
 	}
-	s.cache.setPSPRejections(id, rejectCodes)
 	s.InvalidateCache(id)
 	return keepServed(previous, set), nil
 }
@@ -229,7 +221,7 @@ func rowIdentity(row gen.BillingPsp) pspIdentity {
 // oneLabelPerAccount keeps one label for each declared account: the label
 // already holding it, else the first. Every other label declaring it is
 // refused: an account is one PSP.
-func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]string, reject func(path, why string, code pspRejectionCode)) map[pspIdentity]string {
+func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]string, reject func(path, why string)) map[pspIdentity]string {
 	held := map[pspIdentity]string{}
 	for _, row := range rows {
 		if row.SupersededAt == nil {
@@ -247,7 +239,7 @@ func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]stri
 		labels[identity] = winner
 		for _, key := range keys {
 			if key != winner {
-				reject(merchantdocs.PSPDoc(key), fmt.Sprintf("%s account %s is already declared as psps/%s; an account is one PSP", identity.rail, identity.account, winner), pspRejectOwnership)
+				reject(merchantdocs.PSPDoc(key), fmt.Sprintf("%s account %s is already declared as psps/%s; an account is one PSP", identity.rail, identity.account, winner))
 			}
 		}
 	}

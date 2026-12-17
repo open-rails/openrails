@@ -1450,6 +1450,8 @@ func dunningToCollectionCase(dc DerivedDunningCase) collection.Case {
 		Wait:              dc.Wait,
 		EndsAt:            cloneTimePtr(dc.EndsAt),
 		ResumedAt:         cloneTimePtr(dc.ResumedAt),
+		RetryReason:       dc.RetryReason,
+		ScheduledWindow:   dc.ScheduledWindow,
 	}
 }
 

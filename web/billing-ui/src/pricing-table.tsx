@@ -63,11 +63,13 @@ export interface PricingTableProps {
   signedIn?: boolean
   /** Optional pre-loaded attached customer discounts (overrides `/me/discounts`). */
   customerDiscounts?: readonly CustomerDiscount[]
-  /** Optional pre-loaded prepaid credit balances (overrides `/me/account`). */
-  creditBalances?: readonly CreditBalance[]
   appearance?: BillingAppearance
   className?: string
 }
+
+// Offers show the price before credit: only checkout knows which balances a
+// product and checkout origin may draw, so it prices credit. No account read.
+const NO_CREDIT: readonly CreditBalance[] = []
 
 type BillingCadence = "monthly" | "annual" | "other"
 
@@ -217,7 +219,6 @@ export function PricingTable({
   highlightedProductKey,
   signedIn,
   customerDiscounts,
-  creditBalances,
   appearance,
   className,
 }: PricingTableProps) {
@@ -230,7 +231,7 @@ export function PricingTable({
   const buyerPricing = useOptionalBuyerPricingContext({
     signedIn,
     discountsOverride: customerDiscounts,
-    creditBalancesOverride: creditBalances,
+    creditBalancesOverride: NO_CREDIT,
   })
   const { pricing, loading, error, refetch } = usePublicPricing(merchantSlug, {
     baseUrl,
@@ -394,11 +395,9 @@ export function PricingTable({
                               amount: price.amount,
                               currency: price.currency,
                               recurring: price.billing_type === "recurring",
-                              isCredit: Boolean(product.credit_grant?.amount),
                             },
                             {
                               discounts: buyerPricing.discounts,
-                              creditBalances: buyerPricing.creditBalances,
                               scales,
                               minorScales,
                             }
@@ -427,16 +426,11 @@ export function PricingTable({
                       const isFiniteDiscount =
                         adjustment?.discount != null &&
                         adjustment.discount.discount.duration !== "forever"
-                      const hasCreditApplied = adjustment?.credit != null
                       const adjustedCadenceText =
-                        isAdjusted &&
-                        isRecurring &&
-                        (isFiniteDiscount || hasCreditApplied)
+                        isAdjusted && isRecurring && isFiniteDiscount
                           ? formatFirstPeriodQualifier(
                               price,
-                              isFiniteDiscount && !hasCreditApplied
-                                ? adjustment!.discount!.discount
-                                : null,
+                              adjustment!.discount!.discount,
                               m
                             )
                           : cadenceText
@@ -451,21 +445,7 @@ export function PricingTable({
                             ) ?? amountText)
                           : amountText
                       const showThenLine =
-                        isAdjusted &&
-                        isRecurring &&
-                        (isFiniteDiscount || hasCreditApplied)
-                      const creditIndicatorText = adjustment?.credit
-                        ? t("pricing.creditApplied", {
-                            amount:
-                              formatMoney(
-                                adjustment.credit.creditApplied,
-                                price.currency,
-                                scales,
-                                locale
-                              ) ??
-                              `${adjustment.credit.creditApplied} ${price.currency}`,
-                          })
-                        : null
+                        isAdjusted && isRecurring && isFiniteDiscount
                       const seats =
                         price.quantity && price.quantity.max > 1
                           ? t("pricing.seatsRange", {
@@ -534,14 +514,6 @@ export function PricingTable({
                                 amount: renewalAfterAmount,
                                 cadence: cadenceText,
                               })}
-                            </p>
-                          ) : null}
-                          {creditIndicatorText ? (
-                            <p
-                              data-testid="pricing-credit-indicator"
-                              className="text-xs font-medium text-muted-foreground tabular-nums"
-                            >
-                              {creditIndicatorText}
                             </p>
                           ) : null}
                           {seats ? (

@@ -236,17 +236,52 @@ func accountingDays(t *testing.T) {
 		day.AddDate(0, 0, 1).UTC().Format(time.RFC3339): 0,
 	}, cash, "the sale counts on its local day")
 
-	// Usage at the same instant folds into the same local day.
-	pricedMeter(t, a.alphaRemote, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(100), DivideBy: 1}})
-	settleUsage(t, a.alphaRemote, newStream(), usageInput(billing.CustomerID(uuid.MustParse(a.alice.ID)), "late-night-work", 2))
-	units := map[string]int64{}
-	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"usage_units"}, By: []string{"time"}, Grain: "day", Range: q.Range}) {
-		units[fmt.Sprint(row["time"])] = whole(t, row["usage_units"])
+	// Read both actual hours, from the aggregate and by invoker.
+	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	usageMeter(t, a.alpha, 200_000)
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		CustomerID: customer, Currency: "USD", Amount: "5", Source: "critical", SourceID: "hourly-usage",
+	}})
+	require.NoError(t, err)
+	midday := usageInput(customer, "midday-work", 1)
+	midday.Timestamp = day.Add(12*time.Hour + 15*time.Minute)
+	late := usageInput(customer, "late-night-work", 1)
+	late.Timestamp = sold
+	require.Empty(t, createEvents(t, a.alpha, midday, late).Refused)
+	a.clock.Advance(time.Minute)
+	query := billing.QueryMetricsParams{Measures: []string{"usage_units", "usage_charged"}, By: []string{"time"}, Grain: "hour",
+		Range:   &billing.MetricsRange{From: day.Format(time.RFC3339), To: day.AddDate(0, 0, 1).Format(time.RFC3339)},
+		Filters: map[string][]string{"currency": {"USD"}}}
+	checkHours := func(t *testing.T, q billing.QueryMetricsParams) {
+		t.Helper()
+		nonzero := map[string][2]int64{}
+		for _, row := range metricTable(t, a.alpha, q) {
+			units, charged := whole(t, row["usage_units"]), whole(t, row["usage_charged"])
+			if units != 0 || charged != 0 {
+				nonzero[fmt.Sprint(row["time"])] = [2]int64{units, charged}
+			}
+		}
+		require.Equal(t, map[string][2]int64{
+			day.Add(12 * time.Hour).UTC().Format(time.RFC3339): {1, 200_000},
+			day.Add(23 * time.Hour).UTC().Format(time.RFC3339): {1, 200_000},
+		}, nonzero)
 	}
-	require.Equal(t, map[string]int64{
-		day.UTC().Format(time.RFC3339):                  1,
-		day.AddDate(0, 0, 1).UTC().Format(time.RFC3339): 0,
-	}, units, "usage at 23:30 counts on its local day")
+	t.Run("hourly-history", func(t *testing.T) { checkHours(t, query) })
+	t.Run("hourly-by-invoker", func(t *testing.T) {
+		invoker := query
+		invoker.Filters = map[string][]string{"currency": {"USD"}, "invoker": {customer.String()}}
+		checkHours(t, invoker)
+	})
+	t.Run("hourly-after-rollup", func(t *testing.T) {
+		ageUsage(t, a.world, "id IN ('midday-work', 'late-night-work')", 2*time.Minute)
+		rollUp(t, a.world)
+		require.EqualValues(t, 2, rolledSums(t, a.world).Requests)
+		checkHours(t, query)
+	})
+	query.Grain = "day"
+	usage := only(t, metricTable(t, a.alpha, query))
+	require.EqualValues(t, 2, whole(t, usage["usage_units"]))
+	require.EqualValues(t, 400_000, whole(t, usage["usage_charged"]))
 }
 
 // Alice buys a $10 daily membership and four $100 invoices: one refunded $30,
@@ -758,17 +793,15 @@ func rebillNumberRetention(t *testing.T) {
 		a.clock.advanceTo(due2)
 	}
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	eventually(t, func() bool {
-		curA, errA := a.alpha.Subscriptions().Get(t.Context(), subA.ID)
-		curB, errB := a.alpha.Subscriptions().Get(t.Context(), subB.ID)
-		return errA == nil && errB == nil &&
-			curA.Dunning != nil && curA.Dunning.NextRetryAt != nil &&
-			curB.Dunning != nil && curB.Dunning.NextRetryAt != nil
-	}, 20*time.Second, 20*time.Millisecond, "both 2nd renewals decline and schedule dunning retry")
+	retryA := scheduledRenewalRetry(t, a, subA.ID, 1)
+	retryB := scheduledRenewalRetry(t, a, subB.ID, 1)
 
 	p.core.SetDecline("4242", "")
 	p.core.SetDecline("4243", "stolen_card")
-	a.clock.advanceTo(due2.Add(2*day + time.Minute))
+	if retryB.After(retryA) {
+		retryA = retryB
+	}
+	a.clock.advanceTo(retryA)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	due3 := awaitRenewed(subA.ID, due2, "alice 2nd renewal recovers on retry")
 	eventually(t, func() bool {

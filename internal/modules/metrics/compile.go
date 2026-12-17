@@ -72,16 +72,17 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, 
 }
 
 type compileContext struct {
-	plan          *Plan
-	merchantID    uuid.UUID
-	fam           Family
-	spec          familySpec
-	leaves        []*Measure
-	periodStart   bool
-	prior         bool
-	burns         []burn
-	del           delinquentSet
-	dunningPolicy entitlements.DunningAccessPolicy
+	plan            *Plan
+	merchantID      uuid.UUID
+	fam             Family
+	spec            familySpec
+	leaves          []*Measure
+	subscriberUnion bool
+	periodStart     bool
+	prior           bool
+	burns           []burn
+	del             delinquentSet
+	dunningPolicy   entitlements.DunningAccessPolicy
 }
 
 func singleStmt(fn func(compileContext) (stmt, error)) func(compileContext) ([]stmt, error) {
@@ -109,6 +110,11 @@ func compileMRRFlowFamily(cc compileContext) ([]stmt, error) {
 	if cc.prior {
 		return singleStmt(func(c compileContext) (stmt, error) {
 			return compilePriorFlow(c.plan, c.merchantID, c.fam, c.spec, c.leaves)
+		})(cc)
+	}
+	if cc.subscriberUnion {
+		return singleStmt(func(c compileContext) (stmt, error) {
+			return compileSubscriberFlow(c.plan, c.merchantID, c.spec, c.leaves)
 		})(cc)
 	}
 	if byProducts(cc.plan) {
@@ -148,8 +154,12 @@ func init() {
 		"snapshot":   compileSnapshotFamily,
 		"risk":       singleStmt(func(cc compileContext) (stmt, error) { return compileRisk(cc.plan, cc.merchantID, cc.leaves, cc.del) }),
 		"risk_moves": compileRiskMovesFamily,
-		"mrr":        func(cc compileContext) ([]stmt, error) { return compileMRR(cc.plan, cc.merchantID, cc.leaves) },
-		"mrr_base":   singleStmt(func(cc compileContext) (stmt, error) { return compileMRRBase(cc.plan, cc.merchantID, cc.leaves) }),
+		"mrr": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileMRR(cc.plan, cc.merchantID, cc.leaves, cc.subscriberUnion)
+		}),
+		"mrr_base": singleStmt(func(cc compileContext) (stmt, error) {
+			return compileMRRBase(cc.plan, cc.merchantID, cc.leaves, cc.subscriberUnion)
+		}),
 		"expansion":  singleStmt(func(cc compileContext) (stmt, error) { return compileExpansion(cc.plan, cc.merchantID, cc.leaves) }),
 		"plan_moves": singleStmt(func(cc compileContext) (stmt, error) { return compilePlanMoves(cc.plan, cc.merchantID, cc.leaves) }),
 		"entries":    singleStmt(func(cc compileContext) (stmt, error) { return compileEntries(cc.plan, cc.merchantID, cc.leaves) }),
@@ -202,6 +212,7 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 	type famKey struct {
 		fam                Family
 		periodStart, prior bool
+		subscriberUnion    bool
 	}
 	famOrder := []famKey{}
 	famLeaves := map[famKey][]*Measure{}
@@ -212,7 +223,9 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 				continue
 			}
 			seen[leaf.Name] = true
-			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
+			union := !byCurrency(plan) && leaf.Unit == "count" &&
+				(leaf.Family == FamMRR || leaf.Family == FamMRRFlows || leaf.Family == FamMRRBase)
+			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior, subscriberUnion: union}
 			if _, ok := famLeaves[k]; !ok {
 				famOrder = append(famOrder, k)
 			}
@@ -231,16 +244,17 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			return nil, fmt.Errorf("metrics: family %s has no skeleton", fam)
 		}
 		built, err := spec.Compile(compileContext{
-			plan:          plan,
-			merchantID:    merchantID,
-			fam:           fam,
-			spec:          spec,
-			leaves:        famLeaves[k],
-			periodStart:   k.periodStart,
-			prior:         k.prior,
-			burns:         burns,
-			del:           del,
-			dunningPolicy: dunningPolicy,
+			plan:            plan,
+			merchantID:      merchantID,
+			fam:             fam,
+			spec:            spec,
+			leaves:          famLeaves[k],
+			subscriberUnion: k.subscriberUnion,
+			periodStart:     k.periodStart,
+			prior:           k.prior,
+			burns:           burns,
+			del:             del,
+			dunningPolicy:   dunningPolicy,
 		})
 		if err != nil {
 			return nil, err
@@ -290,19 +304,6 @@ func needsMRRLog(plan *Plan) bool {
 						return true
 					}
 				}
-			}
-		}
-	}
-	return false
-}
-
-// usesEventStore reports whether plan reads from the external event store
-// (ClickHouse) in addition to or instead of PostgreSQL.
-func usesEventStore(plan *Plan) bool {
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			if storeFamily(leaf.Family) || leaf.Family == FamDepletion {
-				return true
 			}
 		}
 	}
@@ -373,8 +374,7 @@ var merchantCols = map[Family]string{
 	FamNewSalesForecast: "p.merchant_id",
 }
 
-func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
-	var args []any
+func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure, args ...any) (stmt, error) {
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
 
 	sel := []string{}
@@ -914,7 +914,7 @@ func byDim(plan *Plan, dim string) bool {
 }
 
 func byCurrency(plan *Plan) bool {
-	return slices.Contains(plan.Dims, "currency") || plan.Filters["currency"] != nil
+	return slices.Contains(plan.Dims, "currency") || len(plan.Filters["currency"]) == 1
 }
 
 // trailingWindow is the three months ending at the end of the bucket

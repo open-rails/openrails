@@ -18,12 +18,8 @@ SELECT transaction_timestamp()::timestamptz AS started_at;
 -- name: GetNoticeFact :one
 -- A customer fact as its notice and message jobs deliver it: recorded_at is
 -- the notice's sequence, and read_at less recorded_at its age, both on the
--- database's clock; customer_erased, that its customer's erasure is on the
--- log, which erased every fact before it. An erased or pruned fact delivers
--- nothing.
-SELECT e.event_type, e.occurred_at, e.recorded_at, clock_timestamp()::timestamptz AS read_at, e.subject_id::text AS customer_id, e.data,
-  EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = e.merchant_id AND x.subject_id = e.subject_id
-    AND x.event_type = 'customer.erased' AND x.source = 'host' AND x.subject_type = 'customer')::boolean AS customer_erased
+-- database's clock. An erased or pruned fact delivers nothing.
+SELECT e.event_type, e.occurred_at, e.recorded_at, clock_timestamp()::timestamptz AS read_at, e.subject_id::text AS customer_id, e.data
 FROM billing.eventlog_events e
 WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = sqlc.arg(id)::text
   AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL;

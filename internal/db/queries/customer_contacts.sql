@@ -31,14 +31,20 @@ SELECT n.* FROM billing.customer_contacts n
 JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (n.email ILIKE sqlc.arg(pattern)::text OR n.user_name ILIKE sqlc.arg(pattern)::text OR n.display_name ILIKE sqlc.arg(pattern)::text)
-ORDER BY (lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
+ORDER BY COALESCE(lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = lower(sqlc.arg(query)::text), false) DESC,
   c.created_at DESC, c.id DESC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
+
+-- name: LockCustomerKeyForErasure :one
+-- Take the customer's spend lock before erasure touches the checkout rows.
+SELECT key FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+FOR NO KEY UPDATE;
 
 -- name: EraseCustomerContact :exec
 -- Empty the customer's contact, dated no earlier than its erasure so an older
 -- report cannot restore it, its invoice billing contacts and the merchant's
--- key for it.
+-- key for it. Mark the billing customer permanently erased for notices.
 WITH erased AS (
   INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, reported_at)
   SELECT c.merchant_id, c.id, sqlc.arg(erased_at)::timestamptz FROM billing.customers c
@@ -48,9 +54,10 @@ WITH erased AS (
 )
 UPDATE billing.customers
 SET invoice_billing_contacts = NULL, key = NULL,
-    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
+    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL,
+    erased_at = COALESCE(erased_at, sqlc.arg(erased_at)::timestamptz)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+  AND (erased_at IS NULL OR invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
 
 -- name: EraseCustomerPaymentMethodBillingDetails :exec
 -- Clear stored cardholder billing details for the erased customer.

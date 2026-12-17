@@ -76,7 +76,7 @@ var invoicesRoutes = []Route{
 		Doc:       "VoidInvoice voids an open invoice you issued.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("invoice_not_voidable", "resource_not_found", "service_unavailable"), Handler: h(handlers.VoidMerchantInvoice), Service: (*service.Service).VoidMerchantInvoice},
 	{Method: GET, Path: "/v1/invoices", Group: Admin, Auth: AuthMerchant, Name: "ListInvoices", Level: LevelRead,
-		Doc: "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers " +
+		Doc: "ListInvoices is one page of the merchant's invoices, newest first. Imported true matches source kinds beginning with import_. Status paid with PriceID answers " +
 			"whether a customer bought a price.",
 		Query: billing.InvoiceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Invoice]{}}}, Errors: codes("invalid_cursor", "invalid_query", "service_unavailable"), Handler: h(handlers.ListInvoices), Service: (*service.Service).ListMerchantInvoices},
 	{Method: GET, Path: "/v1/invoices/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetInvoice", Level: LevelRead,

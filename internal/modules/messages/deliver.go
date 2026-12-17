@@ -54,8 +54,7 @@ const HeldLate = 24 * time.Hour
 // customer's issuer picks: a document endpoint or the host's publisher
 // (completing cleanly as a no-op when neither is configured). Delivery hold
 // posture (such as readonly dry-run) is owned by the destination publisher.
-// Nothing is told of a fact erased or pruned, a customer erased (its row
-// gone, or its erasure on the log: nothing recorded after it is told), an
+// Nothing is told of a fact erased or pruned, a missing or erased customer, an
 // event type the merchant does not tell (Published), or a one-time fact
 // recorded while the merchant's writes were readonly. A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination decides.
@@ -124,9 +123,6 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 		return err
 	}
 	*out = fact
-	if fact.CustomerErased {
-		return nil
-	}
 	customer, err := uuid.Parse(fact.CustomerID)
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
@@ -150,6 +146,9 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if err != nil {
 		return err
 	}
+	if row.ErasedAt != nil {
+		return nil
+	}
 	delivery := notice.Delivery{EventID: args.EventID}
 	if row.Issuer != nil {
 		delivery.Issuer = *row.Issuer
@@ -168,11 +167,26 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 		return nil
 	}
 	delivery.Send = !notice.IsNoticeFact(fact.EventType) && Enabled(settings, fact.EventType, data)
-	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, settings.DefaultLocale)
+	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, delivery.Send, settings.DefaultLocale)
 	if err != nil || !ok {
 		return err
 	}
 	publication.ID, publication.Sequence = id, sequence
+	if fact.EventType == string(models.NotificationSubscriptionRenewalUpcoming) {
+		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: args.MerchantID, ID: data.SubscriptionID.UUID()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		renewal := sub.CurrentPeriodEndsAt
+		if sub.Status != string(models.StatusActive) || sub.CancelAtPeriodEnd ||
+			(sub.CollectionPolicy != string(models.CollectionPolicyEngine) && sub.ProviderReadAt == nil) ||
+			renewal == nil || !renewal.Equal(*data.PeriodEndsAt) || !renewal.After(s.Clock.Now()) {
+			return nil
+		}
+	}
 	err = publisher.Publish(notice.WithDelivery(ctx, delivery), []notify.Publication{publication})
 	return s.failed(ctx, args, change, customer, err)
 }
@@ -273,7 +287,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 
 // publication is the fact's notice of kind to customer, its id and sequence
 // unset; false when its merchant is gone. It names the customer by id only.
-func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, defaultLocale string) (notify.Publication, bool, error) {
+func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode, emailEligible bool, defaultLocale string) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -290,7 +304,7 @@ func (s *Service) publication(ctx context.Context, kind string, data models.Noti
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
-	raw, err := json.Marshal(contentOf(m, merchantRow.Slug, livemode))
+	raw, err := json.Marshal(contentOf(m, merchantRow.Slug, livemode, emailEligible))
 	if err != nil {
 		return notify.Publication{}, false, err
 	}

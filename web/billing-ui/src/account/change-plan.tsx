@@ -421,7 +421,7 @@ function optionTerms(
     locale
   )
   if (!amount) return p.message ?? ""
-  const base = m.t(
+  return m.t(
     p.is_estimate ? "changePlan.chargeNowEstimate" : "changePlan.chargeNow",
     {
       amount,
@@ -429,11 +429,4 @@ function optionTerms(
       date,
     }
   )
-  if (p.credited_amount && !isZeroDecimal(p.credited_amount)) {
-    const credit = formatMoney(p.credited_amount, p.currency, scales, locale)
-    if (credit) {
-      return `${m.t("changePlan.creditApplied", { credit })} · ${base}`
-    }
-  }
-  return base
 }

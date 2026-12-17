@@ -13,7 +13,13 @@ migration 0009_bitemporal_pricing_and_overrides.up.sql sha256:9c78031951b6b91192
 migration 0010_commits.up.sql sha256:8a66f49b20bc072aa1ff23dc8d5f0957d8d64e8ed11a59261423002818b6fcbf
 migration 0011_backfill_diffs_and_hybrid_invoices.up.sql sha256:18069c2f5097f8d8225842498a5b096d76f8006fb9b409806ca09889ece2184f
 migration 0012_drop_global_invoice_cycle_uniqueness.up.sql sha256:b6c7d0bef1dbf88a6a1f9ec54cac9c0145554435f16d94bae22e26d9485dfa24
-migration 0013_materialize_book_access_projection.up.sql sha256:41e668bf782402dbfa9324d2877bf49dda2d3cb4b676b1f5532aa79d1aebc069
+migration 0013_dunning_retry_metadata.up.sql sha256:a79b9c27ae1ed7d1d21e08667339ca16bd62efa3a0adf6582795408ec61930ff
+migration 0014_payment_failover.up.sql sha256:5766037168e510659d43a9bc4318fce1b60b9844caa64832bcffac62d517ddba
+migration 0015_shipping_provider_history.up.sql sha256:b47ff96b536308b7a2f76871b6399c717b199feda40841836fb6651ad5fa66cb
+migration 0016_eventlog_checkout_attribution.up.sql sha256:7656fe86ffd83c07997228942a6775307d936cbe4b6b82d398b8536654a9534e
+migration 0017_customer_erasure.up.sql sha256:36ff0602b923b93f6e4870c75cc9a8a657212a2874def0c20f60598f6d915eb1
+migration 0018_incident_dispatch_and_notices.up.sql sha256:74d9adf48626fe69255a35a6f37e0bdf00ba104556df6a1ecd95ed4966685c22
+migration 0019_materialize_book_access_projection.up.sql sha256:41e668bf782402dbfa9324d2877bf49dda2d3cb4b676b1f5532aa79d1aebc069
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -62,6 +68,10 @@ table billing.actions
   column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text ELSE 'provider_write'::text END) STORED
   column checkout_session_id uuid
   column collection_bound_at timestamp with time zone
+  column failover_group_id uuid
+  column failover_hop smallint NOT NULL DEFAULT 0
+  column failover_from_action_id uuid
+  column dispatch_at timestamp with time zone
   constraint actions_addressed_check CHECK (((rail <> 'local'::text) AND (intent_type <> ALL (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) AND ((psp_id IS NOT NULL) OR (card_vault_id IS NOT NULL))))
   constraint actions_amount_check CHECK ((amount >= 0))
   constraint actions_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) = (approval_reason IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
@@ -79,6 +89,9 @@ table billing.actions
   constraint actions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint actions_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions(merchant_id, id) ON DELETE RESTRICT
   constraint actions_executed_check CHECK (((status <> 'succeeded'::text) OR (executed_at IS NOT NULL)))
+  constraint actions_failover_from_fkey FOREIGN KEY (merchant_id, failover_from_action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE SET NULL (failover_from_action_id)
+  constraint actions_failover_hop_check CHECK (((failover_hop >= 0) AND (failover_hop <= 2)))
+  constraint actions_failover_hop_consistency_check CHECK ((((failover_hop = 0) AND (failover_from_action_id IS NULL)) OR ((failover_hop > 0) AND (failover_group_id IS NOT NULL) AND (failover_from_action_id IS NOT NULL))))
   constraint actions_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint actions_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE SET NULL (invoice_id)
   constraint actions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
@@ -102,6 +115,7 @@ table billing.actions
   index CREATE INDEX actions_customer_collection_live_idx ON billing.actions USING btree (merchant_id, customer_id, collection_bound_at) WHERE ((collection_bound_at IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX actions_customer_id_idx ON billing.actions USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
   index CREATE INDEX actions_destructive_action_idx ON billing.actions USING btree (merchant_id, destructive_action_id) WHERE (destructive_action_id IS NOT NULL)
+  index CREATE UNIQUE INDEX actions_failover_group_hop_key ON billing.actions USING btree (merchant_id, failover_group_id, failover_hop) WHERE (failover_group_id IS NOT NULL)
   index CREATE UNIQUE INDEX actions_idempotency_key_key ON billing.actions USING btree (merchant_id, idempotency_key)
   index CREATE INDEX actions_in_flight_psp_idx ON billing.actions USING btree (merchant_id, psp_id) WHERE ((status = 'in_flight'::text) AND (psp_id IS NOT NULL))
   index CREATE UNIQUE INDEX actions_invoice_collection_live_key ON billing.actions USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (collection_bound_at IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
@@ -1064,6 +1078,7 @@ table billing.customers
   column tax_exempt text NOT NULL DEFAULT 'none'::text
   column default_address_id uuid
   column limits jsonb NOT NULL DEFAULT '{}'::jsonb
+  column erased_at timestamp with time zone
   constraint customers_id_default_address_id_fkey FOREIGN KEY (merchant_id, id, default_address_id) REFERENCES billing.customer_addresses(merchant_id, customer_id, id) ON DELETE SET NULL (default_address_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_invoice_collection_method_check CHECK ((invoice_collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
@@ -1392,6 +1407,7 @@ table billing.eventlog_events
   constraint eventlog_events_subject_id_check CHECK ((subject_id <> ''::text))
   index CREATE UNIQUE INDEX eventlog_events_id_key ON billing.eventlog_events USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX eventlog_events_pkey ON billing.eventlog_events USING btree (merchant_id, "position")
+  index CREATE INDEX eventlog_host_position ON billing.eventlog_events USING btree (merchant_id, "position") WHERE ((source = 'host'::text) AND (erased_at IS NULL))
   index CREATE INDEX eventlog_merchant_retention ON billing.eventlog_events USING btree (merchant_id, recorded_at, "position")
   index CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events USING btree (merchant_id, subject_id, event_type) WHERE ((subject_id IS NOT NULL) AND ((source = 'notification'::text) OR (event_type = 'customer.erased'::text)))
   trigger CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable()
@@ -1566,6 +1582,24 @@ table billing.incident_items
   index CREATE INDEX incident_items_open_idx ON billing.incident_items USING btree (type, key) WHERE (cleared_at IS NULL)
   index CREATE INDEX incident_items_open_incident_idx ON billing.incident_items USING btree (incident_id) WHERE (cleared_at IS NULL)
   index CREATE UNIQUE INDEX incident_items_pkey ON billing.incident_items USING btree (incident_id, key)
+
+table billing.incident_notice_groups
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column type text NOT NULL
+  column psp_id uuid
+  column cycle bigint NOT NULL
+  column opened_at timestamp with time zone NOT NULL
+  column open boolean NOT NULL
+  column withdrawn_through bigint NOT NULL
+  constraint incident_notice_groups_check CHECK (((withdrawn_through >= 0) AND (withdrawn_through <= cycle)))
+  constraint incident_notice_groups_cycle_check CHECK ((cycle > 0))
+  constraint incident_notice_groups_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint incident_notice_groups_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE CASCADE
+  constraint incident_notice_groups_merchant_id_type_psp_id_key UNIQUE NULLS NOT DISTINCT (merchant_id, type, psp_id)
+  constraint incident_notice_groups_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE UNIQUE INDEX incident_notice_groups_merchant_id_type_psp_id_key ON billing.incident_notice_groups USING btree (merchant_id, type, psp_id) NULLS NOT DISTINCT
+  index CREATE UNIQUE INDEX incident_notice_groups_pkey ON billing.incident_notice_groups USING btree (merchant_id, id)
 
 table billing.incidents
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1826,6 +1860,8 @@ table billing.invoices
   column tax_behavior text
   column tax_valuation jsonb
   column collection_action_id uuid
+  column dunning_retry_reason text
+  column dunning_scheduled_window text
   constraint invoices_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
   constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (((subtotal - discount_amount) + shipping_amount) + tax_amount))))
@@ -1848,6 +1884,7 @@ table billing.invoices
   constraint invoices_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
   constraint invoices_discount_snapshot_check CHECK (((discount_snapshot IS NULL) OR (jsonb_typeof(discount_snapshot) = 'object'::text)))
   constraint invoices_dunning_check CHECK ((((dunning_declines IS NOT NULL) = ((origin = 'usage'::text) OR ((origin = 'merchant'::text) AND (collection_owner = 'engine'::text) AND (collection_method = 'charge_automatically'::text)) OR ((origin = 'subscription'::text) AND (subscription_bill_kind = 'renewal'::text) AND (collection_owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text]))))) AND ((dunning_declines IS NULL) = (dunning_transient_declines IS NULL)) AND (dunning_declines >= 0) AND (dunning_transient_declines >= 0) AND ((dunning_declines IS NOT NULL) OR (num_nonnulls(next_collection_attempt_at, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) = 0)) AND (dunning_wait = ANY (ARRAY['payment_method'::text, 'advice'::text, 'held'::text, 'provider'::text])) AND ((dunning_wait IS NULL) OR (next_collection_attempt_at IS NULL)) AND ((dunning_wait IS NOT NULL) OR (dunning_ends_at IS NULL)) AND ((dunning_wait <> 'advice'::text) OR (dunning_advised_at IS NOT NULL)) AND ((dunning_wait IS NULL) OR (dunning_ends_at IS NOT NULL) OR ((dunning_wait = 'payment_method'::text) AND (origin = ANY (ARRAY['usage'::text, 'merchant'::text])))) AND ((dunning_wait <> ALL (ARRAY['advice'::text, 'held'::text, 'provider'::text])) OR (origin = 'subscription'::text)) AND ((dunning_wait <> 'provider'::text) OR (collection_owner = 'nmi_schedule'::text)) AND ((dunning_resumed_at IS NULL) OR (collection_owner = 'nmi_schedule'::text))))
+  constraint invoices_dunning_retry_metadata_check CHECK ((((dunning_retry_reason IS NULL) OR (dunning_retry_reason = ANY (ARRAY['fixed_schedule'::text, 'payday_window'::text, 'issuer_outage_backoff'::text, 'daily_limit_reset'::text, 'business_hours_shift'::text, 'network_advice'::text, 'transient_ladder'::text]))) AND ((dunning_scheduled_window IS NULL) OR ((octet_length(dunning_scheduled_window) >= 1) AND (octet_length(dunning_scheduled_window) <= 128))) AND ((dunning_declines IS NOT NULL) OR ((dunning_retry_reason IS NULL) AND (dunning_scheduled_window IS NULL)))))
   constraint invoices_external_tax_transaction_id_check CHECK ((external_tax_transaction_id <> ''::text))
   constraint invoices_external_tax_void_reversal_id_check CHECK ((external_tax_void_reversal_id <> ''::text))
   constraint invoices_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
@@ -2015,7 +2052,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_provider'::text, 'shipping_rate'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_provider'::text, 'shipping_rate'::text, 'shipping_provider'::text])))
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -2200,10 +2237,15 @@ table billing.payment_attempts
   column advice_code text
   column network_advice_code text
   column client_network text
+  column failover_group_id uuid
+  column attempt_index smallint NOT NULL DEFAULT 0
+  column failover_from_attempt_id uuid
+  column outcome_certainty text NOT NULL DEFAULT 'definitive'::text
   constraint payment_attempts_action_check CHECK (((action IS NULL) OR (action = ANY (ARRAY['retry'::text, 'fix_payment_method'::text, 'non_recoverable'::text]))))
   constraint payment_attempts_action_id_fkey FOREIGN KEY (merchant_id, action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE SET NULL (action_id)
   constraint payment_attempts_advice_check CHECK (((advice_code <> ''::text) AND (length(advice_code) <= 32) AND (network_advice_code <> ''::text) AND (length(network_advice_code) <= 8)))
   constraint payment_attempts_amount_check CHECK ((amount >= 0))
+  constraint payment_attempts_attempt_index_check CHECK ((attempt_index >= 0))
   constraint payment_attempts_card_bin_check CHECK ((card_bin ~ '^[0-9]{6,8}$'::text))
   constraint payment_attempts_card_entry_check CHECK ((card_entry = ANY (ARRAY['new'::text, 'saved'::text])))
   constraint payment_attempts_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id)
@@ -2211,6 +2253,8 @@ table billing.payment_attempts
   constraint payment_attempts_currency_check CHECK (((currency ~ '^[A-Z0-9]{3,12}$'::text) OR ((currency IS NULL) AND (amount = 0))))
   constraint payment_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payment_attempts_decline_cause_check CHECK ((decline_cause = ANY (ARRAY['customer'::text, 'issuer'::text, 'fraud'::text, 'merchant'::text, 'processing'::text, 'unknown'::text])))
+  constraint payment_attempts_failover_from_fkey FOREIGN KEY (merchant_id, failover_from_attempt_id) REFERENCES billing.payment_attempts(merchant_id, id)
+  constraint payment_attempts_failover_index_check CHECK ((((attempt_index = 0) AND (failover_from_attempt_id IS NULL)) OR ((attempt_index > 0) AND (failover_group_id IS NOT NULL))))
   constraint payment_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE SET NULL (invoice_id)
   constraint payment_attempts_issuer_check CHECK (((length(issuer_code) <= 32) AND (length(issuer_text) <= 128)))
   constraint payment_attempts_kind_check CHECK ((kind = ANY (ARRAY['verify'::text, 'initial'::text, 'upgrade'::text, 'rebill'::text, 'dunning_retry'::text, 'customer_retry'::text, 'collection'::text])))
@@ -2218,6 +2262,7 @@ table billing.payment_attempts
   constraint payment_attempts_mandate_id_fkey FOREIGN KEY (merchant_id, mandate_id) REFERENCES billing.mandates(merchant_id, id) ON DELETE SET NULL (mandate_id)
   constraint payment_attempts_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint payment_attempts_observed_via_check CHECK ((observed_via = ANY (ARRAY['response'::text, 'webhook'::text, 'pull'::text])))
+  constraint payment_attempts_outcome_certainty_check CHECK ((outcome_certainty = ANY (ARRAY['definitive'::text, 'pre_dispatch_refused'::text, 'unknown'::text])))
   constraint payment_attempts_outcome_check CHECK ((outcome = ANY (ARRAY['approved'::text, 'declined'::text, 'refused'::text, 'error'::text])))
   constraint payment_attempts_owner_check CHECK ((owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text, 'provider'::text, 'none'::text])))
   constraint payment_attempts_payable_check CHECK ((num_nonnulls(invoice_id, checkout_session_id) <= 1))
@@ -2236,6 +2281,7 @@ table billing.payment_attempts
   index CREATE INDEX payment_attempts_attempted_at_time_idx ON billing.payment_attempts USING btree (merchant_id, attempted_at)
   index CREATE INDEX payment_attempts_checkout_session_id_idx ON billing.payment_attempts USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
   index CREATE INDEX payment_attempts_customer_id_purchase_target_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, customer_id, purchase_target, attempted_at) WHERE (purchase_target IS NOT NULL)
+  index CREATE INDEX payment_attempts_failover_group_idx ON billing.payment_attempts USING btree (merchant_id, failover_group_id, attempt_index) WHERE (failover_group_id IS NOT NULL)
   index CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, invoice_id, attempted_at) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payment_attempts_merchant_renewal_due_at_idx ON billing.payment_attempts USING btree (merchant_id, renewal_due_at, subscription_id) WHERE (renewal_due_at IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
@@ -4143,6 +4189,12 @@ function billing.eventlog_immutable()
   BEGIN
       IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id IS NULL AND NEW.data = '{}'::jsonb
          AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data'] THEN
+          RETURN NEW;
+      END IF;
+      IF OLD.source = 'host' AND OLD.event_type LIKE 'checkout.session.%'
+         AND jsonb_typeof(OLD.data) = 'object' AND OLD.data ? 'attribution'
+         AND NEW.data = OLD.data - 'attribution'
+         AND to_jsonb(NEW) - 'data' = to_jsonb(OLD) - 'data' THEN
           RETURN NEW;
       END IF;
       RAISE EXCEPTION 'retained event facts are immutable';

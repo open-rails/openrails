@@ -292,12 +292,7 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	if err != nil {
 		return zero, err
 	}
-	if _, rejected := written.Rejected[merchantdocs.CustodianDoc(key)]; rejected {
-		return zero, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "custodian configuration could not be applied")
-	}
-	doc, ok := written.Custodians[key]
-	if !ok {
-		return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "custodian configuration unavailable")
-	}
-	return projectCustodianDoc(key, doc), nil
+	out := projectCustodianDoc(key, merchantdocs.Doc[merchantdocs.Custodian]{Value: next, Revision: written.Revision})
+	out.ApplicationStatus = written.Status
+	return out, nil
 }

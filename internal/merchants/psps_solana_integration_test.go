@@ -421,11 +421,14 @@ func TestUpdatePSPSolanaTreasuryRollbackOnConcurrentClaim(t *testing.T) {
 		return svc.SyncConfig(syncCtx, id, previous, loaded)
 	})
 
-	_, err = svc.UpdatePSP(ctx, alpha, created.ID, billing.UpdatePSPParams{
+	saved, err := svc.UpdatePSP(ctx, alpha, created.ID, billing.UpdatePSPParams{
 		ExpectedRevision: &created.Revision,
 		Treasury:         strPtr(testSolanaTreasuryB),
 	})
-	require.ErrorIs(t, err, ErrPSPExists, "concurrent cross-merchant rejection maps to 409 ErrPSPExists")
+	require.NoError(t, err)
+	require.Equal(t, billing.ConfigurationRefused, saved.ApplicationStatus)
+	require.Equal(t, created.Revision+1, saved.Revision, "receipt identifies the refused write")
+	require.Equal(t, billing.PSPID(PspID("solana", "devnet", testSolanaTreasuryB)), saved.ID)
 	require.True(t, raced.Load())
 
 	// Verify Vault was compensated back to testSolanaTreasuryA (NOT poisoned at R+1)

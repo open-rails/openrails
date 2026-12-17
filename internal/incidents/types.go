@@ -39,6 +39,8 @@ const (
 	// ErasuresHeld: a contact erasure has waited a day for the customer
 	// directory, which did not answer it (an item named by the erasure).
 	ErasuresHeld = "erasures.held"
+	// ErasuresCleanup: cleanup of a committed erasure has repeatedly failed.
+	ErasuresCleanup = "erasures.cleanup"
 	// HoldPSPCredentials: work waits for a PSP's credentials.
 	HoldPSPCredentials = "hold.psp_credentials"
 	// PSPUnavailable: a PSP has not answered for an hour.
@@ -214,6 +216,8 @@ var registry = []Type{
 		Fix: operator + "review the waiting contact erasures; a person other than the one whose erasure opened it, holding merchant:customer:manage, resolves it, and they run."},
 	{Name: ErasuresHeld, Label: "Contact erasures wait for the customer directory", Severity: High, Audience: AudienceOps, Resolver: ByRecovery,
 		Fix: deployment + "restore the customer directory the host reads (its directory service or AuthKit); each erasure an item names is tried again every ten minutes, and its item clears when it runs."},
+	{Name: ErasuresCleanup, Label: "Customer erasure cleanup needs attention", Severity: High, Audience: AudienceOps, Resolver: ByRecovery,
+		Fix: deployment + "check the worker errors and restore the network or customer erasure callback that failed. Cleanup retries every ten minutes and clears the item when it succeeds."},
 	{Name: HoldPSPCredentials, Label: "Work waits for a PSP's credentials", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Hold: HoldsPSP,
 		Fix: operator + "update the PSP's credentials; the waiting work then runs in order."},
 	{Name: PSPUnavailable, Label: "PSP not answering", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Hold: HoldsPSP,

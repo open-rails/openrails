@@ -39,7 +39,7 @@ func operationJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertyp
 	return jobs.Jobs
 }
 
-// settleOperations waits until no provider operation is being worked; on
+// settleOperations waits for provider work, including paced releases. On
 // failure it shows what each operation's job was doing.
 func settleOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()

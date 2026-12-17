@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -82,34 +80,29 @@ func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
 	interval := DrainInterval()
 	merchantIdx := map[uuid.UUID]int{}
 	for {
-		rows, err := q.ReleaseHeldOperations(ctx, gen.ReleaseHeldOperationsParams{IncidentID: id, RowLimit: releaseBatch})
+		rows, err := q.LockHeldOperationsForRelease(ctx, gen.LockHeldOperationsForReleaseParams{IncidentID: id, RowLimit: releaseBatch})
 		if err != nil {
 			return fmt.Errorf("release incident %s: %w", id, err)
 		}
-		// uuidv7: id order is creation order.
-		slices.SortFunc(rows, func(a, b gen.ReleaseHeldOperationsRow) int {
-			if c := strings.Compare(a.MerchantID.String(), b.MerchantID.String()); c != 0 {
-				return c
-			}
-			return strings.Compare(a.ID.String(), b.ID.String())
-		})
+		if len(rows) == 0 {
+			break
+		}
 		jobs := make([]river.InsertManyParams, 0, len(rows))
+		var slots gen.ReleaseHeldOperationsParams
 		for _, r := range rows {
 			idx := merchantIdx[r.MerchantID]
 			merchantIdx[r.MerchantID] = idx + 1
-			// Pace drain via River ScheduledAt on wall clock (released_at + offset)
-			// while keeping actions.next_attempt_at on business clock (LEAST with
-			// now() in ReleaseHeldOperations) so frozen-clock tests never stall.
-			// Pin idx=0 to r.ReleasedAt too (not zero) so idx=0 stays <= idx>=1
-			// even when River's clock is ahead of Postgres now().
-			var scheduledAt time.Time
-			if !r.ReleasedAt.IsZero() {
-				scheduledAt = r.ReleasedAt.UTC().Add(WaveDelay(idx, r.ID, interval))
-			}
+			scheduledAt := r.ReleasedAt.UTC().Add(WaveDelay(idx, r.ID, interval)).Truncate(time.Microsecond)
+			slots.MerchantIds = append(slots.MerchantIds, r.MerchantID)
+			slots.Ids = append(slots.Ids, r.ID)
+			slots.DispatchTimes = append(slots.DispatchTimes, scheduledAt)
 			jobs = append(jobs, river.InsertManyParams{
 				Args:       jobargs.ProviderOperationArgs{MerchantID: r.MerchantID, IntentID: r.ID, Released: true},
 				InsertOpts: jobargs.ProviderOperationOpts(scheduledAt),
 			})
+		}
+		if err := q.ReleaseHeldOperations(ctx, slots); err != nil {
+			return fmt.Errorf("release incident %s: set dispatch slots: %w", id, err)
 		}
 		if _, err := db.InsertManyRiverJobsWith(ctx, q, jobs); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return fmt.Errorf("release incident %s: wake its operations: %w", id, err)

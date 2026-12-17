@@ -155,10 +155,10 @@ var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 // OutboxIntentTypes are the operational actions that did not move or refuse
 // money, enroll a membership, confirm a recurring mandate, erase a saved card,
 // register a checkout origin, or act as a durable migration/suppression guard:
-// once finished, nothing reads them back, and they are deleted after
-// ProviderWrites. Every other intent type is permanent. The cleanup queries
-// name exactly these types and the partial index actions_updated_at_idx covers
-// them (TestOutboxIntentTypesAreOneList); a handler runs each
+// once finished, they are deleted after ProviderWrites, with provider stops
+// kept while an open incident item references them. Other intent types are
+// permanent. The cleanup queries name exactly these types and the partial
+// index actions_updated_at_idx covers them (TestOutboxIntentTypesAreOneList); a handler runs each
 // (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{
 	"account_updater",

@@ -31,7 +31,13 @@ interface Group {
 function refusal(line: MetricsBatchAnswer): ApiError {
   const code = line.error?.code
   const status =
-    code === "internal_error" || code === "service_unavailable" ? 500 : 400
+    code === "service_unavailable"
+      ? 503
+      : code === "event_store_required"
+        ? 409
+        : code === "internal_error"
+          ? 500
+          : 400
   return new ApiError(
     status,
     { error: (line.error ?? undefined) as ApiErrorBody["error"] },

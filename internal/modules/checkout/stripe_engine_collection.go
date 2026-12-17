@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -118,9 +119,13 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
+		if psphealth.IsImmediateOpenError(err) {
+			recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), true)
+		}
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
 	if err != nil {
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe engine submission requires receipt recovery")
 	}
 	if result.PaymentIntentID == "" {

@@ -29,26 +29,32 @@ import (
 )
 
 func TestDestructiveSafeguards(t *testing.T) {
-	t.Run("OR-J34-S39/a-spent-solana-schedule-waits-past-due-while-the-switch-is-off", func(t *testing.T) {
-		// This policy retries no weekly renewal: the first refused pull spends it.
+	t.Run("OR-J34-S39/a-spent-solana-schedule-ends-locally-while-the-switch-is-off", func(t *testing.T) {
 		// Solana subscriptions are engine-owned with no external schedule delete:
-		// local ending applies immediately even while destructive_armed=false.
-		s := newSolanaWorld(t, true, solanaFixtureOptions{dunning: &billing.DunningPolicy{Tiers: []billing.DunningTier{{}}}})
+		// exhausting the weekly schedule ends locally immediately even while
+		// destructive_armed=false.
+		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
+		armDestructive(t, s.authorityWorld, false)
 		due := *sub.CurrentPeriodEndsAt
 		// The wallet can no longer pay the renewal.
 		s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 1)
-		fleet := startFleet(t, s.world)
+		fleet := quietFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
-		wakeOperations(t, fleet)
-		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
-		eventually(t, func() bool {
-			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionEnded
-		}, 20*time.Second, 20*time.Millisecond, "the spent engine-owned Solana schedule ends locally immediately while disarmed")
-		settleOperations(t, fleet)
+		s.clock.advanceTo(due.Add(pullMargin))
+		for attempt := 1; attempt <= 3; attempt++ {
+			wakeOperations(t, fleet)
+			settleOperations(t, fleet)
+			require.Equal(t, sends+attempt, s.wire.sends(), "attempt %d reaches the chain", attempt)
+			if attempt < 3 {
+				next := scheduledRenewalRetry(t, s.authorityWorld, sub.ID, attempt)
+				s.clock.advanceTo(next.Add(pullMargin))
+			}
+		}
+		ended := subscriptionState(t, s.authorityWorld, sub.ID, "ended")
+		require.NotNil(t, ended.EndReason)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.False(t, s.entitled(t, sub.CustomerID, "chain:paid"), "local access is revoked")
 		require.Empty(t, incidentsOf(t, s.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})

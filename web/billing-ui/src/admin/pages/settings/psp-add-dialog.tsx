@@ -241,9 +241,9 @@ export function AddPSPDialog({
   outboundIPsSource?: "configured" | "detected"
 }) {
   const {
-    toast,
     toastApiError,
     toastStaleEdit,
+    toastSaved,
     adminMutations,
     adminQueries,
     selectedMerchant,
@@ -298,7 +298,7 @@ export function AddPSPDialog({
         const created = await createPSP.mutateAsync(payload)
         if (openSessionRef.current !== session) return
         form.reset(emptyFormValues())
-        toast.success("PSP added")
+        toastSaved(created, "PSP added")
         if (railSupportsWebhookSetup(created.rail)) {
           const { webhookKeys } = splitPSPCredentialKeys(
             definition?.credential_keys ??
@@ -403,7 +403,7 @@ export function AddPSPDialog({
     try {
       if ((selectedMerchant() ?? "") !== merchant)
         throw new Error("Merchant changed; reopen this form")
-      await updatePSP.mutateAsync({
+      const updated = await updatePSP.mutateAsync({
         id: stepPsp.id,
         psp: {
           expected_revision: stepPsp.revision,
@@ -411,7 +411,7 @@ export function AddPSPDialog({
         },
       })
       if (openSessionRef.current !== session) return
-      toast.success(webhookSavedToastMessage(stepPsp.rail))
+      toastSaved(updated, webhookSavedToastMessage(stepPsp.rail))
       savingWebhookRef.current = false
       resetAndClose()
     } catch (err) {

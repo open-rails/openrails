@@ -220,8 +220,9 @@ func TestDeclineCauses(t *testing.T) {
 			dunned := subscriptionState(t, a, sub.ID, "past_due")
 			require.NotNil(t, dunned.Dunning)
 			require.NotNil(t, dunned.Dunning.NextRetryAt)
-			// The weekly schedule's first retry is a day out; the advice says two.
-			require.WithinDuration(t, rebill.AttemptedAt.Add(48*time.Hour), *dunned.Dunning.NextRetryAt, time.Minute)
+			// The weekly schedule's first retry is a day out; the advice says
+			// two. Smart timing may pick a later morning, never an earlier one.
+			require.False(t, dunned.Dunning.NextRetryAt.Before(rebill.AttemptedAt.Add(48*time.Hour-time.Minute)), "the retry waits out the advised two days")
 		})
 		t.Run("mac-27-past-the-window-keeps-the-retry-and-recovers", func(t *testing.T) {
 			a, p, sub := purchasedMembership(t, 7*24)
@@ -237,7 +238,7 @@ func TestDeclineCauses(t *testing.T) {
 			dunned := subscriptionState(t, a, sub.ID, "past_due")
 			require.NotNil(t, dunned.Dunning)
 			require.NotNil(t, dunned.Dunning.NextRetryAt)
-			require.WithinDuration(t, rebill.AttemptedAt.Add(96*time.Hour), *dunned.Dunning.NextRetryAt, time.Minute)
+			require.False(t, dunned.Dunning.NextRetryAt.Before(rebill.AttemptedAt.Add(96*time.Hour-time.Minute)), "the retry waits out the advised four days")
 			require.False(t, dunned.Dunning.WaitingForNewCard, "the card is fine: nobody is asked for another")
 			a.clock.advanceTo(rebill.AttemptedAt.Add(84 * time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)

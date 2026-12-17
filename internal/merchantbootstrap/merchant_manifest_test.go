@@ -72,6 +72,9 @@ func TestManifestRefusesPromotedRemovedMerchantKeys(t *testing.T) {
 		{"charge_psps", "charge_psps: [stripe]", "takes_new_payments"},
 		{"rail_merchant_accounts", "rail_merchant_accounts: {}", "renamed psps"},
 		{"provider_accounts", "provider_accounts: {}", "renamed psps"},
+		{"dunning_policy.retry_strategy", "dunning_policy:\n      retry_strategy: fixed", "dunning retry scheduling is automatic"},
+		{"dunning_policy.tiers", "dunning_policy:\n      tiers:\n        - retry_after_hours: [24]", "dunning retry scheduling is automatic"},
+		{"dunning_policy.transient_retry_minutes", "dunning_policy:\n      transient_retry_minutes: [5, 30]", "dunning retry scheduling is automatic"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			manifest, err := LoadManifest([]byte("version: 1\nmerchants:\n  acme:\n    display_name: Acme\n    "+tc.yaml+"\n"), CheckManifestDeclaration)

@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     cpus: 2.0
     mem_limit: 2g
+    shm_size: 512m
     pids_limit: 512
     environment:
       POSTGRES_DB: openrails_db

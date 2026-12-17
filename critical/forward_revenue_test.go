@@ -3,13 +3,17 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -225,6 +229,70 @@ func expectedRenewals(t *testing.T) {
 	held := mrrTotals(t, a.world, a.alpha, "USD", a.clock.Now())[0]
 	require.EqualValues(t, held, whole(t, cells["mrr"]))
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
+
+	t.Run("forecast-horizon", func(t *testing.T) {
+		forecast := billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Filters: usd, Range: &billing.MetricsRange{Next: "12m"}}
+		_, err := invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", forecast)
+		require.NoError(t, err)
+		forecast.Range = &billing.MetricsRange{Next: "2000y"}
+		_, err = invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", forecast)
+		failure := requireCode(t, err, billing.CodeMetricsQueryInvalid)
+		require.Contains(t, failure.Message, "12 months")
+	})
+	t.Run("forecast-budget", func(t *testing.T) {
+		lock, err := a.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = lock.Rollback(context.WithoutCancel(t.Context())) }()
+		_, err = lock.Exec(t.Context(), "LOCK TABLE "+pgx.Identifier{a.schema, "subscription_items"}.Sanitize()+" IN ACCESS EXCLUSIVE MODE")
+		require.NoError(t, err)
+
+		forecast := billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Filters: usd, Range: &billing.MetricsRange{Next: "30d"}}
+		t.Run("direct", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+			defer cancel()
+			_, err := invoke[*billing.MetricsResult](ctx, a.alphaRemote, "QueryMetrics", forecast)
+			failure := requireCode(t, err, billing.CodeServiceUnavailable)
+			require.Contains(t, failure.Message, "time budget")
+		})
+		t.Run("batch", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+			defer cancel()
+			queries := []billing.MetricsBatchQuery{
+				{ID: "cash", Query: billing.QueryMetricsParams{Measures: []string{"cash"}, Range: &billing.MetricsRange{Last: "30d"}, Filters: usd}},
+			}
+			// More distinct forecasts than batch workers, so later queries
+			// must share the first wave's budget.
+			for day := 1; day <= 12; day++ {
+				query := forecast
+				query.Range = &billing.MetricsRange{Next: fmt.Sprintf("%dd", day)}
+				queries = append(queries, billing.MetricsBatchQuery{ID: query.Range.Next, Query: query})
+			}
+			answers := map[string]billing.MetricsBatchAnswer{}
+			err := queryMetricsBatch(ctx, a.alphaRemote, billing.QueryMetricsBatchParams{Queries: queries}, func(line billing.MetricsBatchAnswer) error {
+				answers[*line.ID] = line
+				return nil
+			})
+			assert.NotNil(t, answers["cash"].Result, "cash reads while the forecasts wait")
+			require.NoError(t, err)
+			require.Len(t, answers, len(queries))
+			for _, query := range queries[1:] {
+				answer := answers[query.ID]
+				require.Nil(t, answer.Result)
+				require.NotNil(t, answer.Error)
+				require.Equal(t, billing.CodeServiceUnavailable, answer.Error.Code)
+				require.Contains(t, answer.Error.Message, "time budget")
+			}
+		})
+		// A canceled read's wait ends once PostgreSQL handles the cancel, which a loaded runner can take seconds to do.
+		eventually(t, func() bool {
+			var waiting int
+			err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
+				pgx.Identifier{a.schema, "subscription_items"}.Sanitize()).Scan(&waiting)
+			return err == nil && waiting == 0
+		}, 20*time.Second, 20*time.Millisecond, "forecast reads release their PostgreSQL waits")
+		require.NoError(t, lock.Rollback(t.Context()))
+		require.EqualValues(t, 20_000_000, whole(t, only(t, metricTable(t, a.alpha, forecast))["renewals_due"]))
+	})
 
 	// Overview KPIs lead the dashboard above the Forecast section.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")

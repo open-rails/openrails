@@ -329,6 +329,55 @@ async function renderWithServicesAsync(
 }
 
 describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
+  it("labels a customer search CSV with its limit before download", async () => {
+    const { CustomersPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/customers/index.tsx"
+    )
+    const markup = renderWithServices(React.createElement(CustomersPage), {
+      pathname: "/admin/billing/customers",
+      search: "?search=export-needle",
+    })
+    assert.match(markup, /Export CSV \(up to 200 matches\)/)
+  })
+
+  it("downloads one customer search CSV page and all unfiltered pages", async () => {
+    const firstPage = Array.from({ length: 200 }, (_, id) => ({ id: String(id) }))
+    const requests = []
+    const services = createAdminServices({
+      namespace: "customer-export-test",
+      isCurrent: () => true,
+      baseUrl: "https://example.test/v1",
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+      auth: {
+        authFetch: async (input) => {
+          const url = new URL(input)
+          const cursor = url.searchParams.get("cursor") || ""
+          requests.push([
+            url.searchParams.get("search") || "",
+            url.searchParams.get("limit"),
+            cursor,
+          ])
+          return Response.json(
+            cursor
+              ? { data: [{ id: "200" }], next_cursor: null }
+              : { data: firstPage, next_cursor: "second-page" }
+          )
+        },
+      },
+    })
+    const download = services.adminMutations.exportCustomers().mutationFn
+    const all = await download({})
+    assert.deepEqual(all, [...firstPage, { id: "200" }])
+    assert.deepEqual(requests.splice(0), [
+      ["", "200", ""],
+      ["", "200", "second-page"],
+    ])
+
+    const matches = await download({ search: "export-needle" })
+    assert.deepEqual(requests, [["export-needle", "200", ""]])
+    assert.deepEqual(matches, firstPage)
+  })
+
   it("maps admin routes to their required permission area in areaOf and computes confirm warnings", () => {
     const cases = [
       ["/ops/pending-actions", "pending_actions", "the provider outbox"],
@@ -4999,11 +5048,30 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     const { ReportsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/dashboard/reports.tsx"
     )
+    const { recentMonths, revenueCsv } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports-model.ts"
+    )
+    const report = {
+      month: recentMonths(13, "UTC")[1],
+      timezone: "UTC",
+      lines: [
+        { currency: "USD", product_id: null, figure: "usage_owed_opening", amount: "3" },
+        { currency: "USD", product_id: null, figure: "usage_owed_closing", amount: "1.25" },
+      ],
+    }
+    const csv = revenueCsv(report)
+    assert.equal(csv.rows[0][csv.header.indexOf("usage_owed_opening")], "3")
+    assert.equal(csv.rows[0][csv.header.indexOf("usage_owed_closing")], "1.25")
+    assert.equal(csv.rows[0][csv.header.indexOf("net_revenue")], "0")
     const html = renderWithServices(React.createElement(ReportsPage), {
       pathname: "/admin/billing/reports",
       search: "?tab=explore",
       access: { metrics: true, merchant_config: "update" },
       seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.revenueReport(report.month).queryKey,
+          report
+        )
         qc.setQueryData(
           services.adminQueries.metricsPage({
             range: { last: "30d" },
@@ -5025,6 +5093,9 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     assert.equal(html.includes(">Explore<"), false)
     assert.equal(html.includes("data-save-to-dashboard"), false)
     assert.ok(html.includes("Monthly revenue report"))
+    assert.ok(html.includes("Opening usage owed"))
+    assert.ok(html.includes("Closing usage owed"))
+    assert.match(html, /data-revenue-total="USD"[^>]*>.*?\$3\.00.*?\$1\.25/)
   })
 
   it("keeps Incidents gauges and triage pills consistent, preserves null 30d charges, and clarifies nmi_schedule_pause copy", async () => {

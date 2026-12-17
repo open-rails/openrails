@@ -2519,9 +2519,9 @@ func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg Lis
 const listSubscriptionsPage = `-- name: ListSubscriptionsPage :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.end_reason, sub.grace_cutoff_at, sub.consolidate_with_usage, sub.book_access_as_of, sub.book_access_keeps_grace FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE $1::text IS NOT NULL
+     WHERE ($1::text IS NOT NULL OR $2::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -2533,8 +2533,8 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
-WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
+WHERE sub.merchant_id = $3::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($1::text IS NULL OR (
       sub.status = 'past_due'
       AND billing.derive_dunning_state(
@@ -2542,28 +2542,53 @@ WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::
           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
       ) = $1::text
   ))
-  AND ($5::text IS NULL OR sub.end_reason::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status = 'past_due')
-  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
-  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
-  AND ($17::boolean IS NULL OR sub.cancel_at_period_end = $17::boolean)
-  AND ($18::timestamptz IS NULL OR (sub.created_at, sub.id) < ($18::timestamptz, $19::uuid))
-  AND ($20::uuid[] IS NULL OR sub.id = ANY($20::uuid[]))
+  AND ($6::text IS NULL OR sub.end_reason::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= $14::timestamptz
+  ))
+  AND CASE
+      WHEN NOT $2::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
+  AND (NOT $15::boolean OR sub.status = 'past_due')
+  AND ($16::uuid IS NULL OR sub.product_id = $16::uuid)
+  AND ($17::timestamptz IS NULL OR sub.started_at >= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.started_at <= $18::timestamptz)
+  AND ($19::boolean IS NULL OR sub.cancel_at_period_end = $19::boolean)
+  AND ($20::timestamptz IS NULL OR (sub.created_at, sub.id) < ($20::timestamptz, $21::uuid))
+  AND ($22::uuid[] IS NULL OR sub.id = ANY($22::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $21::int
+LIMIT $23::int
 `
 
 type ListSubscriptionsPageParams struct {
 	DunningState      *string
+	AwaitingMethod    bool
 	MerchantID        uuid.UUID
 	CustomerID        *uuid.UUID
 	Status            *string
@@ -2575,6 +2600,7 @@ type ListSubscriptionsPageParams struct {
 	CanceledAfter     *time.Time
 	CanceledBefore    *time.Time
 	ExpiresBefore     *time.Time
+	RenewingFrom      *time.Time
 	Dunning           bool
 	ProductID         *uuid.UUID
 	StartedAfter      *time.Time
@@ -2588,9 +2614,12 @@ type ListSubscriptionsPageParams struct {
 
 // One page of a subscription list, newest first; after_at/after_id is the
 // last row of the previous page.
+// Awaiting method mirrors the dunning view: the derived case state or the
+// latest eligible decline of the current renewal, including before a resume.
 func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptionsPageParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPage,
 		arg.DunningState,
+		arg.AwaitingMethod,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Status,
@@ -2602,6 +2631,7 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 		arg.CanceledAfter,
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
+		arg.RenewingFrom,
 		arg.Dunning,
 		arg.ProductID,
 		arg.StartedAfter,
@@ -2685,9 +2715,9 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 const listSubscriptionsPageByCanceledAt = `-- name: ListSubscriptionsPageByCanceledAt :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.end_reason, sub.grace_cutoff_at, sub.consolidate_with_usage, sub.book_access_as_of, sub.book_access_keeps_grace FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE $1::text IS NOT NULL
+     WHERE ($1::text IS NOT NULL OR $2::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -2699,8 +2729,8 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
-WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
+WHERE sub.merchant_id = $3::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($1::text IS NULL OR (
       sub.status = 'past_due'
       AND billing.derive_dunning_state(
@@ -2708,29 +2738,54 @@ WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::
           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
       ) = $1::text
   ))
-  AND ($5::text IS NULL OR sub.end_reason::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status = 'past_due')
-  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
-  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
-  AND ($17::boolean IS NULL OR sub.cancel_at_period_end = $17::boolean)
+  AND ($6::text IS NULL OR sub.end_reason::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= $14::timestamptz
+  ))
+  AND CASE
+      WHEN NOT $2::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
+  AND (NOT $15::boolean OR sub.status = 'past_due')
+  AND ($16::uuid IS NULL OR sub.product_id = $16::uuid)
+  AND ($17::timestamptz IS NULL OR sub.started_at >= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.started_at <= $18::timestamptz)
+  AND ($19::boolean IS NULL OR sub.cancel_at_period_end = $19::boolean)
   AND sub.canceled_at IS NOT NULL
-  AND ($18::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($18::timestamptz, $19::uuid))
-  AND ($20::uuid[] IS NULL OR sub.id = ANY($20::uuid[]))
+  AND ($20::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($20::timestamptz, $21::uuid))
+  AND ($22::uuid[] IS NULL OR sub.id = ANY($22::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $21::int
+LIMIT $23::int
 `
 
 type ListSubscriptionsPageByCanceledAtParams struct {
 	DunningState      *string
+	AwaitingMethod    bool
 	MerchantID        uuid.UUID
 	CustomerID        *uuid.UUID
 	Status            *string
@@ -2742,6 +2797,7 @@ type ListSubscriptionsPageByCanceledAtParams struct {
 	CanceledAfter     *time.Time
 	CanceledBefore    *time.Time
 	ExpiresBefore     *time.Time
+	RenewingFrom      *time.Time
 	Dunning           bool
 	ProductID         *uuid.UUID
 	StartedAfter      *time.Time
@@ -2757,6 +2813,7 @@ type ListSubscriptionsPageByCanceledAtParams struct {
 func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg ListSubscriptionsPageByCanceledAtParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPageByCanceledAt,
 		arg.DunningState,
+		arg.AwaitingMethod,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Status,
@@ -2768,6 +2825,7 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 		arg.CanceledAfter,
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
+		arg.RenewingFrom,
 		arg.Dunning,
 		arg.ProductID,
 		arg.StartedAfter,
@@ -2851,9 +2909,9 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 const listSubscriptionsPageByPeriodEnd = `-- name: ListSubscriptionsPageByPeriodEnd :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.end_reason, sub.grace_cutoff_at, sub.consolidate_with_usage, sub.book_access_as_of, sub.book_access_keeps_grace FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE $1::text IS NOT NULL
+     WHERE ($1::text IS NOT NULL OR $2::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -2865,8 +2923,8 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
-WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
+WHERE sub.merchant_id = $3::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($1::text IS NULL OR (
       sub.status = 'past_due'
       AND billing.derive_dunning_state(
@@ -2874,29 +2932,54 @@ WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::
           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
       ) = $1::text
   ))
-  AND ($5::text IS NULL OR sub.end_reason::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status = 'past_due')
-  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
-  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
-  AND ($17::boolean IS NULL OR sub.cancel_at_period_end = $17::boolean)
+  AND ($6::text IS NULL OR sub.end_reason::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= $14::timestamptz
+  ))
+  AND CASE
+      WHEN NOT $2::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
+  AND (NOT $15::boolean OR sub.status = 'past_due')
+  AND ($16::uuid IS NULL OR sub.product_id = $16::uuid)
+  AND ($17::timestamptz IS NULL OR sub.started_at >= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.started_at <= $18::timestamptz)
+  AND ($19::boolean IS NULL OR sub.cancel_at_period_end = $19::boolean)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($18::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($18::timestamptz, $19::uuid))
-  AND ($20::uuid[] IS NULL OR sub.id = ANY($20::uuid[]))
+  AND ($20::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($20::timestamptz, $21::uuid))
+  AND ($22::uuid[] IS NULL OR sub.id = ANY($22::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $21::int
+LIMIT $23::int
 `
 
 type ListSubscriptionsPageByPeriodEndParams struct {
 	DunningState      *string
+	AwaitingMethod    bool
 	MerchantID        uuid.UUID
 	CustomerID        *uuid.UUID
 	Status            *string
@@ -2908,6 +2991,7 @@ type ListSubscriptionsPageByPeriodEndParams struct {
 	CanceledAfter     *time.Time
 	CanceledBefore    *time.Time
 	ExpiresBefore     *time.Time
+	RenewingFrom      *time.Time
 	Dunning           bool
 	ProductID         *uuid.UUID
 	StartedAfter      *time.Time
@@ -2923,6 +3007,7 @@ type ListSubscriptionsPageByPeriodEndParams struct {
 func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg ListSubscriptionsPageByPeriodEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPageByPeriodEnd,
 		arg.DunningState,
+		arg.AwaitingMethod,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Status,
@@ -2934,6 +3019,7 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 		arg.CanceledAfter,
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
+		arg.RenewingFrom,
 		arg.Dunning,
 		arg.ProductID,
 		arg.StartedAfter,
@@ -3017,9 +3103,9 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 const listSubscriptionsPageByStart = `-- name: ListSubscriptionsPageByStart :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.end_reason, sub.grace_cutoff_at, sub.consolidate_with_usage, sub.book_access_as_of, sub.book_access_keeps_grace FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines
+    SELECT i.id, i.dunning_wait, i.dunning_resumed_at, i.dunning_declines, i.dunning_transient_declines, i.next_collection_attempt_at
       FROM billing.invoices i
-     WHERE $1::text IS NOT NULL
+     WHERE ($1::text IS NOT NULL OR $2::boolean)
        AND sub.status = 'past_due'
        AND i.merchant_id = sub.merchant_id
        AND i.subscription_id = sub.id
@@ -3031,8 +3117,8 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
-WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
+WHERE sub.merchant_id = $3::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($1::text IS NULL OR (
       sub.status = 'past_due'
       AND billing.derive_dunning_state(
@@ -3040,49 +3126,74 @@ WHERE sub.merchant_id = $2::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::
           dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
       ) = $1::text
   ))
-  AND ($5::text IS NULL OR sub.end_reason::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status = 'past_due')
-  AND ($14::uuid IS NULL OR sub.product_id = $14::uuid)
-  AND ($15::timestamptz IS NULL OR sub.started_at >= $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.started_at <= $16::timestamptz)
-  AND ($17::boolean IS NULL OR sub.cancel_at_period_end = $17::boolean)
+  AND ($6::text IS NULL OR sub.end_reason::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND ($14::timestamptz IS NULL OR (
+      sub.status = 'active' AND NOT sub.cancel_at_period_end
+      AND sub.current_period_ends_at >= $14::timestamptz
+  ))
+  AND CASE
+      WHEN NOT $2::boolean THEN true
+      WHEN sub.status <> 'past_due' THEN false
+      WHEN billing.derive_dunning_state(
+          sub.status, sub.collection_policy, dc.id IS NOT NULL,
+          dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
+      ) = 'awaiting_method' THEN true
+      WHEN dc.next_collection_attempt_at IS NULL OR (
+          dc.dunning_resumed_at IS NOT NULL AND dc.dunning_declines + dc.dunning_transient_declines = 0
+      ) THEN (
+          SELECT pa.action
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = sub.merchant_id AND pa.subscription_id = sub.id
+            AND pa.renewal_due_at = sub.current_period_ends_at AND pa.outcome <> 'approved'
+            AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+          ORDER BY pa.attempted_at DESC, pa.id DESC
+          LIMIT 1
+      ) = 'fix_payment_method'
+      ELSE false
+  END
+  AND (NOT $15::boolean OR sub.status = 'past_due')
+  AND ($16::uuid IS NULL OR sub.product_id = $16::uuid)
+  AND ($17::timestamptz IS NULL OR sub.started_at >= $17::timestamptz)
+  AND ($18::timestamptz IS NULL OR sub.started_at <= $18::timestamptz)
+  AND ($19::boolean IS NULL OR sub.cancel_at_period_end = $19::boolean)
   AND (
-      $18::uuid IS NULL
+      $20::uuid IS NULL
       OR (
-          $19::timestamptz IS NOT NULL
+          $21::timestamptz IS NOT NULL
           AND (
               sub.started_at IS NULL
               OR (sub.started_at, sub.created_at, sub.id) < (
-                  $19::timestamptz,
-                  $20::timestamptz,
-                  $18::uuid
+                  $21::timestamptz,
+                  $22::timestamptz,
+                  $20::uuid
               )
           )
       )
       OR (
-          $19::timestamptz IS NULL
+          $21::timestamptz IS NULL
           AND sub.started_at IS NULL
           AND (sub.created_at, sub.id) < (
-              $20::timestamptz,
-              $18::uuid
+              $22::timestamptz,
+              $20::uuid
           )
       )
   )
-  AND ($21::uuid[] IS NULL OR sub.id = ANY($21::uuid[]))
+  AND ($23::uuid[] IS NULL OR sub.id = ANY($23::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.started_at DESC NULLS LAST, sub.created_at DESC, sub.id DESC
-LIMIT $22::int
+LIMIT $24::int
 `
 
 type ListSubscriptionsPageByStartParams struct {
 	DunningState      *string
+	AwaitingMethod    bool
 	MerchantID        uuid.UUID
 	CustomerID        *uuid.UUID
 	Status            *string
@@ -3094,6 +3205,7 @@ type ListSubscriptionsPageByStartParams struct {
 	CanceledAfter     *time.Time
 	CanceledBefore    *time.Time
 	ExpiresBefore     *time.Time
+	RenewingFrom      *time.Time
 	Dunning           bool
 	ProductID         *uuid.UUID
 	StartedAfter      *time.Time
@@ -3112,6 +3224,7 @@ type ListSubscriptionsPageByStartParams struct {
 func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPageByStart,
 		arg.DunningState,
+		arg.AwaitingMethod,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Status,
@@ -3123,6 +3236,7 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 		arg.CanceledAfter,
 		arg.CanceledBefore,
 		arg.ExpiresBefore,
+		arg.RenewingFrom,
 		arg.Dunning,
 		arg.ProductID,
 		arg.StartedAfter,

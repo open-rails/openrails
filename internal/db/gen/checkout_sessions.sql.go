@@ -12,6 +12,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const advanceCheckoutActionCollection = `-- name: AdvanceCheckoutActionCollection :execrows
+UPDATE billing.checkout_sessions
+SET collection_action_id = $1::uuid,
+    psp_id = $2::uuid,
+    updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND status = 'open'
+  AND payment_status = 'processing'
+  AND collection_action_id = $6::uuid
+`
+
+type AdvanceCheckoutActionCollectionParams struct {
+	OperationID     uuid.UUID
+	PspID           uuid.UUID
+	Now             time.Time
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	PrevOperationID uuid.UUID
+}
+
+// Re-points a processing checkout session atomically from a terminal prior
+// failover hop to the newly admitted next-hop action.
+func (q *Queries) AdvanceCheckoutActionCollection(ctx context.Context, arg AdvanceCheckoutActionCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceCheckoutActionCollection,
+		arg.OperationID,
+		arg.PspID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.PrevOperationID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const bindCheckoutSessionCustomer = `-- name: BindCheckoutSessionCustomer :one
 UPDATE billing.checkout_sessions
 SET customer_id = $1::uuid,
@@ -885,6 +922,26 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 		&i.CreditedAmount,
 	)
 	return i, err
+}
+
+const getCheckoutActionDrawRoot = `-- name: GetCheckoutActionDrawRoot :one
+SELECT COALESCE(failover_group_id, id)::uuid AS draw_root
+FROM billing.actions
+WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type GetCheckoutActionDrawRootParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+	ActionID          uuid.UUID
+}
+
+func (q *Queries) GetCheckoutActionDrawRoot(ctx context.Context, arg GetCheckoutActionDrawRootParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getCheckoutActionDrawRoot, arg.MerchantID, arg.CheckoutSessionID, arg.ActionID)
+	var draw_root uuid.UUID
+	err := row.Scan(&draw_root)
+	return draw_root, err
 }
 
 const getCheckoutDraft = `-- name: GetCheckoutDraft :one

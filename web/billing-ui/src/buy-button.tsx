@@ -30,6 +30,9 @@ const loadModal = () => import("#orck/modal")
 const CheckoutModal = React.lazy(() =>
   loadModal().then((m) => ({ default: m.CheckoutModal }))
 )
+// Offers show the price before credit: only checkout knows which balances a
+// product and checkout origin may draw, so it prices credit. No account read.
+const NO_CREDIT: readonly CreditBalance[] = []
 const EmbeddedModal = React.lazy(() =>
   loadModal().then((m) => ({ default: m.EmbeddedModal }))
 )
@@ -68,10 +71,6 @@ export interface BuyButtonProps {
   signedIn?: boolean
   /** Optional pre-loaded attached customer discounts (overrides `/me/discounts`). */
   customerDiscounts?: readonly CustomerDiscount[]
-  /** Optional pre-loaded prepaid credit balances (overrides `/me/account`). */
-  creditBalances?: readonly CreditBalance[]
-  /** True when the price sells a credit pack / credit-grant product. */
-  isCredit?: boolean
   appearance?: BillingAppearance
   className?: string
 }
@@ -97,8 +96,6 @@ export function BuyButton({
   onSignInRequired,
   signedIn,
   customerDiscounts,
-  creditBalances,
-  isCredit,
   appearance,
   className,
 }: BuyButtonProps) {
@@ -109,7 +106,7 @@ export function BuyButton({
   const buyerPricing = useOptionalBuyerPricingContext({
     signedIn,
     discountsOverride: customerDiscounts,
-    creditBalancesOverride: creditBalances,
+    creditBalancesOverride: NO_CREDIT,
   })
   const scope = useScopeProps(appearance)
   const { client, customerConfig } = useBillingContext()
@@ -142,11 +139,9 @@ export function BuyButton({
           currency: price.currency,
           recurring: isRecurring,
           providerOwned: Boolean(price.provider),
-          isCredit,
         },
         {
           discounts: buyerPricing.discounts,
-          creditBalances: buyerPricing.creditBalances,
           scales,
           minorScales,
         }
@@ -158,9 +153,7 @@ export function BuyButton({
       price.currency,
       isRecurring,
       price.provider,
-      isCredit,
       buyerPricing.discounts,
-      buyerPricing.creditBalances,
       scales,
       minorScales,
     ]
@@ -183,10 +176,8 @@ export function BuyButton({
     const isFinite =
       adjustment.discount != null &&
       adjustment.discount.discount.duration !== "forever"
-    if (isRecurring && (isFinite || adjustment.credit != null)) {
+    if (isRecurring && isFinite) {
       const period =
-        isFinite &&
-        !adjustment.credit &&
         adjustment.discount!.discount.duration === "repeating" &&
         (adjustment.discount!.discount.duration_cycles ?? 0) > 1
           ? m.t("pricing.forCycles", {
@@ -226,17 +217,6 @@ export function BuyButton({
     return null
   }, [adjustment, locale, m, price.currency, scales])
 
-  const creditText = React.useMemo(() => {
-    if (!adjustment.credit) return null
-    const applied =
-      formatMoney(
-        adjustment.credit.creditApplied,
-        price.currency,
-        scales,
-        locale
-      ) ?? `${adjustment.credit.creditApplied} ${price.currency}`
-    return m.t("pricing.creditApplied", { amount: applied })
-  }, [adjustment.credit, locale, m, price.currency, scales])
 
   const buy = async () => {
     if (signedIn === false) return onSignInRequired()
@@ -275,7 +255,43 @@ export function BuyButton({
     }
   }
 
-  const close = (open: boolean) => !open && setPaying(undefined)
+  // The paid frame's signal is confirmed with OpenRails. A failed read is
+  // retried for the same session until the dialog closes.
+  const confirmation = React.useRef(0)
+  const [confirming, setConfirming] = React.useState<"checking" | "failed">()
+  const confirm = (sessionId: string) => {
+    const run = ++confirmation.current
+    setConfirming("checking")
+    const attempt = (n: number) =>
+      void client
+        .getCheckoutSession(sessionId)
+        .then((session) =>
+          session.status === "complete" ? session : Promise.reject()
+        )
+        .then(
+          (session) => {
+            if (run !== confirmation.current) return
+            setConfirming(undefined)
+            paid(session)
+          },
+          () => {
+            if (run !== confirmation.current) return
+            if (n < 4)
+              window.setTimeout(
+                () => run === confirmation.current && attempt(n + 1),
+                1000 * 2 ** n
+              )
+            else setConfirming("failed")
+          }
+        )
+    attempt(0)
+  }
+  const close = (open: boolean) => {
+    if (open) return
+    confirmation.current++
+    setConfirming(undefined)
+    setPaying(undefined)
+  }
   return (
     <span
       className={cn(scope.className, "inline-flex flex-col gap-1", className)}
@@ -292,14 +308,6 @@ export function BuyButton({
           className="text-xs text-muted-foreground"
         >
           {offerBadgeText}
-        </span>
-      ) : null}
-      {creditText ? (
-        <span
-          data-testid="buy-button-credit"
-          className="text-xs text-muted-foreground tabular-nums"
-        >
-          {creditText}
         </span>
       ) : null}
       {failure ? (
@@ -325,11 +333,31 @@ export function BuyButton({
               onOpenChange={close}
               url={paying.url}
               appearance={appearance}
-              // Confirm checkout completion with OpenRails.
-              onComplete={() =>
-                void client
-                  .getCheckoutSession(paying.sessionId)
-                  .then(paid, () => undefined)
+              onComplete={() => confirm(paying.sessionId)}
+              status={
+                confirming === "checking" ? (
+                  <p
+                    role="status"
+                    className="px-6 pb-4 text-center text-sm text-muted-foreground"
+                  >
+                    {m.t("embeddedPayment.confirming")}
+                  </p>
+                ) : confirming === "failed" ? (
+                  <div
+                    role="alert"
+                    className="grid justify-items-center gap-2 px-6 pb-4 text-center text-sm"
+                  >
+                    <span>{m.t("embeddedPayment.confirmFailed")}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => confirm(paying.sessionId)}
+                    >
+                      {m.t("common.retry")}
+                    </Button>
+                  </div>
+                ) : null
               }
               onLoadFailure={() =>
                 void client.reportPortalFailure({

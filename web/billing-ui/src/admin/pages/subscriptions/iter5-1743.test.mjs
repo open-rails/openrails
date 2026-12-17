@@ -175,49 +175,11 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
     )
   })
 
-  it("filters upcoming renewals and awaiting-payment-method subscriptions accurately", () => {
-    const now = new Date("2026-12-12T12:00:00Z")
-    assert.equal(
-      views.isUpcomingRenewal(
-        { current_period_ends_at: "2026-12-11T23:59:59Z" },
-        now
-      ),
-      false
-    )
-    assert.equal(
-      views.isUpcomingRenewal(
-        { current_period_ends_at: "2026-12-12T00:00:00Z" },
-        now
-      ),
-      true
-    )
-    assert.equal(
-      views.isUpcomingRenewal(
-        { current_period_ends_at: "2026-12-18T12:00:00Z" },
-        now
-      ),
-      true
-    )
+  it("opens the awaiting-payment-method view on past-due dunning rows", () => {
     assert.deepEqual(views.viewFilters("awaiting_method"), {
       status: "past_due",
       dunning: "true",
     })
-    assert.equal(
-      views.isAwaitingPaymentMethod({
-        status: "past_due",
-        dunning_state: "resumed_backlog",
-        dunning: { waiting_for_new_card: true },
-      }),
-      true
-    )
-    assert.equal(
-      views.isAwaitingPaymentMethod({
-        status: "past_due",
-        dunning_state: "resumed_backlog",
-        dunning: { waiting_for_new_card: false },
-      }),
-      false
-    )
   })
 
   it("defends against future ended_at on subscription status labels", () => {

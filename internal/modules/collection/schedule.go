@@ -113,7 +113,8 @@ func CycleHoursBetween(from, to time.Time) int {
 	return int(to.Sub(from) / time.Hour)
 }
 
-// TransientLadder is the short retry ladder for explicit try-again answers:
-// minutes after the attempt, bounded, and not counted as dunning failures.
-// After it, the answer counts as an ordinary decline on the cycle schedule.
-var TransientLadder = []time.Duration{5 * time.Minute, 30 * time.Minute}
+// SmartTransientLadder is the built-in exponential backoff ladder for
+// transient issuer/processor outages: 1h, 4h, 12h (plus deterministic jitter),
+// not counted as dunning failures. After it, a try-again answer counts as an
+// ordinary decline on the cycle schedule.
+var SmartTransientLadder = []time.Duration{1 * time.Hour, 4 * time.Hour, 12 * time.Hour}

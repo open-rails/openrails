@@ -150,6 +150,28 @@ func DefaultCandidate(ctx context.Context, custody payments.CardCustody, merchan
 	}
 	psp, err := payments.RouteCard(ctx, custody, merchantID, card)
 	if err != nil {
+		if errors.Is(err, payments.ErrNoRoute) && card.PspID == nil {
+			cands, cerr := payments.RoutePSPCandidates(ctx, custody, gen.BillingPaymentMethod{
+				MerchantID:  merchantID,
+				Rail:        string(card.Rail),
+				PspID:       card.PspID,
+				Custodian:   card.Custodian,
+				CardVaultID: card.CustodianID,
+			})
+			if cerr == nil && len(cands) > 0 {
+				kinds := payments.CitableMandateKinds(string(card.Rail), charge.AgreementUnscheduled)
+				for _, cand := range cands {
+					lineage, lerr := cite(cand, kinds)
+					if lerr != nil {
+						return uuid.Nil, nil, lerr
+					}
+					if lineage != nil {
+						return cand, lineage, nil
+					}
+				}
+				return uuid.Nil, nil, errDefaultNeedsPayment
+			}
+		}
 		return uuid.Nil, nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
 	}
 	lineage, err := cite(psp, payments.CitableMandateKinds(string(card.Rail), charge.AgreementUnscheduled))

@@ -19,7 +19,7 @@ var merchantRoutes = []Route{
 	// Merchant configuration changes only where Vault holds it: a file is
 	// read-only.
 	{Method: PATCH, Path: "/v1/configuration", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantConfiguration", When: FeatureMerchantConfigManages, NoConn: true,
-		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs " +
+		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. An explicit null clears a profile field, and omission preserves it. It needs " +
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
 		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration), Service: (*service.Service).UpdateMerchantConfiguration},
 
@@ -39,7 +39,7 @@ var merchantRoutes = []Route{
 	// What changed in the catalog and the configuration, and who changed it.
 	{Method: GET, Path: "/v1/changes", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListChanges",
 		Doc: "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, " +
-			"meter or limit, to the merchant, messages, PSP and custodian documents and to its operator controls, with who made it " +
+			"meter or limit, to the merchant, messages, PSP, custodian, tax and shipping provider documents and to its operator controls, with who made it " +
 			"and how. A credential " +
 			"reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a " +
 			"time range.",

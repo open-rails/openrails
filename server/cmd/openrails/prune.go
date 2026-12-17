@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -72,7 +73,7 @@ func newPruneCmd() *cobra.Command {
 	cmd.Flags().StringVar(&until, "until", "", "Transaction window end (RFC3339 or YYYY-MM-DD)")
 	cmd.Flags().IntVar(&expectRows, "expect-rows", 0, "Typed confirmation: how many rows the prune removes. Required to apply; refuses if it disagrees with the plan")
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
-	cmd.Flags().StringVar(&logDir, "log-dir", "openrails-prune-logs", "Directory for prune .log files")
+	cmd.Flags().StringVar(&logDir, "log-dir", filepath.Join(os.TempDir(), "openrails-prune-logs"), "Directory for prune .log files")
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "MODE-1 merchant manifest to arm credentials from (default: the conventional /etc/openrails/merchants.yaml when present)")
 
 	var listMerchant, listFormat string

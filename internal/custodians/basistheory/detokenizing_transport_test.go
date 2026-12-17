@@ -125,7 +125,9 @@ func TestDetokenizingTransportForwardFormHeaders(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		gotBody = string(raw)
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(ProxyDestinationStatusHeader, "200")
+		if r.Header.Get("Idempotency-Key") != "engine:missing-destination-status" {
+			w.Header().Set(ProxyDestinationStatusHeader, "200")
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "pi_123", "status": "succeeded"})
 	}))
 	defer srv.Close()
@@ -179,5 +181,14 @@ func TestDetokenizingTransportForwardFormHeaders(t *testing.T) {
 	}
 	if transport.IsPreForwardError(errors.New("plain error")) {
 		t.Fatal("plain error should not be pre-forward")
+	}
+	reqHeaders.Set("Idempotency-Key", "engine:missing-destination-status")
+	_, err = transport.ForwardForm(ctx, custodians.DetokenizedRequest{
+		DestinationURL: "https://api.stripe.com/v1/payment_intents",
+		Headers:        reqHeaders,
+		Form:           url.Values{"amount": {"1000"}, "currency": {"usd"}},
+	})
+	if !IsTransportAmbiguous(err) || transport.IsPreForwardError(err) {
+		t.Fatalf("successful proxy reply without destination evidence must be ambiguous, got %T: %v", err, err)
 	}
 }

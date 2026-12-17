@@ -60,19 +60,18 @@ const EventLogUpdated EventNoticeType = "event_log.updated"
 // when its event log has new facts, signed per Standard Webhooks
 // (openrails.VerifyEventNotice). It carries no event data: read on from your
 // cursor (ListEvents). Notices are coalesced and retried, and may arrive more
-// than once or out of order; one whose position you have read past says
-// nothing new.
+// than once or out of order.
 type EventNotice struct {
 	Type EventNoticeType `json:"type"`
 	Data EventNoticeData `json:"data"`
 }
 
-// EventNoticeData names the merchant and its log's head when sent.
+// EventNoticeData names the merchant and its latest host position when sent.
 type EventNoticeData struct {
 	MerchantID  MerchantID          `json:"merchant_id"`
 	Environment MerchantEnvironment `json:"environment"`
-	// Position counts the facts ever appended to the merchant's log; it only
-	// grows.
+	// Position is the latest host fact's position in the merchant's shared
+	// log. Positions increase within a stream epoch and restart on restore.
 	Position int64 `json:"position"`
 }
 

@@ -98,13 +98,17 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		already, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
 			MerchantID: mid.UUID(), CustomerID: customer, ProductID: product.String(), Since: closedAt,
 		})
 		if err != nil {
 			return err
 		}
-		if !already {
+		if row.ErasedAt == nil && !already {
 			if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
 				ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
 				CustomerID: customer,

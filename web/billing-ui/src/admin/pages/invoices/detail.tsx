@@ -133,6 +133,8 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const navigate = useNavigate()
   const canUpdate = useAdminUpdates()
   const unitScales = useMerchantUnitScales()
+  const due =
+    invoice.due_at ?? invoice.usage?.due_at ?? invoice.renewal?.due_at ?? null
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
 
   const { data: customer } = useQuery({
@@ -222,21 +224,22 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
       )}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))] gap-4">
         {[
-          ["Total", invoice.total],
+          ["Total", formatNativeAmount(invoice.total, invoice.currency)],
           ...(invoice.usage
             ? [
-                ["Paid", invoice.usage.amount_paid],
-                ["Unpaid", invoice.usage.amount_due],
+                ["Paid", formatNativeAmount(invoice.usage.amount_paid, invoice.currency)],
+                ["Unpaid", formatNativeAmount(invoice.usage.amount_due, invoice.currency)],
               ]
-            : []),
+            : invoice.status === "open" && invoice.amount_due != null
+              ? [["Amount due", formatNativeAmount(invoice.amount_due, invoice.currency)]]
+              : []),
+          ...(invoice.status === "open" && due ? [["Due", formatDate(due)]] : []),
         ].map(([label, value]) => (
-          <Card key={String(label)}>
+          <Card key={label}>
             <CardHeader>
               <CardTitle>{label}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xl">
-              {formatNativeAmount(value, invoice.currency)}
-            </CardContent>
+            <CardContent className="text-xl">{value}</CardContent>
           </Card>
         ))}
       </div>

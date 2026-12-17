@@ -54,14 +54,31 @@ type Directory interface {
 	// of the merchant or not.
 	Search(ctx context.Context, merchantID billing.MerchantID, query string, limit int) ([]Contact, error)
 	// SearchCustomers is Search kept to the merchant's customers: at most
-	// limit, none missed for people who are not its customers, those whose
-	// username or email is query first, then the newest. A search it cannot
-	// answer in full within its bounds is ErrSearchTooBroad.
-	SearchCustomers(ctx context.Context, merchantID billing.MerchantID, query string, limit int) ([]Contact, error)
+	// limit eligible customers, those whose username or email is query first,
+	// then the newest. A search it cannot answer within its bounds is
+	// ErrSearchTooBroad.
+	SearchCustomers(ctx context.Context, merchantID billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error)
 }
 
-// ErrSearchTooBroad is a customer search matching more people than one
-// search reads, of a merchant with more customers than one search reads.
+// CustomerFilter selects eligible IDs from a batch. Nil admits the batch.
+type CustomerFilter func(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error)
+
+func (filter CustomerFilter) contacts(ctx context.Context, found []Contact) ([]Contact, error) {
+	if filter == nil || len(found) == 0 {
+		return found, nil
+	}
+	ids := make([]uuid.UUID, len(found))
+	for i, c := range found {
+		ids[i] = c.CustomerID
+	}
+	eligible, err := filter(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(found, func(c Contact) bool { return !eligible[c.CustomerID] }), nil
+}
+
+// ErrSearchTooBroad means the search reached its work budget before it could answer.
 var ErrSearchTooBroad = errors.New("identity: the search matches too many people to search in full")
 
 // Bounds of one customer search: the merchant's customers it reads itself,
@@ -309,7 +326,7 @@ func (l Live) Search(ctx context.Context, mid billing.MerchantID, query string, 
 // few enough, and matches them here; else it filters each directory's
 // matches to its customers. A directory never knows whose customer a person
 // is, so its first limit matches can all be someone else's.
-func (l Live) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+func (l Live) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || limit < 1 {
 		return nil, nil
@@ -319,21 +336,26 @@ func (l Live) SearchCustomers(ctx context.Context, mid billing.MerchantID, query
 		return nil, err
 	}
 	if customers <= customerScan {
-		return l.scanCustomers(ctx, mid, query, limit)
+		return l.scanCustomers(ctx, mid, query, limit, eligible)
 	}
-	return l.searchDirectories(ctx, mid, query, limit)
+	return l.searchDirectories(ctx, mid, query, limit, eligible)
 }
 
 // scanCustomers matches every customer's contact, newest first, a page at a
 // time.
-func (l Live) scanCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+func (l Live) scanCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
 	var found []Contact
 	created := map[uuid.UUID]time.Time{}
 	var after *customerRow
-	for {
-		rows, err := l.customers().newest(ctx, mid, after, liveBatch)
+	for scanned := 0; ; {
+		batch := min(liveBatch, customerScan-scanned+1)
+		rows, err := l.customers().newest(ctx, mid, after, batch)
 		if err != nil {
 			return nil, err
+		}
+		scanned += len(rows)
+		if scanned > customerScan {
+			return nil, ErrSearchTooBroad
 		}
 		if len(rows) == 0 {
 			break
@@ -352,9 +374,13 @@ func (l Live) scanCustomers(ctx context.Context, mid billing.MerchantID, query s
 				found = append(found, contact)
 			}
 		}
-		if len(rows) < liveBatch {
+		if len(rows) < batch {
 			break
 		}
+	}
+	found, err := eligible.contacts(ctx, found)
+	if err != nil {
+		return nil, err
 	}
 	return ranked(found, created, query, limit), nil
 }
@@ -362,7 +388,7 @@ func (l Live) scanCustomers(ctx context.Context, mid billing.MerchantID, query s
 // searchDirectories keeps each directory's matches that are the merchant's
 // customers it may name; a directory with more matches than it reads in
 // full may hide one.
-func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
 	searched, err := l.searched(ctx, mid)
 	if err != nil {
 		return nil, err
@@ -393,6 +419,10 @@ func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, que
 			}
 		}
 	}
+	found, err = eligible.contacts(ctx, found)
+	if err != nil {
+		return nil, err
+	}
 	if truncated && len(found) < limit {
 		return nil, ErrSearchTooBroad
 	}
@@ -409,7 +439,10 @@ func ranked(found []Contact, created map[uuid.UUID]time.Time, query string, limi
 			}
 			return 1
 		}
-		return created[b.CustomerID].Compare(created[a.CustomerID])
+		if order := created[b.CustomerID].Compare(created[a.CustomerID]); order != 0 {
+			return order
+		}
+		return slices.Compare(b.CustomerID[:], a.CustomerID[:])
 	})
 	return found[:min(len(found), limit)]
 }
@@ -537,22 +570,38 @@ func (d Layered) Search(ctx context.Context, mid billing.MerchantID, query strin
 // SearchCustomers ranks both answers together: an exact username or email
 // first, then the newest customers. A live search too broad to answer is
 // refused, whatever the copy holds.
-func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]Contact, error) {
+func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
 	if limit < 1 {
 		return nil, nil
 	}
-	live, err := d.Live.SearchCustomers(ctx, mid, query, limit)
+	live, err := d.Live.SearchCustomers(ctx, mid, query, limit, eligible)
 	if err != nil {
 		return nil, err
 	}
-	kept, err := d.Kept.SearchCustomers(ctx, mid, query, limit)
+	kept, err := d.Kept.SearchCustomers(ctx, mid, query, limit, func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+		names, err := d.Live.Contacts(ctx, mid, ids)
+		if err != nil {
+			return nil, err
+		}
+		var allowed map[uuid.UUID]bool
+		if eligible != nil {
+			allowed, err = eligible(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+		}
+		unnamed := make(map[uuid.UUID]bool, len(ids))
+		for _, id := range ids {
+			if _, named := names[id]; !named && (eligible == nil || allowed[id]) {
+				unnamed[id] = true
+			}
+		}
+		return unnamed, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	found, err := d.joined(ctx, mid, live, kept)
-	if err != nil {
-		return nil, err
-	}
+	found := append(live, kept...)
 	ids := make([]uuid.UUID, len(found))
 	for i, c := range found {
 		ids[i] = c.CustomerID
@@ -611,24 +660,46 @@ func (k Kept) Search(ctx context.Context, merchantID billing.MerchantID, query s
 	return out, nil
 }
 
-func (k Kept) SearchCustomers(ctx context.Context, merchantID billing.MerchantID, query string, limit int) ([]Contact, error) {
+func (k Kept) SearchCustomers(ctx context.Context, merchantID billing.MerchantID, query string, limit int, eligible CustomerFilter) ([]Contact, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || limit < 1 {
 		return nil, nil
 	}
-	rows, err := k.DB.ReadGen(ctx).SearchCustomerContactsOfCustomers(ctx, gen.SearchCustomerContactsOfCustomersParams{
-		MerchantID: merchantID.UUID(), Pattern: "%" + likeEscaper.Replace(query) + "%", Query: query, RowLimit: int32(min(limit, maxSearch)), // #nosec G115 -- bounded by maxSearch
-	})
-	if err != nil {
-		return nil, err
+	limit = min(limit, maxSearch)
+	q := k.DB.ReadGen(ctx)
+	params := gen.SearchCustomerContactsOfCustomersParams{
+		MerchantID: merchantID.UUID(), Pattern: "%" + likeEscaper.Replace(query) + "%", Query: query,
 	}
-	out := make([]Contact, 0, len(rows))
-	for _, row := range rows {
-		if contact, ok := KeptContact(row); ok {
-			out = append(out, contact)
+	var out []Contact
+	batch := limit
+	for offset := 0; ; {
+		n := max(1, min(batch, customerScan-offset)) // At the budget, probe for one more candidate.
+		params.RowLimit = int32(n)                   // #nosec G115 -- bounded by maxSearch
+		params.RowOffset = int32(offset)             // #nosec G115 -- bounded by customerScan
+		rows, err := q.SearchCustomerContactsOfCustomers(ctx, params)
+		if err != nil {
+			return nil, err
 		}
+		if offset+len(rows) > customerScan {
+			return nil, ErrSearchTooBroad
+		}
+		found := make([]Contact, 0, len(rows))
+		for _, row := range rows {
+			if contact, ok := KeptContact(row); ok {
+				found = append(found, contact)
+			}
+		}
+		found, err = eligible.contacts(ctx, found)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, found...)
+		if len(out) >= limit || len(rows) < n {
+			return out[:min(len(out), limit)], nil
+		}
+		offset += n
+		batch = liveBatch
 	}
-	return out, nil
 }
 
 // Forget deletes the kept contacts of the merchant's customers of the
@@ -749,7 +820,7 @@ func Holders(ctx context.Context, d Directory, mid billing.MerchantID, value str
 		}
 		return out
 	}
-	customers, err := d.SearchCustomers(ctx, mid, value, holderSearch)
+	customers, err := d.SearchCustomers(ctx, mid, value, holderSearch, nil)
 	if errors.Is(err, ErrSearchTooBroad) {
 		// Its customers could not all be read: the holder is unknown, not
 		// whoever of the whole directory holds it.

@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +109,21 @@ func serverPSP(t *testing.T, w *standaloneWorld, slug, key string) billing.PSP {
 	return on
 }
 
+func newGatedNMIConfigWorld(t *testing.T, gate **vaultGate) *authorityWorld {
+	t.Helper()
+	gateway := nmimock.New(nmimock.Options{})
+	t.Cleanup(gateway.Close)
+	target, err := url.Parse(gateway.URL())
+	require.NoError(t, err)
+	wire := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(wire.CloseIdleConnections)
+	a, _ := newPSPWorld(t, func(w *world) {
+		w.deps.NMITransport = loopbackWire{target: target, wire: wire}
+		*gate = gateVault(t, w)
+	})
+	return a
+}
+
 func TestServerOperations(t *testing.T) {
 	t.Run("OR-J32-S21/a-hosted-product-arms-lists-changes-and-archives-psps-through-the-server", func(t *testing.T) {
 		w, _, vault := newServerOpsWorld(t)
@@ -138,6 +156,8 @@ func TestServerOperations(t *testing.T) {
 		code, _ = w.serverCall(t, "server-list-psps", "alpha", "", billing.PSPListParams{}, &listed)
 		require.Empty(t, code)
 		require.Len(t, listed.Items, 1)
+		require.Equal(t, billing.ConfigurationApplied, on.ApplicationStatus)
+		on.ApplicationStatus = ""
 		same(t, on, listed.Items[0])
 		overHTTP, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
@@ -162,6 +182,8 @@ func TestServerOperations(t *testing.T) {
 		require.Equal(t, billing.PSPStatusArchived, archived.Status)
 		read, err := invoke[*billing.PSP](t.Context(), w.alpha, "GetPSP", created.ID)
 		require.NoError(t, err)
+		require.Equal(t, billing.ConfigurationApplied, archived.ApplicationStatus)
+		archived.ApplicationStatus = ""
 		same(t, archived, *read)
 
 		var edits int
@@ -174,6 +196,65 @@ func TestServerOperations(t *testing.T) {
 		code, status = w.serverCall(t, "server-list-psps", "beta", "", billing.PSPListParams{}, nil)
 		require.Equal(t, billing.CodeMerchantUnresolved, code)
 		require.Equal(t, http.StatusForbidden, status)
+
+		t.Run("concurrent archives on one rail", func(t *testing.T) {
+			var gate *vaultGate
+			a := newGatedNMIConfigWorld(t, &gate)
+			first := takingPSP(t, a.alphaRemote, nmiAccount("first", "critical-gateway-first"))
+			second := takingPSP(t, a.alphaRemote, nmiAccount("second", "critical-gateway-second"))
+			parked := make(chan struct{})
+			var park sync.Once
+			gate.hold(func(r *http.Request) bool {
+				if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/psps/first") {
+					park.Do(func() { close(parked) })
+					return true
+				}
+				return false
+			})
+			defer gate.release()
+			spent := configurationActions(t, a)
+			ctx := t.Context()
+			type reply struct {
+				code int
+				raw  []byte
+				err  error
+			}
+			archive := func(psp *billing.PSP, out chan<- reply) {
+				status, raw, err := a.do(ctx, http.MethodPatch, "/v1/psps/"+psp.ID.String(), a.alphaKey.Secret,
+					billing.UpdatePSPParams{ExpectedRevision: &psp.Revision, Archived: ptr(true)})
+				out <- reply{status, raw, err}
+			}
+			firstReply, secondReply := make(chan reply, 1), make(chan reply, 1)
+			go archive(first, firstReply)
+			select {
+			case <-parked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first archive did not reach Vault")
+			}
+			go archive(second, secondReply)
+			// Wait for the second request to either queue on the archive lock or
+			// pass the old rail check and start its admission.
+			eventually(t, func() bool {
+				var waiting bool
+				err := a.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = (hashtextextended($1,0) & 4294967295)::oid)",
+					"openrails:PSP-archive:"+a.schema+":"+a.alpha.MerchantID().String()).Scan(&waiting)
+				require.NoError(t, err)
+				return waiting || len(configurationActions(t, a)) == len(spent)+2
+			}, 5*time.Second, 10*time.Millisecond)
+			gate.release()
+			one, two := <-firstReply, <-secondReply
+			require.NoError(t, one.err)
+			require.NoError(t, two.err)
+			require.Equal(t, http.StatusOK, one.code, string(one.raw))
+			require.Equal(t, http.StatusConflict, two.code, string(two.raw))
+			require.Contains(t, string(two.raw), `"code":"psp_last_active"`)
+			page, err := invoke[*billing.ListPage[billing.PSP]](ctx, a.alphaRemote, "ListPSPs", billing.PSPListParams{})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 2)
+			for _, psp := range page.Items {
+				require.Equal(t, psp.ID == first.ID, psp.Archived)
+			}
+		})
 	})
 
 	t.Run("OR-J32-S24/a-merchant-whose-first-request-applies-its-catalog-loads-its-configuration-first", func(t *testing.T) {

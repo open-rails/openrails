@@ -39,7 +39,9 @@ const (
 // nmi. Its rail decides its fields (RailDefinition). Credential values are
 // never returned.
 type PSP struct {
-	ID PSPID `json:"id"`
+	// ApplicationStatus appears on edits, where Revision names the saved revision.
+	ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
+	ID                PSPID                          `json:"id"`
 	// Key is the merchant's name for the PSP: the key a price's psps and
 	// purchase's payment.rail name it by. A key names one PSP for good.
 	Key  string `json:"key"`

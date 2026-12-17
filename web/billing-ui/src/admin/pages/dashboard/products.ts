@@ -47,9 +47,8 @@ export function withProducts(
   return p
 }
 
-// pickedEntries are the entries picked the page offers, as its server
-// reads them: an id it does not offer is ignored, and none left is every
-// entry. Until the page says, every id picked.
+// pickedEntries are the selected entries the page still offers. Until it
+// settles, use the selection from the URL.
 export function pickedEntries(view: ProductView): string[] {
   const picked = view.products ?? []
   if (!view.offered) return picked

@@ -36,7 +36,7 @@ WHERE merchant_id = $6::uuid
   AND origin = 'system'
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
   AND (approved_at IS NULL OR ($7::boolean AND destructive_action_id IS NULL AND $4::uuid IS NOT NULL))
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
 type ApprovePendingActionParams struct {
@@ -112,6 +112,10 @@ func (q *Queries) ApprovePendingAction(ctx context.Context, arg ApprovePendingAc
 		&i.Category,
 		&i.CheckoutSessionID,
 		&i.CollectionBoundAt,
+		&i.FailoverGroupID,
+		&i.FailoverHop,
+		&i.FailoverFromActionID,
+		&i.DispatchAt,
 	)
 	return i, err
 }
@@ -164,7 +168,7 @@ func (q *Queries) CountPendingActionCategories(ctx context.Context, merchantID u
 }
 
 const listPendingActionItems = `-- name: ListPendingActionItems :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, i.checkout_session_id, i.collection_bound_at, i.failover_group_id, i.failover_hop, i.failover_from_action_id, i.dispatch_at,
        (i.collection_bound_at IS NOT NULL)::boolean AS has_live_collection
 FROM billing.actions i
 WHERE i.merchant_id = $1::uuid
@@ -257,6 +261,10 @@ func (q *Queries) ListPendingActionItems(ctx context.Context, arg ListPendingAct
 			&i.BillingAction.Category,
 			&i.BillingAction.CheckoutSessionID,
 			&i.BillingAction.CollectionBoundAt,
+			&i.BillingAction.FailoverGroupID,
+			&i.BillingAction.FailoverHop,
+			&i.BillingAction.FailoverFromActionID,
+			&i.BillingAction.DispatchAt,
 			&i.HasLiveCollection,
 		); err != nil {
 			return nil, err
@@ -270,7 +278,7 @@ func (q *Queries) ListPendingActionItems(ctx context.Context, arg ListPendingAct
 }
 
 const listPendingActions = `-- name: ListPendingActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at FROM billing.actions i
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions i
 WHERE i.merchant_id = $1::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND ($2::uuid[] IS NULL OR i.id = ANY($2::uuid[]))
@@ -379,6 +387,10 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 			&i.Category,
 			&i.CheckoutSessionID,
 			&i.CollectionBoundAt,
+			&i.FailoverGroupID,
+			&i.FailoverHop,
+			&i.FailoverFromActionID,
+			&i.DispatchAt,
 		); err != nil {
 			return nil, err
 		}

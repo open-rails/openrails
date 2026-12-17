@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -23,6 +24,15 @@ func dunningPlan(t *testing.T, n *nmiEnds) (perDay int, cases []planCase) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &plan))
 	return plan.AttemptsPerDay, plan.Cases
+}
+
+func staffSubscriptionPage(t *testing.T, a *authorityWorld, query string) billing.ListPage[billing.Subscription] {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/subscriptions?"+query, a.alphaKey.Secret, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var page billing.ListPage[billing.Subscription]
+	require.NoError(t, json.Unmarshal(raw, &page))
+	return page
 }
 
 type planCase struct {
@@ -71,6 +81,31 @@ func TestDunningPage(t *testing.T) {
 			require.Len(t, cases, 1)
 			require.True(t, cases[0].EndsUnpaid, "last paid over six months ago: its read ends it unpaid")
 			require.Nil(t, cases[0].Day)
+		})
+		t.Run("awaiting-payment-method", func(t *testing.T) {
+			n := newResumedEnds(t)
+			n.pause(t, 4, "202")
+			fleet := quietFleet(t, n.a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			resumed := subscriptionSubState(t, n.a, n.sub.ID, "past_due", "resumed_backlog")
+			require.Empty(t, staffSubscriptionPage(t, n.a, "view=awaiting_method&limit=1").Items, "a retryable decline keeps retrying")
+
+			// Record a newer pre-resume decline for the same renewal. The case
+			// remains resumed_backlog, but the latest decline needs a new card.
+			_, err := n.a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(n.a.world, "payment_attempts")+` (
+				merchant_id, customer_id, subscription_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+				amount, currency, attempted_at, renewal_due_at, step, outcome, decline_cause, reason, action)
+				VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull',
+				10000000, 'USD', $5, $6, '', 'declined', 'customer', 'expired_card', 'fix_payment_method')`,
+				n.a.alpha.MerchantID().UUID(), resumed.CustomerID.UUID(), resumed.ID.UUID(), resumed.PSPID.UUID(),
+				n.a.clock.Now().Add(-time.Microsecond), *resumed.CurrentPeriodEndsAt)
+			require.NoError(t, err)
+			page := staffSubscriptionPage(t, n.a, "view=awaiting_method&limit=1")
+			require.Len(t, page.Items, 1)
+			require.Equal(t, resumed.ID, page.Items[0].ID)
+			require.Equal(t, "resumed_backlog", string(*page.Items[0].DunningState))
+			require.True(t, page.Items[0].Dunning.WaitingForNewCard)
+			require.Empty(t, page.Next)
 		})
 	})
 }

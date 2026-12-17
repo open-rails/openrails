@@ -55,14 +55,16 @@ type CardVaultStats struct {
 // presence only. The hosted vault is not a merchant-owned declaration: a PSP
 // selects it by naming PlatformCardVault.
 type CardVault struct {
-	Key         string                   `json:"key"`
-	Kind        CardVaultKind            `json:"kind"`
-	Environment Environment              `json:"environment"`
-	AccountID   string                   `json:"account_id"`
-	Settings    map[string]any           `json:"settings"`
-	Credentials map[string]PSPCredential `json:"credentials"`
-	Archived    bool                     `json:"archived"`
-	Revision    int64                    `json:"revision"`
+	// ApplicationStatus appears on edits, where Revision names the saved revision.
+	ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
+	Key               string                         `json:"key"`
+	Kind              CardVaultKind                  `json:"kind"`
+	Environment       Environment                    `json:"environment"`
+	AccountID         string                         `json:"account_id"`
+	Settings          map[string]any                 `json:"settings"`
+	Credentials       map[string]PSPCredential       `json:"credentials"`
+	Archived          bool                           `json:"archived"`
+	Revision          int64                          `json:"revision"`
 }
 
 // SetCardVaultParams creates or replaces one merchant-owned vault document.

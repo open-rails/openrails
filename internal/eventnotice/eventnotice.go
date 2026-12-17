@@ -1,8 +1,8 @@
 // Package eventnotice tells a merchant's host that its event log has new
 // facts: a POST signed per Standard Webhooks naming the log's position and no
 // event data, after which the host reads on from its cursor. A transaction
-// that numbers facts into a stream queues the merchant's one notice job while
-// it holds the stream's lock (eventlog); the job reads the head after commit,
+// that appends host facts queues the merchant's one notice job while it holds
+// the stream's lock (eventlog); the job reads the latest host position after commit,
 // posts it, and completes under the same lock, so a fact committed while it
 // posted is told by a follow-up, and a burst is told once.
 package eventnotice
@@ -101,8 +101,8 @@ func Queue(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 // ReadOnly reports whether a merchant's writes are readonly.
 type ReadOnly func(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (bool, error)
 
-// Deliver posts the merchant's notice of its log's head, then completes job
-// under the stream's lock, queueing the next notice Pace later when the head
+// Deliver posts the merchant's notice of its latest host position, then completes
+// the job under the stream's lock, queueing the next notice Pace later when it
 // moved meanwhile. Without a destination it sends nothing; while readOnly it
 // sends nothing and answers ErrReadOnly. A failed post is returned for River
 // to retry; each attempt reads the head again.
@@ -113,7 +113,7 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 	if err != nil {
 		return err
 	}
-	var sent int64
+	var sent gen.GetEventNoticeHeadRow
 	env := billing.MerchantEnvironmentLive
 	if dest != nil {
 		if err := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -133,8 +133,8 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 		}); err != nil {
 			return err
 		}
-		if sent > 0 {
-			if err := post(ctx, client, *dest, mid, env, sent, time.Now()); err != nil {
+		if sent.Position > 0 {
+			if err := post(ctx, client, *dest, mid, env, sent.Epoch, sent.Position, time.Now()); err != nil {
 				return err
 			}
 		}
@@ -151,7 +151,7 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, db.RiverTx(tx), job); err != nil {
 			return err
 		}
-		if dest == nil || latest <= sent {
+		if dest == nil || latest.Position <= sent.Position {
 			return nil
 		}
 		opts := job.Args.InsertOpts()
@@ -179,19 +179,17 @@ func destination(ctx context.Context, database *db.DB, mid billing.MerchantID) (
 	return dest, nil
 }
 
-// head is the merchant's log position: the facts ever appended to it.
-func head(ctx context.Context, q *gen.Queries, mid billing.MerchantID) (int64, error) {
-	stream, err := q.GetEventLogStream(ctx, mid.UUID())
+func head(ctx context.Context, q *gen.Queries, mid billing.MerchantID) (gen.GetEventNoticeHeadRow, error) {
+	head, err := q.GetEventNoticeHead(ctx, mid.UUID())
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return gen.GetEventNoticeHeadRow{}, nil
 	}
-	return stream.Position, err
+	return head, err
 }
 
-// MessageID is the notice of position's Standard Webhooks id: a retry of it
-// keeps it.
-func MessageID(mid billing.MerchantID, position int64) string {
-	return "msg_" + strings.ReplaceAll(mid.UUID().String(), "-", "") + "_" + strconv.FormatInt(position, 10)
+// messageID stays stable for a retry of the same position in the same epoch.
+func messageID(mid billing.MerchantID, epoch uuid.UUID, position int64) string {
+	return "msg_" + strings.ReplaceAll(mid.String(), "-", "") + "_" + strings.ReplaceAll(epoch.String(), "-", "") + "_" + strconv.FormatInt(position, 10)
 }
 
 // NewClient is the notices' HTTP client: a 15-second timeout, SSRF-guarded by
@@ -202,7 +200,7 @@ func NewClient() *http.Client {
 	return c
 }
 
-func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, env billing.MerchantEnvironment, position int64, now time.Time) error {
+func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, env billing.MerchantEnvironment, epoch uuid.UUID, position int64, now time.Time) error {
 	secret, err := webhook.ParseSecret(dest.Secrets.SigningSecret)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
@@ -216,7 +214,7 @@ func post(ctx context.Context, client *http.Client, dest billing.EventNoticesCon
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	webhook.Sign(req.Header, secret, MessageID(mid, position), now, body)
+	webhook.Sign(req.Header, secret, messageID(mid, epoch, position), now, body)
 	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("event notice: %w", err)

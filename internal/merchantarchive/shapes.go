@@ -214,7 +214,8 @@ var operationShapes = func() map[string]shape {
 				"card":    keys("brand last4 exp_month exp_year"),
 			}),
 		"card_sale.result_evidence": keys("stripe_payment_intent_id authentication_required decline_code sale_submitted submitted_at submitted_db_at transaction_id payment_id " +
-			"delayed_start declined not_executed reenter_card request_refused response_code localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
+			"delayed_start declined not_executed reenter_card request_refused response_code response_text localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
+			"advice_code network_advice_code network_decline_code network_transaction_id " +
 			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4 resend_armed answer_booked answer_checked").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),
 		"initial_membership.payload": keys("request_fingerprint:digest purchase_idempotency_key psp email e2e_run_id requested_price item_request_digest:digest").with(map[string]shape{

@@ -167,7 +167,7 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeSubscriptionCollection || in.SubscriptionID == nil || *in.SubscriptionID != p.Renewal.SubscriptionID || in.PriceID == nil || *in.PriceID != p.Renewal.PriceID || in.PspID == nil || *in.PspID != p.Instrument.PSPID || !sameCustodian {
 		return p, errors.New("engine renewal operation contradicts accepted scope")
 	}
-	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); (!ok || !desc.PortableAcrossPSPs) && p.Instrument.PSPID != p.Renewal.PSPID {
+	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); (!ok || (!desc.PortableAcrossPSPs && (desc.Bound || in.FailoverGroupID == nil))) && p.Instrument.PSPID != p.Renewal.PSPID {
 		return p, errors.New("provider held renewal cannot change its account")
 	}
 	if p.PaymentMethodID == uuid.Nil || p.Attempt < 0 || p.FailureCount < 0 || p.AcceptedAt.IsZero() || p.PreviousPeriodEnd.IsZero() || p.AcceptedAt.Before(p.PreviousPeriodEnd) {
@@ -177,9 +177,27 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 		return p, errors.New("engine renewal period is not the accepted due period")
 	}
 
-	key := SubscriptionCollectionKey(p.Renewal.SubscriptionID, p.PreviousPeriodEnd, p.Attempt)
+	baseAttempt := p.Attempt
+	if in.FailoverHop > 0 {
+		baseAttempt = p.Attempt - int(in.FailoverHop)
+		if baseAttempt < 0 {
+			return p, errors.New("engine renewal failover hop exceeds attempt ordinal")
+		}
+	}
+	key := SubscriptionCollectionKey(p.Renewal.SubscriptionID, p.PreviousPeriodEnd, baseAttempt)
+	if in.FailoverHop > 0 {
+		key = fmt.Sprintf("%s:hop:%d", key, in.FailoverHop)
+	}
 	if p.Initiator == charge.InitiatorCustomer {
-		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !payments.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, in.IdempotencyKey) {
+		baseKey := in.IdempotencyKey
+		if in.FailoverHop > 0 {
+			suffix := fmt.Sprintf(":hop:%d", in.FailoverHop)
+			if !strings.HasSuffix(baseKey, suffix) {
+				return p, errors.New("engine customer retry failover key lacks hop suffix")
+			}
+			baseKey = strings.TrimSuffix(baseKey, suffix)
+		}
+		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !payments.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, baseKey) {
 			return p, errors.New("engine customer retry lacks its accepted customer action")
 		}
 		key = in.IdempotencyKey

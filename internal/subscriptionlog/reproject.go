@@ -344,7 +344,7 @@ func ReprojectInTx(
 		}
 		if shouldLoadDunningPolicy(cfg) {
 			mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
-			mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+			mc.ApplyMerchantConfig(mctx, txdb)
 		}
 	}
 
@@ -524,7 +524,7 @@ func ReprojectMerchant(
 		if err != nil {
 			return err
 		}
-		mc.Policy = subscriptionderive.LoadDunningPolicy(connCtx, d)
+		mc.ApplyMerchantConfig(connCtx, d)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -638,7 +638,7 @@ func ReprojectMerchantInTx(
 					return summary, err
 				}
 				if shouldLoadDunningPolicy(cfg) {
-					mc.Policy = subscriptionderive.LoadDunningPolicy(mctx, txdb)
+					mc.ApplyMerchantConfig(mctx, txdb)
 				}
 			}
 			if chunkOpts == nil {

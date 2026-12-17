@@ -26,7 +26,8 @@ const config: Grant = (a) =>
   a.merchant_config === "read" || a.merchant_config === "update"
 const pending: Grant = (a) =>
   a.pending_actions === "read" || a.pending_actions === "update"
-const ops: Grant = (a, usage) => config(a, usage) || pending(a, usage)
+const ops: Grant = (a, usage) =>
+  config(a, usage) || pending(a, usage) || support(a, usage)
 
 interface Entry {
   title: string
@@ -112,6 +113,11 @@ const billing: Entry[] = [
     grant: ops,
     items: [
       { title: "Incidents", path: "/ops/incidents", grant: config },
+      {
+        title: "Duplicate resolutions",
+        path: "/ops/duplicate-resolutions",
+        grant: support,
+      },
       {
         title: "Provider Outbox",
         path: "/ops/pending-actions",

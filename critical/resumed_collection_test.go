@@ -264,25 +264,25 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
-		// Use a 21-day cycle (<28d, same +1d/+2d 3-attempt ladder as weekly)
-		// so both bob's and alice's 3 daily-budgeted retries complete well
-		// outside the 72h NMI next-rebill proximity cutoff.
+		// A 27-day cycle leaves room for three attempts per case before NMI's
+		// 72-hour cutoff, even when the cases compete for the daily budget.
+		const cycleDays = 27
 		a, p := newNMIWorld(t, resumedBudget(1))
-		p.core.AddPlan(nmimock.Plan{ID: "triweekly", Name: "Triweekly", Amount: "10.00", Days: 21})
+		p.core.AddPlan(nmimock.Plan{ID: "27-day", Name: "27 days", Amount: "10.00", Days: cycleDays})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-triweekly", PSP: "nmi", PlanID: "triweekly", Currency: "USD"})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-27-day", PSP: "nmi", PlanID: "27-day", Currency: "USD"})
 		require.NoError(t, err)
 		armDestructive(t, a, true)
 
 		start := a.clock.Now() // UTC midnight
-		triweeklyMember := func(customer billing.CustomerID, source string) (billing.Subscription, string, string) {
+		member := func(customer billing.CustomerID, source string) (billing.Subscription, string, string) {
 			started := a.clock.Now()
 			book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 			sched, _ := nmiMember(t, p, &book, price.ID, customer, source, func(s *nmimock.Schedule) {
-				s.Plan = "triweekly"
-				s.Days = 21
-				s.NextBilling = started.Add(21 * 24 * time.Hour)
+				s.Plan = "27-day"
+				s.Days = cycleDays
+				s.NextBilling = started.Add(cycleDays * 24 * time.Hour)
 			})
 			imported, err := a.alpha.Merchant().Import(t.Context(), book)
 			require.NoError(t, err)
@@ -293,39 +293,70 @@ func TestResumedCollection(t *testing.T) {
 			return sub, sched, p.core.Schedule(sched).Vault
 		}
 
-		aliceSub, aliceSched, aliceVault := triweeklyMember(billing.CustomerID(uuid.MustParse(a.alice.ID)), "alice-nmi-membership")
+		aliceSub, aliceSched, aliceVault := member(billing.CustomerID(uuid.MustParse(a.alice.ID)), "alice-nmi-membership")
 		n := &nmiEnds{a: a, p: p, sub: &aliceSub, schedule: aliceSched, vault: aliceVault, due: *aliceSub.CurrentPeriodEndsAt}
 		a.clock.Advance(5 * 24 * time.Hour)
-		bobSub, _, bobVault := triweeklyMember(billing.CustomerID(uuid.MustParse(a.bob.ID)), "bob-nmi-membership") // paid five days after alice
+		bobSub, _, bobVault := member(billing.CustomerID(uuid.MustParse(a.bob.ID)), "bob-nmi-membership") // paid five days after alice
 		bob := &bobSub
 
 		n.card("202")
 		p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-		a.clock.advanceTo(start.Add(48*24*time.Hour + time.Hour))
+		a.clock.advanceTo(start.Add((2*cycleDays+6)*24*time.Hour + time.Hour))
 		require.Len(t, p.core.RunDue(), 4, "NMI declines both schedules through the pause")
 		require.NoError(t, p.persist(t.Context()))
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, n.sub.ID, "past_due")
 		subscriptionState(t, a, bob.ID, "past_due")
 
-		// One resumed attempt a day: bob, paid more recently, first; his
-		// retries keep their days ahead of alice's first attempt, which waits
-		// and then gets her whole schedule from it.
-		want := [][2]int{{0, 1}, {0, 2}, {0, 3}, {1, 3}, {2, 3}, {3, 3}}
-		for day, counts := range want {
-			a.clock.advanceTo(start.Add(time.Duration(48+day)*24*time.Hour + 2*time.Hour))
+		// Both cases are due. Bob was paid more recently. On subsequent days
+		// only a case whose smart retry is due can spend the budget.
+		a.clock.Advance(time.Hour)
+		cases := []struct {
+			id       billing.SubscriptionID
+			next     time.Time
+			attempts int
+		}{{id: bob.ID, next: a.clock.Now()}, {id: n.sub.ID, next: a.clock.Now()}}
+		var aliceFirst time.Time
+		for attempt := range 6 {
+			winner := &cases[0]
+			if winner.attempts == 3 || winner.next.After(a.clock.Now()) {
+				winner = &cases[1]
+			}
+			require.Less(t, winner.attempts, 3)
+			require.False(t, winner.next.After(a.clock.Now()))
+			if winner.id == n.sub.ID && winner.attempts == 0 {
+				aliceFirst = a.clock.Now()
+			}
+			winner.attempts++
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			wakeOperations(t, fleet)
-			eventually(t, func() bool {
-				return n.rebills(t, n.sub.ID) == counts[0] && n.rebills(t, bob.ID) == counts[1]
-			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
 			settleOperations(t, fleet)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			for _, c := range cases {
+				require.Equal(t, c.attempts, n.rebills(t, c.id), "only the due case with priority charges on %s", a.clock.Now())
+			}
+			if winner.attempts < 3 {
+				winner.next = scheduledRenewalRetry(t, a, winner.id, winner.attempts)
+			}
+			if attempt == 5 {
+				break
+			}
+			var next time.Time
+			for _, c := range cases {
+				if c.attempts < 3 && (next.IsZero() || c.next.Before(next)) {
+					next = c.next
+				}
+			}
+			tomorrow := a.clock.nextLocalMidnight(time.UTC)
+			if next.Before(tomorrow) {
+				next = tomorrow
+			}
+			a.clock.advanceTo(next)
 		}
 		subscriptionState(t, a, bob.ID, "ended")
 		ended := subscriptionState(t, a, n.sub.ID, "ended")
-		require.False(t, ended.EndedAt.Before(start.Add(53*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
-		require.Len(t, p.charges(), 6, "one attempt a day, never more")
+		require.False(t, ended.EndedAt.Before(aliceFirst.Add(48*time.Hour)), "Alice's two retries were spaced from her first attempt")
+		require.Len(t, p.charges(), 6, "six attempts on separate UTC days")
 	})
 
 	t.Run("OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-quoted", func(t *testing.T) {
@@ -458,31 +489,22 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S228/keep-grace-ends-when-the-final-retry-declines-even-with-the-stop-disarmed", func(t *testing.T) {
-		n := newResumedEnds(t, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{
-				Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {RetryAfterHours: []int{24}}},
-			}
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		n := newResumedEnds(t)
 		n.pause(t, 4, "202")
 		fleet := quietFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		// Run through all retries before the final one (2 retries on a weekly
+		// cycle: attempt 1 -> retry 1, attempt 2 -> final retry 2).
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		var final *time.Time
-		eventually(t, func() bool {
-			current, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
-			if err != nil || current.Dunning == nil || current.Dunning.Attempts != 1 {
-				return false
-			}
-			final = current.Dunning.NextRetryAt
-			return final != nil
-		}, 20*time.Second, 20*time.Millisecond, "first own decline schedules the final retry")
+		n.a.clock.advanceTo(scheduledRenewalRetry(t, n.a, n.sub.ID, 1))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		final := scheduledRenewalRetry(t, n.a, n.sub.ID, 2)
 		armDestructive(t, n.a, false)
-		n.a.clock.advanceTo(final.Add(time.Minute))
 		hold := n.p.core.Hold(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/transact.php") }, nmimock.HoldRequest)
 		defer hold.Release()
+		// The smart retry can be one minute before NMI's next-rebill cutoff.
+		n.a.clock.advanceTo(final)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
 		case <-hold.Arrived():
@@ -497,7 +519,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Nil(t, ended.Dunning)
 		require.NotNil(t, ended.EndReason)
 		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
-		require.Len(t, n.p.charges(), 2, "the final retry actually ran")
+		require.Len(t, n.p.charges(), 3, "the final retry actually ran")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "confirmed exhaustion ends grace")
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending queues the provider stop")
 		n.a.clock.Advance(8 * 24 * time.Hour)
@@ -513,6 +535,6 @@ func TestResumedCollection(t *testing.T) {
 			20*time.Second, 20*time.Millisecond, "arming releases the provider stop")
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "arming releases the existing stop")
 		require.False(t, n.p.core.ScheduleLive(n.schedule))
-		require.Len(t, n.p.charges(), 2, "arming never retries the exhausted charge")
+		require.Len(t, n.p.charges(), 3, "arming never retries the exhausted charge")
 	})
 }

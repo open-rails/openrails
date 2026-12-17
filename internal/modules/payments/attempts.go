@@ -116,6 +116,18 @@ type Attempt struct {
 	// ClientNetwork is the keyed hash of the network the customer attempted
 	// from (abuse.FailureLedger.Network), empty when none was present.
 	ClientNetwork string
+	// FailoverGroupID links attempts belonging to one cascading failover chain.
+	FailoverGroupID *uuid.UUID
+	// AttemptIndex is the zero-based position within FailoverGroupID.
+	AttemptIndex int
+	// FailoverFromAttemptID references the prior attempt in FailoverGroupID.
+	FailoverFromAttemptID *uuid.UUID
+	// OutcomeCertainty classifies whether the outcome is definitive,
+	// pre_dispatch_refused, or unknown. Empty defaults to definitive.
+	OutcomeCertainty billing.AttemptCertainty
+	// IntermediateFailover suppresses hostevents.PaymentFailed because another
+	// failover hop will immediately follow.
+	IntermediateFailover bool
 }
 
 // RenewalAttempt is the subscription's paid period that came due at DueAt. Its
@@ -182,7 +194,19 @@ func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error)
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
 		ActionID: a.ActionID, Step: a.Step, InvoiceID: a.InvoiceID, CheckoutSessionID: a.CheckoutSessionID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
-		ClientNetwork: optional(a.ClientNetwork),
+		ClientNetwork:   optional(a.ClientNetwork),
+		FailoverGroupID: a.FailoverGroupID, AttemptIndex: int16(max(a.AttemptIndex, 0)), // #nosec G115 -- small hop ordinal
+		FailoverFromAttemptID: a.FailoverFromAttemptID, OutcomeCertainty: optional(string(a.OutcomeCertainty)),
+	}
+	if row.FailoverFromAttemptID == nil && row.AttemptIndex > 0 && row.FailoverGroupID != nil {
+		if prevID, err := q.GetLatestPaymentAttemptIDByFailoverGroup(ctx, gen.GetLatestPaymentAttemptIDByFailoverGroupParams{
+			MerchantID:      a.MerchantID,
+			FailoverGroupID: *row.FailoverGroupID,
+		}); err == nil && prevID != uuid.Nil {
+			row.FailoverFromAttemptID = &prevID
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
 	}
 	c := cardOf(a.Answer)
 	row.CardBin, row.CardBrand, row.CardLast4, row.AvsResult, row.CvvResult, row.IssuerCode, row.IssuerText = c.bin, c.brand, c.last4, c.avs, c.cvv, c.issuerCode, c.issuerText
@@ -274,7 +298,7 @@ func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error)
 			return false, fmt.Errorf("attempt: schedule compromised card retention: %w", err)
 		}
 	}
-	if !a.Approved && a.Kind != AttemptKindVerify {
+	if !a.Approved && a.Kind != AttemptKindVerify && !a.IntermediateFailover {
 		payload := hostevents.PaymentFailed{
 			PaymentAttemptID:  billing.PaymentAttemptID(row.ID),
 			CustomerID:        billing.CustomerID(row.CustomerID),

@@ -55,7 +55,7 @@ func TestWaveDelaySpacingAndJitter(t *testing.T) {
 type waveReleaseTx struct {
 	pgx.Tx
 	mu            sync.Mutex
-	held          []gen.ReleaseHeldOperationsRow
+	held          []gen.LockHeldOperationsForReleaseRow
 	released      bool
 	execCalls     int
 	riverInserted []river.InsertManyParams
@@ -74,7 +74,7 @@ func (tx *waveReleaseTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.Com
 
 type waveRows struct {
 	pgx.Rows
-	rows []gen.ReleaseHeldOperationsRow
+	rows []gen.LockHeldOperationsForReleaseRow
 	idx  int
 }
 
@@ -99,7 +99,7 @@ func (r *waveRows) Scan(dest ...any) error {
 func (tx *waveReleaseTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
-	if strings.Contains(sql, "-- name: ReleaseHeldOperations") && !tx.released {
+	if strings.Contains(sql, "-- name: LockHeldOperationsForRelease") && !tx.released {
 		tx.released = true
 		return &waveRows{rows: tx.held}, nil
 	}
@@ -151,7 +151,7 @@ func TestReleasePacesWavePerMerchant(t *testing.T) {
 	b1 := uuid.MustParse("01960000-0000-7000-8000-000000000021")
 
 	tx := &waveReleaseTx{
-		held: []gen.ReleaseHeldOperationsRow{
+		held: []gen.LockHeldOperationsForReleaseRow{
 			{MerchantID: mA, ID: a0, ReleasedAt: releasedAt},
 			{MerchantID: mA, ID: a1, ReleasedAt: releasedAt},
 			{MerchantID: mA, ID: a2, ReleasedAt: releasedAt},
@@ -177,11 +177,8 @@ func TestReleasePacesWavePerMerchant(t *testing.T) {
 	}
 	require.True(t, byID[a0].Equal(releasedAt), "merchant A first action wakes immediately at release time")
 	require.True(t, byID[b0].Equal(releasedAt), "merchant B first action wakes immediately at release time")
-	require.True(t, byID[a1].Equal(releasedAt.Add(WaveDelay(1, a1, interval))))
-	require.True(t, byID[a2].Equal(releasedAt.Add(WaveDelay(2, a2, interval))))
-	require.True(t, byID[b1].Equal(releasedAt.Add(WaveDelay(1, b1, interval))))
-
-	// Drain pacing lives strictly on River ScheduledAt (wall clock), leaving
-	// actions.next_attempt_at untouched on business clock (no extra Exec).
-	require.Equal(t, 0, tx.execCalls)
+	require.True(t, byID[a1].Equal(releasedAt.Add(WaveDelay(1, a1, interval)).Truncate(time.Microsecond)))
+	require.True(t, byID[a2].Equal(releasedAt.Add(WaveDelay(2, a2, interval)).Truncate(time.Microsecond)))
+	require.True(t, byID[b1].Equal(releasedAt.Add(WaveDelay(1, b1, interval)).Truncate(time.Microsecond)))
+	require.Equal(t, 1, tx.execCalls, "persist the release slots in one batch")
 }

@@ -115,14 +115,16 @@ const (
 // account stored in Vault under shipping_providers/<key>. Credentials report
 // presence only; secret values are write-only and never returned.
 type ShippingProviderConfig struct {
-	Key         string                   `json:"key"`
-	Kind        ShippingProviderKind     `json:"kind"`
-	Environment Environment              `json:"environment"`
-	Settings    map[string]any           `json:"settings"`
-	Credentials map[string]PSPCredential `json:"credentials"`
-	Active      bool                     `json:"active"`
-	Archived    bool                     `json:"archived"`
-	Revision    int64                    `json:"revision"`
+	// ApplicationStatus appears on edits, where Revision names the saved revision.
+	ApplicationStatus ConfigurationApplicationStatus `json:"application_status,omitempty"`
+	Key               string                         `json:"key"`
+	Kind              ShippingProviderKind           `json:"kind"`
+	Environment       Environment                    `json:"environment"`
+	Settings          map[string]any                 `json:"settings"`
+	Credentials       map[string]PSPCredential       `json:"credentials"`
+	Active            bool                           `json:"active"`
+	Archived          bool                           `json:"archived"`
+	Revision          int64                          `json:"revision"`
 }
 
 // SetShippingProviderParams creates or updates one merchant-owned external

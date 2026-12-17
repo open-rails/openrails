@@ -253,6 +253,47 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 	require.False(t, cutoffView.WaitingForNewCard)
 }
 
+func TestDunningOf_ExposesSmartRetryMetadataAndClearsOnAwaitMethod(t *testing.T) {
+	t.Parallel()
+
+	due := time.Date(2026, 9, 1, 18, 0, 0, 0, time.UTC)
+	periodEnd := due.Add(30 * 24 * time.Hour)
+	nextRetry := time.Date(2026, 9, 4, 12, 42, 0, 0, time.UTC)
+	sub := &models.Subscription{
+		ID:               uuid.New(),
+		Status:           models.StatusPastDue,
+		Rail:             models.RailStripe,
+		CollectionPolicy: models.CollectionPolicyEngine,
+	}
+	c := collection.Case{
+		InvoiceID:       uuid.New(),
+		Due:             due,
+		PeriodStart:     due,
+		PeriodEnd:       periodEnd,
+		Renewal:         true,
+		Declines:        1,
+		NextAttemptAt:   &nextRetry,
+		RetryReason:     billing.DunningRetryReasonPaydayWindow,
+		ScheduledWindow: "Fri 08:42 America/New_York (payday)",
+	}
+	view, err := dunningOf(collection.DefaultPolicy, sub, c, true, nil, due.Add(time.Hour))
+	require.NoError(t, err)
+	require.NotNil(t, view.RetryReason)
+	require.Equal(t, billing.DunningRetryReasonPaydayWindow, *view.RetryReason)
+	require.NotNil(t, view.ScheduledWindow)
+	require.Equal(t, "Fri 08:42 America/New_York (payday)", *view.ScheduledWindow)
+
+	// Waiting on a new card must not expose a scheduled retry reason/window.
+	waitCase := c
+	waitCase.Wait = collection.WaitPaymentMethod
+	waitCase.NextAttemptAt = nil
+	waitView, err := dunningOf(collection.DefaultPolicy, sub, waitCase, true, nil, due.Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, waitView.WaitingForNewCard)
+	require.Nil(t, waitView.RetryReason)
+	require.Nil(t, waitView.ScheduledWindow)
+}
+
 func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {

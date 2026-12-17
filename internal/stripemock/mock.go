@@ -113,6 +113,7 @@ type Mock struct {
 	rawCardDisabled bool
 	// rawDeclines maps a raw card number to its decline behavior ("auth" or decline_code).
 	rawDeclines map[string]string
+	rawAdvice   map[string]Advice
 }
 
 // New starts a Mock on a loopback listener; see URL and Close.
@@ -144,14 +145,21 @@ func (m *Mock) SetRawCardAccess(enabled bool) {
 
 // SetRawCardDecline sets the decline or "auth" behavior for a raw card number
 // submitted via payment_method_data[card][number].
-func (m *Mock) SetRawCardDecline(cardNumber, decline string) {
+func (m *Mock) SetRawCardDecline(cardNumber, decline string, advice ...Advice) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	delete(m.rawAdvice, cardNumber)
 	if decline == "" {
 		delete(m.rawDeclines, cardNumber)
 		return
 	}
 	m.rawDeclines[cardNumber] = decline
+	if len(advice) != 0 {
+		if m.rawAdvice == nil {
+			m.rawAdvice = make(map[string]Advice)
+		}
+		m.rawAdvice[cardNumber] = advice[0]
+	}
 }
 
 // URL is the loopback API root: Deps.ProviderEndpoints.StripeAPIURL.
@@ -765,6 +773,9 @@ func (m *Mock) createIntent(form url.Values) (int, any) {
 		rawNum := form.Get("payment_method_data[card][number]")
 		pm = m.ephemeralRawCardLocked(form)
 		decline = m.rawDeclines[rawNum]
+		if advice, ok := m.rawAdvice[rawNum]; ok {
+			m.advice[pm] = advice
+		}
 	} else {
 		decline, blocked = m.declines[pm], m.blocks[pm]
 	}

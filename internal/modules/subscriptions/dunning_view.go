@@ -115,6 +115,8 @@ func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscrip
 	if row.LastAction == string(decline.FixPaymentMethod) && (!hasCase || c.NextAttemptAt == nil || resumedUnattempted) {
 		view.WaitingForNewCard = true
 		view.NextRetryAt = nil
+		view.RetryReason = nil
+		view.ScheduledWindow = nil
 		if hasCase && c.EndsAt != nil {
 			deadline := c.EndsAt.UTC()
 			view.FinalRetryAt = &deadline
@@ -161,6 +163,14 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 				return out, nil
 			}
 			out.NextRetryAt = &next
+			if c.RetryReason != "" {
+				r := c.RetryReason
+				out.RetryReason = &r
+			}
+			if c.ScheduledWindow != "" {
+				w := c.ScheduledWindow
+				out.ScheduledWindow = &w
+			}
 		} else if !nowUTC.IsZero() && sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(nowUTC, c.PeriodEnd) {
 			none := 0
 			out.RetriesLeft = &none

@@ -2,7 +2,7 @@ import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Cancel01Icon, Download01Icon } from "@hugeicons/core-free-icons"
 import { useNavigate, useSearchParams } from "#orba/router"
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import type { Customer } from "#orck/wire"
 
@@ -25,7 +25,6 @@ import type { AdminSubscription } from "#orba/lib/api/types"
 import { useCatalogArea, useMerchantConfig } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
-import { scanFilteredPage } from "#orba/lib/filtered-pages"
 import {
   customerLabel,
   cycleLabel,
@@ -42,8 +41,6 @@ import {
   statusLabel,
 } from "./status"
 import {
-  isAwaitingPaymentMethod,
-  isUpcomingRenewal,
   isView,
   subscriptionViews,
   viewFilters,
@@ -86,8 +83,6 @@ export function SubscriptionsPage() {
     toastApiError,
     adminMutations,
     adminQueries,
-    listSubscriptions,
-    queryRoot,
   } = useAdminServices()
 
   const [params, setParams] = useSearchParams()
@@ -131,41 +126,13 @@ export function SubscriptionsPage() {
     ...(startedAfter ? { started_after: dayFrom(startedAfter) } : {}),
     ...(startedBefore ? { started_before: dayThrough(startedBefore) } : {}),
     ...(userId ? { customer_id: userId } : {}),
+    // The server applies these views before paging.
+    ...(view === "renewing_soon" || view === "awaiting_method" ? { view } : {}),
   }
   const pages = useUrlCursor()
-  const viewPredicate =
-    view === "renewing_soon"
-      ? isUpcomingRenewal
-      : view === "awaiting_method"
-        ? isAwaitingPaymentMethod
-        : null
-  const defaultQuery = useQuery({
-    ...adminQueries.subscriptions(filters, pages.size, pages.cursor),
-    enabled: !viewPredicate,
-  })
-  const filteredQuery = useQuery({
-    queryKey: [
-      ...queryRoot(),
-      "subscriptions",
-      "filtered-view",
-      { view, filters, limit: pages.size, cursor: pages.cursor },
-    ],
-    queryFn: async ({ signal }) =>
-      scanFilteredPage(
-        (limit, cursor) => listSubscriptions(filters, limit, cursor, signal),
-        (item) => Boolean(viewPredicate?.(item)),
-        {
-          pageSize: pages.size,
-          cursor: pages.cursor || undefined,
-          batchLimit: Math.min(200, Math.max(pages.size * 2, 100)),
-          maxScans: 20,
-        }
-      ),
-    enabled: Boolean(viewPredicate),
-    placeholderData: keepPreviousData,
-    meta: { errorAction: "Load subscriptions" },
-  })
-  const activeQuery = viewPredicate ? filteredQuery : defaultQuery
+  const activeQuery = useQuery(
+    adminQueries.subscriptions(filters, pages.size, pages.cursor)
+  )
   const {
     data,
     isPending: loading,
@@ -280,10 +247,7 @@ export function SubscriptionsPage() {
 
   const exportCsv = async () => {
     try {
-      const rawRows = await exportSubscriptions.mutateAsync(filters)
-      const rows = viewPredicate
-        ? rawRows.filter((row) => viewPredicate(row))
-        : rawRows
+      const rows = await exportSubscriptions.mutateAsync(filters)
       downloadCsv(
         `subscriptions-${view || activeTab || "all"}-${new Date().toISOString().slice(0, 10)}.csv`,
         [

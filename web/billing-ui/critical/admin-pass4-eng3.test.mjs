@@ -938,4 +938,220 @@ describe("Pass-4 Engineer 3 regressions (Incidents, Ops, Imports, Settings)", ()
     assert.ok(navMatch[0].includes("Settings"))
     assert.ok(navMatch[0].includes("General"), "breadcrumb on /settings must show Settings > General")
   })
+
+  it("prefers credit_and_takeover default styling/labels/dialog summaries and mounts /ops/duplicate-resolutions", async () => {
+    const model = await ssr.ssrLoadModule("/src/admin/pages/incidents/model.ts")
+    const summaryMod = await ssr.ssrLoadModule("/src/admin/pages/incidents/summary.ts")
+    const { IncidentItems } = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/items-section.tsx"
+    )
+    const { CreditTakeoverBlastSummary } = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/action-dialog.tsx"
+    )
+    const { DuplicateResolutionsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/ops/duplicate-resolutions.tsx"
+    )
+    const { matchAdminRoute } = await ssr.ssrLoadModule("/src/admin/routes.tsx")
+    const { areaOf } = await ssr.ssrLoadModule("/src/admin/billing-admin.tsx")
+
+    const dupActions = [
+      "cancel_and_refund",
+      "cancel_provider_schedule",
+      "credit_and_takeover",
+    ]
+    // Fallback without backend recommendation prefers credit_and_takeover when present.
+    assert.equal(
+      model.resolveRecommendedAction("drift.duplicate_billing", dupActions, {}),
+      "credit_and_takeover"
+    )
+    assert.equal(
+      model.actionButtonVariant("credit_and_takeover", dupActions, "credit_and_takeover"),
+      "default"
+    )
+    assert.equal(
+      model.actionButtonVariant("cancel_provider_schedule", dupActions, "credit_and_takeover"),
+      "outline"
+    )
+    assert.ok(
+      !summaryMod
+        .humanizeIncidentText("Issue full credit (credit_and_takeover).")
+        .includes("(credit_and_takeover)")
+    )
+
+    const creditBody = {
+      local: {
+        actions: {
+          credit_and_takeover: { subscription_id: "sub_dup", kept_subscription_id: "sub_keep", credit_amount: "28000000", currency: "USD" },
+          cancel_and_refund: { subscription_id: "sub_dup", kept_subscription_id: "sub_keep" },
+          cancel_provider_schedule: { subscription_id: "sub_dup", kept_subscription_id: "sub_keep" },
+        },
+        recommended_action: "credit_and_takeover",
+        duplicate: {
+          subscription_id: "sub_dup",
+          status: "active",
+          rail: "nmi",
+          rail_subscription_id: "nmi_dup_1",
+        },
+        kept: {
+          subscription_id: "sub_keep",
+          status: "active",
+          rail: "nmi",
+          rail_subscription_id: "nmi_keep_1",
+        },
+        blast_radius: {
+          currency: "USD",
+          months_billed: 3,
+          total_billed: "28000000",
+          recommended_refund_amount: "10000000",
+          overlap_net_total: "28000000",
+          refundable_180d_total: "18000000",
+          refundable_180d_count: 2,
+          non_refundable_older_total: "10000000",
+          refundable_charges: [],
+        },
+      },
+    }
+    const dupIncident = {
+      id: "inc_dup_credit",
+      type: "drift.duplicate_billing",
+      label: "Customer billed twice",
+      severity: "high",
+      status: "open",
+      subject: "duplicate:sub_dup:sub_keep",
+      needs_person: true,
+      deployment: false,
+      episode: 1,
+      open_items: 1,
+      items_dropped: 0,
+      opened_at: "2026-12-10T00:00:00Z",
+      last_seen_at: "2026-12-10T00:00:00Z",
+      fix: "Credit overlap",
+      actions: dupActions,
+      evidence: creditBody,
+    }
+    const dupItem = {
+      key: "duplicate:sub_dup:sub_keep",
+      first_seen_at: "2026-12-10T00:00:00Z",
+      last_seen_at: "2026-12-10T00:00:00Z",
+      actions: dupActions,
+      body: creditBody,
+      failed_operation_ids: [],
+    }
+    const itemsHtml = renderWithServices(
+      React.createElement(IncidentItems, {
+        incident: dupIncident,
+        rows: [dupItem],
+        isPending: false,
+        isFetching: false,
+        pages: { cursor: "", size: 25, hasPrev: false, next: () => {}, prev: () => {} },
+        collapseBody: true,
+        singleDriftItem: true,
+      })
+    )
+    assert.ok(
+      itemsHtml.includes("Credit overlap &amp; take over ($28.00)"),
+      "credit_and_takeover button must append overlap credit amount"
+    )
+    assert.ok(
+      itemsHtml.includes('data-action="credit_and_takeover" data-recommended="true"')
+    )
+
+    // Single-item CreditTakeoverBlastSummary shows credit-to-issue / 180d card-refundable / >180d credit-only breakdown.
+    const singleFacts = summaryMod.extractFactsFromBody(creditBody)
+    assert.equal(summaryMod.formatBlastCreditAmount(singleFacts), "$28.00")
+    const singleDialogHtml = renderToStaticMarkup(
+      React.createElement(CreditTakeoverBlastSummary, {
+        creditAmount: summaryMod.formatBlastCreditAmount(singleFacts),
+        refundable180d: "$18.00",
+        refundable180dCount: singleFacts.blastRadius.refundable180dCount,
+        olderCreditOnly: "$10.00",
+        currency: singleFacts.blastRadius.currency,
+      })
+    )
+    assert.ok(singleDialogHtml.includes("Credit to issue:"))
+    assert.ok(singleDialogHtml.includes("$28.00"))
+    assert.ok(singleDialogHtml.includes("180-day card-refundable:"))
+    assert.ok(singleDialogHtml.includes("$18.00 (2 charges)"))
+    assert.ok(singleDialogHtml.includes("Older (&gt;180d, credit-only):"))
+    assert.ok(singleDialogHtml.includes("$10.00"))
+
+    // Bulk aggregation + CreditTakeoverBlastSummary aggregates credit-to-issue / 180d card-refundable / >180d credit-only breakdown.
+    const bulkAgg = summaryMod.aggregateBlastRadius([creditBody, creditBody])
+    const bulkDialogHtml = renderToStaticMarkup(
+      React.createElement(CreditTakeoverBlastSummary, {
+        creditAmount: summaryMod.formatBigIntTotals(bulkAgg.overlapNetByCurrency),
+        refundable180d: summaryMod.formatBigIntTotals(bulkAgg.refundable180dByCurrency),
+        refundable180dCount: bulkAgg.refundable180dCount,
+        olderCreditOnly: summaryMod.formatBigIntTotals(bulkAgg.nonRefundableOlderByCurrency),
+      })
+    )
+    assert.ok(bulkDialogHtml.includes("Credit to issue:"))
+    assert.ok(bulkDialogHtml.includes("$56.00"))
+    assert.ok(bulkDialogHtml.includes("$36.00 (4 charges)"))
+    assert.ok(bulkDialogHtml.includes("$20.00"))
+
+    // /ops/duplicate-resolutions route, permission area, nav entry, and page SSR (lookup + queue).
+    assert.ok(matchAdminRoute("/ops/duplicate-resolutions"))
+    assert.deepEqual(areaOf("/ops/duplicate-resolutions", { ...fullAccess, admin: "none" }), {
+      name: "customer support",
+      allowed: false,
+    })
+    assert.deepEqual(areaOf("/ops/duplicate-resolutions", { ...fullAccess, admin: "read" }), {
+      name: "customer support",
+      allowed: true,
+    })
+    const nav = billingNav(fullAccess, "/admin/billing")
+    const opsNav = nav.items.find((i) => i.title === "Ops")
+    assert.ok(
+      opsNav?.items?.some(
+        (i) =>
+          i.title === "Duplicate resolutions" &&
+          i.href === "/admin/billing/ops/duplicate-resolutions"
+      )
+    )
+
+    const sampleRes = {
+      id: "dupr_019b0000-0000-7000-8000-000000000001",
+      incident_id: "inc_dup_credit",
+      customer_id: "cus_1",
+      kept_subscription_id: "sub_keep",
+      duplicate_subscription_id: "sub_dup",
+      credit_grant_id: "cg_1",
+      currency: "USD",
+      credit_amount: "28",
+      remaining_credit: "28",
+      refunded_amount: "0",
+      pending_refund_amount: "0",
+      refundable_180d_amount: "18",
+      refundable_180d_count: 2,
+      status: "credited",
+      created_at: "2026-12-15T12:00:00Z",
+      updated_at: "2026-12-15T12:00:00Z",
+    }
+    const pageHtml = renderWithServices(
+      React.createElement(DuplicateResolutionsPage),
+      {
+        pathname: "/admin/billing/ops/duplicate-resolutions",
+        search: `?id=${encodeURIComponent(sampleRes.id)}`,
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.duplicateResolution(sampleRes.id).queryKey,
+            sampleRes
+          )
+          qc.setQueryData(
+            services.adminQueries.duplicateResolutions({
+              status: undefined,
+              limit: 50,
+              cursor: undefined,
+            }).queryKey,
+            { data: [sampleRes], next_cursor: null }
+          )
+        },
+      }
+    )
+    assert.ok(pageHtml.includes("Duplicate billing resolutions"))
+    assert.ok(pageHtml.includes(sampleRes.id))
+    assert.ok(pageHtml.includes("Convert credit to refund"))
+    assert.ok(pageHtml.includes("duplicate-resolution-lookup-result"))
+  })
 })

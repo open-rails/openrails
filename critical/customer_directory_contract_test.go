@@ -194,6 +194,51 @@ func TestCustomerDirectory(t *testing.T) {
 			}
 			require.Equal(t, want, got, "the username it is first, then the newest")
 		}
+
+		member := keptCustomer(t, a, "first-directory-needle")
+		nonmember := keptCustomer(t, a, "second-directory-needle")
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "directory-member", DisplayName: "Directory member", Entitlements: []string{"directory:member"},
+		})
+		require.NoError(t, err)
+		_, err = a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{
+			{CustomerID: member, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp},
+		}, openrails.WithIdempotencyKey("directory-member"))
+		require.NoError(t, err)
+		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
+			for _, tt := range []struct {
+				search  string
+				members bool
+				want    billing.CustomerID
+			}{
+				{members: true, want: member},
+				{search: "directory-needle", want: nonmember},
+				{search: "directory-needle", members: true, want: member},
+			} {
+				var got []billing.CustomerID
+				for customer, err := range client.Customers().List(t.Context(), billing.CustomerListParams{
+					Search: tt.search, Members: tt.members, PageRequest: billing.PageRequest{Limit: 1},
+				}) {
+					require.NoError(t, err)
+					got = append(got, customer.ID)
+				}
+				require.Equal(t, []billing.CustomerID{tt.want}, got, "search %q, members %t", tt.search, tt.members)
+			}
+		}
+
+		customers := pgx.Identifier{a.schema, "customers"}.Sanitize()
+		contacts := pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()
+		_, err = a.pool.Exec(t.Context(), "WITH crowd AS (INSERT INTO "+customers+
+			" (merchant_id) SELECT $1::uuid FROM generate_series(1, 5001) RETURNING merchant_id, id) "+
+			"INSERT INTO "+contacts+" (merchant_id, customer_id, email) SELECT merchant_id, id, 'crowd@directory.invalid' FROM crowd",
+			a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		_, err = invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alphaRemote, "ListCustomers", billing.CustomerListParams{
+			Search: "crowd@directory.invalid", Members: true, PageRequest: billing.PageRequest{Limit: 1},
+		})
+		refused := requireCode(t, err, billing.CodeInvalidParam)
+		require.Equal(t, "search", deref(refused.Param))
+		require.Contains(t, refused.Message, "narrow the search")
 	})
 	t.Run("OR-J07-S12/a-customer-tokens-verified-email-is-its-kept-contact-and-its-receipts-address", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -427,12 +472,13 @@ func TestCustomerDirectory(t *testing.T) {
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
 		tag := uuid.NewString()[:8]
-		for _, id := range []billing.CustomerID{alice, carol} {
+		for _, id := range []billing.CustomerID{carol, alice} {
 			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
 		declareContact(t, a.alpha, alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
+		declareContact(t, a.beta, billing.CustomerID(uuid.New()), "foreign-"+tag, "foreign-"+tag+"@declared.invalid")
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			named, err := client.Customers().Get(t.Context(), carol)
 			require.NoError(t, err)
@@ -458,6 +504,12 @@ func TestCustomerDirectory(t *testing.T) {
 				}
 				require.Equal(t, want, got, "search %q", query)
 			}
+			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{
+				Search: tag + "@declared.invalid", PageRequest: billing.PageRequest{Limit: 1},
+			})
+			require.NoError(t, err)
+			require.Len(t, found.Items, 1, "the stale contact cannot displace an older authoritative match")
+			require.Equal(t, carol, found.Items[0].ID)
 		}
 	})
 	t.Run("OR-J07-S17/a-servers-copy-names-only-the-merchants-own-declared-customer", func(t *testing.T) {

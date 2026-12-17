@@ -365,13 +365,15 @@ export function computePriceAdjustment(
   const afterDiscountAmount = discount
     ? discount.discountedAmount
     : target.amount
-  const credit = computeCreditAdjustment(
-    options.creditBalances,
-    target.currency,
-    afterDiscountAmount,
-    options.scales,
-    options.minorScales
-  )
+  const credit = target.isCredit
+    ? null
+    : computeCreditAdjustment(
+        options.creditBalances,
+        target.currency,
+        afterDiscountAmount,
+        options.scales,
+        options.minorScales
+      )
   const finalAmount = credit ? credit.netAfterCredit : afterDiscountAmount
   const isAdjusted =
     (discount !== null && !isZeroDecimal(discount.discountAmount)) ||
