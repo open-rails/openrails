@@ -94,8 +94,13 @@ func TestSmartDeclinePaydayAndFullCycleSequence(t *testing.T) {
 		require.Equal(t, Retry, d.Outcome)
 		require.Equal(t, i, d.Case.Declines)
 		require.NotNil(t, d.Case.NextAttemptAt)
-		require.Equal(t, billing.DunningRetryReasonPaydayWindow, d.Case.RetryReason)
-		require.Contains(t, d.Case.ScheduledWindow, "(payday)")
+		if i <= 3 {
+			require.Equal(t, billing.DunningRetryReasonPaydayWindow, d.Case.RetryReason)
+			require.Contains(t, d.Case.ScheduledWindow, "(payday)")
+		} else {
+			require.Equal(t, billing.DunningRetryReasonBusinessHoursShift, d.Case.RetryReason)
+			require.Contains(t, d.Case.ScheduledWindow, "(business_hours)")
+		}
 		require.LessOrEqual(t, len(d.Case.ScheduledWindow), maxScheduledWindowBytes)
 
 		next := *d.Case.NextAttemptAt
@@ -466,4 +471,51 @@ func TestSmartGlobalPaydaysWeekendShiftAnd15DayCap(t *testing.T) {
 	require.False(t, isPaydayDate(time.Date(2026, 10, 25, 8, 0, 0, 0, jst)))
 	require.False(t, isPaydayDate(time.Date(2026, 10, 31, 8, 0, 0, 0, jst)))
 	require.True(t, isPaydayDate(time.Date(2026, 10, 26, 8, 0, 0, 0, jst)))
+}
+
+func TestSmartNextAttemptFallbackLabelsAndReasons(t *testing.T) {
+	t.Parallel()
+
+	policy, err := PolicyOf(nil)
+	require.NoError(t, err)
+
+	invID := uuid.MustParse("01960000-0000-7000-8000-000000000ddd")
+	nsf := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "insufficient_funds"})
+
+	// 15-day renewal dunning cap ends Thu 2026-09-03 14:00 UTC (before Fri Sep 4 payday).
+	due := time.Date(2026, 8, 19, 14, 0, 0, 0, time.UTC)
+	c := Case{
+		InvoiceID:   invID,
+		Due:         due,
+		PeriodStart: due,
+		PeriodEnd:   due.Add(30 * 24 * time.Hour),
+		Renewal:     true,
+		Declines:    4,
+		Method:      MethodChargeAutomatically,
+	}
+
+	// Window ends before the next payday, but a morning fits -> business_hours_shift, not payday_window.
+	declinedTue := time.Date(2026, 9, 1, 14, 0, 0, 0, time.UTC)
+	fixedTue := declinedTue.Add(48 * time.Hour)
+	at, reason, label := smartNextAttempt(policy, c, Answer{Decline: nsf, At: declinedTue}, MonthlyCycleHours, declinedTue, fixedTue, time.UTC, invID)
+	require.NotEqual(t, billing.DunningRetryReasonPaydayWindow, reason)
+	require.Equal(t, billing.DunningRetryReasonBusinessHoursShift, reason)
+	require.Equal(t, "business_hours", label)
+	require.Equal(t, "2026-09-03", at.Format(time.DateOnly))
+
+	// Window ends before the next payday and no morning fits -> deadline fallback.
+	declinedWedNoon := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
+	fixedWedNoon := declinedWedNoon.Add(48 * time.Hour)
+	at, reason, label = smartNextAttempt(policy, c, Answer{Decline: nsf, At: declinedWedNoon}, MonthlyCycleHours, declinedWedNoon, fixedWedNoon, time.UTC, invID)
+	require.Equal(t, billing.DunningRetryReason(""), reason)
+	require.Equal(t, "deadline", label)
+	require.True(t, at.Equal(due.Add(maxRenewalDunningWindow)))
+
+	// latestAllowed < minWait -> fixedNext fallback with empty reason and "fixed" label.
+	declinedWedLate := time.Date(2026, 9, 2, 16, 0, 0, 0, time.UTC)
+	fixedWedLate := declinedWedLate.Add(48 * time.Hour)
+	at, reason, label = smartNextAttempt(policy, c, Answer{Decline: nsf, At: declinedWedLate}, MonthlyCycleHours, declinedWedLate, fixedWedLate, time.UTC, invID)
+	require.True(t, at.Equal(fixedWedLate))
+	require.Equal(t, billing.DunningRetryReason(""), reason)
+	require.Equal(t, "fixed", label)
 }

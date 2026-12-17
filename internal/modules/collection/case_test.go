@@ -47,8 +47,8 @@ func TestSubHourUsageInvoiceCycleHoursAndDecline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("10m usage invoice Decline: unexpected error %v", err)
 	}
-	if d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || d.Case.NextAttemptAt.Before(end.Add(24*time.Hour)) || d.Case.RetryReason != "payday_window" {
-		t.Fatalf("10m usage invoice Decline = %+v, want smart payday Retry >= +24h", d)
+	if d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || d.Case.NextAttemptAt.Before(end.Add(24*time.Hour)) || d.Case.RetryReason != "business_hours_shift" {
+		t.Fatalf("10m usage invoice Decline = %+v, want smart business_hours_shift Retry >= +24h", d)
 	}
 
 	// Absent period (merchant invoice) still defaults to MonthlyCycleHours.

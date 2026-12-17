@@ -55,10 +55,21 @@ func TestDunningSchedule(t *testing.T) {
 			}, 20*time.Second, 20*time.Millisecond, "failure %d must be counted and its smart retry scheduled", failures)
 			require.Equal(t, billing.SubscriptionStatus("past_due"), declined.Status)
 			require.Equal(t, 4-i, *declined.Dunning.RetriesLeft)
+			// Insufficient funds aims at the next payday; once the 15-day
+			// window ends before it, the retry names the morning it uses.
 			require.NotNil(t, declined.Dunning.RetryReason)
-			require.Equal(t, billing.DunningRetryReasonPaydayWindow, *declined.Dunning.RetryReason)
 			require.NotNil(t, declined.Dunning.ScheduledWindow)
-			require.Contains(t, *declined.Dunning.ScheduledWindow, "(payday)")
+			if i == 0 {
+				require.Equal(t, billing.DunningRetryReasonPaydayWindow, *declined.Dunning.RetryReason)
+			}
+			switch *declined.Dunning.RetryReason {
+			case billing.DunningRetryReasonPaydayWindow:
+				require.Contains(t, *declined.Dunning.ScheduledWindow, "(payday)")
+			case billing.DunningRetryReasonBusinessHoursShift:
+				require.Contains(t, *declined.Dunning.ScheduledWindow, "(business_hours)")
+			default:
+				t.Fatalf("retry %d has reason %q", failures, *declined.Dunning.RetryReason)
+			}
 			require.Equal(t, billing.DeclineInsufficientFunds, *declined.Dunning.LastFailureReason)
 			nextRetry := *declined.Dunning.NextRetryAt
 			require.True(t, nextRetry.Sub(lastAttempt) > day, "retry %d must exceed 24h after prior attempt", failures)

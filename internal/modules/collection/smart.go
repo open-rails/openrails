@@ -104,7 +104,7 @@ func smartNextAttempt(
 	if latestAllowed.Before(minWait) {
 		// Running late inside the cycle/window: keep the fixed schedule (which
 		// is always >= minWait) rather than violating minWait.
-		return fixedNext, reason, label
+		return fixedNext, "", "fixed"
 	}
 	if candidate.Before(minWait) {
 		candidate = minWait
@@ -114,8 +114,14 @@ func smartNextAttempt(
 		// window whenever one exists in the remaining room.
 		if morning, ok := latestMorningInRange(minWait, latestAllowed, loc, startHour, seed, c.Declines); ok {
 			candidate = morning
+			if reason == billing.DunningRetryReasonPaydayWindow || reason == billing.DunningRetryReasonDailyLimitReset {
+				reason = billing.DunningRetryReasonBusinessHoursShift
+				label = "business_hours"
+			}
 		} else {
 			candidate = latestAllowed
+			reason = ""
+			label = "deadline"
 		}
 	}
 	return candidate.UTC(), reason, label
