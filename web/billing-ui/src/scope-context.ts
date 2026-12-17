@@ -6,7 +6,6 @@ export type Navigate = (to: string) => void
 
 export interface UiSettings {
   appearance?: BillingAppearance
-  brand?: string
   locale?: string
   navigate?: Navigate
   nonce?: string

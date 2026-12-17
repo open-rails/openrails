@@ -825,7 +825,7 @@ SET payment_method_id = NULL, last_payment_error = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
-    billing_country = NULL, ip_country = NULL, language = NULL, brand = NULL,
+    billing_country = NULL, ip_country = NULL, language = NULL,
     attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
     attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
     attribution_affiliate = NULL

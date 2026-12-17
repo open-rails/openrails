@@ -25,7 +25,6 @@ import (
 type RequestFacts struct {
 	IPCountry   string
 	Language    string
-	Brand       string
 	Attribution billing.Attribution
 }
 
@@ -201,26 +200,10 @@ func CheckoutCustomerHistory(ctx context.Context, q *gen.Queries, merchantID, cu
 	return string(customerType(who)), who.Purchases + 1, err
 }
 
-// Brand normalizes and validates an originating site brand key (lowercase
-// a-z0-9 and hyphens, <=63 chars), returning "" when empty or invalid.
-func Brand(s string) string {
-	b := billing.NormalizeMerchantSlug(s)
-	if b == "" || billing.ValidateMerchantSlug(b) != nil {
-		return ""
-	}
-	return b
-}
-
 // CheckoutRequestLocation gives the normalized, optional location and language
 // fields stored for a customer present on checkout.
 func CheckoutRequestLocation(facts RequestFacts) (*string, *string) {
 	return optional(Country(facts.IPCountry)), optional(language(facts.Language))
-}
-
-// CheckoutRequestBrand gives the normalized, optional originating site brand
-// key stored on a checkout session for customer notices.
-func CheckoutRequestBrand(facts RequestFacts) *string {
-	return optional(Brand(facts.Brand))
 }
 
 // customerType is who a checkout's customer is: reactivated when they had

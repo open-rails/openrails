@@ -559,7 +559,6 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				params.DiscountCodeID = &cID
 			}
 		}
-		params.Brand = invoices.CheckoutRequestBrand(in.Facts)
 		if !unit {
 			if in.CustomerID != uuid.Nil {
 				kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
@@ -1370,7 +1369,6 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 	}
 	params := gen.MarkCheckoutSessionSubmittedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), ID: id.UUID(), Now: now}
 	params.IpCountry, params.Language = invoices.CheckoutRequestLocation(facts)
-	params.Brand = invoices.CheckoutRequestBrand(facts)
 	if country = invoices.Country(country); country != "" {
 		params.BillingCountry = &country
 	}
@@ -1388,7 +1386,7 @@ func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoic
 	country, language := invoices.CheckoutRequestLocation(facts)
 	return s.deps.db.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
 		MerchantID: session.MerchantID, ID: session.ID, CustomerID: *session.CustomerID,
-		Now: s.now(), IpCountry: country, Language: language, Brand: invoices.CheckoutRequestBrand(facts),
+		Now: s.now(), IpCountry: country, Language: language,
 	})
 }
 
@@ -1399,7 +1397,7 @@ func (s *Session) Facts() *billing.CheckoutFacts {
 	}
 	out := &billing.CheckoutFacts{CustomerType: billing.CustomerType(*s.CustomerType), PurchaseNumber: int(*s.PurchaseNumber),
 		OpenedAt: s.OpenedAt, SubmittedAt: s.SubmittedAt, BillingCountry: s.BillingCountry,
-		IPCountry: s.IpCountry, Language: s.Language, Brand: s.Brand,
+		IPCountry: s.IpCountry, Language: s.Language,
 		Attribution: billing.Attribution{Source: s.AttributionSource, Medium: s.AttributionMedium, Campaign: s.AttributionCampaign,
 			Term: s.AttributionTerm, Content: s.AttributionContent, Referrer: s.AttributionReferrer, Affiliate: s.AttributionAffiliate}}
 	for _, evidence := range []struct {

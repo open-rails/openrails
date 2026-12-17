@@ -1,9 +1,6 @@
 package request
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,29 +23,5 @@ func TestPreferredLanguage(t *testing.T) {
 		"not a tag!":           "",
 	} {
 		require.Equal(t, want, PreferredLanguage(header), header)
-	}
-}
-
-func TestClientBrand(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{name: "valid slug", input: "host-two", want: "host-two"},
-		{name: "normalized uppercase and spaces", input: "  Host-Three  ", want: "host-three"},
-		{name: "empty", input: "", want: ""},
-		{name: "invalid slug dropped", input: "bad brand!", want: ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := WithClientBrand(context.Background(), tc.input)
-			httpReq := httptest.NewRequest(http.MethodPost, "/v1/me/checkout-sessions", nil).WithContext(ctx)
-			req := New(nil, httptest.NewRecorder(), httpReq, nil)
-			require.Equal(t, tc.want, req.ClientBrand())
-		})
 	}
 }

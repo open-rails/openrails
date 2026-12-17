@@ -290,17 +290,7 @@ func (s *Service) publication(ctx context.Context, kind string, data models.Noti
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
-	originBrand, err := s.DB.Gen(ctx).CustomerMessageBrand(ctx, gen.CustomerMessageBrandParams{
-		MerchantID:     mid.UUID(),
-		SubscriptionID: optional(data.SubscriptionID.UUID()),
-		InvoiceID:      optional(data.InvoiceID.UUID()),
-		CustomerID:     customer,
-	})
-	if err != nil {
-		return notify.Publication{}, false, err
-	}
-	brand := resolveBrand(originBrand, merchantRow.Slug)
-	raw, err := json.Marshal(contentOf(m, brand, livemode))
+	raw, err := json.Marshal(contentOf(m, merchantRow.Slug, livemode))
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
@@ -371,16 +361,6 @@ func (s *Service) productName(ctx context.Context, merchantID uuid.UUID, data mo
 		return name, nil
 	}
 	return p.Key, nil
-}
-
-// resolveBrand selects the originating site brand key when non-empty and
-// valid, falling back to merchantSlug for single-brand merchants or unset
-// checkouts.
-func resolveBrand(originBrand, merchantSlug string) string {
-	if b := billing.NormalizeMerchantSlug(originBrand); b != "" && billing.ValidateMerchantSlug(b) == nil {
-		return b
-	}
-	return merchantSlug
 }
 
 func optional(id uuid.UUID) *uuid.UUID {

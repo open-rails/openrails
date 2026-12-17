@@ -55,8 +55,6 @@ export interface BuyButtonProps {
   returnUrl?: string
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
-  /** Optional originating site brand key for customer notices; defaults to `BillingProvider`'s `brand`. */
-  brand?: string
   /**
    * The checkout completed. The host's own access gate decides entitlement.
    */
@@ -95,7 +93,6 @@ export function BuyButton({
   amount,
   returnUrl,
   attribution,
-  brand,
   onPaid,
   onSignInRequired,
   signedIn,
@@ -106,8 +103,7 @@ export function BuyButton({
   className,
 }: BuyButtonProps) {
   const m = useMessages()
-  const { locale, brand: uiBrand } = useUiSettings()
-  const resolvedBrand = (brand ?? uiBrand)?.trim() || undefined
+  const { locale } = useUiSettings()
   const scales = useCurrencyScales()
   const minorScales = useOptionalCurrencyMinorScales()
   const buyerPricing = useOptionalBuyerPricingContext({
@@ -256,7 +252,6 @@ export function BuyButton({
         lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
         ...(embedded ? { payUrl: { embedded: true } } : {}),
         ...(attribution ? { attribution } : {}),
-        ...(resolvedBrand ? { brand: resolvedBrand } : {}),
       })
       if (session.status === "complete") return paid(session)
       if (!embedded) {

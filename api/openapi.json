@@ -25837,16 +25837,6 @@
               }
             ]
           },
-          "brand": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
           }
@@ -25861,7 +25851,6 @@
           "billing_country",
           "ip_country",
           "language",
-          "brand",
           "attribution"
         ]
       },
@@ -26808,9 +26797,6 @@
           },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
-          },
-          "brand": {
-            "type": "string"
           }
         }
       },
@@ -27461,9 +27447,6 @@
           },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
-          },
-          "brand": {
-            "type": "string"
           }
         }
       },

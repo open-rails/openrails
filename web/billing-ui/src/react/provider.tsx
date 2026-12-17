@@ -115,8 +115,6 @@ export interface BillingProviderProps {
   messages?: BillingUiMessageBundle | readonly BillingUiMessageBundle[]
   /** Host translation hook, consulted before the bundles. */
   t?: BillingUiTranslate
-  /** Optional originating site brand key stamped on checkouts for customer notices. */
-  brand?: string
   /** BCP 47 tag for dates, money, plurals and `Accept-Language`; defaults to `language`, else the browser's. */
   locale?: string
   /** Host router for in-app links (e.g. the plans page). */
@@ -144,7 +142,6 @@ export function BillingProvider({
   language,
   messages,
   t,
-  brand,
   locale,
   navigate,
   nonce,
@@ -172,16 +169,9 @@ export function BillingProvider({
     const bundles = loadedLocale ? [loadedLocale, ...overrides] : overrides
     return createTranslator(resolveMessages(bundles), t, effectiveLocale)
   }, [loadedLocale, messages, t, effectiveLocale])
-  const resolvedBrand = brand?.trim() || undefined
   const ui = useMemo(
-    () => ({
-      appearance,
-      brand: resolvedBrand,
-      locale: effectiveLocale,
-      navigate,
-      nonce,
-    }),
-    [appearance, resolvedBrand, effectiveLocale, navigate, nonce]
+    () => ({ appearance, locale: effectiveLocale, navigate, nonce }),
+    [appearance, effectiveLocale, navigate, nonce]
   )
 
   return (

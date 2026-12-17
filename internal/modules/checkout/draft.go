@@ -438,7 +438,7 @@ func freezeParams(id uuid.UUID, p gen.CreateCheckoutSessionParams) gen.FreezeChe
 		Total:      p.Total,
 		DiscountID: p.DiscountID, DiscountCodeID: p.DiscountCodeID,
 		IdempotencyKey: p.IdempotencyKey, RequestDigest: p.RequestDigest, ExpiresAt: p.ExpiresAt, Now: p.Now,
-		CustomerType: p.CustomerType, PurchaseNumber: p.PurchaseNumber, IpCountry: p.IpCountry, Language: p.Language, Brand: p.Brand,
+		CustomerType: p.CustomerType, PurchaseNumber: p.PurchaseNumber, IpCountry: p.IpCountry, Language: p.Language,
 		AttributionSource: p.AttributionSource, AttributionMedium: p.AttributionMedium, AttributionCampaign: p.AttributionCampaign,
 		AttributionTerm: p.AttributionTerm, AttributionContent: p.AttributionContent, AttributionReferrer: p.AttributionReferrer,
 		AttributionAffiliate: p.AttributionAffiliate,

@@ -280,63 +280,6 @@ func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
 	require.Equal(t, "en", run("", "").Locale, "fallback locale should be en")
 }
 
-func TestDeliverPropagatesOriginatingBrand(t *testing.T) {
-	pg := newDeliverTestPG(t)
-	now := time.Now().UTC().Truncate(time.Second)
-	clock := clockwork.NewFakeClockAt(now)
-
-	var merchantSlug string
-	require.NoError(t, pg.db.DataPool().QueryRow(t.Context(), `SELECT slug FROM billing.merchants WHERE id = $1`, pg.mid).Scan(&merchantSlug))
-
-	deliver := func(eventID string) content {
-		t.Helper()
-		pub := &capturingPublisher{}
-		channels := notificationinbox.NewChannels(staticChannels{ch: &config.NotificationChannel{
-			Publisher: pub,
-			Addresses: func(string) bool { return true },
-			Endpoint:  notificationinbox.HostEndpoint,
-		}}, nil, nil)
-		svc := &Service{
-			DB:           pg.db,
-			Destinations: channels,
-			Profiles:     merchantconfig.NewStore(pg.db),
-			Clock:        clock,
-			Log:          pg.logger,
-		}
-		require.NoError(t, svc.Deliver(t.Context(), notice.Args{
-			MerchantID: pg.mid,
-			EventID:    eventID,
-			Livemode:   true,
-		}))
-		require.Len(t, pub.published, 1)
-		var c content
-		require.NoError(t, json.Unmarshal(pub.published[0].Data, &c))
-		return c
-	}
-
-	// Customer checkout session brand overrides merchant slug.
-	payload, err := json.Marshal(models.NotificationData{
-		Currency:    "USD",
-		Amount:      amount(10_000_000),
-		ProductName: "Pass",
-	})
-	require.NoError(t, err)
-
-	eventWithBrand := "ntf_" + uuid.NewString()
-	cidWithBrand := pg.seedCustomerAndFact(t, eventWithBrand, string(models.NotificationOneOffPurchaseCompleted), payload, 0)
-	_, err = pg.db.DataPool().Exec(t.Context(),
-		`INSERT INTO billing.checkout_sessions (merchant_id, customer_id, origin, status, draft_lines, payment_status, expires_at, brand)
-		 VALUES ($1, $2, 'customer', 'draft', '[]'::jsonb, 'requires_payment_method', now() + interval '1 hour', $3)`,
-		pg.mid, cidWithBrand, "host-two")
-	require.NoError(t, err)
-	require.Equal(t, "host-two", deliver(eventWithBrand).Brand)
-
-	// Unset brand falls back cleanly to merchant slug.
-	eventDefault := "ntf_" + uuid.NewString()
-	pg.seedCustomerAndFact(t, eventDefault, string(models.NotificationOneOffPurchaseCompleted), payload, 0)
-	require.Equal(t, merchantSlug, deliver(eventDefault).Brand)
-}
-
 // Even while writes=readonly, OpenRails publishes ongoing actionable notices
 // straight to the configured notify.Publisher so User Intelligence's outbox
 // owns DeliveryModeHold, and completes cleanly as a no-op when no publisher

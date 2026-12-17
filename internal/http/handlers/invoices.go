@@ -47,7 +47,7 @@ func invoiceActor(r *httprequest.Request, present bool) *billingservice.InvoiceA
 	}
 	actor := &billingservice.InvoiceActor{Customer: scope.Customer(), Principal: verifiedPrincipal(r), ClientIP: ip, Present: scope.Present()}
 	if actor.Present {
-		actor.Country, actor.Language, actor.Brand = r.ClientCountry(), r.ClientLanguage(), r.ClientBrand()
+		actor.Country, actor.Language = r.ClientCountry(), r.ClientLanguage()
 	}
 	return actor
 }

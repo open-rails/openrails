@@ -21,7 +21,6 @@ import { CheckoutPayment } from "./invoice-payment"
 import { useCurrencyScales } from "./react/config"
 import { useBillingContext } from "./react/context"
 import { remoteScopeId } from "./react/remote"
-import { useUiSettings } from "./scope-context"
 import { cn } from "cn"
 import { useBillingStyles } from "./styles"
 
@@ -36,8 +35,6 @@ export interface CartProps {
   onSettled?: (session: CheckoutSession) => void
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
-  /** Optional originating site brand key for customer notices; defaults to `BillingProvider`'s `brand`. */
-  brand?: string
   appearance?: BillingAppearance
   className?: string
 }
@@ -57,7 +54,6 @@ interface FreezeRequest {
   expectedRevision: number
   expectedTotal: string
   attribution?: Attribution
-  brand?: string
   idempotencyKey: string
 }
 
@@ -73,14 +69,11 @@ function CartBody({
   onCheckout,
   onSettled,
   attribution,
-  brand,
   appearance,
   className,
 }: Omit<CartProps, "client"> & { client: BillingClient }) {
   useBillingStyles()
   const m = useMessages()
-  const { brand: uiBrand } = useUiSettings()
-  const resolvedBrand = (brand ?? uiBrand)?.trim() || undefined
   const mRef = React.useRef(m)
   React.useEffect(() => {
     mRef.current = m
@@ -164,7 +157,6 @@ function CartBody({
       expectedRevision: draft.revision,
       expectedTotal: draft.amount_due ?? draft.total,
       ...(attribution ? { attribution } : {}),
-      ...(resolvedBrand ? { brand: resolvedBrand } : {}),
       idempotencyKey: key,
     }
     setBusy(true)

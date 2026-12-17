@@ -121,23 +121,6 @@ func TestCountry(t *testing.T) {
 	require.Empty(t, Country("D1"))
 }
 
-func TestBrand(t *testing.T) {
-	require.Equal(t, "host-two", Brand(" Host-Two "))
-	require.Equal(t, "a", Brand("a"))
-	require.Empty(t, Brand(""))
-	require.Empty(t, Brand("   "))
-	require.Empty(t, Brand("-bad"))
-	require.Empty(t, Brand("bad-"))
-	require.Empty(t, Brand("bad brand"))
-	require.Empty(t, Brand(strings.Repeat("a", 64)))
-
-	got := CheckoutRequestBrand(RequestFacts{Brand: " Host-Three "})
-	require.NotNil(t, got)
-	require.Equal(t, "host-three", *got)
-	require.Nil(t, CheckoutRequestBrand(RequestFacts{Brand: ""}))
-	require.Nil(t, CheckoutRequestBrand(RequestFacts{Brand: "not valid!"}))
-}
-
 func TestCustomerType(t *testing.T) {
 	for _, c := range []struct {
 		row  gen.GetCheckoutCustomerRow

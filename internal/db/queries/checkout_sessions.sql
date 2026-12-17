@@ -6,7 +6,7 @@ INSERT INTO billing.checkout_sessions (
     tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total, credited_amount,
     discount_id, discount_code_id, idempotency_key,
     request_digest, lines_digest, expires_at, created_at, updated_at, payment_status,
-    customer_type, purchase_number, ip_country, language, brand,
+    customer_type, purchase_number, ip_country, language,
     attribution_source, attribution_medium, attribution_campaign, attribution_term,
     attribution_content, attribution_referrer, attribution_affiliate
 )
@@ -25,7 +25,7 @@ VALUES (
     sqlc.narg(lines_digest)::bytea, sqlc.arg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz,
     sqlc.arg(now)::timestamptz, 'requires_payment_method',
     sqlc.narg(customer_type)::text, sqlc.narg(purchase_number)::int,
-    sqlc.narg(ip_country)::text, sqlc.narg(language)::text, sqlc.narg(brand)::text,
+    sqlc.narg(ip_country)::text, sqlc.narg(language)::text,
     sqlc.narg(attribution_source)::text, sqlc.narg(attribution_medium)::text,
     sqlc.narg(attribution_campaign)::text, sqlc.narg(attribution_term)::text,
     sqlc.narg(attribution_content)::text, sqlc.narg(attribution_referrer)::text, sqlc.narg(attribution_affiliate)::text
@@ -239,7 +239,6 @@ UPDATE billing.checkout_sessions c
 SET submitted_at = coalesce(c.submitted_at, sqlc.arg(now)::timestamptz),
     ip_country = coalesce(c.ip_country, sqlc.narg(ip_country)::text),
     language = coalesce(c.language, sqlc.narg(language)::text),
-    brand = coalesce(c.brand, sqlc.narg(brand)::text),
     billing_country = coalesce(evidence.country, c.billing_country)
 FROM evidence
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(id)::uuid
@@ -247,7 +246,6 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(id)::uuid
   AND c.expires_at > sqlc.arg(now)::timestamptz
   AND (c.submitted_at IS NULL OR c.ip_country IS NULL AND sqlc.narg(ip_country)::text IS NOT NULL
        OR c.language IS NULL AND sqlc.narg(language)::text IS NOT NULL
-       OR c.brand IS NULL AND sqlc.narg(brand)::text IS NOT NULL
        OR evidence.country IS NOT NULL AND evidence.country IS DISTINCT FROM c.billing_country);
 
 -- name: DeleteExpiredUnattemptedCheckouts :execrows
@@ -309,8 +307,7 @@ ORDER BY checkout_session_id, "position";
 UPDATE billing.checkout_sessions
 SET opened_at = sqlc.arg(now)::timestamptz,
     ip_country = coalesce(ip_country, sqlc.narg(ip_country)::text),
-    language = coalesce(language, sqlc.narg(language)::text),
-    brand = coalesce(brand, sqlc.narg(brand)::text)
+    language = coalesce(language, sqlc.narg(language)::text)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
   AND payment_status <> 'processing' AND expires_at > sqlc.arg(now)::timestamptz AND opened_at IS NULL;
@@ -492,7 +489,7 @@ SET status = 'open', draft_lines = NULL, draft_discount_code = NULL, currency = 
     idempotency_key = sqlc.narg(idempotency_key)::text, request_digest = sqlc.narg(request_digest)::bytea,
     expires_at = sqlc.arg(expires_at)::timestamptz, created_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
     customer_type = sqlc.narg(customer_type)::text, purchase_number = sqlc.narg(purchase_number)::int,
-    ip_country = sqlc.narg(ip_country)::text, language = sqlc.narg(language)::text, brand = sqlc.narg(brand)::text,
+    ip_country = sqlc.narg(ip_country)::text, language = sqlc.narg(language)::text,
     attribution_source = sqlc.narg(attribution_source)::text, attribution_medium = sqlc.narg(attribution_medium)::text,
     attribution_campaign = sqlc.narg(attribution_campaign)::text, attribution_term = sqlc.narg(attribution_term)::text,
     attribution_content = sqlc.narg(attribution_content)::text, attribution_referrer = sqlc.narg(attribution_referrer)::text,

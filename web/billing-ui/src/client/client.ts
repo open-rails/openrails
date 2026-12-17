@@ -532,7 +532,6 @@ function buildBillingClient(
       expectedTotal?: string
       payUrl?: wire.MyCheckoutPayURLParams
       attribution?: Partial<wire.Attribution>
-      brand?: string
       idempotencyKey?: string
     }): Promise<CheckoutSession> {
       return json(checkoutSessionSchema, "/me/checkout-sessions", {
@@ -547,7 +546,6 @@ function buildBillingClient(
           expected_total: input.expectedTotal,
           pay_url: input.payUrl,
           attribution: input.attribution,
-          ...(input.brand ? { brand: input.brand } : {}),
         },
         headers: input.idempotencyKey
           ? { "Idempotency-Key": input.idempotencyKey }

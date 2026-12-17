@@ -347,8 +347,6 @@ type BillingCheckoutSession struct {
 	CollectionActionID *uuid.UUID
 	// Prepaid fiat credit balance applied to this checkout session, reducing amount due without mutating its immutable total.
 	CreditedAmount int64
-	// Originating site brand key recorded at checkout for customer notices; NULL falls back to the merchant slug.
-	Brand *string
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.

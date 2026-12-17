@@ -46,5 +46,5 @@ func (e *Engine) CustomerRoutes(prefix string, authenticator billingauth.Authent
 	if err := embedhttp.ValidateRouteTable(table); err != nil {
 		return nil, err
 	}
-	return e.guardRouteLifetimes(router.FromTable(table), nil), nil
+	return e.guardRouteLifetimes(router.FromTable(table)), nil
 }

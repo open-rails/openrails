@@ -439,7 +439,6 @@ export type CheckoutFacts = {
   billing_country: string | null
   ip_country: string | null
   language: string | null
-  brand: string | null
   attribution: Attribution
 }
 
@@ -615,7 +614,6 @@ export type CreateCheckoutSessionParams = {
   expected_total?: string
   pay_url?: CheckoutPayURLParams
   attribution?: Attribution
-  brand?: string
 }
 
 export type CreateCommitInstallmentParams = {
@@ -797,7 +795,6 @@ export type CreateMyCheckoutSessionParams = {
   keep_default?: boolean
   pay_url?: MyCheckoutPayURLParams
   attribution?: Attribution
-  brand?: string
 }
 
 export type CreateNetworkAddressParams = {

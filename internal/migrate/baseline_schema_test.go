@@ -128,20 +128,6 @@ func TestMigration0009Rewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
-func TestMigration0014Rewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0014_checkout_session_brand.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	require.Contains(t, relocated, "ALTER TABLE tenant_billing.checkout_sessions")
-	require.Contains(t, relocated, "COMMENT ON COLUMN tenant_billing.checkout_sessions.brand")
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

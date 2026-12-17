@@ -2,7 +2,6 @@ package messages
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,59 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
-
-func TestResolveBrandPrefersOriginatingBrandAndFallsBackToMerchantSlug(t *testing.T) {
-	cases := []struct {
-		name         string
-		originBrand  string
-		merchantSlug string
-		want         string
-	}{
-		{name: "originating brand overrides merchant slug", originBrand: "host-two", merchantSlug: "host-one", want: "host-two"},
-		{name: "originating brand normalized lowercase and trimmed", originBrand: "  Host-Three  ", merchantSlug: "host-one", want: "host-three"},
-		{name: "empty originating brand falls back to merchant slug", originBrand: "", merchantSlug: "host-one", want: "host-one"},
-		{name: "whitespace originating brand falls back to merchant slug", originBrand: "   ", merchantSlug: "host-one", want: "host-one"},
-		{name: "invalid originating brand falls back to merchant slug", originBrand: "bad brand!", merchantSlug: "host-one", want: "host-one"},
-		{name: "leading hyphen originating brand falls back to merchant slug", originBrand: "-bad", merchantSlug: "host-one", want: "host-one"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := resolveBrand(tc.originBrand, tc.merchantSlug); got != tc.want {
-				t.Fatalf("resolveBrand(%q, %q) = %q, want %q", tc.originBrand, tc.merchantSlug, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestPublishedNoticeContentUsesResolvedBrand(t *testing.T) {
-	msg := alpha(models.NotificationSubscriptionStarted, models.NotificationData{
-		Currency:    "USD",
-		Amount:      amount(9_990_000),
-		ProductName: "Pro",
-	})
-
-	assertBrand := func(originBrand, merchantSlug, want string) {
-		t.Helper()
-		raw, err := json.Marshal(contentOf(msg, resolveBrand(originBrand, merchantSlug), true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got map[string]any
-		if err := json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
-		if got["brand"] != want {
-			t.Fatalf("brand = %v, want %q (raw=%s)", got["brand"], want, raw)
-		}
-	}
-
-	assertBrand("host-two", "host-one", "host-two")
-	assertBrand("", "host-one", "host-one")
-}
 
 func TestFailedEndpointCarriesEndpointNameInWaiting(t *testing.T) {
 	svc := &Service{

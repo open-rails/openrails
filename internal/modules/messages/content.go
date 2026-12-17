@@ -12,8 +12,8 @@ type content struct {
 	Fields []contentField `json:"fields"`
 	Link   *contentLink   `json:"link,omitempty"`
 	Locale string         `json:"locale"`
-	// Brand is the originating site brand key for this notice, falling back to
-	// the merchant's slug among the receiving host's email brands.
+	// Brand is the merchant's slug: its key among the receiving host's
+	// email brands.
 	Brand string `json:"brand"`
 	// Livemode is false for a fact on a PSP that moves no real money, as
 	// Stripe marks a test event: the receiver decides whether to tell it.
