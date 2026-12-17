@@ -251,12 +251,19 @@ func (b Bill) Apply() Applied {
 	}
 	out := Applied{Lines: make([][]Move, n)}
 	applied := false
+	preCompletionChanged := false
+	var cachedAlloc *allocation
 	apply := func() {
-		receipts := make([]int64, len(b.Payments))
-		for r := range b.Payments {
-			receipts[r] = max(ps[r].unapplied, 0)
+		var a allocation
+		if cachedAlloc != nil && !preCompletionChanged {
+			a = *cachedAlloc
+		} else {
+			receipts := make([]int64, len(b.Payments))
+			for r := range b.Payments {
+				receipts[r] = max(ps[r].unapplied, 0)
+			}
+			a = allocate(amounts, done, receipts, b.NonCash)
 		}
-		a := allocate(amounts, done, receipts, b.NonCash)
 		var last time.Time
 		for r, p := range b.Payments {
 			if c := sum(a.cash[r]); c > 0 {
@@ -297,6 +304,10 @@ func (b Bill) Apply() Applied {
 			events = append(events, event{i, r})
 		}
 	}
+	if len(events) == 0 {
+		apply()
+		return out
+	}
 	slices.SortStableFunc(events, func(x, y event) int {
 		if c := x.r.At.Compare(y.r.At); c != 0 {
 			return c
@@ -315,7 +326,8 @@ func (b Bill) Apply() Applied {
 	})
 	// Effective completion is when the last payment that funds the bill
 	// arrived, or b.Completed if earlier, matching out.Paid in apply().
-	// Historical pulled invoices may carry a later pull-time b.Completed.
+	// Cache the allocation so apply() reuses it directly whenever no reversal
+	// precedes completion.
 	completed := b.Completed
 	if len(b.Payments) > 0 {
 		receipts := make([]int64, len(b.Payments))
@@ -323,6 +335,7 @@ func (b Bill) Apply() Applied {
 			receipts[r] = max(ps[r].unapplied, 0)
 		}
 		a := allocate(amounts, done, receipts, b.NonCash)
+		cachedAlloc = &a
 		var last time.Time
 		for r, p := range b.Payments {
 			if sum(a.cash[r]) > 0 && p.At.After(last) {
@@ -340,6 +353,7 @@ func (b Bill) Apply() Applied {
 			apply()
 		}
 		s := ps[e.payment]
+		beforeUnapplied := s.unapplied
 		switch e.r.Kind {
 		case ReversalRefund, ReversalChargeback:
 			account := Refunds
@@ -388,6 +402,9 @@ func (b Bill) Apply() Applied {
 					}
 				}
 			}
+		}
+		if !applied && s.unapplied != beforeUnapplied {
+			preCompletionChanged = true
 		}
 	}
 	if !applied {

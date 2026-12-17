@@ -24,6 +24,8 @@ type lineReads struct {
 	accounts    map[uuid.UUID][]string
 	receivables map[account]gen.BillingReceivable
 	collections map[uuid.UUID]CustomerCollection
+	defs        []allowances.Definition
+	defsLoaded  bool
 	credit      map[string]map[uuid.UUID]windowCredit
 }
 
@@ -102,17 +104,38 @@ func (r *lineReads) usageAccounts(ctx context.Context, q *gen.Queries) (map[uuid
 	return r.accounts, nil
 }
 
+// allowanceDefs loads the merchant's catalog allowance definitions once per
+// lineReads batch so callers checking multiple currencies never re-query them.
+func (r *lineReads) allowanceDefs(ctx context.Context, q *gen.Queries) ([]allowances.Definition, error) {
+	if !r.defsLoaded {
+		defs, err := allowances.Definitions(ctx, q, r.merchant)
+		if err != nil {
+			return nil, err
+		}
+		r.defs = defs
+		r.defsLoaded = true
+	}
+	return r.defs, nil
+}
+
 // allowanceCredit is what the customer's credit allowances in currency hold
 // beside its balance (Service.allowanceCredit): every customer's in one read.
 func (r *lineReads) allowanceCredit(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, currency string) (int64, error) {
+	defs, err := r.allowanceDefs(ctx, q)
+	if err != nil {
+		return 0, err
+	}
+	unitDefs := creditDefs(defs, currency)
+	if len(unitDefs) == 0 {
+		return 0, nil
+	}
 	if !r.named(customer) {
-		out, err := s.allowanceCredit(ctx, q, r.merchant, []uuid.UUID{customer}, currency, s.now())
+		out, err := s.allowanceCreditDefs(ctx, q, r.merchant, unitDefs, []uuid.UUID{customer}, currency, s.now())
 		return out[customer].held(), err
 	}
 	credit, ok := r.credit[currency]
 	if !ok {
-		var err error
-		if credit, err = s.allowanceCredit(ctx, q, r.merchant, r.customers, currency, s.now()); err != nil {
+		if credit, err = s.allowanceCreditDefs(ctx, q, r.merchant, unitDefs, r.customers, currency, s.now()); err != nil {
 			return 0, err
 		}
 		if r.credit == nil {

@@ -132,22 +132,15 @@ func (s *Service) ReRatePeriodEvents(
 			}
 		}
 
-		if len(activeRaw) > 0 {
-			for _, ev := range activeRaw {
-				stampOrFallback(ev)
-			}
-		} else {
-			// Raw events aged out past EventsKeptDays: start from ClickHouse rollups.
-			for _, ru := range rolledUp {
-				if ru.PeriodStartsAt.UTC().Equal(periodStart.UTC()) && ru.Quantity != 0 {
-					totals.add(periodStart, lineKey{meter: ru.Meter, cell: ru.Cell, version: ru.PriceID}, ru.Quantity, ru.Stated)
-				}
-			}
+		for _, ev := range activeRaw {
+			stampOrFallback(ev)
 		}
 		for _, ev := range stagedEvents {
 			stampOrFallback(ev)
 		}
-	} else {
+	}
+	if len(activeRaw) == 0 {
+		// Raw events aged out past EventsKeptDays: start from ClickHouse rollups.
 		for _, ru := range rolledUp {
 			if ru.PeriodStartsAt.UTC().Equal(periodStart.UTC()) && ru.Quantity != 0 {
 				totals.add(periodStart, lineKey{meter: ru.Meter, cell: ru.Cell, version: ru.PriceID}, ru.Quantity, ru.Stated)
