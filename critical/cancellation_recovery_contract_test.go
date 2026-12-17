@@ -48,8 +48,10 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		require.NotEmpty(t, jobs.Jobs)
+		eventually(t, func() bool {
+			return !heldOn(t, a.world, "provider_cancel", 1).IsZero()
+		}, 15*time.Second, 20*time.Millisecond, "the worker parks the delete on the disarmed control before it dies")
 		first.kill(t)
-		a.clock.Advance(8 * 24 * time.Hour)
 		second := startWorkerProcess(t, a.world, nil)
 		for _, old := range jobs.Jobs {
 			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
@@ -91,7 +93,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// financial operation is never edited; the actual registered workers
 		// must finish its original provider delete.
 		enableLifecycleMaintenance(t, a)
-		a.clock.Advance(20 * time.Minute)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(20 * time.Minute))
 		third := startWorkerProcess(t, a.world, nil)
 		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
@@ -305,7 +307,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			return r.Method == http.MethodPost && r.URL.Path == "/v1/subscriptions/"+remote
 		}, stripemock.HoldCommit)
 		t.Cleanup(held.Release)
-		fleet := startFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
 		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -319,15 +321,26 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "active")
 		// Waiting is no attempt: the resume is pending and unattempted.
+		actions := booksTable(a.world, "actions")
+		mid, id := a.alpha.MerchantID().UUID(), sub.ID.UUID()
 		var state string
 		var attempts int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, attempts FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&state, &attempts))
+		var resumeAt time.Time
+		eventually(t, func() bool {
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, attempts, next_attempt_at FROM "+actions+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", mid, id).Scan(&state, &attempts, &resumeAt))
+			return resumeAt.After(a.clock.Now())
+		}, 20*time.Second, 20*time.Millisecond, "the resume is deferred while Stripe holds the cancel")
 		require.Equal(t, "pending", state)
 		require.Zero(t, attempts)
 		held.Release()
-		eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond, "the cancel lands")
-		a.clock.Advance(2 * time.Minute)
+		eventually(t, func() bool {
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+actions+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'", mid, id).Scan(&state))
+			return state == "succeeded"
+		}, 20*time.Second, 20*time.Millisecond, "the cancel settles before the resume becomes due")
+		require.Equal(t, true, stripe.Subscription(remote)["cancel_at_period_end"], "the cancel lands")
+		a.clock.advanceTo(resumeAt)
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return stripe.Subscription(remote)["cancel_at_period_end"] == false
