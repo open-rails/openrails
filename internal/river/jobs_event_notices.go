@@ -3,12 +3,14 @@ package riverjobs
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -24,6 +26,7 @@ type EventNoticeWorker struct {
 	WorkerDefaults[eventnotice.Args]
 	DB     *db.DB
 	Client *http.Client
+	Log    *slog.Logger
 }
 
 // eventNoticeWait caps the wait between a failing destination's attempts.
@@ -48,10 +51,19 @@ func (w *EventNoticeWorker) Work(ctx context.Context, job *river.Job[eventnotice
 	if errors.Is(err, eventnotice.ErrReadOnly) {
 		return river.JobSnooze(eventnotice.Hold)
 	}
-	if errors.Is(err, eventnotice.ErrInvalidConfig) {
+	switch {
+	case errors.Is(err, eventnotice.ErrInvalidConfig):
+		w.logTerminalFailure(ctx, job, "invalid_destination")
 		return river.JobCancel(err)
+	case err != nil && job.Attempt >= job.MaxAttempts:
+		w.logTerminalFailure(ctx, job, "retry_exhausted")
 	}
 	return err
+}
+
+func (w *EventNoticeWorker) logTerminalFailure(ctx context.Context, job *river.Job[eventnotice.Args], cause string) {
+	w.Log.WarnContext(ctx, "event notice delivery failed", "job_kind", job.Kind, "job_id", job.ID,
+		"merchant_id", billing.MerchantID(job.Args.MerchantID).String(), "cause", cause)
 }
 
 func readOnlyWrites(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (bool, error) {

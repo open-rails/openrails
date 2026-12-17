@@ -111,7 +111,8 @@ func validStandardWebhookID(id string) bool {
 	return true
 }
 
-// Events is the merchant's event log, read by cursor: fulfillment and sync.
+// Events reads the event log for this client's merchant and its environment
+// (book), by cursor.
 func (c *Client) Events() eventlog.Reader {
 	return eventlog.ReaderFunc(func(ctx context.Context, q eventlog.Query) (eventlog.Page, error) {
 		q, err := eventlog.Normalize(q)

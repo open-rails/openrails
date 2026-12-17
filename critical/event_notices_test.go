@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -57,14 +59,20 @@ type toldNotice struct {
 func eventNoticesTo(t *testing.T, ep **noticeEndpoint) func(*world) {
 	t.Helper()
 	return func(w *world) {
-		e := &noticeEndpoint{secret: webhook.NewSecret()}
-		server := httptest.NewServer(http.HandlerFunc(e.serve))
-		t.Cleanup(server.Close)
+		e, destination := newNoticeEndpoint(t)
 		m := cfgMerchant(w.cfg, "alpha")
-		m.EventNotices = &billing.EventNoticesConfig{URL: server.URL + "/openrails/events", Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}}
+		m.EventNotices = &destination
 		setCfgMerchant(&w.cfg, "alpha", m)
 		*ep = e
 	}
+}
+
+func newNoticeEndpoint(t *testing.T) (*noticeEndpoint, billing.EventNoticesConfig) {
+	t.Helper()
+	ep := &noticeEndpoint{secret: webhook.NewSecret()}
+	server := httptest.NewServer(http.HandlerFunc(ep.serve))
+	t.Cleanup(server.Close)
+	return ep, billing.EventNoticesConfig{URL: server.URL + "/openrails/events", Secrets: billing.NotificationsSecrets{SigningSecret: ep.secret}}
 }
 
 func (e *noticeEndpoint) serve(rw http.ResponseWriter, r *http.Request) {
@@ -314,13 +322,28 @@ func TestEventNotices(t *testing.T) {
 	})
 
 	t.Run("OR-J39-S65/a-failing-destination-is-retried-with-the-same-notice", func(t *testing.T) {
-		var ep *noticeEndpoint
-		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
-		database := configuredDB(t, w)
-		mid := w.alpha.MerchantID()
+		var logs capturedLogs
+		ep, destination := newNoticeEndpoint(t)
+		a, _ := newPSPWorld(t, withoutEventStore, func(w *world) {
+			w.deps.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		})
+		rt := internalengine.Graph(a.engine).Runtime
+		database := rt.DB
+		mid := a.alpha.MerchantID()
+		setDestination := func(url string) {
+			t.Helper()
+			editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+				doc["event_notices"] = billing.EventNoticesConfig{URL: url, Secrets: destination.Secrets}
+			})
+			set, err := rt.MerchantConfig.Reload(t.Context(), mid)
+			require.NoError(t, err)
+			require.NotNil(t, set.Merchant.Value.EventNotices)
+			require.Equal(t, url, set.Merchant.Value.EventNotices.URL)
+		}
+		setDestination(destination.URL)
 		ep.fail(2)
 		hostFact(t, database, mid, "retried-1")
-		fleet := manualFleet(t, w)
+		fleet := manualFleet(t, a.world)
 		noticesSettle(t, fleet, ep, []int64{1})
 		got, _ := ep.deliveries()
 		require.Len(t, got, 3, "two refused attempts, then the accepted one")
@@ -332,6 +355,52 @@ func TestEventNotices(t *testing.T) {
 		require.Len(t, jobs, 1)
 		require.Equal(t, 3, jobs[0].Attempt)
 		require.Len(t, jobs[0].Errors, 2)
+		const terminal = `"msg":"event notice delivery failed"`
+		require.NotContains(t, logs.text(), terminal)
+
+		before, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{})
+		require.NoError(t, err)
+		require.NoError(t, fleet.QueuePause(t.Context(), "billing", nil))
+		ep.fail(1)
+		hostFact(t, database, mid, "retry-exhausted")
+		table := pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()
+		updated, err := a.pool.Exec(t.Context(), "UPDATE "+table+" SET max_attempts = 1 WHERE kind = $1 AND state = 'available'", eventnotice.Kind)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, updated.RowsAffected())
+		require.NoError(t, fleet.QueueResume(t.Context(), "billing", nil))
+		eventually(t, func() bool {
+			return len(eventNoticeJobs(t, fleet, rivertype.JobStateDiscarded)) == 1
+		}, 20*time.Second, 20*time.Millisecond)
+
+		const invalid = "http://example.invalid/invalid-event-destination"
+		setDestination(invalid)
+		hostFact(t, database, mid, "invalid-destination")
+		eventually(t, func() bool {
+			return len(eventNoticeJobs(t, fleet, rivertype.JobStateCancelled)) == 1
+		}, 20*time.Second, 20*time.Millisecond)
+		var causes []string
+		for _, line := range strings.Split(logs.text(), "\n") {
+			if !strings.Contains(line, terminal) {
+				continue
+			}
+			require.Contains(t, line, `"merchant_id":"`+mid.String()+`"`)
+			require.NotContains(t, line, invalid)
+			require.NotContains(t, line, destination.Secrets.SigningSecret)
+			var entry struct{ Cause string }
+			require.NoError(t, json.Unmarshal([]byte(line), &entry))
+			causes = append(causes, entry.Cause)
+		}
+		require.Equal(t, []string{"retry_exhausted", "invalid_destination"}, causes)
+
+		setDestination(destination.URL)
+		hostFact(t, database, mid, "destination-repaired")
+		eventually(t, func() bool {
+			return len(eventNoticeJobs(t, fleet, rivertype.JobStateCompleted)) == 2
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, []int64{1, 4}, ep.accepted())
+		catchUp, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Cursor: before.NextCursor})
+		require.NoError(t, err)
+		require.Len(t, catchUp.Data, 3)
 	})
 
 	t.Run("OR-J39-S66/a-merchant-without-a-destination-queues-and-sends-nothing", func(t *testing.T) {
