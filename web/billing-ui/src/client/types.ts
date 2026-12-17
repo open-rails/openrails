@@ -586,6 +586,7 @@ export const invoiceSchema = z.object({
   total: amount,
   credited_amount: amount.nullish(),
   amount_due: amount.nullish(),
+  due_at: time.nullish(),
   lines: z.array(invoiceLineSchema),
   payment: z.object({
     status: z.string(),

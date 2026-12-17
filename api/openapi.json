@@ -863,7 +863,7 @@
           "admin"
         ],
         "operationId": "ListInvoices",
-        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers whether a customer bought a price.",
+        "description": "ListInvoices is one page of the merchant's invoices, newest first. Imported true matches source kinds beginning with import_. Status paid with PriceID answers whether a customer bought a price.",
         "parameters": [
           {
             "name": "cursor",
@@ -891,6 +891,13 @@
               },
               "minItems": 1,
               "maxItems": 100
+            }
+          },
+          {
+            "name": "imported",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -7274,7 +7281,7 @@
           "admin"
         ],
         "operationId": "ListSubscriptions",
-        "description": "ListSubscriptions returns one page of the merchant's subscriptions matching params, newest first.",
+        "description": "ListSubscriptions returns one page of the merchant's subscriptions. View renewing_soon selects active subscriptions renewing from UTC midnight today through UTC midnight seven days from today, soonest first by default. View awaiting_method selects past-due subscriptions waiting for a new payment method.",
         "parameters": [
           {
             "name": "at_risk",
@@ -7491,6 +7498,17 @@
                 "active",
                 "ended",
                 "past_due"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "awaiting_method",
+                "renewing_soon"
               ]
             }
           },
@@ -19363,7 +19381,7 @@
           "merchant_config"
         ],
         "operationId": "UpdateMerchantConfiguration",
-        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs merchant configuration held in Vault: a configuration read from a file is read-only.",
+        "description": "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. An explicit null clears a profile field, and omission preserves it. It needs merchant configuration held in Vault: a configuration read from a file is read-only.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -35249,6 +35267,91 @@
           }
         }
       },
+      "MerchantProfilePatch": {
+        "type": "object",
+        "properties": {
+          "logo_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_email": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "support_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscribe_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "privacy_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement_descriptor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Meter": {
         "type": "object",
         "properties": {
@@ -45517,7 +45620,7 @@
             "$ref": "#/components/schemas/UsageBillingSettings"
           },
           "profile": {
-            "$ref": "#/components/schemas/MerchantProfile"
+            "$ref": "#/components/schemas/MerchantProfilePatch"
           },
           "billing_period_boundary": {
             "type": "string"

@@ -31,9 +31,9 @@ SELECT n.* FROM billing.customer_contacts n
 JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (n.email ILIKE sqlc.arg(pattern)::text OR n.user_name ILIKE sqlc.arg(pattern)::text OR n.display_name ILIKE sqlc.arg(pattern)::text)
-ORDER BY (lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
+ORDER BY COALESCE(lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = lower(sqlc.arg(query)::text), false) DESC,
   c.created_at DESC, c.id DESC
-LIMIT sqlc.arg(row_limit)::int;
+LIMIT sqlc.arg(row_limit)::int OFFSET sqlc.arg(row_offset)::int;
 
 -- name: LockCustomerKeyForErasure :one
 -- Take the customer's spend lock before erasure touches the checkout rows.

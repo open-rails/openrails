@@ -64,7 +64,7 @@ export function TaxProviderForm({
   onClose: () => void
   onPendingChange?: (pending: boolean) => void
 }) {
-  const { adminMutations, toast } = useAdminServices()
+  const { adminMutations, toastSaved } = useAdminServices()
   const handleMutationError = useRevisionSafeError()
   const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
@@ -171,8 +171,10 @@ export function TaxProviderForm({
     }
 
     try {
-      await mutation.mutateAsync(built)
-      toast.success(isEdit ? "Tax provider updated" : "Tax provider configured")
+      toastSaved(
+        await mutation.mutateAsync(built),
+        isEdit ? "Tax provider updated" : "Tax provider configured"
+      )
       onClose()
     } catch (err) {
       handleMutationError(err, {

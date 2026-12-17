@@ -83,17 +83,21 @@ export function CheckoutModal({ open, onOpenChange, ...payment }: CheckoutModalP
 
 export interface EmbeddedModalProps extends EmbeddedPaymentProps, DialogProps {
   appearance?: BillingAppearance
+  /** Shown under the payment page, e.g. while completion is confirmed. */
+  status?: React.ReactNode
 }
 
 export function EmbeddedModal({
   open,
   onOpenChange,
   appearance,
+  status,
   ...payment
 }: EmbeddedModalProps) {
   return (
     <PayDialog open={open} onOpenChange={onOpenChange} appearance={appearance}>
       <EmbeddedPayment {...payment} />
+      {status}
     </PayDialog>
   )
 }

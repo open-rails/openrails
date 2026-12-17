@@ -1108,6 +1108,7 @@ type ListFilter struct {
 	SubscriptionID *uuid.UUID
 	Status         *string
 	Origin         *string
+	Imported       bool
 	// ExcludeMerchantDrafts hides pre-finalization merchant drafts (customer views).
 	ExcludeMerchantDrafts bool
 	// OverdueAt lists the open invoices due before it.
@@ -1130,7 +1131,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 	}
 	q := s.DB.ReadGen(ctx)
 	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{MerchantID: mid.UUID(), CustomerID: filter.CustomerID, PriceID: filter.PriceID, Status: filter.Status,
-		Origin: filter.Origin, ExcludeMerchantDrafts: filter.ExcludeMerchantDrafts, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
+		Origin: filter.Origin, Imported: filter.Imported, ExcludeMerchantDrafts: filter.ExcludeMerchantDrafts, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
 		AfterCreatedAt: at, AfterID: after, RowLimit: pagination.Fetch(limit)})
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err

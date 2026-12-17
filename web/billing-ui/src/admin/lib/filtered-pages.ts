@@ -44,6 +44,9 @@ export interface ScanFilteredPageOptions {
 export interface ScannedPage<T> {
   data: T[]
   next_cursor: string | null
+  // partial: the scan stopped at maxScans before the server ran out, so
+  // later records were not checked; next_cursor continues from there.
+  partial?: boolean
 }
 
 // scanFilteredPage scans server pages in fixed batchLimit chunks until it has
@@ -102,10 +105,7 @@ export async function scanFilteredPage<T>(
     apiCursor = serverNext
   }
 
-  // Reached maxScans without exhausting the server: never return an empty page
-  // with a misleading next_cursor; if we collected matches, allow continuing.
-  return {
-    data: matched,
-    next_cursor: matched.length > 0 ? (apiCursor ?? null) : null,
-  }
+  // Reached maxScans without exhausting the server: say so, and continue
+  // from where the scan stopped, even when nothing matched yet.
+  return { data: matched, next_cursor: apiCursor ?? null, partial: true }
 }

@@ -893,6 +893,42 @@ func TestMerchantConfigEdits(t *testing.T) {
 		})
 	})
 
+	t.Run("OR-J06-S193/profile-patch-sets-clears-and-preserves-named-fields", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{
+				"logo_url":    "https://alpha.example/logo.png",
+				"support_url": "https://alpha.example/support",
+				"terms_url":   "https://alpha.example/terms",
+			},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		before := merchantConfigState(t, a)
+		for _, mode := range clientModes(a) {
+			_, err := mode.c.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
+				DisplayName: ptr("Should be refused"),
+				MerchantSettings: &billing.MerchantSettings{
+					Profile: &billing.MerchantProfile{LogoURL: "https://alpha.example/rejected.png"},
+				},
+			})
+			refusal := requireCode(t, err, billing.CodeInvalidParam)
+			require.Equal(t, http.StatusBadRequest, refusal.Status, mode.name)
+			require.NotNil(t, refusal.Param, mode.name)
+			require.Equal(t, "profile", *refusal.Param, mode.name)
+			require.Contains(t, refusal.Message, "UpdateMerchantConfigurationParams.Profile", mode.name)
+		}
+		require.Equal(t, before, merchantConfigState(t, a), "refused updates write nothing")
+
+		status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{
+			"profile": map[string]any{"logo_url": "https://alpha.example/new-logo.png", "support_url": nil},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, map[string]any{
+			"logo_url":  "https://alpha.example/new-logo.png",
+			"terms_url": "https://alpha.example/terms",
+		}, merchantConfigState(t, a)["profile"])
+	})
+
 	t.Run("OR-J06-S191/an-edit-that-waits-out-the-edit-lock-answers-retry-not-internal-error", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		rt := internalengine.Graph(a.engine).Runtime

@@ -298,6 +298,7 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR o.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR o.status = sqlc.narg(status)::text)
   AND (sqlc.narg(origin)::text IS NULL OR o.origin = sqlc.narg(origin)::text)
+  AND (NOT sqlc.arg(imported)::boolean OR starts_with(o.source_kind, 'import_'))
   AND (NOT sqlc.arg(exclude_merchant_drafts)::boolean OR NOT (o.origin = 'merchant' AND o.status = 'draft'))
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR o.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(overdue_at)::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.narg(overdue_at)::timestamptz))

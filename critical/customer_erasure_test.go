@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 
 // erasedEvent is the customer.erased event type.
 const erasedEvent = "customer.erased"
+const erasureCleanupJob = "openrails.customer_erasure_cleanup"
 
 // erasureFact is one customer.erased fact as alpha's log holds it.
 type erasureFact struct {
@@ -130,6 +132,7 @@ func TestCustomerErasure(t *testing.T) {
 		require.NotNil(t, contact(erased), "and erases nothing")
 		restore()
 		require.Empty(t, erasureFacts(t, a))
+		require.Empty(t, jobsOfKind(t, a.world, erasureCleanupJob), "the failed transaction queues no cleanup")
 		{
 			_, err := support.Customers().Delete(t.Context(), erased)
 			require.NoError(t, err, "its retry runs it")
@@ -144,6 +147,15 @@ func TestCustomerErasure(t *testing.T) {
 		require.Equal(t, erased.String(), f.SubjectID)
 		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_issuer": ""}, f.Data,
 			"it names the customer and nothing of its person")
+		action, state := erasureState(t, a, erased)
+		require.Equal(t, "succeeded", state)
+		jobs := jobsOfKind(t, a.world, erasureCleanupJob)
+		require.Len(t, jobs, 1, "cleanup survives the commit even with no workers running")
+		var args map[string]string
+		require.NoError(t, json.Unmarshal(jobs[0].EncodedArgs, &args))
+		require.Equal(t, map[string]string{
+			"merchant_id": a.alpha.MerchantID().UUID().String(), "customer_id": erased.UUID().String(), "erasure_id": action.String(),
+		}, args)
 
 		// An erasure that waits for the budget has erased nothing, so it says
 		// nothing yet.
@@ -153,6 +165,7 @@ func TestCustomerErasure(t *testing.T) {
 		}
 		require.NotNil(t, contact(waiting), "it waits")
 		require.Len(t, erasureFacts(t, a), 1, "a waiting erasure records no fact")
+		require.Len(t, jobsOfKind(t, a.world, erasureCleanupJob), 1, "waiting erasure has no cleanup yet")
 
 		// The host's own erasure in process runs at once, and is recorded.
 		{
@@ -283,11 +296,32 @@ func TestCustomerErasure(t *testing.T) {
 			w.deps.UserInfo = directory
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
 		})
-		fleet := startFleet(t, a.world)
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
 		spent, kept, alice := []billing.CustomerID{keptCustomer(t, a, "budget-one"), keptCustomer(t, a, "budget-two")}, keptCustomer(t, a, "read-fine"), customerOf(a.alice)
 		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
+		markers := pgx.Identifier{a.schema, "erasure_cleanup_markers"}.Sanitize()
+		_, err = a.pool.Exec(t.Context(), "CREATE TABLE "+markers+" (merchant_id uuid, customer_id uuid, PRIMARY KEY (merchant_id, customer_id))")
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+markers+" VALUES ($1, $3), ($2, $3)",
+			a.alpha.MerchantID().UUID(), a.beta.MerchantID().UUID(), alice.UUID())
+		require.NoError(t, err)
+		var cleanupUnavailable atomic.Bool
+		cleanupUnavailable.Store(true)
+		engine.Graph(a.engine).Runtime.AddCustomerErasedHook(func(ctx context.Context, mid billing.MerchantID, customer billing.CustomerID) error {
+			if mid == a.alpha.MerchantID() && customer == alice && cleanupUnavailable.Load() {
+				return errors.New("cleanup store unavailable")
+			}
+			_, err := a.pool.Exec(ctx, "DELETE FROM "+markers+" WHERE merchant_id = $1 AND customer_id = $2", mid.UUID(), customer.UUID())
+			return err
+		})
+		markerExists := func(mid billing.MerchantID) bool {
+			t.Helper()
+			var exists bool
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+markers+" WHERE merchant_id = $1 AND customer_id = $2)", mid.UUID(), alice.UUID()).Scan(&exists))
+			return exists
+		}
+		fleet := startFleet(t, a.world)
 		keptContact := func() *billing.CustomerContact {
 			t.Helper()
 			read, err := a.alpha.Customers().Get(t.Context(), kept)
@@ -357,6 +391,33 @@ func TestCustomerErasure(t *testing.T) {
 		}, 30*time.Second, 200*time.Millisecond, "it runs once the directory answers")
 		eventually(t, func() bool { return len(incidentsOf(t, a.alpha, "erasures.held", "", billing.IncidentOpen)) == 0 },
 			30*time.Second, 100*time.Millisecond, "its item clears")
+
+		// A failed cleanup is retried even though the core action succeeded.
+		countAliceFacts := func() int {
+			t.Helper()
+			count := 0
+			for _, fact := range erasureFacts(t, a) {
+				if fact.SubjectID == alice.String() {
+					count++
+				}
+			}
+			return count
+		}
+		require.Equal(t, 1, countAliceFacts(), "the host fact already committed")
+		require.True(t, markerExists(a.alpha.MerchantID()), "the cleanup store is still down")
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, erasureCleanupJob)
+			return len(incidentsOf(t, a.alpha, "erasures.cleanup", "", billing.IncidentOpen)) == 1
+		}, 30*time.Second, 200*time.Millisecond, "repeated cleanup failure raises an incident")
+		cleanup := onlyIncident(t, a.world, "erasures.cleanup")
+		require.Equal(t, []string{action.String()}, incidentItems(t, a.alpha, cleanup.ID))
+		cleanupUnavailable.Store(false)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, erasureCleanupJob)
+			return !markerExists(a.alpha.MerchantID()) && len(incidentsOf(t, a.alpha, "erasures.cleanup", "", billing.IncidentOpen)) == 0
+		}, 30*time.Second, 200*time.Millisecond, "cleanup recovers and clears its incident")
+		require.True(t, markerExists(a.beta.MerchantID()), "cleanup leaves the other merchant's record intact")
+		require.Equal(t, 1, countAliceFacts(), "cleanup never repeats the core action")
 	})
 
 	t.Run("OR-J07-S32/an-erasure-leaves-another-customers-records-that-share-its-address", func(t *testing.T) {

@@ -473,6 +473,24 @@ export function DunningPage() {
           {dunningPauseDescription(pausedRow.dunning.pause_reason)}
         </p>
       )}
+      {plan.error && !plan.data && (
+        <div
+          role="alert"
+          data-testid="dunning-plan-error"
+          className="flex flex-wrap items-center gap-3 rounded-md border border-destructive/40 px-3 py-2 text-sm"
+        >
+          <span>Couldn't load the collection schedule.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={plan.isFetching}
+            onClick={() => void plan.refetch()}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
       {plan.data?.summary && <DunningSummaryStrip summary={plan.data.summary} />}
       {planCases.length > 0 ? (
         <Tabs

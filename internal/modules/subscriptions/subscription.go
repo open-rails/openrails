@@ -27,6 +27,8 @@ type GetSubscriptionsFilters struct {
 	CanceledAfter     *time.Time
 	CanceledBefore    *time.Time
 	ExpiresBefore     *time.Time
+	RenewingFrom      *time.Time
+	AwaitingMethod    bool
 	// ScheduledChangeBefore keeps the subscriptions whose MRR is scheduled to
 	// change by then.
 	ScheduledChangeBefore *time.Time
@@ -83,6 +85,7 @@ func (r *SubscriptionRepo) filters(ctx context.Context, f GetSubscriptionsFilter
 		UserID: customer, Status: f.Status, DunningState: f.DunningState, EndReason: f.EndReason, CancelAtPeriodEnd: f.CancelAtPeriodEnd, PriceID: priceID, Rail: f.Rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore,
 		CanceledAfter: f.CanceledAfter, CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore,
+		RenewingFrom: f.RenewingFrom, AwaitingMethod: f.AwaitingMethod,
 		ScheduledChangeBefore: f.ScheduledChangeBefore, AtRisk: f.AtRisk || f.RiskReason != "", RiskReason: string(f.RiskReason),
 		Dunning: f.Dunning, Sort: f.Sort, At: now, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore,
 	}

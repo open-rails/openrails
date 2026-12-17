@@ -47,11 +47,10 @@ const DirectoryLate = 24 * time.Hour
 // Contacts is the customer directory (Deps.UserInfo over the kept copy): the
 // email it holds finds, with the kept one, the import records that name it.
 type Eraser struct {
-	DB               *db.DB
-	Admissions       *destructive.Admissions
-	Contacts         identity.Directory
-	Clock            clockwork.Clock
-	OnCustomerErased func(ctx context.Context, merchantID billing.MerchantID, customerID billing.CustomerID) error
+	DB         *db.DB
+	Admissions *destructive.Admissions
+	Contacts   identity.Directory
+	Clock      clockwork.Clock
 }
 
 // Customer erases the customer's personal data and keeps its billing. A
@@ -112,6 +111,13 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	)
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		current, err := q.LockDestructiveAction(ctx, gen.LockDestructiveActionParams{MerchantID: action.MerchantID, ID: action.ID})
+		if err != nil {
+			return err
+		}
+		if current.State == string(destructive.StateSucceeded) {
+			return nil
+		}
 		// Lock before touching checkouts, as settlement does. Keep the key
 		// for scrubbing usage telemetry and rating failures attributed by it.
 		if key, err := q.LockCustomerKeyForErasure(ctx, gen.LockCustomerKeyForErasureParams{MerchantID: action.MerchantID, CustomerID: customer}); err == nil && key != nil {
@@ -175,15 +181,13 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := hostevents.Record(ctx, q, erased); err != nil {
 			return err
 		}
+		if _, err := d.InsertRiverJobTx(ctx, tx, CleanupArgs{MerchantID: action.MerchantID, CustomerID: customer, ErasureID: action.ID}, nil); err != nil {
+			return err
+		}
 		return billingfact.EraseCustomer(ctx, q, action.MerchantID, customer, hostevents.ID(erased.DedupeKey))
 	})
 	if err != nil {
 		return err
-	}
-	if e.OnCustomerErased != nil {
-		if err := e.OnCustomerErased(ctx, billing.MerchantID(action.MerchantID), billing.CustomerID(customer)); err != nil {
-			return err
-		}
 	}
 	if !eraseNow {
 		return nil

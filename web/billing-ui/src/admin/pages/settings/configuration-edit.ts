@@ -17,7 +17,7 @@ type Change = Omit<UpdateMerchantConfigurationParams, "expected_revision">
 export function useConfigurationEdit(
   configuration: MerchantConfigurationState | undefined
 ) {
-  const { toast, adminMutations } = useAdminServices()
+  const { toastSaved, adminMutations } = useAdminServices()
   const handleMutationError = useRevisionSafeError()
 
   const [revision, setRevision] = React.useState<number | null>(null)
@@ -34,8 +34,10 @@ export function useConfigurationEdit(
     save: async (change: Change, saved: string, action: string) => {
       if (revision === null) return
       try {
-        await update.mutateAsync({ ...change, expected_revision: revision })
-        toast.success(saved)
+        toastSaved(
+          await update.mutateAsync({ ...change, expected_revision: revision }),
+          saved
+        )
         setRevision(null)
       } catch (err) {
         const stale = handleMutationError(err, {

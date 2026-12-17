@@ -1780,16 +1780,17 @@ WHERE o.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR o.customer_id = $2::uuid)
   AND ($3::text IS NULL OR o.status = $3::text)
   AND ($4::text IS NULL OR o.origin = $4::text)
-  AND (NOT $5::boolean OR NOT (o.origin = 'merchant' AND o.status = 'draft'))
-  AND ($6::uuid IS NULL OR o.subscription_id = $6::uuid)
-  AND ($7::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < $7::timestamptz))
-  AND ($8::uuid IS NULL OR EXISTS (
+  AND (NOT $5::boolean OR starts_with(o.source_kind, 'import_'))
+  AND (NOT $6::boolean OR NOT (o.origin = 'merchant' AND o.status = 'draft'))
+  AND ($7::uuid IS NULL OR o.subscription_id = $7::uuid)
+  AND ($8::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < $8::timestamptz))
+  AND ($9::uuid IS NULL OR EXISTS (
         SELECT 1 FROM billing.invoice_lines l
-        WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = $8::uuid))
-  AND ($9::timestamptz IS NULL
-       OR (COALESCE(o.due_at, o.created_at), o.id) < ($9::timestamptz, $10::uuid))
+        WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = $9::uuid))
+  AND ($10::timestamptz IS NULL
+       OR (COALESCE(o.due_at, o.created_at), o.id) < ($10::timestamptz, $11::uuid))
 ORDER BY COALESCE(o.due_at, o.created_at) DESC, o.id DESC
-LIMIT $11::int
+LIMIT $12::int
 `
 
 type ListInvoicesPageParams struct {
@@ -1797,6 +1798,7 @@ type ListInvoicesPageParams struct {
 	CustomerID            *uuid.UUID
 	Status                *string
 	Origin                *string
+	Imported              bool
 	ExcludeMerchantDrafts bool
 	SubscriptionID        *uuid.UUID
 	OverdueAt             *time.Time
@@ -1815,6 +1817,7 @@ func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPagePara
 		arg.CustomerID,
 		arg.Status,
 		arg.Origin,
+		arg.Imported,
 		arg.ExcludeMerchantDrafts,
 		arg.SubscriptionID,
 		arg.OverdueAt,

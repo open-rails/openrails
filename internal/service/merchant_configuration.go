@@ -127,6 +127,9 @@ func resolveOutboundIPs(ctx context.Context, rt *app.Runtime) ([]string, billing
 // document's newest revision is refused, only an update naming that revision
 // is written: it replaces it with the served document and params.
 func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
+	if params.MerchantSettings != nil && params.MerchantSettings.Profile != nil {
+		return nil, apperr.Invalidf("set the profile patch in UpdateMerchantConfigurationParams.Profile").WithParam("profile")
+	}
 	if params.DisplayName != nil && strings.TrimSpace(*params.DisplayName) == "" {
 		return nil, apperr.Invalidf("display_name must not be empty").WithParam("display_name")
 	}
@@ -186,6 +189,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		next := held.Value
 		if params.MerchantSettings != nil {
 			next.MerchantSettings = mergeMerchantSettings(next.MerchantSettings, *params.MerchantSettings)
+		}
+		if params.Profile != nil {
+			next.MerchantSettings.Profile = mergeMerchantProfile(next.MerchantSettings.Profile, *params.Profile)
 		}
 		if params.DisplayName != nil {
 			next.DisplayName = strings.TrimSpace(*params.DisplayName)
@@ -316,38 +322,32 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 	return saved, err
 }
 
-func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.MerchantSettings {
-	if patch.Profile != nil {
-		p := billing.MerchantProfile{}
-		if current.Profile != nil {
-			p = *current.Profile
-		}
-		if patch.Profile.LogoURL != "" {
-			p.LogoURL = patch.Profile.LogoURL
-		}
-		if patch.Profile.FromEmail != "" {
-			p.FromEmail = patch.Profile.FromEmail
-		}
-		if patch.Profile.SupportURL != "" {
-			p.SupportURL = patch.Profile.SupportURL
-		}
-		if patch.Profile.SubscribeURL != "" {
-			p.SubscribeURL = patch.Profile.SubscribeURL
-		}
-		if patch.Profile.BillingURL != "" {
-			p.BillingURL = patch.Profile.BillingURL
-		}
-		if patch.Profile.TermsURL != "" {
-			p.TermsURL = patch.Profile.TermsURL
-		}
-		if patch.Profile.PrivacyURL != "" {
-			p.PrivacyURL = patch.Profile.PrivacyURL
-		}
-		if patch.Profile.StatementDescriptor != "" {
-			p.StatementDescriptor = patch.Profile.StatementDescriptor
-		}
-		current.Profile = &p
+func mergeMerchantProfile(current *billing.MerchantProfile, patch billing.MerchantProfilePatch) *billing.MerchantProfile {
+	var profile billing.MerchantProfile
+	if current != nil {
+		profile = *current
 	}
+	apply := func(prior string, field catalog.Field[string]) string {
+		if !field.Set {
+			return prior
+		}
+		if field.Null {
+			return ""
+		}
+		return field.Value
+	}
+	profile.LogoURL = apply(profile.LogoURL, patch.LogoURL)
+	profile.FromEmail = apply(profile.FromEmail, patch.FromEmail)
+	profile.SupportURL = apply(profile.SupportURL, patch.SupportURL)
+	profile.SubscribeURL = apply(profile.SubscribeURL, patch.SubscribeURL)
+	profile.BillingURL = apply(profile.BillingURL, patch.BillingURL)
+	profile.TermsURL = apply(profile.TermsURL, patch.TermsURL)
+	profile.PrivacyURL = apply(profile.PrivacyURL, patch.PrivacyURL)
+	profile.StatementDescriptor = apply(profile.StatementDescriptor, patch.StatementDescriptor)
+	return &profile
+}
+
+func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.MerchantSettings {
 	if patch.UsageBilling != nil {
 		current.UsageBilling = patch.UsageBilling
 	}
