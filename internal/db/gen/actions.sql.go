@@ -2706,13 +2706,13 @@ FROM (
            AND (p.outcome = 'approved' OR p.outcome_certainty = 'definitive'))
     ) AS sent_at
     FROM billing.actions a
-    WHERE a.merchant_id = $2::uuid AND a.id <> $3::uuid
+    WHERE a.merchant_id = $2::uuid AND a.invoice_id = $1::uuid
+      AND a.id <> $3::uuid
       AND (
         (a.intent_type IN ('invoice_collection', 'subscription_collection')
-         AND a.invoice_id = $1::uuid AND a.payment_method_id = $4::uuid)
+         AND a.payment_method_id = $4::uuid)
         OR
         (a.intent_type = 'card_sale' AND a.origin = 'user'
-         AND a.payload ->> 'order_id' = $1::uuid::text
          AND a.payload ->> 'payment_method_id' = $4::uuid::text)
       )
       AND (a.result_evidence ? 'resent_1_at'

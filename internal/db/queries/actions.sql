@@ -1333,13 +1333,13 @@ FROM (
            AND (p.outcome = 'approved' OR p.outcome_certainty = 'definitive'))
     ) AS sent_at
     FROM billing.actions a
-    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.id <> sqlc.arg(exclude_action_id)::uuid
+    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.invoice_id = sqlc.arg(invoice_id)::uuid
+      AND a.id <> sqlc.arg(exclude_action_id)::uuid
       AND (
         (a.intent_type IN ('invoice_collection', 'subscription_collection')
-         AND a.invoice_id = sqlc.arg(invoice_id)::uuid AND a.payment_method_id = sqlc.arg(payment_method_id)::uuid)
+         AND a.payment_method_id = sqlc.arg(payment_method_id)::uuid)
         OR
         (a.intent_type = 'card_sale' AND a.origin = 'user'
-         AND a.payload ->> 'order_id' = sqlc.arg(invoice_id)::uuid::text
          AND a.payload ->> 'payment_method_id' = sqlc.arg(payment_method_id)::uuid::text)
       )
       AND (a.result_evidence ? 'resent_1_at'
