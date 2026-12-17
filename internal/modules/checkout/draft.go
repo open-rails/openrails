@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/retention"
@@ -223,7 +224,7 @@ func (s *Service) SetDraftDiscount(ctx context.Context, customer uuid.UUID, rawC
 			if i := quote.Refused(); i >= 0 || quote.Currency == "" {
 				return apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount cannot be applied while a draft line is unavailable.").WithParam("discount_code")
 			}
-			applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, normalized, quote.Currency, discountCandidates(quote), now, false)
+			applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, normalized, quote.Currency, invoices.DiscountCandidates(quote), now, false)
 			if err != nil {
 				return err
 			}
@@ -353,7 +354,7 @@ func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, c
 			case quote.Refused() >= 0 || quote.Currency == "":
 				clearDiscount = true
 			default:
-				if _, derr := discounts.ValidateAndPrice(ctx, q, merchantID, customer, *row.DraftDiscountCode, quote.Currency, discountCandidates(quote), now, false); errors.As(derr, &ae) {
+				if _, derr := discounts.ValidateAndPrice(ctx, q, merchantID, customer, *row.DraftDiscountCode, quote.Currency, invoices.DiscountCandidates(quote), now, false); errors.As(derr, &ae) {
 					clearDiscount = true
 				} else if derr != nil {
 					return uuid.Nil, derr

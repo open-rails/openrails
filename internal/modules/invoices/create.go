@@ -189,35 +189,18 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			if err != nil {
 				return err
 			}
-			taxProvider := string(quote.TaxProvider)
-			if taxProvider == "" {
-				taxProvider = string(billing.TaxProviderNone)
-			}
-			taxExempt := string(quote.TaxExempt)
-			if taxExempt == "" {
-				taxExempt = string(billing.TaxExemptNone)
-			}
-			taxAddrRaw, err := tax.MarshalOptionalJSON(quote.TaxAddress)
+			cols, err := PersistedPricingColsFromQuote(quote)
 			if err != nil {
 				return err
 			}
-			custTaxIDRaw, err := tax.MarshalOptionalJSON(quote.CustomerTaxID)
-			if err != nil {
-				return err
-			}
-			taxValRaw, err := tax.MarshalOptionalJSON(quote.TaxValuation)
-			if err != nil {
-				return err
-			}
-			taxBeh := tax.BehaviorStringPtr(quote.TaxBehavior)
 			if in.Draft {
 				if err := q.CreateDraftInvoice(ctx, gen.CreateDraftInvoiceParams{
 					MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID,
 					Currency: quote.Currency, Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
 					TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
-					TaxProvider: taxProvider, TaxProviderKey: quote.TaxProviderKey, TaxBehavior: taxBeh, TaxValuation: taxValRaw,
-					TaxCalculationID: quote.TaxCalculationID,
-					TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+					TaxProvider: cols.TaxProvider, TaxProviderKey: cols.TaxProviderKey, TaxBehavior: cols.TaxBehavior, TaxValuation: cols.TaxValuation,
+					TaxCalculationID: cols.TaxCalculationID,
+					TaxAddress:       cols.TaxAddress, TaxExempt: cols.TaxExempt, CustomerTaxID: cols.CustomerTaxID,
 					Total: quote.Total,
 					Memo:  memo, DueAt: dueAt, Metadata: metaJSON,
 					IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
@@ -249,9 +232,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
 				Currency: quote.Currency, Subtotal: quote.Subtotal,
 				TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
-				TaxProvider: taxProvider, TaxProviderKey: quote.TaxProviderKey, TaxBehavior: taxBeh, TaxValuation: taxValRaw,
-				TaxCalculationID: quote.TaxCalculationID,
-				TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+				TaxProvider: cols.TaxProvider, TaxProviderKey: cols.TaxProviderKey, TaxBehavior: cols.TaxBehavior, TaxValuation: cols.TaxValuation,
+				TaxCalculationID: cols.TaxCalculationID,
+				TaxAddress:       cols.TaxAddress, TaxExempt: cols.TaxExempt, CustomerTaxID: cols.CustomerTaxID,
 				Total: quote.Total, Number: number, Memo: memo, DueAt: dueAt, Metadata: metaJSON,
 				IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
 			}
@@ -265,7 +248,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			if err := insertInvoiceTaxLines(ctx, q, mid.UUID(), id, lineIDs, quote.TaxLines, now); err != nil {
 				return err
 			}
-			if taxProvider == string(billing.TaxProviderExternal) {
+			if cols.TaxProvider == string(billing.TaxProviderExternal) {
 				if err := jobargs.QueueTaxCommit(ctx, q, mid.UUID(), id); err != nil {
 					return err
 				}
@@ -320,6 +303,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 }
 
 func (s *Service) precomputeCreateExternalTax(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*tax.Precomputed, error) {
+	_, hasExtTax, cfg, err := HasExternalPricing(ctx, s.DB)
+	if err != nil || !hasExtTax {
+		return nil, err
+	}
 	q := s.DB.Gen(ctx)
 	if in.IdempotencyKey != "" {
 		if _, err := q.GetInvoiceByIdempotencyKey(ctx, gen.GetInvoiceByIdempotencyKeyParams{
@@ -335,7 +322,7 @@ func (s *Service) precomputeCreateExternalTax(ctx context.Context, merchantID uu
 	if err != nil || quote.Refused() >= 0 || quote.Currency == "" {
 		return nil, nil
 	}
-	return PrecomputeQuoteExternalTax(ctx, s.DB, merchantID, in.CustomerID, quote, in.TaxAddress)
+	return precomputeQuoteExternalTaxWithConfig(ctx, s.DB, merchantID, in.CustomerID, quote, in.TaxAddress, cfg)
 }
 
 func insertQuotedLines(ctx context.Context, q *gen.Queries, merchantID, invoiceID, customerID uuid.UUID, lines []QuotedLine, now time.Time) ([]uuid.UUID, error) {
@@ -519,34 +506,23 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 				if _, err := insertQuotedLines(ctx, q, mid.UUID(), id, invoice.CustomerID, quote.Lines, now); err != nil {
 					return err
 				}
+				cols, err := PersistedPricingColsFromQuote(quote)
+				if err != nil {
+					return err
+				}
 				currencyCode = quote.Currency
 				subtotal = quote.Subtotal
 				discountAmount = quote.DiscountAmount
 				taxAmount = quote.TaxAmount
 				taxInclusiveAmount = quote.TaxInclusiveAmount
-				taxProvider = string(quote.TaxProvider)
-				if taxProvider == "" {
-					taxProvider = string(billing.TaxProviderNone)
-				}
-				taxProviderKey = quote.TaxProviderKey
-				taxBehavior = tax.BehaviorStringPtr(quote.TaxBehavior)
-				taxValuation, err = tax.MarshalOptionalJSON(quote.TaxValuation)
-				if err != nil {
-					return err
-				}
-				taxCalculationID = quote.TaxCalculationID
-				taxAddress, err = tax.MarshalOptionalJSON(quote.TaxAddress)
-				if err != nil {
-					return err
-				}
-				taxExempt = string(quote.TaxExempt)
-				if taxExempt == "" {
-					taxExempt = string(billing.TaxExemptNone)
-				}
-				customerTaxID, err = tax.MarshalOptionalJSON(quote.CustomerTaxID)
-				if err != nil {
-					return err
-				}
+				taxProvider = cols.TaxProvider
+				taxProviderKey = cols.TaxProviderKey
+				taxBehavior = cols.TaxBehavior
+				taxValuation = cols.TaxValuation
+				taxCalculationID = cols.TaxCalculationID
+				taxAddress = cols.TaxAddress
+				taxExempt = cols.TaxExempt
+				customerTaxID = cols.CustomerTaxID
 				total = quote.Total
 			}
 			memo := invoice.Memo
@@ -595,6 +571,10 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 }
 
 func (s *Service) precomputeUpdateDraftExternalTax(ctx context.Context, merchantID, id uuid.UUID, lines []billing.LineParams) (*tax.Precomputed, error) {
+	_, hasExtTax, cfg, err := HasExternalPricing(ctx, s.DB)
+	if err != nil || !hasExtTax {
+		return nil, err
+	}
 	q := s.DB.Gen(ctx)
 	invoice, err := s.load(ctx, q, merchantID, id, false)
 	if err != nil {
@@ -607,7 +587,7 @@ func (s *Service) precomputeUpdateDraftExternalTax(ctx context.Context, merchant
 	if err != nil || quote.Refused() >= 0 || quote.Currency == "" || !strings.EqualFold(quote.Currency, invoice.Currency) {
 		return nil, nil
 	}
-	return PrecomputeQuoteExternalTax(ctx, s.DB, merchantID, invoice.CustomerID, quote, tax.ParseStoredAddress(invoice.TaxAddress))
+	return precomputeQuoteExternalTaxWithConfig(ctx, s.DB, merchantID, invoice.CustomerID, quote, tax.ParseStoredAddress(invoice.TaxAddress), cfg)
 }
 
 // DeleteDraft deletes a pre-finalization draft merchant invoice and its lines,

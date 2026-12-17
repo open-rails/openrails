@@ -3,7 +3,6 @@ package checkout
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -104,21 +103,27 @@ func (s *Service) UpdateSession(ctx context.Context, in UpdateSessionInput) (*Se
 		}
 	}
 
-	var updatedID uuid.UUID
-	var outCustomer uuid.UUID
+	var committed *Session
 	for attempt := range 2 {
-		plan, err := s.planSessionUpdate(ctx, mid.UUID(), in, normShipIn, normBillIn, false)
+		hasExtShip, hasExtTax, pricingCfg, err := invoices.HasExternalPricing(ctx, s.deps.db)
 		if err != nil {
 			return nil, err
 		}
+		var plan sessionUpdatePlan
 		attemptCtx := ctx
-		if plan.shipPre != nil {
-			attemptCtx = shipping.WithPrecomputed(attemptCtx, plan.shipPre)
+		if hasExtShip || hasExtTax {
+			plan, err = s.planSessionUpdate(ctx, mid.UUID(), in, normShipIn, normBillIn, false, pricingCfg)
+			if err != nil {
+				return nil, err
+			}
+			if plan.shipPre != nil {
+				attemptCtx = shipping.WithPrecomputed(attemptCtx, plan.shipPre)
+			}
+			if plan.taxPre != nil {
+				attemptCtx = tax.WithPrecomputed(attemptCtx, plan.taxPre)
+			}
 		}
-		if plan.taxPre != nil {
-			attemptCtx = tax.WithPrecomputed(attemptCtx, plan.taxPre)
-		}
-		updatedID, outCustomer, err = s.commitSessionUpdate(attemptCtx, mid.UUID(), in, normShipIn, normBillIn, plan, false)
+		committed, err = s.commitSessionUpdate(attemptCtx, mid.UUID(), in, normShipIn, normBillIn, plan, pricingCfg, false)
 		if errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, discounts.ErrCustomerDiscountRaced) {
 			if attempt == 1 {
 				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
@@ -130,7 +135,7 @@ func (s *Service) UpdateSession(ctx context.Context, in UpdateSessionInput) (*Se
 		}
 		break
 	}
-	return s.Get(ctx, billing.CheckoutSessionID(updatedID), outCustomer)
+	return committed, nil
 }
 
 // RefreshExpiredShippingQuote re-quotes an open checkout session whose
@@ -150,28 +155,31 @@ func (s *Service) RefreshExpiredShippingQuote(ctx context.Context, session *Sess
 		AllowUnbound:  false,
 	}
 	for attempt := range 2 {
-		plan, err := s.planSessionUpdate(ctx, mid.UUID(), in, nil, nil, true)
+		hasExtShip, hasExtTax, pricingCfg, err := invoices.HasExternalPricing(ctx, s.deps.db)
 		if err != nil {
 			return nil, false, err
 		}
+		var plan sessionUpdatePlan
 		attemptCtx := ctx
-		if plan.shipPre != nil {
-			attemptCtx = shipping.WithPrecomputed(attemptCtx, plan.shipPre)
+		if hasExtShip || hasExtTax {
+			plan, err = s.planSessionUpdate(ctx, mid.UUID(), in, nil, nil, true, pricingCfg)
+			if err != nil {
+				return nil, false, err
+			}
+			if plan.shipPre != nil {
+				attemptCtx = shipping.WithPrecomputed(attemptCtx, plan.shipPre)
+			}
+			if plan.taxPre != nil {
+				attemptCtx = tax.WithPrecomputed(attemptCtx, plan.taxPre)
+			}
 		}
-		if plan.taxPre != nil {
-			attemptCtx = tax.WithPrecomputed(attemptCtx, plan.taxPre)
-		}
-		updatedID, outCustomer, err := s.commitSessionUpdate(attemptCtx, mid.UUID(), in, nil, nil, plan, true)
+		refreshed, err := s.commitSessionUpdate(attemptCtx, mid.UUID(), in, nil, nil, plan, pricingCfg, true)
 		if errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, tax.ErrExternalRecalcNeeded) {
 			if attempt == 1 {
 				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
 			}
 			continue
 		}
-		if err != nil {
-			return nil, false, err
-		}
-		refreshed, err := s.Get(ctx, billing.CheckoutSessionID(updatedID), outCustomer)
 		if err != nil {
 			return nil, false, err
 		}
@@ -192,6 +200,7 @@ func (s *Service) planSessionUpdate(
 	in UpdateSessionInput,
 	normShipIn, normBillIn *billing.ShippingAddress,
 	forceRequote bool,
+	cfg *models.MerchantConfiguration,
 ) (sessionUpdatePlan, error) {
 	q := s.deps.db.Gen(ctx)
 	now := s.now()
@@ -251,9 +260,11 @@ func (s *Service) planSessionUpdate(
 	if err != nil {
 		return sessionUpdatePlan{}, err
 	}
-	cfg, err := loadSessionPricingConfig(ctx, s.deps.db)
-	if err != nil {
-		return sessionUpdatePlan{}, err
+	if cfg == nil {
+		cfg, err = invoices.LoadMerchantPricingConfig(ctx, s.deps.db)
+		if err != nil {
+			return sessionUpdatePlan{}, err
+		}
 	}
 
 	var plan sessionUpdatePlan
@@ -261,7 +272,7 @@ func (s *Service) planSessionUpdate(
 	if hasShippable {
 		cachedOpts := shipping.ParseStoredOptions(row.ShippingOptions)
 		prevSnap := shipping.ParseStoredSnapshot(row.ShippingOption)
-		quoteFresh := !forceRequote && !autoDiscountChanged && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt))
+		quoteFresh := invoices.ShippingQuoteFresh(cachedOpts, row.ShippingQuoteExpiresAt, now, freeShippingCoupon, forceRequote, autoDiscountChanged)
 		selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote || autoDiscountChanged)
 		if !addressChanged && quoteFresh && dest != nil {
 			selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
@@ -274,17 +285,21 @@ func (s *Service) planSessionUpdate(
 			}
 		} else {
 			shipIn := buildSessionShippingInput(merchantID, custID, row, dest, shipLines, cfg.AccountingTimezone, selID, selCode, now, !forceRequote, freeShippingCoupon)
-			shipPre, err := shipping.PrecomputeExternalShipping(ctx, s.deps.db.Log, cfg.Shipping, s.deps.db.ShippingCalculator(), shipIn)
-			if err != nil {
-				return sessionUpdatePlan{}, err
+			if cfg.Shipping.Mode == billing.ShippingModeExternal {
+				shipPre, err := shipping.PrecomputeExternalShipping(ctx, s.deps.db.Log, cfg.Shipping, s.deps.db.ShippingCalculator(), shipIn)
+				if err != nil {
+					return sessionUpdatePlan{}, err
+				}
+				plan.shipPre = shipPre
 			}
-			plan.shipPre = shipPre
-			evalCtx := shipping.WithPrecomputed(ctx, shipPre)
-			calc, err := shipping.CalculateInTx(evalCtx, q, s.deps.db.Log, cfg.Shipping, shipIn)
-			if err != nil {
-				return sessionUpdatePlan{}, err
+			if cfg.Tax.Mode == billing.TaxModeExternal {
+				evalCtx := shipping.WithPrecomputed(ctx, plan.shipPre)
+				calc, err := shipping.CalculateInTx(evalCtx, q, s.deps.db.Log, cfg.Shipping, shipIn)
+				if err != nil {
+					return sessionUpdatePlan{}, err
+				}
+				shipAmount = calc.ShippingAmount
 			}
-			shipAmount = calc.ShippingAmount
 		}
 	}
 
@@ -312,9 +327,10 @@ func (s *Service) commitSessionUpdate(
 	in UpdateSessionInput,
 	normShipIn, normBillIn *billing.ShippingAddress,
 	plan sessionUpdatePlan,
+	cfg *models.MerchantConfiguration,
 	forceRequote bool,
-) (uuid.UUID, uuid.UUID, error) {
-	var outID, outCust uuid.UUID
+) (*Session, error) {
+	var committed *Session
 	err := s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.deps.db.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
@@ -432,16 +448,18 @@ func (s *Service) commitSessionUpdate(
 		if normBillIn != nil {
 			billAddr = normBillIn
 		}
-		cfg, err := loadSessionPricingConfig(ctx, txDB)
-		if err != nil {
-			return err
+		if cfg == nil {
+			cfg, err = invoices.LoadMerchantPricingConfig(ctx, txDB)
+			if err != nil {
+				return err
+			}
 		}
 
 		var shipCalc *shipping.Calculation
 		if hasShippable {
 			cachedOpts := shipping.ParseStoredOptions(row.ShippingOptions)
 			prevSnap := shipping.ParseStoredSnapshot(row.ShippingOption)
-			quoteFresh := !forceRequote && autoApplied == nil && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, freeShippingCoupon)
+			quoteFresh := invoices.ShippingQuoteFresh(cachedOpts, row.ShippingQuoteExpiresAt, now, freeShippingCoupon, forceRequote, autoApplied != nil)
 			selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote || autoApplied != nil)
 			if !addressChanged && quoteFresh && dest != nil {
 				selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
@@ -493,45 +511,7 @@ func (s *Service) commitSessionUpdate(
 			newTotal = 0
 		}
 
-		shipProvider := string(shipCalc.Provider)
-		if shipProvider == "" {
-			shipProvider = string(billing.ShippingProviderNone)
-		}
-		shipAddrRaw, err := shipping.MarshalOptionalJSON(dest)
-		if err != nil {
-			return err
-		}
-		billAddrRaw, err := shipping.MarshalOptionalJSON(billAddr)
-		if err != nil {
-			return err
-		}
-		shipOptsRaw, err := shipping.MarshalOptionalJSON(shipCalc.Options)
-		if err != nil {
-			return err
-		}
-		shipSnap := shipping.StoredSnapshotFromCalculation(shipCalc)
-		shipOptRaw, err := shipping.MarshalOptionalJSON(shipSnap)
-		if err != nil {
-			return err
-		}
-
-		taxProvider := string(taxCalc.Provider)
-		if taxProvider == "" {
-			taxProvider = string(billing.TaxProviderNone)
-		}
-		taxExempt := string(taxCalc.TaxExempt)
-		if taxExempt == "" {
-			taxExempt = string(billing.TaxExemptNone)
-		}
-		taxAddrRaw, err := tax.MarshalOptionalJSON(taxCalc.Address)
-		if err != nil {
-			return err
-		}
-		custTaxIDRaw, err := tax.MarshalOptionalJSON(taxCalc.CustomerTaxID)
-		if err != nil {
-			return err
-		}
-		taxValRaw, err := tax.MarshalOptionalJSON(taxCalc.Valuation)
+		cols, err := invoices.PersistedPricingColsFromCalculations(shipCalc, taxCalc, dest, billAddr)
 		if err != nil {
 			return err
 		}
@@ -555,24 +535,24 @@ func (s *Service) commitSessionUpdate(
 			DiscountID:             row.DiscountID,
 			DiscountCodeID:         row.DiscountCodeID,
 			DiscountAmount:         discountAmt,
-			ShippingAddress:        shipAddrRaw,
-			BillingAddress:         billAddrRaw,
-			ShippingOptions:        shipOptsRaw,
-			ShippingOption:         shipOptRaw,
-			ShippingAmount:         shipCalc.ShippingAmount,
-			ShippingProvider:       shipProvider,
-			ShippingQuoteID:        shipCalc.QuoteID,
-			ShippingQuoteExpiresAt: shipCalc.ExpiresAt,
+			ShippingAddress:        cols.ShippingAddress,
+			BillingAddress:         cols.BillingAddress,
+			ShippingOptions:        cols.ShippingOptions,
+			ShippingOption:         cols.ShippingOption,
+			ShippingAmount:         cols.ShippingAmount,
+			ShippingProvider:       cols.ShippingProvider,
+			ShippingQuoteID:        cols.ShippingQuoteID,
+			ShippingQuoteExpiresAt: cols.ShippingQuoteExpiresAt,
 			TaxAmount:              taxCalc.TaxAmount,
 			TaxInclusiveAmount:     taxCalc.TaxInclusiveAmount,
-			TaxProvider:            taxProvider,
-			TaxProviderKey:         taxCalc.ProviderKey,
-			TaxBehavior:            tax.BehaviorStringPtr(taxCalc.Behavior),
-			TaxValuation:           taxValRaw,
-			TaxCalculationID:       taxCalc.CalculationID,
-			TaxAddress:             taxAddrRaw,
-			TaxExempt:              taxExempt,
-			CustomerTaxID:          custTaxIDRaw,
+			TaxProvider:            cols.TaxProvider,
+			TaxProviderKey:         cols.TaxProviderKey,
+			TaxBehavior:            cols.TaxBehavior,
+			TaxValuation:           cols.TaxValuation,
+			TaxCalculationID:       cols.TaxCalculationID,
+			TaxAddress:             cols.TaxAddress,
+			TaxExempt:              cols.TaxExempt,
+			CustomerTaxID:          cols.CustomerTaxID,
 			Total:                  newTotal,
 			CreditedAmount:         newCredited,
 			Now:                    now,
@@ -615,6 +595,10 @@ func (s *Service) commitSessionUpdate(
 		}); err != nil {
 			return err
 		}
+		var storedTaxLines []gen.BillingCheckoutSessionTaxLine
+		if len(taxCalc.Lines) > 0 {
+			storedTaxLines = make([]gen.BillingCheckoutSessionTaxLine, 0, len(taxCalc.Lines))
+		}
 		for _, tl := range taxCalc.Lines {
 			lp, err := invoices.LineInt32(tl.LinePosition)
 			if err != nil {
@@ -628,7 +612,7 @@ func (s *Service) commitSessionUpdate(
 			if err != nil {
 				return err
 			}
-			if err := q.CreateCheckoutSessionTaxLine(ctx, gen.CreateCheckoutSessionTaxLineParams{
+			tp := gen.CreateCheckoutSessionTaxLineParams{
 				MerchantID:        merchantID,
 				CheckoutSessionID: row.ID,
 				Position:          position,
@@ -642,9 +626,25 @@ func (s *Service) commitSessionUpdate(
 				TaxAmount:         tl.TaxAmount,
 				TaxabilityReason:  string(tl.TaxabilityReason),
 				ProviderRef:       tl.ProviderRef,
-			}); err != nil {
+			}
+			if err := q.CreateCheckoutSessionTaxLine(ctx, tp); err != nil {
 				return err
 			}
+			storedTaxLines = append(storedTaxLines, gen.BillingCheckoutSessionTaxLine{
+				MerchantID:        tp.MerchantID,
+				CheckoutSessionID: tp.CheckoutSessionID,
+				Position:          tp.Position,
+				LinePosition:      tp.LinePosition,
+				DisplayName:       tp.DisplayName,
+				Jurisdiction:      tp.Jurisdiction,
+				TaxType:           tp.TaxType,
+				RatePpm:           tp.RatePpm,
+				Inclusive:         tp.Inclusive,
+				TaxableAmount:     tp.TaxableAmount,
+				TaxAmount:         tp.TaxAmount,
+				TaxabilityReason:  tp.TaxabilityReason,
+				ProviderRef:       tp.ProviderRef,
+			})
 		}
 
 		hasRecurring := slices.ContainsFunc(lines, func(l gen.BillingCheckoutSessionLine) bool {
@@ -661,14 +661,41 @@ func (s *Service) commitSessionUpdate(
 			if _, err := s.complete(ctx, txDB, updated, nil, now); err != nil {
 				return err
 			}
+			updated, err = q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: merchantID, ID: updated.ID})
+			if err != nil {
+				return err
+			}
 		}
 
-		outID = updated.ID
-		outCust = sessionCustomerUUID(updated)
+		var reg currency.Registry
+		if updated.Currency != nil && currency.IsUnitCode(*updated.Currency) {
+			reg, err = merchantconfig.StoredRegistry(ctx, q, updated.MerchantID)
+			if err != nil {
+				return err
+			}
+		}
+		var snap *models.DiscountSnapshot
+		if autoApplied != nil {
+			sCopy := autoApplied.Snapshot
+			snap = &sCopy
+		} else if updated.DiscountID != nil {
+			snap, err = discounts.SnapshotForIDs(ctx, q, updated.MerchantID, updated.DiscountID, updated.DiscountCodeID)
+			if err != nil {
+				return err
+			}
+		}
+		committed = &Session{
+			BillingCheckoutSession: asOf(updated, now),
+			Lines:                  lines,
+			TaxLines:               storedTaxLines,
+			DiscountSnapshot:       snap,
+			priceReferences:        refs,
+			Reg:                    reg,
+		}
 		return nil
 	})
 	_ = plan
-	return outID, outCust, err
+	return committed, err
 }
 
 // UpdateDraftShipping updates shipping_address (or shipping_address_id),
@@ -700,63 +727,63 @@ func (s *Service) UpdateDraftShipping(ctx context.Context, customer uuid.UUID, p
 		}
 	}
 
-	// Pre-read draft outside TX to run any external shipping quote cleanly.
+	// Pre-read draft outside TX only when an external shipping provider is configured.
 	now := s.now()
-	qRead := s.deps.db.Gen(ctx)
-	draftRow, err := qRead.GetCheckoutDraft(ctx, gen.GetCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
-	if db.IsNotFound(err) || (err == nil && draftLapsed(draftRow, now)) {
-		return uuid.Nil, ErrNotFound
-	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	prevAddr := shipping.ParseStoredAddress(draftRow.ShippingAddress)
-	dest, addressChanged, err := resolveDraftDestination(ctx, qRead, mid.UUID(), customer, prevAddr, normShipIn, p.ShippingAddressID.UUID())
-	if err != nil {
-		return uuid.Nil, err
-	}
-	cfg, err := loadSessionPricingConfig(ctx, s.deps.db)
-	if err != nil {
-		return uuid.Nil, err
-	}
-
-	// Precompute external shipping outside TX if draft has shippable lines and
-	// we cannot reuse fresh cached options.
-	draftLines, err := draftParams(ctx, qRead, mid.UUID(), draftRow.DraftLines)
+	hasExtShip, _, cfg, err := invoices.HasExternalPricing(ctx, s.deps.db)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	var shipPre *shipping.Precomputed
-	if len(draftLines) > 0 && dest != nil {
-		quote, qerr := s.deps.invoices.Quote(ctx, qRead, mid.UUID(), customer, draftLines, now)
-		if qerr == nil && quote.Refused() < 0 && quote.Currency != "" && quote.HasShippableLines() {
-			if code := models.DerefStr(draftRow.DraftDiscountCode); code != "" {
-				if applied, derr := discounts.ValidateAndPrice(ctx, qRead, mid.UUID(), customer, code, quote.Currency, discountCandidates(quote), now, false); derr == nil {
-					quote.ApplyDiscount(applied)
+	if hasExtShip {
+		qRead := s.deps.db.Gen(ctx)
+		draftRow, err := qRead.GetCheckoutDraft(ctx, gen.GetCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+		if db.IsNotFound(err) || (err == nil && draftLapsed(draftRow, now)) {
+			return uuid.Nil, ErrNotFound
+		}
+		if err != nil {
+			return uuid.Nil, err
+		}
+		prevAddr := shipping.ParseStoredAddress(draftRow.ShippingAddress)
+		dest, addressChanged, err := resolveDraftDestination(ctx, qRead, mid.UUID(), customer, prevAddr, normShipIn, p.ShippingAddressID.UUID())
+		if err != nil {
+			return uuid.Nil, err
+		}
+		draftLines, err := draftParams(ctx, qRead, mid.UUID(), draftRow.DraftLines)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if len(draftLines) > 0 && dest != nil {
+			quote, qerr := s.deps.invoices.Quote(ctx, qRead, mid.UUID(), customer, draftLines, now)
+			if qerr == nil && quote.Refused() < 0 && quote.Currency != "" && quote.HasShippableLines() {
+				if code := models.DerefStr(draftRow.DraftDiscountCode); code != "" {
+					if applied, derr := discounts.ValidateAndPrice(ctx, qRead, mid.UUID(), customer, code, quote.Currency, invoices.DiscountCandidates(quote), now, false); derr == nil {
+						quote.ApplyDiscount(applied)
+					}
+				} else if customer != uuid.Nil {
+					if applied, derr := discounts.SelectCustomerDiscount(ctx, qRead, mid.UUID(), customer, quote.Currency, invoices.DiscountCandidates(quote), now, false); derr == nil {
+						quote.ApplyDiscount(applied)
+					}
 				}
-			} else if customer != uuid.Nil {
-				if applied, derr := discounts.SelectCustomerDiscount(ctx, qRead, mid.UUID(), customer, quote.Currency, discountCandidates(quote), now, false); derr == nil {
-					quote.ApplyDiscount(applied)
-				}
-			}
-			cachedOpts := shipping.ParseStoredOptions(draftRow.ShippingOptions)
-			wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
-			quoteFresh := len(cachedOpts) > 0 && (draftRow.ShippingQuoteExpiresAt == nil || now.Before(*draftRow.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, wantFreeShipping)
-			if addressChanged || !quoteFresh {
-				prevSnap := shipping.ParseStoredSnapshot(draftRow.ShippingOption)
-				selID, selCode := pickTargetSelection(p.ShippingOptionID, p.ShippingOptionCode, prevSnap, addressChanged, false)
-				shipOpts := invoices.QuoteShippingOptions{
-					CollectShipping:       true,
-					ShippingAddress:       dest,
-					SelectedOptionID:      selID,
-					SelectedCode:          selCode,
-					AllowMissingAddress:   true,
-					AllowMissingSelection: true,
-					Now:                   now,
-				}
-				shipPre, err = invoices.PrecomputeQuoteExternalShipping(ctx, s.deps.db, mid.UUID(), customer, quote, shipOpts)
-				if err != nil {
-					return uuid.Nil, err
+				cachedOpts := shipping.ParseStoredOptions(draftRow.ShippingOptions)
+				wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
+				quoteFresh := invoices.ShippingQuoteFresh(cachedOpts, draftRow.ShippingQuoteExpiresAt, now, wantFreeShipping, false, false)
+				if addressChanged || !quoteFresh {
+					prevSnap := shipping.ParseStoredSnapshot(draftRow.ShippingOption)
+					selID, selCode := pickTargetSelection(p.ShippingOptionID, p.ShippingOptionCode, prevSnap, addressChanged, false)
+					shipOpts := invoices.QuoteShippingOptions{
+						CollectShipping:       true,
+						ShippingAddress:       dest,
+						SelectedOptionID:      selID,
+						SelectedCode:          selCode,
+						AllowMissingAddress:   true,
+						AllowMissingSelection: true,
+						Now:                   now,
+						Config:                cfg,
+					}
+					shipPre, err = invoices.PrecomputeQuoteExternalShipping(ctx, s.deps.db, mid.UUID(), customer, quote, shipOpts)
+					if err != nil {
+						return uuid.Nil, err
+					}
 				}
 			}
 		}
@@ -802,17 +829,17 @@ func (s *Service) UpdateDraftShipping(ctx context.Context, customer uuid.UUID, p
 			}
 			if quote.Refused() < 0 && quote.Currency != "" && quote.HasShippableLines() {
 				if code := models.DerefStr(row.DraftDiscountCode); code != "" {
-					if applied, derr := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, code, quote.Currency, discountCandidates(quote), now, false); derr == nil {
+					if applied, derr := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, code, quote.Currency, invoices.DiscountCandidates(quote), now, false); derr == nil {
 						quote.ApplyDiscount(applied)
 					}
 				} else if customer != uuid.Nil {
-					if applied, derr := discounts.SelectCustomerDiscount(ctx, q, mid.UUID(), customer, quote.Currency, discountCandidates(quote), now, false); derr == nil {
+					if applied, derr := discounts.SelectCustomerDiscount(ctx, q, mid.UUID(), customer, quote.Currency, invoices.DiscountCandidates(quote), now, false); derr == nil {
 						quote.ApplyDiscount(applied)
 					}
 				}
 				selID, selCode := pickTargetSelection(p.ShippingOptionID, p.ShippingOptionCode, prevSnap, addressChanged, false)
 				wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
-				quoteFresh := len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, wantFreeShipping)
+				quoteFresh := invoices.ShippingQuoteFresh(cachedOpts, row.ShippingQuoteExpiresAt, now, wantFreeShipping, false, false)
 				if !addressChanged && quoteFresh {
 					selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
 					if err != nil {
@@ -1249,26 +1276,4 @@ func buildSessionTaxInput(
 		ShippingTaxCode:     shipSettings.TaxCode,
 		AllowMissingAddress: allowMissingAddress,
 	}, nil
-}
-
-func loadSessionPricingConfig(ctx context.Context, d *db.DB) (*models.MerchantConfiguration, error) {
-	if d == nil {
-		return &models.MerchantConfiguration{
-			Tax:                tax.DefaultSettings(),
-			Shipping:           shipping.DefaultSettings(),
-			AccountingTimezone: "UTC",
-		}, nil
-	}
-	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load merchant pricing settings: %w", err)
-	}
-	if !ok {
-		return &models.MerchantConfiguration{
-			Tax:                tax.DefaultSettings(),
-			Shipping:           shipping.DefaultSettings(),
-			AccountingTimezone: "UTC",
-		}, nil
-	}
-	return &cfg, nil
 }

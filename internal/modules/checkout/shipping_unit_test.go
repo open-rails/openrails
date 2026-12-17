@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 )
 
@@ -184,4 +185,42 @@ func TestFilterDiscountedOptionsExcludesFixedProviderRailsOnVariableShipping(t *
 		require.NotEqual(t, string(models.RailCCBill), o.Rail)
 		require.NotEqual(t, string(models.RailSolana), o.Rail)
 	}
+}
+
+func TestShippingQuoteFreshChecksFreeShippingCoupon(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	future := now.Add(time.Hour)
+	past := now.Add(-time.Minute)
+
+	paidOpts := []shipping.QuotedOption{
+		{OptionID: "opt_std", Code: "standard", DisplayName: "Standard", Amount: 5_000_000, OriginalAmount: 5_000_000},
+	}
+	freeOpts := []shipping.QuotedOption{
+		{OptionID: "opt_std", Code: "standard", DisplayName: "Standard", Amount: 0, OriginalAmount: 5_000_000, FreeShipping: true},
+	}
+
+	// Paid cached options are fresh without a free-shipping coupon, but NOT fresh
+	// when a free-shipping coupon is active (fixes plan/commit cache divergence).
+	require.True(t, invoices.ShippingQuoteFresh(paidOpts, &future, now, false, false, false))
+	require.False(t, invoices.ShippingQuoteFresh(paidOpts, &future, now, true, false, false))
+
+	// Free-shipping cached options are fresh with the coupon, and stale without it.
+	require.True(t, invoices.ShippingQuoteFresh(freeOpts, &future, now, true, false, false))
+	require.False(t, invoices.ShippingQuoteFresh(freeOpts, &future, now, false, false, false))
+
+	// Expiry, forceRequote, discountChanged, and empty options invalidate cache.
+	require.False(t, invoices.ShippingQuoteFresh(paidOpts, &past, now, false, false, false))
+	require.False(t, invoices.ShippingQuoteFresh(paidOpts, &future, now, false, true, false))
+	require.False(t, invoices.ShippingQuoteFresh(paidOpts, &future, now, false, false, true))
+	require.False(t, invoices.ShippingQuoteFresh(nil, &future, now, false, false, false))
+}
+
+func TestPersistedPricingColsFromQuoteDefaults(t *testing.T) {
+	cols, err := invoices.PersistedPricingColsFromQuote(&invoices.Quote{})
+	require.NoError(t, err)
+	require.Equal(t, string(billing.TaxProviderNone), cols.TaxProvider)
+	require.Equal(t, string(billing.TaxExemptNone), cols.TaxExempt)
+	require.Equal(t, string(billing.ShippingProviderNone), cols.ShippingProvider)
+	require.Nil(t, cols.TaxAddress)
+	require.Nil(t, cols.ShippingOption)
 }

@@ -201,6 +201,7 @@ type QuoteShippingOptions struct {
 	AllowMissingAddress   bool
 	AllowMissingSelection bool
 	Now                   time.Time
+	Config                *models.MerchantConfiguration
 }
 
 // ResolveQuoteShippingDestination resolves the shipping address from explicit
@@ -259,16 +260,19 @@ func CalculateQuoteShipping(ctx context.Context, d *db.DB, q *gen.Queries, merch
 		quote.ShippingProvider = billing.ShippingProviderNone
 		return nil
 	}
-	cfg, err := loadMerchantPricingConfig(ctx, d)
-	if err != nil {
-		return err
+	cfg := opts.Config
+	if cfg == nil {
+		cfg, err = loadMerchantPricingConfig(ctx, d)
+		if err != nil {
+			return err
+		}
 	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC() //openrails:clock default when no clock is supplied
 	}
 	wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
-	if dest != nil && len(opts.CachedOptions) > 0 && (opts.CachedExpiresAt == nil || now.Before(*opts.CachedExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(opts.CachedOptions, wantFreeShipping) {
+	if dest != nil && ShippingQuoteFresh(opts.CachedOptions, opts.CachedExpiresAt, now, wantFreeShipping, false, false) {
 		selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, opts.CachedOptions, opts.SelectedOptionID, opts.SelectedCode, opts.AllowMissingSelection)
 		if err != nil {
 			return err
@@ -324,9 +328,16 @@ func PrecomputeQuoteExternalShipping(ctx context.Context, d *db.DB, merchantID, 
 	if !quote.HasShippableLines() {
 		return nil, nil
 	}
-	cfg, err := loadMerchantPricingConfig(ctx, d)
-	if err != nil {
-		return nil, err
+	cfg := opts.Config
+	var err error
+	if cfg == nil {
+		cfg, err = loadMerchantPricingConfig(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Shipping.Mode != billing.ShippingModeExternal {
+		return nil, nil
 	}
 	dest, err := ResolveQuoteShippingDestination(ctx, d.Gen(ctx), merchantID, customerID, opts.ShippingAddress, opts.ShippingAddressID, true)
 	if err != nil {
@@ -387,6 +398,11 @@ type QuoteTaxOptions struct {
 	// AllowMissingAddress allows a zero-tax draft view when RequireAddress is
 	// enabled and the customer has not yet supplied a tax address.
 	AllowMissingAddress bool
+	// AllowMissingWhenShippingUnaddressed allows missing tax address when the
+	// evaluated quote requires shipping and has no shipping or tax address yet.
+	AllowMissingWhenShippingUnaddressed bool
+	// Config avoids reloading merchant pricing config when already fetched.
+	Config *models.MerchantConfiguration
 }
 
 // CalculateQuoteTax evaluates tax for quote after any discount has been applied.
@@ -408,9 +424,12 @@ func CalculateQuoteTaxWithOptions(ctx context.Context, d *db.DB, q *gen.Queries,
 	if err != nil {
 		return err
 	}
-	cfg, err := loadMerchantPricingConfig(ctx, d)
-	if err != nil {
-		return err
+	cfg := opts.Config
+	if cfg == nil {
+		cfg, err = loadMerchantPricingConfig(ctx, d)
+		if err != nil {
+			return err
+		}
 	}
 	taxSettings := cfg.Tax
 	if taxSettings.Mode == "" || taxSettings.Mode == billing.TaxModeNone {
@@ -455,12 +474,19 @@ func CalculateQuoteTaxWithOptions(ctx context.Context, d *db.DB, q *gen.Queries,
 // Postgres transaction so write transactions never hold row locks or DB
 // connections across network I/O. Returns (nil, nil) when tax mode is not external.
 func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, quote *Quote, overrideAddr *billing.TaxAddress) (*tax.Precomputed, error) {
+	return precomputeQuoteExternalTaxWithConfig(ctx, d, merchantID, customerID, quote, overrideAddr, nil)
+}
+
+func precomputeQuoteExternalTaxWithConfig(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, quote *Quote, overrideAddr *billing.TaxAddress, cfg *models.MerchantConfiguration) (*tax.Precomputed, error) {
 	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" || InMerchantUnit(quote.Currency) {
 		return nil, nil
 	}
-	cfg, err := loadMerchantPricingConfig(ctx, d)
-	if err != nil {
-		return nil, err
+	var err error
+	if cfg == nil {
+		cfg, err = loadMerchantPricingConfig(ctx, d)
+		if err != nil {
+			return nil, err
+		}
 	}
 	taxSettings := cfg.Tax
 	if taxSettings.Mode != billing.TaxModeExternal {
