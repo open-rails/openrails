@@ -664,7 +664,7 @@ func (s *Service) runPSPUpdate(
 
 // DeletePSP permanently deletes a PSP that has no tied billing history,
 // removing both its Vault document (when one belongs to it) and its database
-// row plus operational scaffolding. Payment failover references must first be
+// row plus operational scaffolding. Merchant settings references must first be
 // removed. A PSP with billing history must be archived.
 func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID) error {
 	if !s.config.Writable() {
@@ -701,7 +701,7 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		key := strings.ToLower(scope.Key)
 		held, ownsVaultDoc := ownsPSPVaultDoc(scope, set.PSPs)
 		if ownsVaultDoc {
-			if path := failoverReference(set.Merchant.Value.PaymentFailover, key); path != "" {
+			if path := pspSettingsReference(set.Merchant.Value.MerchantSettings, key); path != "" {
 				return apperr.Conflictf("PSP %q is referenced by %s; remove the reference before deleting it", key, path)
 			}
 		}
@@ -739,19 +739,27 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	}
 }
 
-func failoverReference(settings *billing.PaymentFailoverSettings, key string) string {
-	if settings == nil {
-		return ""
+func pspSettingsReference(settings billing.MerchantSettings, key string) string {
+	matchesKey := func(k string) bool { return strings.EqualFold(strings.TrimSpace(k), key) }
+	if failover := settings.PaymentFailover; failover != nil {
+		if slices.ContainsFunc(failover.FailoverPSPKeys, matchesKey) {
+			return "payment_failover.failover_psp_keys"
+		}
+		for i, rule := range failover.Rules {
+			if slices.ContainsFunc(rule.FailoverPSPKeys, matchesKey) {
+				return fmt.Sprintf("payment_failover.rules[%d].failover_psp_keys", i)
+			}
+		}
 	}
-	referencesKey := func(keys []string) bool {
-		return slices.ContainsFunc(keys, func(k string) bool { return strings.EqualFold(strings.TrimSpace(k), key) })
-	}
-	if referencesKey(settings.FailoverPSPKeys) {
-		return "payment_failover.failover_psp_keys"
-	}
-	for i, rule := range settings.Rules {
-		if referencesKey(rule.FailoverPSPKeys) {
-			return fmt.Sprintf("payment_failover.rules[%d].failover_psp_keys", i)
+	if checkout := settings.Checkout; checkout != nil {
+		for _, fallback := range slices.Sorted(maps.Keys(checkout.Fallbacks)) {
+			path := "checkout.fallbacks." + fallback
+			if matchesKey(fallback) {
+				return path
+			}
+			if slices.ContainsFunc(checkout.Fallbacks[fallback].For, matchesKey) {
+				return path + ".for"
+			}
 		}
 	}
 	return ""

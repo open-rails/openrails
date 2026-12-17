@@ -834,6 +834,41 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Contains(t, string(raw), `"deleted":true`)
 		})
 
+		t.Run("a referenced checkout PSP cannot be deleted", func(t *testing.T) {
+			a, _ := vaultNMIWorld(t)
+			primary := takingPSP(t, a.alphaRemote, nmiAccount("primary", "critical-primary"))
+			fallback := takingPSP(t, a.alphaRemote, nmiAccount("fallback", "critical-fallback"))
+			setCheckout := func(checkout billing.MerchantCheckoutSettings) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+					map[string]any{"checkout": checkout})
+				require.Equal(t, http.StatusOK, status, string(raw))
+			}
+			setCheckout(billing.MerchantCheckoutSettings{Fallbacks: map[string]billing.CheckoutFallback{
+				fallback.Key: {For: []string{" " + strings.ToUpper(primary.Key) + " "}, AfterFailures: 2},
+			}})
+			path := "checkout.fallbacks." + fallback.Key
+			for _, tc := range []struct {
+				psp       *billing.PSP
+				reference string
+			}{
+				{fallback, path},
+				{primary, path + ".for"},
+			} {
+				status, raw := a.request(t, http.MethodDelete, "/v1/psps/"+tc.psp.ID.String(), a.alphaKey.Secret, nil)
+				require.Equal(t, http.StatusConflict, status, string(raw))
+				require.Contains(t, string(raw), `"code":"resource_conflict"`)
+				require.Contains(t, string(raw), "referenced by "+tc.reference+";")
+				require.Equal(t, tc.psp.Revision, vaultVersion(t, a, "psps/"+tc.psp.Key))
+			}
+			setCheckout(billing.MerchantCheckoutSettings{})
+			for _, psp := range []*billing.PSP{fallback, primary} {
+				status, raw := a.request(t, http.MethodDelete, "/v1/psps/"+psp.ID.String(), a.alphaKey.Secret, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), `"deleted":true`)
+			}
+		})
+
 		t.Run("PSP retries from the source after a stale revision", func(t *testing.T) {
 			var gate *vaultGate
 			a := newGatedNMIConfigWorld(t, &gate)

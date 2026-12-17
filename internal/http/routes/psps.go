@@ -63,7 +63,7 @@ var pspsRoutes = []Route{
 	{Method: DELETE, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeletePSP", When: FeatureMerchantConfigManages,
 		Doc: "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, " +
 			"removing both its Vault document and database row. A PSP with existing billing history is refused with " +
-			"resource_conflict and must be archived instead. A PSP named by payment failover settings also returns " +
+			"resource_conflict and must be archived instead. A PSP named by payment failover or checkout fallback settings also returns " +
 			"resource_conflict and names the reference to remove first. Deletion needs merchant configuration held in Vault.",
 		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found", "revision_mismatch", "service_unavailable"), Handler: h(handlers.DeletePSP)},
 	// Which PSP a purchase would get, and why. A projection of the
