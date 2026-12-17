@@ -860,47 +860,57 @@ func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePricePa
 		t := req.EffectiveUntil.UTC()
 		req.EffectiveUntil = &t
 	}
-	if req.Kind == catalogwire.PriceMetered {
+	switch req.Kind {
+	case catalogwire.PriceMetered:
 		_, err := meteredTerms(reg, *req)
 		return err
-	}
-	if req.EffectiveFrom != nil || req.EffectiveUntil != nil {
-		return apperr.Invalidf("effective_from and effective_until are only for metered prices")
-	}
-	if req.Kind != catalogwire.PriceFixed || req.FixedPriceTerms == nil || req.Metered != nil {
+	case catalogwire.PriceFixed:
+		if req.EffectiveFrom != nil || req.EffectiveUntil != nil {
+			return apperr.Invalidf("effective_from and effective_until are only for metered prices")
+		}
+		if req.FixedPriceTerms == nil || req.Metered != nil {
+			return apperr.Invalidf("a fixed price requires fixed terms")
+		}
+		if currency.IsUnitCode(string(req.Currency)) {
+			return validateFixedUnitPriceTerms(reg, req)
+		}
+		return validateFixedCurrencyPriceTerms(req)
+	default:
+		if req.EffectiveFrom != nil || req.EffectiveUntil != nil {
+			return apperr.Invalidf("effective_from and effective_until are only for metered prices")
+		}
 		return apperr.Invalidf("a fixed price requires fixed terms")
 	}
-	if currency.IsUnitCode(string(req.Currency)) {
-		if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
-			return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, customer_amount, quantity or sell_via")
-		}
-		if req.UnitAmount == "" {
-			req.UnitAmount = "0"
-		}
-		if u, ok := reg.Unit(string(req.Currency)); ok {
-			amt, err := req.UnitAmount.ParseInt64(u.Decimals)
-			if err != nil {
-				return apperr.Invalidf("unit_amount: %v", err)
-			}
-			if amt < 0 {
-				return apperr.Invalidf("unit_amount must be non-negative")
-			}
-			req.UnitAmount = catalogwire.FormatDecimal(amt, u.Decimals)
-		} else {
-			if !req.UnitAmount.Valid() {
-				return apperr.Invalidf("unit_amount is invalid")
-			}
-			if req.UnitAmount.Sign() < 0 {
-				return apperr.Invalidf("unit_amount must be non-negative")
-			}
-		}
-		for _, hours := range []*int{req.AccessDurationHours} {
-			if hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
-				return apperr.Invalidf("access_duration_hours must be between 1 and %d hours or null", syntax.MaxDurationHours)
-			}
-		}
-		return nil
+}
+
+func validateFixedUnitPriceTerms(reg currency.Registry, req *billing.CreatePriceParams) error {
+	if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
+		return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, customer_amount, quantity or sell_via")
 	}
+	if req.UnitAmount == "" {
+		req.UnitAmount = "0"
+	}
+	if u, ok := reg.Unit(string(req.Currency)); ok {
+		amt, err := req.UnitAmount.ParseInt64(u.Decimals)
+		if err != nil {
+			return apperr.Invalidf("unit_amount: %v", err)
+		}
+		if amt < 0 {
+			return apperr.Invalidf("unit_amount must be non-negative")
+		}
+		req.UnitAmount = catalogwire.FormatDecimal(amt, u.Decimals)
+	} else {
+		if !req.UnitAmount.Valid() {
+			return apperr.Invalidf("unit_amount is invalid")
+		}
+		if req.UnitAmount.Sign() < 0 {
+			return apperr.Invalidf("unit_amount must be non-negative")
+		}
+	}
+	return validateDurationHours("access_duration_hours", req.AccessDurationHours)
+}
+
+func validateFixedCurrencyPriceTerms(req *billing.CreatePriceParams) error {
 	if req.BillingIntervalMonths != nil {
 		if req.BillingIntervalHours != nil || *req.BillingIntervalMonths < 1 || *req.BillingIntervalMonths > 1200 {
 			return apperr.Invalidf("billing_interval_months must be 1 to 1200 and cannot be combined with billing_interval_hours")
@@ -934,29 +944,9 @@ func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePricePa
 	}
 	req.UnitAmount = catalogwire.FormatDecimal(unitAmount, u.Decimals)
 	if req.CustomerAmount != nil {
-		if unitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil {
-			return apperr.Invalidf("customer_amount requires a one-off price with unit_amount zero and no access duration")
+		if err := validateCustomerAmountRange(req, unitAmount, u.Decimals); err != nil {
+			return err
 		}
-		minAmt, err := req.CustomerAmount.MinAmount.ParseInt64(u.Decimals)
-		if err != nil {
-			return apperr.Invalidf("customer_amount.min_amount: %v", err)
-		}
-		maxAmt, err := req.CustomerAmount.MaxAmount.ParseInt64(u.Decimals)
-		if err != nil {
-			return apperr.Invalidf("customer_amount.max_amount: %v", err)
-		}
-		if minAmt <= 0 || maxAmt < minAmt {
-			return apperr.Invalidf("customer_amount requires positive inclusive min_amount and max_amount")
-		}
-		for _, amount := range []int64{minAmt, maxAmt} {
-			if _, err := moneyutil.NativeToRailMinorExact(string(req.Currency), amount); err != nil {
-				return apperr.Invalidf("customer_amount: %v", err)
-			}
-		}
-		ca := *req.CustomerAmount
-		ca.MinAmount = catalogwire.FormatDecimal(minAmt, u.Decimals)
-		ca.MaxAmount = catalogwire.FormatDecimal(maxAmt, u.Decimals)
-		req.CustomerAmount = &ca
 	}
 	if req.Quantity != nil {
 		if req.BillingIntervalHours == nil || req.CustomerAmount != nil {
@@ -968,16 +958,42 @@ func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePricePa
 	}
 	// Access and billing are independent. Every finite value must fit the time
 	// arithmetic used for access grants and scheduled billing.
-	for _, duration := range []struct {
-		name  string
-		hours *int
-	}{
-		{"access_duration_hours", req.AccessDurationHours},
-		{"billing_interval_hours", req.BillingIntervalHours},
-	} {
-		if duration.hours != nil && (*duration.hours <= 0 || *duration.hours > syntax.MaxDurationHours) {
-			return apperr.Invalidf("%s must be between 1 and %d hours or null", duration.name, syntax.MaxDurationHours)
+	if err := validateDurationHours("access_duration_hours", req.AccessDurationHours); err != nil {
+		return err
+	}
+	return validateDurationHours("billing_interval_hours", req.BillingIntervalHours)
+}
+
+func validateCustomerAmountRange(req *billing.CreatePriceParams, unitAmount int64, decimals int) error {
+	if unitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil {
+		return apperr.Invalidf("customer_amount requires a one-off price with unit_amount zero and no access duration")
+	}
+	minAmt, err := req.CustomerAmount.MinAmount.ParseInt64(decimals)
+	if err != nil {
+		return apperr.Invalidf("customer_amount.min_amount: %v", err)
+	}
+	maxAmt, err := req.CustomerAmount.MaxAmount.ParseInt64(decimals)
+	if err != nil {
+		return apperr.Invalidf("customer_amount.max_amount: %v", err)
+	}
+	if minAmt <= 0 || maxAmt < minAmt {
+		return apperr.Invalidf("customer_amount requires positive inclusive min_amount and max_amount")
+	}
+	for _, amount := range []int64{minAmt, maxAmt} {
+		if _, err := moneyutil.NativeToRailMinorExact(string(req.Currency), amount); err != nil {
+			return apperr.Invalidf("customer_amount: %v", err)
 		}
+	}
+	ca := *req.CustomerAmount
+	ca.MinAmount = catalogwire.FormatDecimal(minAmt, decimals)
+	ca.MaxAmount = catalogwire.FormatDecimal(maxAmt, decimals)
+	req.CustomerAmount = &ca
+	return nil
+}
+
+func validateDurationHours(name string, hours *int) error {
+	if hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
+		return apperr.Invalidf("%s must be between 1 and %d hours or null", name, syntax.MaxDurationHours)
 	}
 	return nil
 }

@@ -1,7 +1,6 @@
 package embedhttp
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 
@@ -44,10 +43,7 @@ func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billin
 	}
 	asm := FromRuntime(logger, rt)
 	asm.Auth = authenticator
-	providers, err := mountedProviderRoutes(rt)
-	if err != nil {
-		return nil, err
-	}
+	providers := httproutes.AllProviderRoutes()
 	table := asm.NewRoutes(Options{
 		Groups:                            groups,
 		ProviderRoutes:                    &providers,
@@ -61,27 +57,11 @@ func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billin
 	return table, nil
 }
 
-// mountedProviderRoutes is the provider routes ConfiguredRoutes mounts.
-func mountedProviderRoutes(rt *app.Runtime) (httproutes.ProviderRoutes, error) {
-	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
-	if err != nil {
-		return providers, err
-	}
-	// Generic callbacks remain registered as API-owned accounts are added after
-	// startup. Request-time account/signature verification is authoritative.
-	providers.Webhooks = true
-	return providers, nil
-}
-
 // ConfiguredPublicConfig is the document GET /v1/config serves on the mount
 // ConfiguredRoutes builds for groups, without a request.
 func ConfiguredPublicConfig(rt *app.Runtime, groups billing.RouteGroups) (billing.PublicConfig, error) {
 	if rt == nil || rt.Config == nil {
 		return billing.PublicConfig{}, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
-	providers, err := mountedProviderRoutes(rt)
-	if err != nil {
-		return billing.PublicConfig{}, err
-	}
-	return handlers.PublicConfigDocument(rt, CapabilitiesFor(rt, groups, providers, nil)), nil
+	return handlers.PublicConfigDocument(rt, CapabilitiesFor(rt, groups, httproutes.AllProviderRoutes(), nil)), nil
 }

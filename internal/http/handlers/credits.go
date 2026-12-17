@@ -60,9 +60,9 @@ func requireMerchantRoutePrincipal(r *httprequest.Request) bool {
 	return false
 }
 
-// billingService is the request's billing service, or an answered 500.
+// billingService is the request's singleton billing service, or an answered 500.
 func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
-	svc, err := billingservice.New(r.Log, r.State)
+	svc, err := billingservice.For(r.Log, r.State)
 	if err != nil {
 		r.InternalError("billing service unavailable", err)
 		return nil, false

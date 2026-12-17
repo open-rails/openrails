@@ -400,6 +400,8 @@ func samePSP(existing, incoming merchantdocs.PSP) bool {
 // is written), clears stored credentials, or archives/restores it. With an
 // expected revision a PSP changed since is refused; without one the change
 // merges onto the latest revision.
+// UpdatePSP dispatches an archive, restore, or in-place patch of a merchant's
+// PSP configuration.
 func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, req billing.UpdatePSPParams) (billing.PSP, error) {
 	if !s.config.Writable() {
 		return billing.PSP{}, ErrConfigReadOnly
@@ -408,9 +410,181 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || req.Subaccounts != nil || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil) {
-		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
+	if req.Archived != nil {
+		if req.Treasury != nil || len(settings) > 0 || req.Subaccounts != nil || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil {
+			return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
+		}
+		if *req.Archived {
+			return s.ArchivePSP(ctx, id, pspID, req)
+		}
+		return s.RestorePSP(ctx, id, pspID, req)
 	}
+	return s.PatchPSP(ctx, id, pspID, req)
+}
+
+type pspUpdateOutcome struct {
+	next              merchantdocs.PSP
+	noop              bool
+	probed            bool
+	rotated           bool
+	clearedValidation bool
+	restored          bool
+}
+
+// ArchivePSP marks an active PSP archived (refusing the last active PSP on its
+// rail unless req.AllowLast is set).
+func (s *Service) ArchivePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, req billing.UpdatePSPParams) (billing.PSP, error) {
+	return s.runPSPUpdate(ctx, id, pspID, req, func(_ context.Context, j joined, scope PSPScope, held merchantdocs.Doc[merchantdocs.PSP], next merchantdocs.PSP, _ bool) (pspUpdateOutcome, error) {
+		if next.Archived {
+			if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
+				return pspUpdateOutcome{}, ErrRevisionMismatch
+			}
+			return pspUpdateOutcome{noop: true}, nil
+		}
+		if len(j.live(scope.Rail)) <= 1 && !req.AllowLast {
+			return pspUpdateOutcome{}, &LastActivePSPError{PSP: billing.PSPID(scope.ID)}
+		}
+		next.Archived = true
+		next.TakesNewPayments = false
+		return pspUpdateOutcome{next: next}, nil
+	})
+}
+
+// RestorePSP unarchives a previously archived PSP, restoring its webhook token
+// and validating its environment/custody posture.
+func (s *Service) RestorePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, req billing.UpdatePSPParams) (billing.PSP, error) {
+	return s.runPSPUpdate(ctx, id, pspID, req, func(ctx context.Context, j joined, scope PSPScope, held merchantdocs.Doc[merchantdocs.PSP], next merchantdocs.PSP, hasHeldDoc bool) (pspUpdateOutcome, error) {
+		if !next.Archived {
+			if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
+				return pspUpdateOutcome{}, ErrRevisionMismatch
+			}
+			return pspUpdateOutcome{noop: true}, nil
+		}
+		next.Archived = false
+		next.TakesNewPayments = false
+		if err := s.ensureCCBillWebhookToken(&next); err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		if err := s.checkRestorePSP(ctx, id, j, scope, next); err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		return pspUpdateOutcome{
+			next:              next,
+			clearedValidation: !hasHeldDoc,
+			restored:          true,
+		}, nil
+	})
+}
+
+// PatchPSP edits an active PSP's settings, credentials, subaccounts, treasury,
+// or card vault, probing credentials at most once across CAS retries.
+func (s *Service) PatchPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, req billing.UpdatePSPParams) (billing.PSP, error) {
+	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
+	probed, probedOnce := false, false
+	return s.runPSPUpdate(ctx, id, pspID, req, func(ctx context.Context, j joined, scope PSPScope, held merchantdocs.Doc[merchantdocs.PSP], next merchantdocs.PSP, _ bool) (pspUpdateOutcome, error) {
+		if next.Archived {
+			return pspUpdateOutcome{}, apperr.Invalidf("an archived PSP cannot be edited; restore it first")
+		}
+		treasuryChanged := false
+		newTreasury, changed, err := validateTreasuryUpdate(scope.Key, scope.Rail, next.AccountID, req.Treasury)
+		if err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		if changed {
+			next.AccountID = newTreasury
+			if err := s.checkTreasuryMove(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
+				return pspUpdateOutcome{}, err
+			}
+			treasuryChanged = true
+		}
+		clearKeys, err := normalizeClearCredentials(scope.Rail, req.ClearCredentials)
+		if err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		if err := validatePSPSettings(scope.Rail, settings, req.Credentials); err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		credentials, err := s.normalizeCredentials(ctx, scope.Rail, req.Credentials)
+		if err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		for _, key := range clearKeys {
+			if _, both := credentials[key]; both {
+				return pspUpdateOutcome{}, apperr.Invalidf("credential %q cannot be both set and cleared in the same request", key).WithParam("clear_credentials")
+			}
+		}
+		if webhookKey := webhookSecretKey(scope.Rail); webhookKey != "" && strings.TrimSpace(req.RevokeWebhookSecretID) != "" && slices.Contains(clearKeys, webhookKey) {
+			return pspUpdateOutcome{}, apperr.Invalidf("cannot revoke a retiring webhook secret while clearing %s", webhookKey).WithParam("revoke_webhook_secret_id")
+		}
+		rotated, err := s.applyCredentials(&next, credentials, req.RevokeWebhookSecretID)
+		if err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		clearedAccount, clearedValidation := clearCredentials(&next, clearKeys)
+		if scope.Rail == string(models.RailCCBill) {
+			dlUser := strings.TrimSpace(next.Secrets["datalink_username"])
+			dlPass := strings.TrimSpace(next.Secrets["datalink_password"])
+			if (dlUser == "") != (dlPass == "") {
+				param := "credentials"
+				if len(clearKeys) > 0 {
+					param = "clear_credentials"
+				}
+				return pspUpdateOutcome{}, apperr.Invalidf("ccbill datalink_username and datalink_password must be set or cleared together").WithParam(param)
+			}
+			if !slices.Contains(clearKeys, "webhook_token") {
+				if err := s.ensureCCBillWebhookToken(&next); err != nil {
+					return pspUpdateOutcome{}, err
+				}
+			}
+		}
+		next.Settings = mergeSettings(next.Settings, settings)
+		defaultSaltCleared, err := applyCCBillSubaccounts(&next, req.Subaccounts, false)
+		if err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		if defaultSaltCleared {
+			clearedAccount = true
+		}
+		if req.CardVault != nil {
+			if err := s.validatePSPCustodian(ctx, id, scope.Rail, next.Environment, *req.CardVault); err != nil {
+				return pspUpdateOutcome{}, err
+			}
+			next.Custodian = *req.CardVault
+			if err := s.refusePSPCustody(ctx, id, j.set.PSPs, strings.ToLower(scope.Key), next); err != nil {
+				return pspUpdateOutcome{}, err
+			}
+		}
+		if err := validateTakesNewPayments(next, clearedAccount, req.TakesNewPayments); err != nil {
+			return pspUpdateOutcome{}, err
+		}
+		if clearedAccount || len(missingPaymentCredentials(next)) > 0 {
+			next.TakesNewPayments = false
+		} else if req.TakesNewPayments != nil {
+			next.TakesNewPayments = *req.TakesNewPayments
+		}
+		cardVaultAttached := req.CardVault != nil && *req.CardVault != "" && *req.CardVault != held.Value.Custodian
+		if (len(credentials) > 0 || treasuryChanged || cardVaultAttached) && !probedOnce {
+			if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
+				return pspUpdateOutcome{}, err
+			}
+			probedOnce = true
+		}
+		return pspUpdateOutcome{
+			next:              next,
+			probed:            probed,
+			rotated:           rotated,
+			clearedValidation: clearedValidation,
+		}, nil
+	})
+}
+
+func (s *Service) runPSPUpdate(
+	ctx context.Context,
+	id billing.MerchantID,
+	pspID billing.PSPID,
+	req billing.UpdatePSPParams,
+	mutate func(ctx context.Context, j joined, scope PSPScope, held merchantdocs.Doc[merchantdocs.PSP], next merchantdocs.PSP, hasHeldDoc bool) (pspUpdateOutcome, error),
+) (billing.PSP, error) {
 	terms := req
 	terms.ExpectedRevision = nil
 	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct {
@@ -421,9 +595,6 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, err
 	}
 	defer finishEdit()
-	// The credentials are probed once: an attempt lost to a concurrent edit
-	// writes the same credentials again.
-	probed, probedOnce := false, false
 	for attempt := 0; ; attempt++ {
 		j, err := s.load(ctx, id)
 		if err != nil {
@@ -440,132 +611,14 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		if err != nil {
 			return billing.PSP{}, err
 		}
-		rotated := false
-		clearedValidation := false
-		restored := false
-		treasuryChanged := false
-		if req.Archived != nil {
-			if *req.Archived {
-				if next.Archived {
-					if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
-						return billing.PSP{}, ErrRevisionMismatch
-					}
-					return s.pspWithObligations(ctx, id, j, scope)
-				}
-				if len(j.live(scope.Rail)) <= 1 && !req.AllowLast {
-					return billing.PSP{}, &LastActivePSPError{PSP: billing.PSPID(scope.ID)}
-				}
-				next.Archived = true
-				next.TakesNewPayments = false
-			} else {
-				if !next.Archived {
-					if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
-						return billing.PSP{}, ErrRevisionMismatch
-					}
-					return s.pspWithObligations(ctx, id, j, scope)
-				}
-				next.Archived = false
-				next.TakesNewPayments = false
-				if err := s.ensureCCBillWebhookToken(&next); err != nil {
-					return billing.PSP{}, err
-				}
-				if err := s.checkRestorePSP(ctx, id, j, scope, next); err != nil {
-					return billing.PSP{}, err
-				}
-				if !hasHeldDoc {
-					clearedValidation = true
-				}
-				restored = true
-			}
-		} else {
-			if next.Archived {
-				return billing.PSP{}, apperr.Invalidf("an archived PSP cannot be edited; restore it first")
-			}
-			newTreasury, changed, err := validateTreasuryUpdate(scope.Key, scope.Rail, next.AccountID, req.Treasury)
-			if err != nil {
-				return billing.PSP{}, err
-			}
-			if changed {
-				next.AccountID = newTreasury
-				if err := s.checkTreasuryMove(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
-					return billing.PSP{}, err
-				}
-				treasuryChanged = true
-			}
-			clearKeys, err := normalizeClearCredentials(scope.Rail, req.ClearCredentials)
-			if err != nil {
-				return billing.PSP{}, err
-			}
-			if err := validatePSPSettings(scope.Rail, settings, req.Credentials); err != nil {
-				return billing.PSP{}, err
-			}
-			credentials, err := s.normalizeCredentials(ctx, scope.Rail, req.Credentials)
-			if err != nil {
-				return billing.PSP{}, err
-			}
-			for _, key := range clearKeys {
-				if _, both := credentials[key]; both {
-					return billing.PSP{}, apperr.Invalidf("credential %q cannot be both set and cleared in the same request", key).WithParam("clear_credentials")
-				}
-			}
-			if webhookKey := webhookSecretKey(scope.Rail); webhookKey != "" && strings.TrimSpace(req.RevokeWebhookSecretID) != "" && slices.Contains(clearKeys, webhookKey) {
-				return billing.PSP{}, apperr.Invalidf("cannot revoke a retiring webhook secret while clearing %s", webhookKey).WithParam("revoke_webhook_secret_id")
-			}
-			if rotated, err = s.applyCredentials(&next, credentials, req.RevokeWebhookSecretID); err != nil {
-				return billing.PSP{}, err
-			}
-			var clearedAccount bool
-			clearedAccount, clearedValidation = clearCredentials(&next, clearKeys)
-			if scope.Rail == string(models.RailCCBill) {
-				dlUser := strings.TrimSpace(next.Secrets["datalink_username"])
-				dlPass := strings.TrimSpace(next.Secrets["datalink_password"])
-				if (dlUser == "") != (dlPass == "") {
-					param := "credentials"
-					if len(clearKeys) > 0 {
-						param = "clear_credentials"
-					}
-					return billing.PSP{}, apperr.Invalidf("ccbill datalink_username and datalink_password must be set or cleared together").WithParam(param)
-				}
-				if !slices.Contains(clearKeys, "webhook_token") {
-					if err := s.ensureCCBillWebhookToken(&next); err != nil {
-						return billing.PSP{}, err
-					}
-				}
-			}
-			next.Settings = mergeSettings(next.Settings, settings)
-			defaultSaltCleared, err := applyCCBillSubaccounts(&next, req.Subaccounts, false)
-			if err != nil {
-				return billing.PSP{}, err
-			}
-			if defaultSaltCleared {
-				clearedAccount = true
-			}
-			if req.CardVault != nil {
-				if err := s.validatePSPCustodian(ctx, id, scope.Rail, next.Environment, *req.CardVault); err != nil {
-					return billing.PSP{}, err
-				}
-				next.Custodian = *req.CardVault
-				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, strings.ToLower(scope.Key), next); err != nil {
-					return billing.PSP{}, err
-				}
-			}
-			if err := validateTakesNewPayments(next, clearedAccount, req.TakesNewPayments); err != nil {
-				return billing.PSP{}, err
-			}
-			if clearedAccount || len(missingPaymentCredentials(next)) > 0 {
-				next.TakesNewPayments = false
-			} else if req.TakesNewPayments != nil {
-				next.TakesNewPayments = *req.TakesNewPayments
-			}
-			cardVaultAttached := req.CardVault != nil && *req.CardVault != "" && *req.CardVault != held.Value.Custodian
-			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached) && !probedOnce {
-				if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
-					return billing.PSP{}, err
-				}
-				probedOnce = true
-			}
+		outcome, err := mutate(ctx, j, scope, held, next, hasHeldDoc)
+		if err != nil {
+			return billing.PSP{}, err
 		}
-		set, err := s.config.PutPSP(ctx, id, key, next, cas)
+		if outcome.noop {
+			return s.pspWithObligations(ctx, id, j, scope)
+		}
+		set, err := s.config.PutPSP(ctx, id, key, outcome.next, cas)
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 			if req.ExpectedRevision != nil || attempt >= 2 {
 				return billing.PSP{}, ErrRevisionMismatch
@@ -582,18 +635,25 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, refusedRev)
 				}
 			}
-			switch {
-			case isPSPOwnershipRejection(why):
-				return billing.PSP{}, fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
-			case strings.Contains(why, ErrPlatformVaultMixedClass.Message):
-				return billing.PSP{}, ErrPlatformVaultMixedClass
-			case strings.Contains(why, ErrPlatformVaultUnavailable.Message):
-				return billing.PSP{}, ErrPlatformVaultUnavailable
-			}
-			return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
+			return billing.PSP{}, s.classifyPSPRejection(id, docName, outcome.next, why)
 		}
-		return s.afterWrite(ctx, id, key, probed, rotated, clearedValidation, restored)
+		return s.afterWrite(ctx, id, key, outcome.probed, outcome.rotated, outcome.clearedValidation, outcome.restored)
 	}
+}
+
+func (s *Service) classifyPSPRejection(id billing.MerchantID, docName string, next merchantdocs.PSP, why string) error {
+	switch s.cache.getPSPRejection(id, docName) {
+	case pspRejectOwnership:
+		return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+	case pspRejectPlatformVaultMixedClass:
+		return ErrPlatformVaultMixedClass
+	case pspRejectPlatformVaultUnavailable:
+		return ErrPlatformVaultUnavailable
+	}
+	if isPSPOwnershipRejection(why) {
+		return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+	}
+	return apperr.Invalidf("the PSP was written but is not served: %s", why)
 }
 
 // DeletePSP permanently deletes a PSP that has no tied billing history,

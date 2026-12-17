@@ -2,7 +2,6 @@ package embedhttp
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
 	"github.com/open-rails/openrails/billing"
@@ -66,16 +65,4 @@ func armedProviderRoutes(ctx context.Context, rt *app.Runtime, mid billing.Merch
 		Solana:       solana,
 		Webhooks:     stripe || armed(string(models.RailNMI)) || armed(string(models.RailCCBill)),
 	}
-}
-
-// ConfiguredProviderRoutes is the provider routes a mount serves, whatever
-// custody its credentials are in. Each request checks its selected account
-// and current credential readiness; mounting a route never arms an account or
-// grants secret access.
-func ConfiguredProviderRoutes(ctx context.Context, rt *app.Runtime) (httproutes.ProviderRoutes, error) {
-	if rt == nil || rt.Config == nil {
-		return httproutes.ProviderRoutes{}, fmt.Errorf("openrails HTTP: runtime configuration is missing")
-	}
-	selected := httproutes.AllProviderRoutes()
-	return ProviderRoutesForRuntime(rt, &selected), nil
 }

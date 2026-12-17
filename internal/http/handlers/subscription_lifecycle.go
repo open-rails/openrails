@@ -392,10 +392,6 @@ func subscriptionIDParam(r *httprequest.Request) (uuid.UUID, bool) {
 // customer's; another customer's subscription is not found.
 func ownSubscription(r *httprequest.Request) (string, *models.Subscription, bool) {
 	user := r.GetUser()
-	if user == nil || strings.TrimSpace(user.ID) == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "User authentication required")
-		return "", nil, false
-	}
 	id, ok := subscriptionIDParam(r)
 	if !ok {
 		return "", nil, false

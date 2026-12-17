@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/providerkit"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -235,10 +236,7 @@ func TestSetTaxProviderAvalaraConfigurationAndEnvironmentValidation(t *testing.T
 	}
 	require.NoError(t, validateTaxProviderDocument("avalara-sbx", doc))
 
-	cfg := projectTaxProviderConfig("avalara-sbx", merchantdocs.Doc[merchantdocs.TaxProvider]{
-		Value:    doc,
-		Revision: 1,
-	})
+	cfg := projectProviderDoc("avalara-sbx", providerkit.ProviderDocument(doc).ToDoc("avalara-sbx", 1), (&Service{}).taxProviderOps())
 	require.Equal(t, billing.TaxProviderAvalara, cfg.Kind)
 	require.Equal(t, billing.EnvironmentSandbox, cfg.Environment)
 	require.Equal(t, "DEFAULT", cfg.Settings["company_code"])

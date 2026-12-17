@@ -90,6 +90,33 @@ func (u *importUnionFind) union(a, b int) {
 	}
 }
 
+type importBookIndexer struct {
+	items []importItem
+	uf    *importUnionFind
+	seen  map[string]int
+}
+
+func (idx *importBookIndexer) link(itemID int, key string) {
+	if first, ok := idx.seen[key]; ok {
+		idx.uf.union(first, itemID)
+		return
+	}
+	idx.seen[key] = itemID
+}
+
+func indexImportSection[T any](idx *importBookIndexer, section importSection, rows []T, linkKeys func(T, func(string))) error {
+	for i, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return err
+		}
+		id := len(idx.items)
+		idx.items = append(idx.items, importItem{section: section, index: i, bytes: len(raw) + 1})
+		linkKeys(row, func(key string) { idx.link(id, key) })
+	}
+	return nil
+}
+
 // splitDeclaredBilling splits book into HTTP-sized pages, keeping rows that
 // interact within one book (same customer, same source id, same provider
 // subscription identity, or same contact username) together whenever their
@@ -116,108 +143,78 @@ func splitDeclaredBilling(book billing.DeclaredBilling, maxBytes, maxRows int) (
 	}
 	baseBytes := len(env) + importEnvelopeOverhead
 
-	items := make([]importItem, 0, total)
-	uf := newImportUnionFind(total)
-	seen := make(map[string]int, total*2)
-	link := func(idx int, key string) {
-		if first, ok := seen[key]; ok {
-			uf.union(first, idx)
-			return
-		}
-		seen[key] = idx
+	idx := &importBookIndexer{
+		items: make([]importItem, 0, total),
+		uf:    newImportUnionFind(total),
+		seen:  make(map[string]int, total*2),
 	}
-	measure := func(section importSection, index int, v any) (int, error) {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return 0, err
+	linkCustomer := func(c billing.CustomerID, add func(string)) {
+		if !c.IsZero() {
+			add("cust:" + c.String())
 		}
-		id := len(items)
-		items = append(items, importItem{section: section, index: index, bytes: len(raw) + 1})
-		return id, nil
 	}
-
-	for i, c := range book.Customers {
-		id, err := measure(sectionCustomers, i, c)
-		if err != nil {
-			return nil, err
-		}
-		if !c.Customer.IsZero() {
-			link(id, "cust:"+c.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionCustomers, book.Customers, func(c billing.DeclaredCustomer, add func(string)) {
+		linkCustomer(c.Customer, add)
 		if c.Contact != nil {
 			if u := strings.ToLower(strings.TrimSpace(c.Contact.Username)); u != "" {
-				link(id, "user:"+u)
+				add("user:" + u)
 			}
 		}
+	}); err != nil {
+		return nil, err
 	}
-	for i, pm := range book.PaymentMethods {
-		id, err := measure(sectionPaymentMethods, i, pm)
-		if err != nil {
-			return nil, err
-		}
-		if !pm.Customer.IsZero() {
-			link(id, "cust:"+pm.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionPaymentMethods, book.PaymentMethods, func(pm billing.DeclaredPaymentMethod, add func(string)) {
+		linkCustomer(pm.Customer, add)
 		if pm.SourceID != "" {
-			link(id, "pm:"+pm.SourceID)
+			add("pm:" + pm.SourceID)
 		}
+	}); err != nil {
+		return nil, err
 	}
-	for i, pc := range book.PSPCustomers {
-		id, err := measure(sectionPSPCustomers, i, pc)
-		if err != nil {
-			return nil, err
-		}
-		if !pc.Customer.IsZero() {
-			link(id, "cust:"+pc.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionPSPCustomers, book.PSPCustomers, func(pc billing.DeclaredPSPCustomer, add func(string)) {
+		linkCustomer(pc.Customer, add)
 		if pc.SourceID != "" {
-			link(id, "pc:"+pc.SourceID)
+			add("pc:" + pc.SourceID)
 		}
+	}); err != nil {
+		return nil, err
 	}
-	for i, s := range book.Subscriptions {
-		id, err := measure(sectionSubscriptions, i, s)
-		if err != nil {
-			return nil, err
-		}
-		if !s.Customer.IsZero() {
-			link(id, "cust:"+s.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionSubscriptions, book.Subscriptions, func(s billing.DeclaredSubscription, add func(string)) {
+		linkCustomer(s.Customer, add)
 		if s.SourceID != "" {
-			link(id, "sub:"+s.SourceID)
+			add("sub:" + s.SourceID)
 		}
 		if ref := strings.TrimSpace(s.RailSubscriptionID); ref != "" {
 			psp := s.PSP
 			if psp.IsZero() {
 				psp = book.DefaultPSP
 			}
-			link(id, "subref:"+strings.ToLower(strings.TrimSpace(string(s.Rail)))+":"+psp.String()+":"+ref)
+			add("subref:" + strings.ToLower(strings.TrimSpace(string(s.Rail))) + ":" + psp.String() + ":" + ref)
 		}
+	}); err != nil {
+		return nil, err
 	}
-	for i, g := range book.AdminGrants {
-		id, err := measure(sectionAdminGrants, i, g)
-		if err != nil {
-			return nil, err
-		}
-		if !g.Customer.IsZero() {
-			link(id, "cust:"+g.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionAdminGrants, book.AdminGrants, func(g billing.DeclaredAdminGrant, add func(string)) {
+		linkCustomer(g.Customer, add)
 		if g.SourceID != "" {
-			link(id, "grant:"+g.SourceID)
+			add("grant:" + g.SourceID)
 		}
+	}); err != nil {
+		return nil, err
 	}
-	for i, p := range book.Purchases {
-		id, err := measure(sectionPurchases, i, p)
-		if err != nil {
-			return nil, err
-		}
-		if !p.Customer.IsZero() {
-			link(id, "cust:"+p.Customer.String())
-		}
+	if err := indexImportSection(idx, sectionPurchases, book.Purchases, func(p billing.DeclaredPurchase, add func(string)) {
+		linkCustomer(p.Customer, add)
 		if p.SourceID != "" {
-			link(id, "purchase:"+p.SourceID)
+			add("purchase:" + p.SourceID)
 		}
+	}); err != nil {
+		return nil, err
 	}
 
+	return packImportPages(book, idx.items, idx.uf, baseBytes, maxBytes, maxRows), nil
+}
+
+func packImportPages(book billing.DeclaredBilling, items []importItem, uf *importUnionFind, baseBytes, maxBytes, maxRows int) []billing.DeclaredBilling {
 	type component struct {
 		items []importItem
 		bytes int
@@ -293,7 +290,7 @@ func splitDeclaredBilling(book billing.DeclaredBilling, maxBytes, maxRows int) (
 		}
 	}
 	flush()
-	return pages, nil
+	return pages
 }
 
 func mergeBillingImportResults(pages []*billing.BillingImportResult) *billing.BillingImportResult {

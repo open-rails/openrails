@@ -51,10 +51,6 @@ func (s *Service) taxProviderOps() providerConfigOps[billing.TaxProviderConfig] 
 	}
 }
 
-func projectTaxProviderConfig(key string, doc merchantdocs.Doc[merchantdocs.TaxProvider]) billing.TaxProviderConfig {
-	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).taxProviderOps())
-}
-
 // TaxProviderConfigurations projects the merchant's Vault-backed external tax
 // provider documents without returning any secret credential values.
 func (s *Service) TaxProviderConfigurations(ctx context.Context, mid billing.MerchantID) ([]billing.TaxProviderConfig, error) {

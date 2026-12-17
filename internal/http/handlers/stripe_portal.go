@@ -23,10 +23,6 @@ type StripePortalSession struct {
 // without an armed Stripe PSP does not serve the route.
 func CreateStripePortalSession(r *httprequest.Request) {
 	user := r.GetUser()
-	if user == nil || user.ID == "" {
-		r.ErrorCode(billing.CodeAuthenticationRequired, "User authentication required")
-		return
-	}
 	if r.State.RailConfigs == nil {
 		r.ErrorCode(billing.CodeRouteNotFound, "")
 		return

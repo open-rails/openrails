@@ -133,7 +133,7 @@ func (g *Gate) admitStrictInto(ctx context.Context, p billing.AdmitParams, dst *
 		return &billing.StatusError{Status: http.StatusConflict, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeResourceConflict,
 			Message: "this request's consumption was reversed: admit a retry under a new request id"}}
 	}
-	*dst = Ticket{gate: g, params: p, consumption: out.ID}
+	*dst = Ticket{gate: g, params: p, consumption: out.ID, allowances: slices.Clone(out.Allowances)}
 	if out.Refusal != nil {
 		refusal := *out.Refusal
 		dst.refusal = &refusal
@@ -203,6 +203,8 @@ type Ticket struct {
 	refusal *billing.Refusal
 	// consumption is what a Strict ticket took; zero when it took nothing.
 	consumption billing.ReservationID
+	// allowances is the post-consume standing returned by a Strict admission.
+	allowances []billing.CustomerAllowance
 
 	mu    sync.Mutex
 	state ticketState
@@ -237,6 +239,16 @@ func (t *Ticket) Refusal() *billing.Refusal {
 	}
 	out := *t.refusal
 	return &out
+}
+
+// Allowances is the customer's post-consume standing on the allowances a Strict
+// admission checked, including remaining units and reset time; nil for
+// non-Strict tickets.
+func (t *Ticket) Allowances() []billing.CustomerAllowance {
+	if t == nil || len(t.allowances) == 0 {
+		return nil
+	}
+	return slices.Clone(t.allowances)
 }
 
 // Capture reports the request's usage event, sent on the next sync.

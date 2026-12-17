@@ -38,6 +38,7 @@ pkg openrails, method (*Gate) Record(context.Context, billing.UsageEvent) error
 pkg openrails, method (*Remote) Close(context.Context) error
 pkg openrails, method (*Remote) Merchant(billing.MerchantID) (*Client, error)
 pkg openrails, method (*Remote) Ready(context.Context) error
+pkg openrails, method (*Ticket) Allowances() []billing.CustomerAllowance
 pkg openrails, method (*Ticket) Allowed() bool
 pkg openrails, method (*Ticket) Capture(context.Context, *billing.CaptureUsage) error
 pkg openrails, method (*Ticket) Refusal() *billing.Refusal

@@ -33,6 +33,25 @@ func New(logger *slog.Logger, rt *app.Runtime) (*Service, error) {
 	return &Service{rt: rt, Log: logger}, nil
 }
 
+// For returns the singleton *Service cached on rt, constructing it once on
+// first call without per-request heap allocation.
+func For(logger *slog.Logger, rt *app.Runtime) (*Service, error) {
+	if rt == nil {
+		return nil, fmt.Errorf("billing service: runtime is nil")
+	}
+	v, err := rt.CachedBillingService(func() (any, error) {
+		l := logger
+		if l == nil {
+			l = rt.Log
+		}
+		return New(l, rt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*Service), nil
+}
+
 func (s *Service) now() time.Time { return timeutil.FirstClock(s.rt.Clock).Now() }
 
 var ErrInsufficientCredits = ledger.ErrInsufficientCredits

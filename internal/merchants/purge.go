@@ -27,153 +27,48 @@ import (
 // query answers "what did this deployment destroy, and who asked for it").
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
-// merchantOwnedTables lists the merchant-owned data in purge order.
-// The customer_billing_contacts inventory key counts the customers' invoice
-// billing contacts.
-//
-// The order is load-bearing, not cosmetic. prices→products and subscriptions→prices
-// are RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
-// whole purge (SQLSTATE 23001) for any merchant that owned a product with a
-// price — i.e. every real one. Nothing caught it because the only test seeded a
-// single entitlement row.
-//
-// Kept in sync with queries/merchant_lifecycle.sql + the dispatch switches
-// below (each table has a STATIC generated count/purge query — no runtime SQL
-// assembly). existingMerchantTables preserves this order.
-var merchantOwnedTables = []string{
-	"payment_attempts", "mandates",
-	"payment_collections", "actions",
-	"product_access", "allowance_log", "allowance_balances", "customer_limits", "allowance_charge_checkpoints", "usage_rating_failures", "usage_rating_watermarks", "disputes", "payments", "duplicate_resolutions", "subscription_discounts", "subscription_items", "subscriptions",
-	"customer_discounts", "checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
-	// receivables: their settings; what is owed stays.
-	"receivables", "retired_credentials", "payment_methods", "psp_customers",
-	// The notifier's contacts of the merchant's customers and its notice
-	// destinations' circuits, the customers' billing contacts and keys, the
-	// invoices' billing contacts, and imported roster contact facts.
-	"customer_contacts",
-	"notice_circuits",
-	"customer_sessions",
-	"customer_billing_contacts",
-	"customer_keys",
-	"customer_tax_details",
-	"invoice_billing_contacts",
-	"import_record_contacts",
-	// The provider events and charges orphan records keep (their bodies;
-	// the records stay with their findings).
-	"kept_provider_facts",
-	// eventlog_events: the customers' notification facts, cleared under the
-	// stream lock, which billing takes last too; host facts expire.
-	"eventlog_events",
-	// The append-only wallet_transactions and wallet_grants (and the money
-	// accounts' balances beside them) are immutable and intentionally NOT
-	// row-purged here — which is also why a merchant whose wallet grants pin
-	// payments/products cannot be purged at all; see
-	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
-	// with the tombstoned merchant; they can only be archived. The configuration
-	// history (merchant_config_changes) is append-only too and stays with them.
+type merchantPurgeTableSpec struct {
+	name  string
+	count func(*gen.Queries, context.Context, uuid.UUID) (int64, error)
+	purge func(context.Context, *gen.Queries, uuid.UUID, int) error
 }
 
-// countMerchantRows dispatches to the table's generated count query.
-func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) (int64, error) {
-	switch table {
-	case "eventlog_events":
-		return q.CountMerchantNotificationFacts(ctx, id)
-	case "retired_credentials":
-		return q.CountMerchantRowsRetiredCredentials(ctx, id)
-	case "payment_methods":
-		return q.CountMerchantRowsPaymentMethods(ctx, id)
-	case "duplicate_resolutions":
-		return q.CountMerchantRowsDuplicateResolutions(ctx, id)
-	case "subscription_discounts":
-		return q.CountMerchantRowsSubscriptionDiscounts(ctx, id)
-	case "subscription_items":
-		return q.CountMerchantRowsSubscriptionItems(ctx, id)
-	case "subscriptions":
-		return q.CountMerchantRowsSubscriptions(ctx, id)
-	case "customer_discounts":
-		return q.CountMerchantRowsCustomerDiscounts(ctx, id)
-	case "checkout_session_tax_lines":
-		return q.CountMerchantRowsCheckoutSessionTaxLines(ctx, id)
-	case "checkout_session_lines":
-		return q.CountMerchantRowsCheckoutSessionLines(ctx, id)
-	case "checkout_sessions":
-		return q.CountMerchantRowsCheckoutSessions(ctx, id)
-	case "product_access":
-		return q.CountMerchantRowsProductAccess(ctx, id)
-	case "payments":
-		return q.CountMerchantRowsPayments(ctx, id)
-	case "disputes":
-		return q.CountMerchantRowsDisputes(ctx, id)
-	case "allowance_log":
-		return q.CountMerchantRowsAllowanceLog(ctx, id)
-	case "allowance_balances":
-		return q.CountMerchantRowsAllowanceBalances(ctx, id)
-	case "customer_limits":
-		return q.CountMerchantRowsCustomerLimits(ctx, id)
-	case "allowance_charge_checkpoints":
-		return q.CountMerchantRowsChargeCheckpoints(ctx, id)
-	case "usage_rating_failures":
-		return q.CountMerchantRowsUsageRatingFailures(ctx, id)
-	case "usage_rating_watermarks":
-		return q.CountMerchantRowsUsageRatingWatermarks(ctx, id)
-	case "payment_attempts":
-		return q.CountMerchantRowsPaymentAttempts(ctx, id)
-	case "mandates":
-		return q.CountMerchantRowsMandates(ctx, id)
-	case "psp_customers":
-		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "payment_collections":
-		return q.CountMerchantRowsPaymentCollections(ctx, id)
-	case "actions":
-		return q.CountMerchantRowsActions(ctx, id)
-	case "receivables":
-		return q.CountMerchantRowsReceivables(ctx, id)
-	case "customer_contacts":
-		return q.CountMerchantRowsNotifierContacts(ctx, id)
-	case "notice_circuits":
-		return q.CountMerchantRowsNoticeCircuits(ctx, id)
-	case "customer_sessions":
-		return q.CountMerchantRowsCustomerSessions(ctx, id)
-	case "customer_billing_contacts":
-		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
-	case "customer_keys":
-		return q.CountMerchantRowsCustomerKeys(ctx, id)
-	case "customer_tax_details":
-		return q.CountMerchantRowsCustomerTaxDetails(ctx, id)
-	case "invoice_billing_contacts":
-		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
-	case "import_record_contacts":
-		return q.CountMerchantRowsImportRecordContacts(ctx, id)
-	case "kept_provider_facts":
-		return q.CountMerchantKeptProviderFacts(ctx, id)
-	default:
-		return 0, fmt.Errorf("merchants: no count query for table %q", table)
+func simplePurge(fn func(*gen.Queries, context.Context, uuid.UUID) error) func(context.Context, *gen.Queries, uuid.UUID, int) error {
+	return func(ctx context.Context, q *gen.Queries, id uuid.UUID, _ int) error {
+		return fn(q, ctx, id)
 	}
 }
 
-// purgeMerchantRows dispatches to the table's generated purge query.
-func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID, expected int) error {
-	switch table {
-	case "eventlog_events":
-		if err := q.LockEventLogStream(ctx, id); err != nil {
-			return err
-		}
-		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case "retired_credentials":
-		return q.PurgeMerchantRowsRetiredCredentials(ctx, id)
-	case "payment_methods":
-		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
-	case "duplicate_resolutions":
-		return q.PurgeMerchantRowsDuplicateResolutions(ctx, id)
-	case "subscription_discounts":
-		return q.PurgeMerchantRowsSubscriptionDiscounts(ctx, id)
-	case "subscription_items":
-		return q.PurgeMerchantRowsSubscriptionItems(ctx, id)
-	case "subscriptions":
+// merchantPurgeTableSpecs defines the exact purge order alongside each table's
+// static generated count and purge queries (single source of truth).
+//
+// The order is load-bearing, not cosmetic. prices->products and
+// subscriptions->prices are RESTRICT or NO ACTION. The append-only
+// wallet_transactions and wallet_grants (and money accounts' balances beside
+// them), products, prices, owner bindings, and merchant_config_changes are
+// immutable and intentionally NOT row-purged here.
+var merchantPurgeTableSpecs = []merchantPurgeTableSpec{
+	{"payment_attempts", (*gen.Queries).CountMerchantRowsPaymentAttempts, simplePurge((*gen.Queries).PurgeMerchantRowsPaymentAttempts)},
+	{"mandates", (*gen.Queries).CountMerchantRowsMandates, simplePurge((*gen.Queries).PurgeMerchantRowsMandates)},
+	{"payment_collections", (*gen.Queries).CountMerchantRowsPaymentCollections, simplePurge((*gen.Queries).PurgeMerchantRowsPaymentCollections)},
+	{"actions", (*gen.Queries).CountMerchantRowsActions, simplePurge((*gen.Queries).PurgeMerchantRowsActions)},
+	{"product_access", (*gen.Queries).CountMerchantRowsProductAccess, simplePurge((*gen.Queries).PurgeMerchantRowsProductAccess)},
+	{"allowance_log", (*gen.Queries).CountMerchantRowsAllowanceLog, simplePurge((*gen.Queries).PurgeMerchantRowsAllowanceLog)},
+	{"allowance_balances", (*gen.Queries).CountMerchantRowsAllowanceBalances, simplePurge((*gen.Queries).PurgeMerchantRowsAllowanceBalances)},
+	{"customer_limits", (*gen.Queries).CountMerchantRowsCustomerLimits, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerLimits)},
+	{"allowance_charge_checkpoints", (*gen.Queries).CountMerchantRowsChargeCheckpoints, simplePurge((*gen.Queries).PurgeMerchantRowsChargeCheckpoints)},
+	{"usage_rating_failures", (*gen.Queries).CountMerchantRowsUsageRatingFailures, simplePurge((*gen.Queries).PurgeMerchantRowsUsageRatingFailures)},
+	{"usage_rating_watermarks", (*gen.Queries).CountMerchantRowsUsageRatingWatermarks, simplePurge((*gen.Queries).PurgeMerchantRowsUsageRatingWatermarks)},
+	{"disputes", (*gen.Queries).CountMerchantRowsDisputes, simplePurge((*gen.Queries).PurgeMerchantRowsDisputes)},
+	{"payments", (*gen.Queries).CountMerchantRowsPayments, simplePurge((*gen.Queries).PurgeMerchantRowsPayments)},
+	{"duplicate_resolutions", (*gen.Queries).CountMerchantRowsDuplicateResolutions, simplePurge((*gen.Queries).PurgeMerchantRowsDuplicateResolutions)},
+	{"subscription_discounts", (*gen.Queries).CountMerchantRowsSubscriptionDiscounts, simplePurge((*gen.Queries).PurgeMerchantRowsSubscriptionDiscounts)},
+	{"subscription_items", (*gen.Queries).CountMerchantRowsSubscriptionItems, simplePurge((*gen.Queries).PurgeMerchantRowsSubscriptionItems)},
+	{"subscriptions", (*gen.Queries).CountMerchantRowsSubscriptions, func(ctx context.Context, q *gen.Queries, id uuid.UUID, _ int) error {
 		return subscriptionlog.PurgeMerchant(ctx, q, id)
-	case "customer_discounts":
-		return q.PurgeMerchantRowsCustomerDiscounts(ctx, id)
-	case "checkout_session_tax_lines":
+	}},
+	{"customer_discounts", (*gen.Queries).CountMerchantRowsCustomerDiscounts, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerDiscounts)},
+	{"checkout_session_tax_lines", (*gen.Queries).CountMerchantRowsCheckoutSessionTaxLines, func(ctx context.Context, q *gen.Queries, id uuid.UUID, expected int) error {
 		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
 			return err
 		}
@@ -182,7 +77,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return checkCheckoutPurgeCount(deleted, expected)
-	case "checkout_session_lines":
+	}},
+	{"checkout_session_lines", (*gen.Queries).CountMerchantRowsCheckoutSessionLines, func(ctx context.Context, q *gen.Queries, id uuid.UUID, expected int) error {
 		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
 			return err
 		}
@@ -191,7 +87,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return checkCheckoutPurgeCount(deleted, expected)
-	case "checkout_sessions":
+	}},
+	{"checkout_sessions", (*gen.Queries).CountMerchantRowsCheckoutSessions, func(ctx context.Context, q *gen.Queries, id uuid.UUID, expected int) error {
 		deleted, err := q.PurgeMerchantRowsCheckoutSessions(ctx, id)
 		if err != nil {
 			return err
@@ -201,57 +98,56 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return checkCheckoutPurgeCount(deleted+scrubbed, expected)
-	case "product_access":
-		return q.PurgeMerchantRowsProductAccess(ctx, id)
-	case "payments":
-		return q.PurgeMerchantRowsPayments(ctx, id)
-	case "disputes":
-		return q.PurgeMerchantRowsDisputes(ctx, id)
-	case "allowance_log":
-		return q.PurgeMerchantRowsAllowanceLog(ctx, id)
-	case "allowance_balances":
-		return q.PurgeMerchantRowsAllowanceBalances(ctx, id)
-	case "customer_limits":
-		return q.PurgeMerchantRowsCustomerLimits(ctx, id)
-	case "allowance_charge_checkpoints":
-		return q.PurgeMerchantRowsChargeCheckpoints(ctx, id)
-	case "usage_rating_failures":
-		return q.PurgeMerchantRowsUsageRatingFailures(ctx, id)
-	case "usage_rating_watermarks":
-		return q.PurgeMerchantRowsUsageRatingWatermarks(ctx, id)
-	case "payment_attempts":
-		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
-	case "mandates":
-		return q.PurgeMerchantRowsMandates(ctx, id)
-	case "psp_customers":
-		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "payment_collections":
-		return q.PurgeMerchantRowsPaymentCollections(ctx, id)
-	case "actions":
-		return q.PurgeMerchantRowsActions(ctx, id)
-	case "receivables":
-		return q.PurgeMerchantRowsReceivables(ctx, id)
-	case "customer_contacts":
-		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
-	case "notice_circuits":
-		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
-	case "customer_sessions":
-		return q.PurgeMerchantRowsCustomerSessions(ctx, id)
-	case "customer_billing_contacts":
-		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
-	case "customer_keys":
-		return q.PurgeMerchantRowsCustomerKeys(ctx, id)
-	case "customer_tax_details":
-		return q.PurgeMerchantRowsCustomerTaxDetails(ctx, id)
-	case "invoice_billing_contacts":
-		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
-	case "import_record_contacts":
-		return q.PurgeMerchantRowsImportRecordContacts(ctx, id)
-	case "kept_provider_facts":
-		return q.PurgeMerchantKeptProviderFacts(ctx, id)
-	default:
+	}},
+	{"receivables", (*gen.Queries).CountMerchantRowsReceivables, simplePurge((*gen.Queries).PurgeMerchantRowsReceivables)},
+	{"retired_credentials", (*gen.Queries).CountMerchantRowsRetiredCredentials, simplePurge((*gen.Queries).PurgeMerchantRowsRetiredCredentials)},
+	{"payment_methods", (*gen.Queries).CountMerchantRowsPaymentMethods, simplePurge((*gen.Queries).PurgeMerchantRowsPaymentMethods)},
+	{"psp_customers", (*gen.Queries).CountMerchantRowsRailCustomers, simplePurge((*gen.Queries).PurgeMerchantRowsRailCustomers)},
+	{"customer_contacts", (*gen.Queries).CountMerchantRowsNotifierContacts, simplePurge((*gen.Queries).PurgeMerchantRowsNotifierContacts)},
+	{"notice_circuits", (*gen.Queries).CountMerchantRowsNoticeCircuits, simplePurge((*gen.Queries).PurgeMerchantRowsNoticeCircuits)},
+	{"customer_sessions", (*gen.Queries).CountMerchantRowsCustomerSessions, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerSessions)},
+	{"customer_billing_contacts", (*gen.Queries).CountMerchantRowsCustomerBillingContacts, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerBillingContacts)},
+	{"customer_keys", (*gen.Queries).CountMerchantRowsCustomerKeys, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerKeys)},
+	{"customer_tax_details", (*gen.Queries).CountMerchantRowsCustomerTaxDetails, simplePurge((*gen.Queries).PurgeMerchantRowsCustomerTaxDetails)},
+	{"invoice_billing_contacts", (*gen.Queries).CountMerchantRowsInvoiceBillingContacts, simplePurge((*gen.Queries).PurgeMerchantRowsInvoiceBillingContacts)},
+	{"import_record_contacts", (*gen.Queries).CountMerchantRowsImportRecordContacts, simplePurge((*gen.Queries).PurgeMerchantRowsImportRecordContacts)},
+	{"kept_provider_facts", (*gen.Queries).CountMerchantKeptProviderFacts, simplePurge((*gen.Queries).PurgeMerchantKeptProviderFacts)},
+	{"eventlog_events", (*gen.Queries).CountMerchantNotificationFacts, func(ctx context.Context, q *gen.Queries, id uuid.UUID, _ int) error {
+		if err := q.LockEventLogStream(ctx, id); err != nil {
+			return err
+		}
+		return q.PurgeMerchantNotificationFacts(ctx, id)
+	}},
+}
+
+var (
+	merchantOwnedTables      = make([]string, 0, len(merchantPurgeTableSpecs))
+	merchantPurgeTableByName = make(map[string]merchantPurgeTableSpec, len(merchantPurgeTableSpecs))
+)
+
+func init() {
+	for _, spec := range merchantPurgeTableSpecs {
+		merchantOwnedTables = append(merchantOwnedTables, spec.name)
+		merchantPurgeTableByName[spec.name] = spec
+	}
+}
+
+// countMerchantRows dispatches to the table's generated count query.
+func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) (int64, error) {
+	spec, ok := merchantPurgeTableByName[table]
+	if !ok {
+		return 0, fmt.Errorf("merchants: no count query for table %q", table)
+	}
+	return spec.count(q, ctx, id)
+}
+
+// purgeMerchantRows dispatches to the table's generated purge query.
+func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID, expected int) error {
+	spec, ok := merchantPurgeTableByName[table]
+	if !ok {
 		return fmt.Errorf("merchants: no purge query for table %q", table)
 	}
+	return spec.purge(ctx, q, id, expected)
 }
 
 func checkCheckoutPurgeCount(affected int64, expected int) error {

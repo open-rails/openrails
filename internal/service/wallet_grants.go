@@ -60,182 +60,23 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	productIDSeen := map[uuid.UUID]bool{}
 	needMeters := false
 	for i, item := range items {
-		param := func(field string) string { return apperr.ItemParam(i, field) }
-		if item.CustomerID.IsZero() {
-			return nil, apperr.Invalidf("customer_id is required").WithParam(param("customer_id"))
-		}
-		if !item.Amount.Valid() || item.Amount.Sign() <= 0 {
-			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
-		}
-		if strings.TrimSpace(item.Source) == "" {
-			return nil, apperr.Invalidf("source is required").WithParam(param("source"))
-		}
-		if strings.TrimSpace(item.SourceID) == "" || len(item.SourceID) > maxSourceIDBytes {
-			return nil, apperr.Invalidf("source_id must contain 1 to %d bytes", maxSourceIDBytes).WithParam(param("source_id"))
-		}
-		// A credit allowance's grants and usage given back are the system's:
-		// a caller's never takes their source or an allowance's key.
-		if strings.EqualFold(strings.TrimSpace(item.Source), allowances.CreditSource) {
-			return nil, apperr.Invalidf("source %q is reserved for the grants credit allowances issue", allowances.CreditSource).WithParam(param("source"))
-		}
-		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.UsageReversal) {
-			return nil, apperr.Invalidf("source %q is reserved for the usage given back to a customer", ledger.UsageReversal).WithParam(param("source"))
-		}
-		if strings.EqualFold(strings.TrimSpace(item.Source), "credit_note") {
-			return nil, apperr.Invalidf("source %q is reserved for credit notes", "credit_note").WithParam(param("source"))
-		}
-		if strings.HasPrefix(strings.TrimSpace(item.SourceID), allowances.CreditSource+":") {
-			return nil, apperr.Invalidf("source_id prefix %q is reserved for the grants credit allowances issue", allowances.CreditSource+":").WithParam(param("source_id"))
-		}
-		if strings.HasPrefix(strings.TrimSpace(item.SourceID), "cn:") {
-			return nil, apperr.Invalidf("source_id prefix %q is reserved for credit notes", "cn:").WithParam(param("source_id"))
-		}
-		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.DuplicateRefundReturnSource) {
-			return nil, apperr.Invalidf("source %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnSource).WithParam(param("source"))
-		}
-		if strings.HasPrefix(strings.TrimSpace(item.SourceID), ledger.DuplicateRefundReturnKeyPrefix) {
-			return nil, apperr.Invalidf("source_id prefix %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnKeyPrefix).WithParam(param("source_id"))
-		}
-		// Left out, a new grant is a grant and a replay matches what the grant
-		// recorded (a deposit migrated as a purchase among them).
-		var funding ledger.FundingSource
-		switch item.FundingSource {
-		case "":
-		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
-			funding = ledger.FundingSource(item.FundingSource)
-		default:
-			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
-		}
-		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
-			return nil, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
-		}
-		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
+		dep, err := s.buildWalletGrantDeposit(ctx, i, item, seen)
 		if err != nil {
 			return nil, err
 		}
-		key, err := ledger.NewIdempotencyKey(ledger.OpDeposit, item.Source, item.SourceID)
-		if err != nil {
-			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
-		}
-		sourceID := key.SourceID()
-		if seen[[2]string{item.CustomerID.String(), sourceID}] {
-			return nil, apperr.Invalidf("customer %s names source_id %q twice", item.CustomerID, item.SourceID).WithParam(param("source_id"))
-		}
-		seen[[2]string{item.CustomerID.String(), sourceID}] = true
-		customer := billing.CustomerID(item.CustomerID)
-		invoker := strings.TrimSpace(item.Invoker)
-		if invoker == "" {
-			invoker = customer.String()
-		}
-		if len(invoker) > maxInvokerBytes {
-			return nil, apperr.Invalidf("invoker must contain at most %d bytes", maxInvokerBytes).WithParam(param("invoker"))
-		}
-		var expiresAt *time.Time
-		if item.ExpiresAt != nil {
-			v := item.ExpiresAt.UTC()
-			expiresAt = &v
-		}
-		reg, err := s.registryFor(ctx, currency)
-		if err != nil {
-			return nil, err
-		}
-		amount, err := moneyutil.ParseWire(reg, currency, item.Amount)
-		if err != nil {
-			return nil, apperr.Invalidf("amount: %v", err).WithParam(param("amount"))
-		}
-		if amount <= 0 {
-			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
-		}
-		if len(item.ApplicableProductIDs) > ledger.MaxScopeItems {
-			return nil, apperr.Invalidf("applicable_product_ids accepts at most %d products", ledger.MaxScopeItems).WithParam(param("applicable_product_ids"))
-		}
-		var productUUIDs []uuid.UUID
-		for _, pid := range item.ApplicableProductIDs {
-			if pid.IsZero() {
-				return nil, apperr.Invalidf("applicable_product_ids must not contain a zero product_id").WithParam(param("applicable_product_ids"))
-			}
-			productUUIDs = append(productUUIDs, pid.UUID())
-		}
-		if len(item.ApplicableMeterKeys) > ledger.MaxScopeItems {
-			return nil, apperr.Invalidf("applicable_meter_keys accepts at most %d meters", ledger.MaxScopeItems).WithParam(param("applicable_meter_keys"))
-		}
-		for _, k := range item.ApplicableMeterKeys {
-			if strings.TrimSpace(k) == "" || strings.TrimSpace(k) != k {
-				return nil, apperr.Invalidf("applicable_meter_keys must not contain blank meter keys").WithParam(param("applicable_meter_keys"))
-			}
-			if k == "rated-spend" {
-				return nil, apperr.Invalidf("applicable_meter_keys must not name %q", "rated-spend").WithParam(param("applicable_meter_keys"))
-			}
-		}
-		for _, o := range item.ApplicableOrigins {
-			if !ledger.ValidInvoiceOrigin(o) {
-				return nil, apperr.Invalidf("applicable_origins contains invalid origin %q", o).WithParam(param("applicable_origins"))
-			}
-		}
-		scope := ledger.CanonicalizeGrantScope(ledger.GrantScope{
-			ProductIDs: productUUIDs,
-			MeterKeys:  item.ApplicableMeterKeys,
-			Origins:    item.ApplicableOrigins,
-		})
-		if len(scope.MeterKeys) > 0 && len(scope.Origins) > 0 && !slices.Contains(scope.Origins, billing.InvoiceOriginUsage) {
-			return nil, apperr.Invalidf("applicable_meter_keys requires applicable_origins to include %q", billing.InvoiceOriginUsage).WithParam(param("applicable_origins"))
-		}
-		for _, pid := range scope.ProductIDs {
+		for _, pid := range dep.ApplicableProductIDs {
 			if !productIDSeen[pid] {
 				productIDSeen[pid] = true
 				allProductIDs = append(allProductIDs, pid)
 			}
 		}
-		if len(scope.MeterKeys) > 0 {
+		if len(dep.ApplicableMeterKeys) > 0 {
 			needMeters = true
 		}
-		deposits[i] = ledger.DepositParams{
-			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: amount,
-			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
-			Funding: funding, Priority: item.Priority,
-			ApplicableProductIDs: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: scope.Origins,
-		}
+		deposits[i] = dep
 	}
-	if len(allProductIDs) > 0 || needMeters {
-		mid, merr := merchant.Require(ctx)
-		if merr != nil {
-			return nil, merr
-		}
-		q := s.rt.DB.Gen(ctx)
-		if len(allProductIDs) > 0 {
-			rows, perr := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: allProductIDs})
-			if perr != nil {
-				return nil, perr
-			}
-			known := make(map[uuid.UUID]bool, len(rows))
-			for _, row := range rows {
-				known[row.ID] = true
-			}
-			for i, dep := range deposits {
-				for _, pid := range dep.ApplicableProductIDs {
-					if !known[pid] {
-						return nil, apperr.Invalidf("unknown product_id %s in applicable_product_ids", billing.ProductID(pid)).WithParam(apperr.ItemParam(i, "applicable_product_ids"))
-					}
-				}
-			}
-		}
-		if needMeters {
-			meters, merr := q.ListCatalogMeters(ctx, mid.UUID())
-			if merr != nil {
-				return nil, merr
-			}
-			known := make(map[string]bool, len(meters))
-			for _, m := range meters {
-				known[m.Key] = true
-			}
-			for i, dep := range deposits {
-				for _, k := range dep.ApplicableMeterKeys {
-					if !known[k] {
-						return nil, apperr.Invalidf("unknown meter key %q in applicable_meter_keys", k).WithParam(apperr.ItemParam(i, "applicable_meter_keys"))
-					}
-				}
-			}
-		}
+	if err := s.validateWalletGrantScopeRefs(ctx, deposits, allProductIDs, needMeters); err != nil {
+		return nil, err
 	}
 	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)
 	var refused *ledger.DepositItemError
@@ -274,6 +115,193 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		out[i] = grant
 	}
 	return out, nil
+}
+
+func validateWalletGrantSource(source, sourceID string, param func(string) string) error {
+	trimmedSource := strings.TrimSpace(source)
+	if trimmedSource == "" {
+		return apperr.Invalidf("source is required").WithParam(param("source"))
+	}
+	trimmedID := strings.TrimSpace(sourceID)
+	if trimmedID == "" || len(sourceID) > maxSourceIDBytes {
+		return apperr.Invalidf("source_id must contain 1 to %d bytes", maxSourceIDBytes).WithParam(param("source_id"))
+	}
+	// A credit allowance's grants and usage given back are the system's:
+	// a caller's never takes their source or an allowance's key.
+	switch {
+	case strings.EqualFold(trimmedSource, allowances.CreditSource):
+		return apperr.Invalidf("source %q is reserved for the grants credit allowances issue", allowances.CreditSource).WithParam(param("source"))
+	case strings.EqualFold(trimmedSource, ledger.UsageReversal):
+		return apperr.Invalidf("source %q is reserved for the usage given back to a customer", ledger.UsageReversal).WithParam(param("source"))
+	case strings.EqualFold(trimmedSource, "credit_note"):
+		return apperr.Invalidf("source %q is reserved for credit notes", "credit_note").WithParam(param("source"))
+	case strings.HasPrefix(trimmedID, allowances.CreditSource+":"):
+		return apperr.Invalidf("source_id prefix %q is reserved for the grants credit allowances issue", allowances.CreditSource+":").WithParam(param("source_id"))
+	case strings.HasPrefix(trimmedID, "cn:"):
+		return apperr.Invalidf("source_id prefix %q is reserved for credit notes", "cn:").WithParam(param("source_id"))
+	case strings.EqualFold(trimmedSource, ledger.DuplicateRefundReturnSource):
+		return apperr.Invalidf("source %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnSource).WithParam(param("source"))
+	case strings.HasPrefix(trimmedID, ledger.DuplicateRefundReturnKeyPrefix):
+		return apperr.Invalidf("source_id prefix %q is reserved for duplicate refund returns", ledger.DuplicateRefundReturnKeyPrefix).WithParam(param("source_id"))
+	}
+	return nil
+}
+
+func parseWalletGrantScope(item billing.CreateCreditGrantParams, param func(string) string) (ledger.GrantScope, error) {
+	if len(item.ApplicableProductIDs) > ledger.MaxScopeItems {
+		return ledger.GrantScope{}, apperr.Invalidf("applicable_product_ids accepts at most %d products", ledger.MaxScopeItems).WithParam(param("applicable_product_ids"))
+	}
+	var productUUIDs []uuid.UUID
+	for _, pid := range item.ApplicableProductIDs {
+		if pid.IsZero() {
+			return ledger.GrantScope{}, apperr.Invalidf("applicable_product_ids must not contain a zero product_id").WithParam(param("applicable_product_ids"))
+		}
+		productUUIDs = append(productUUIDs, pid.UUID())
+	}
+	if len(item.ApplicableMeterKeys) > ledger.MaxScopeItems {
+		return ledger.GrantScope{}, apperr.Invalidf("applicable_meter_keys accepts at most %d meters", ledger.MaxScopeItems).WithParam(param("applicable_meter_keys"))
+	}
+	for _, k := range item.ApplicableMeterKeys {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(k) != k {
+			return ledger.GrantScope{}, apperr.Invalidf("applicable_meter_keys must not contain blank meter keys").WithParam(param("applicable_meter_keys"))
+		}
+		if k == "rated-spend" {
+			return ledger.GrantScope{}, apperr.Invalidf("applicable_meter_keys must not name %q", "rated-spend").WithParam(param("applicable_meter_keys"))
+		}
+	}
+	for _, o := range item.ApplicableOrigins {
+		if !ledger.ValidInvoiceOrigin(o) {
+			return ledger.GrantScope{}, apperr.Invalidf("applicable_origins contains invalid origin %q", o).WithParam(param("applicable_origins"))
+		}
+	}
+	scope := ledger.CanonicalizeGrantScope(ledger.GrantScope{
+		ProductIDs: productUUIDs,
+		MeterKeys:  item.ApplicableMeterKeys,
+		Origins:    item.ApplicableOrigins,
+	})
+	if len(scope.MeterKeys) > 0 && len(scope.Origins) > 0 && !slices.Contains(scope.Origins, billing.InvoiceOriginUsage) {
+		return ledger.GrantScope{}, apperr.Invalidf("applicable_meter_keys requires applicable_origins to include %q", billing.InvoiceOriginUsage).WithParam(param("applicable_origins"))
+	}
+	return scope, nil
+}
+
+func (s *Service) buildWalletGrantDeposit(ctx context.Context, i int, item billing.CreateCreditGrantParams, seen map[[2]string]bool) (ledger.DepositParams, error) {
+	param := func(field string) string { return apperr.ItemParam(i, field) }
+	if item.CustomerID.IsZero() {
+		return ledger.DepositParams{}, apperr.Invalidf("customer_id is required").WithParam(param("customer_id"))
+	}
+	if !item.Amount.Valid() || item.Amount.Sign() <= 0 {
+		return ledger.DepositParams{}, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
+	}
+	if err := validateWalletGrantSource(item.Source, item.SourceID, param); err != nil {
+		return ledger.DepositParams{}, err
+	}
+	// Left out, a new grant is a grant and a replay matches what the grant
+	// recorded (a deposit migrated as a purchase among them).
+	var funding ledger.FundingSource
+	switch item.FundingSource {
+	case "":
+	case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
+		funding = ledger.FundingSource(item.FundingSource)
+	default:
+		return ledger.DepositParams{}, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
+	}
+	if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
+		return ledger.DepositParams{}, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
+	}
+	currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
+	if err != nil {
+		return ledger.DepositParams{}, err
+	}
+	key, err := ledger.NewIdempotencyKey(ledger.OpDeposit, item.Source, item.SourceID)
+	if err != nil {
+		return ledger.DepositParams{}, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
+	}
+	sourceID := key.SourceID()
+	if seen[[2]string{item.CustomerID.String(), sourceID}] {
+		return ledger.DepositParams{}, apperr.Invalidf("customer %s names source_id %q twice", item.CustomerID, item.SourceID).WithParam(param("source_id"))
+	}
+	seen[[2]string{item.CustomerID.String(), sourceID}] = true
+	customer := billing.CustomerID(item.CustomerID)
+	invoker := strings.TrimSpace(item.Invoker)
+	if invoker == "" {
+		invoker = customer.String()
+	}
+	if len(invoker) > maxInvokerBytes {
+		return ledger.DepositParams{}, apperr.Invalidf("invoker must contain at most %d bytes", maxInvokerBytes).WithParam(param("invoker"))
+	}
+	var expiresAt *time.Time
+	if item.ExpiresAt != nil {
+		v := item.ExpiresAt.UTC()
+		expiresAt = &v
+	}
+	reg, err := s.registryFor(ctx, currency)
+	if err != nil {
+		return ledger.DepositParams{}, err
+	}
+	amount, err := moneyutil.ParseWire(reg, currency, item.Amount)
+	if err != nil {
+		return ledger.DepositParams{}, apperr.Invalidf("amount: %v", err).WithParam(param("amount"))
+	}
+	if amount <= 0 {
+		return ledger.DepositParams{}, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
+	}
+	scope, err := parseWalletGrantScope(item, param)
+	if err != nil {
+		return ledger.DepositParams{}, err
+	}
+	return ledger.DepositParams{
+		CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: amount,
+		Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
+		Funding: funding, Priority: item.Priority,
+		ApplicableProductIDs: scope.ProductIDs, ApplicableMeterKeys: scope.MeterKeys, ApplicableOrigins: scope.Origins,
+	}, nil
+}
+
+func (s *Service) validateWalletGrantScopeRefs(ctx context.Context, deposits []ledger.DepositParams, allProductIDs []uuid.UUID, needMeters bool) error {
+	if len(allProductIDs) == 0 && !needMeters {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := s.rt.DB.Gen(ctx)
+	if len(allProductIDs) > 0 {
+		rows, err := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: allProductIDs})
+		if err != nil {
+			return err
+		}
+		known := make(map[uuid.UUID]bool, len(rows))
+		for _, row := range rows {
+			known[row.ID] = true
+		}
+		for i, dep := range deposits {
+			for _, pid := range dep.ApplicableProductIDs {
+				if !known[pid] {
+					return apperr.Invalidf("unknown product_id %s in applicable_product_ids", billing.ProductID(pid)).WithParam(apperr.ItemParam(i, "applicable_product_ids"))
+				}
+			}
+		}
+	}
+	if needMeters {
+		meters, err := q.ListCatalogMeters(ctx, mid.UUID())
+		if err != nil {
+			return err
+		}
+		known := make(map[string]bool, len(meters))
+		for _, m := range meters {
+			known[m.Key] = true
+		}
+		for i, dep := range deposits {
+			for _, k := range dep.ApplicableMeterKeys {
+				if !known[k] {
+					return apperr.Invalidf("unknown meter key %q in applicable_meter_keys", k).WithParam(apperr.ItemParam(i, "applicable_meter_keys"))
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // ListWalletGrants lists wallet grants, newest first: those written. A staff
