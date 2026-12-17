@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/merchants"
 )
 
 // ResolveExistingCustomer shares ordinary customer authority resolution, but
@@ -44,7 +45,7 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 	if !hasSelfScope(verified, false) {
 		return refused(billingauth.Refusal(billing.CodePermissionRequired))
 	}
-	env := &Env{Runtime: rt, live: liveMerchant(rt), Log: logger}
+	env := &Env{Runtime: rt, live: liveMerchantUncached(rt), Log: logger}
 	target, err := env.boundMerchant(ctx, authority, verified, id)
 	if err != nil {
 		return refused(err)
@@ -67,7 +68,38 @@ func ResolveExistingCustomer(ctx context.Context, logger *slog.Logger, rt *app.R
 			return refused(errors.Join(auth.ErrUnavailable, err))
 		}
 	}
+	// Storage may wait. Recheck live source and merchant policy before handing
+	// the binding to the consumer; no original request is authenticated again.
+	current, err := env.boundMerchant(ctx, authority, verified, id)
+	if err != nil {
+		return refused(err)
+	}
+	if current.MerchantID != target.MerchantID {
+		return refused(billingauth.Refusal(billing.CodeMerchantUnresolved))
+	}
+	if err := checkCustomerCredential(ctx, verified); err != nil {
+		return refused(err)
+	}
 	return billing.CustomerProof{MerchantID: target.MerchantID, CustomerID: customer, Issuer: issuer}, nil
+}
+
+// liveMerchantUncached checks merchant liveness directly against the directory
+// table without consulting the TTL cache so authoritative customer proof
+// resolution immediately reflects merchant deletion or suspension.
+func liveMerchantUncached(rt *app.Runtime) func(context.Context, billing.MerchantID) (bool, error) {
+	return func(ctx context.Context, id billing.MerchantID) (bool, error) {
+		if rt == nil || rt.DB == nil {
+			return false, errors.New("no database lists merchants")
+		}
+		row, err := rt.DB.GenDirectory().GetMerchantDirectoryByID(ctx, id.UUID())
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return false, nil
+		case err != nil:
+			return false, err
+		}
+		return row.Status == string(merchants.StatusActive), nil
+	}
 }
 
 func checkCustomerCredential(ctx context.Context, verified auth.Verified) (err error) {

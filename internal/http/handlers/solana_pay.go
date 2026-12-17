@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 )
@@ -64,7 +67,7 @@ func GetCheckoutSolanaPay(r *httprequest.Request) {
 
 func answerSolanaPayLabel(r *httprequest.Request, items string, err error) {
 	if err != nil {
-		writeRefusal(r, err, "solana pay request failed")
+		writeInvoiceSolanaPayError(r, err)
 		return
 	}
 	label, icon := "Payment", ""
@@ -119,8 +122,25 @@ func postSolanaPay(r *httprequest.Request, build func(string) (*solanamodule.Pay
 	}
 	resp, err := build(req.Account)
 	if err != nil {
-		writeRefusal(r, err, "solana pay request failed")
+		writeInvoiceSolanaPayError(r, err)
 		return
 	}
 	r.SuccessJSON(&SolanaPayPostResponse{Transaction: resp.TransactionBase64, Message: resp.Message})
+}
+
+func writeInvoiceSolanaPayError(r *httprequest.Request, err error) {
+	switch {
+	case errors.Is(err, checkout.ErrCollectionNotFound):
+		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
+	case errors.Is(err, checkout.ErrNotPayable):
+		r.ErrorCode(billing.CodeCheckoutSessionNotPayable, "the checkout takes no Solana payment now")
+	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, checkout.ErrCollectionNotSolana):
+		r.ErrorCode(billing.CodeInvoiceNotPayable, "the invoice takes no Solana payment now")
+	case errors.Is(err, checkout.ErrCollectionAlreadyCompleted), errors.Is(err, checkout.ErrCollectionConflict), errors.Is(err, invoices.ErrInProgress):
+		r.ErrorCode(billing.CodeResourceConflict, err.Error())
+	case errors.Is(err, checkout.ErrCollectionValidation):
+		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
+	default:
+		writeRefusal(r, err, "solana pay request failed")
+	}
 }

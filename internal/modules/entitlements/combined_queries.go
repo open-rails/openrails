@@ -80,7 +80,8 @@ func loadCombinedQueries() combinedEntitlementQueries {
 		// Parameter mapping matches gen.CheckDerivedEntitlements:
 		// $1=CustomerIds, $2=Entitlements, $3=AtTime, $4=SuspendWhenHeld,
 		// $5=SuspendDuringDunning, $6=MerchantID, $7=RowLimit.
-		combinedQueries.checkWithGrants = `WITH derived AS (
+		combinedQueries.checkWithGrants = `-- name: CheckDerivedEntitlements :many
+WITH derived AS (
 ` + checkBody + `
 ),
 granted AS (
@@ -104,7 +105,8 @@ GROUP BY customer_id, entitlement`
 		// $1=MerchantID, $2=LowKey, $3=AfterCustomer, $4=AfterKey, $5=BeforeKey,
 		// $6=RowLimit, $7=CustomerIds, $8=AtTime, $9=SuspendWhenHeld,
 		// $10=SuspendDuringDunning.
-		combinedQueries.listPageWithGrants = `WITH derived AS (
+		combinedQueries.listPageWithGrants = `-- name: ListDerivedEntitlementsPage :many
+WITH derived AS (
 ` + listBody + `
 ),
 granted AS (
@@ -137,7 +139,8 @@ LIMIT $6::int`
 		// Parameter mapping matches gen.CheckDerivedEntitlementsWithBoundary:
 		// $1=Entitlements, $2=AtTime, $3=CustomerID, $4=SuspendWhenHeld,
 		// $5=SuspendDuringDunning, $6=MerchantID.
-		combinedQueries.checkBoundaryWithGrants = `WITH derived AS (
+		combinedQueries.checkBoundaryWithGrants = `-- name: CheckDerivedEntitlementsWithBoundary :many
+WITH derived AS (
 ` + boundaryBody + `
 ),
 granted AS (

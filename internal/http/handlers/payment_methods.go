@@ -254,6 +254,10 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 		return
 	}
 	if err != nil {
+		// Only a card the provider refused counts toward card-testing blocks.
+		if payments.CardRefused(err) {
+			recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
+		}
 		if out := billingservice.RefusalOf(err); out != nil {
 			r.APIError(out)
 			return
@@ -267,10 +271,6 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 		case rails.IsTransportAmbiguous(err):
 			r.APIError(api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the card was saved. Refresh your payment methods before trying again."))
 			return
-		}
-		// Only a card the provider refused counts toward card-testing blocks.
-		if payments.CardRefused(err) {
-			recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
 		}
 		r.ErrorCode(billing.CodePaymentProviderRejected, "failed to create payment method")
 		return

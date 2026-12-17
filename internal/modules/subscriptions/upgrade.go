@@ -146,7 +146,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if txDB == nil || txDB.Pool() != nil || terms.Replaces == nil {
 		return nil, errors.New("engine upgrade requires its transaction and accepted terms")
 	}
-	if err := terms.Validate(); err != nil {
+	if err := terms.ValidateRecorded(); err != nil {
 		return nil, err
 	}
 	if (terms.Amount > 0) != (strings.TrimSpace(transaction) != "") {

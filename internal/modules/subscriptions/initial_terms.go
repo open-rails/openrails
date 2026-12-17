@@ -131,6 +131,13 @@ type ReplacedMembership struct {
 	Credit         int64     `json:"credit,string"`
 }
 
+// Successor reports an engine upgrade recorded before upgrades kept their
+// membership: it names the successor it would have created, and completes on
+// the membership it replaces.
+func (t InitialMembershipTerms) Successor() bool {
+	return t.Replaces != nil && t.SubscriptionID != t.Replaces.SubscriptionID
+}
+
 // OperationKind tags the four distinct membership operations carried by
 // InitialMembershipTerms.
 type OperationKind string
@@ -217,11 +224,24 @@ func (t InitialMembershipTerms) ParseOperation() (MembershipOperation, error) {
 	}
 }
 
-// Validate checks terms by dispatching to the tagged operation's validator.
+// Validate checks terms accepted now by dispatching to the tagged operation's validator.
 func (t InitialMembershipTerms) Validate() error {
 	op, err := t.ParseOperation()
 	if err != nil {
 		return err
+	}
+	return op.Validate()
+}
+
+// ValidateRecorded checks terms as an operation recorded them, allowing a
+// previously-recorded Successor upgrade to complete on the membership it replaces.
+func (t InitialMembershipTerms) ValidateRecorded() error {
+	op, err := t.ParseOperation()
+	if err != nil {
+		return err
+	}
+	if u, ok := op.(UpgradeTerms); ok {
+		return u.validate(true)
 	}
 	return op.Validate()
 }
@@ -321,8 +341,12 @@ func (e EnrollmentTerms) Validate() error {
 
 // Validate checks an in-place engine tier upgrade.
 func (u UpgradeTerms) Validate() error {
+	return u.validate(false)
+}
+
+func (u UpgradeTerms) validate(allowSuccessor bool) error {
 	t, r := u.Base, u.Replaces
-	if t.SubscriptionID != r.SubscriptionID {
+	if !allowSuccessor && t.SubscriptionID != r.SubscriptionID {
 		return errors.New("engine upgrade terms must keep the membership they upgrade")
 	}
 	if t.Rail == models.RailSolana {
@@ -339,6 +363,7 @@ func (u UpgradeTerms) Validate() error {
 	}
 	total := t.Amount + t.CreditedAmount
 	if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil ||
+		(t.Successor() && total <= 0) ||
 		r.PriceID == uuid.Nil || r.PriceID == t.PriceID ||
 		!r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) ||
 		t.Amount < 0 || t.CreditedAmount < 0 || r.Credit < 0 || total+r.Credit != t.RecurringAmount {

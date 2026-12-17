@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 func TestRefusalOfInsufficientCreditsUsesRegisteredType(t *testing.T) {
@@ -112,4 +114,43 @@ func TestRefusalOfPriceCurrencyMismatchConsistent422(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRefusalOfPreservesPaymentInProgressIdempotencyAndNotFoundParams(t *testing.T) {
+	t.Run("invoices.ErrInProgress stays payment_in_progress", func(t *testing.T) {
+		got := RefusalOf(invoices.ErrInProgress)
+		if got == nil || got.HTTPStatus != http.StatusConflict || got.Code != billing.CodePaymentInProgress {
+			t.Fatalf("RefusalOf(invoices.ErrInProgress) = %+v, want 409 %s", got, billing.CodePaymentInProgress)
+		}
+	})
+
+	t.Run("collection conflict wrapping ErrIdempotencyKeyReused stays 422 idempotency_key_reused", func(t *testing.T) {
+		err := fmt.Errorf("%w: %w", checkout.ErrCollectionConflict, billing.ErrIdempotencyKeyReused)
+		got := RefusalOf(err)
+		if got == nil || got.HTTPStatus != http.StatusUnprocessableEntity || got.Code != billing.CodeIdempotencyKeyReused {
+			t.Fatalf("RefusalOf(wrapped reuse) = %+v, want 422 %s", got, billing.CodeIdempotencyKeyReused)
+		}
+	})
+
+	t.Run("404 apperr keeps its Param without being stripped by ErrSubscriptionItemNotFound", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			err   error
+			param string
+		}{
+			{name: "meter", err: apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "meter not found").WithParam("meter"), param: "meter"},
+			{name: "customer", err: apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "customer not found").WithParam("customer"), param: "customer"},
+			{name: "subscription_item", err: subscriptions.ErrSubscriptionItemNotFound, param: "item_id"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := RefusalOf(tc.err)
+				if got == nil || got.HTTPStatus != http.StatusNotFound || got.Code != billing.CodeResourceNotFound {
+					t.Fatalf("RefusalOf(%s) = %+v, want 404 %s", tc.name, got, billing.CodeResourceNotFound)
+				}
+				if got.Param == nil || *got.Param != tc.param {
+					t.Fatalf("RefusalOf(%s).Param = %v, want %q", tc.name, got.Param, tc.param)
+				}
+			})
+		}
+	})
 }
