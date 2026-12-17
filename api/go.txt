@@ -7337,6 +7337,7 @@ pkg openrails/server, method (*Server) RenameUserMerchant(context.Context, billi
 pkg openrails/server, method (*Server) RestoreMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) Routes() ([]embedded.Route, error)
 pkg openrails/server, method (*Server) Run(context.Context) error
+pkg openrails/server, method (*Server) RunWorkers(context.Context) error
 pkg openrails/server, method (*Server) Serve(context.Context) error
 pkg openrails/server, method (*Server) Start(context.Context) error
 pkg openrails/server, method (*Server) SubjectHasVaultedPaymentMethod(context.Context, billing.MerchantID, string) (bool, error)

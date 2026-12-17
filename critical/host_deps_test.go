@@ -276,10 +276,16 @@ func TestHostDeps(t *testing.T) {
 		require.Contains(t, output, logDir)
 		require.Contains(t, output, "pass --log-dir")
 
-		logDir = t.TempDir()
-		output, err = hostCLIResult(t, w, "prune", "--merchant", merchantRef(w.alpha.MerchantID()), "--log-dir", logDir)
-		require.Error(t, err, "%s", output)
-		require.Contains(t, output, "no armed PSP")
+		// The chart mounts writable /tmp while the working directory is read-only.
+		tmp, workDir := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "openrails-prune-logs"), nil, 0600))
+		cmd := hostCLICommand(t, w, nil, "prune", "--merchant", merchantRef(w.alpha.MerchantID()))
+		cmd.Dir = workDir
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
+		out, err := cmd.CombinedOutput()
+		require.Error(t, err, "%s", out)
+		require.Contains(t, string(out), "no armed PSP")
+		logDir = filepath.Join(tmp, "openrails-prune-logs")
 		logs, err := os.ReadDir(logDir)
 		require.NoError(t, err)
 		require.Empty(t, logs, "a prune that fails before its report leaves no empty log")
@@ -339,6 +345,23 @@ func TestHostDeps(t *testing.T) {
 		require.NotEmpty(t, binary)
 		dsn := os.Getenv("OPENRAILS_CRITICAL_DSN")
 		require.NotEmpty(t, dsn)
+		for _, role := range []string{"run-server", "run-worker"} {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			cmd := exec.CommandContext(ctx, binary, role)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{
+				"DATABASE_URL=invalid DSN",
+				"PUBLIC_URL=http://localhost:3053",
+				"VAULT_SECRETS_PATH=" + t.TempDir(),
+				"NETWORK_ENABLED=true",
+			}
+			out, err := cmd.CombinedOutput()
+			cancel()
+			var exited *exec.ExitError
+			require.ErrorAs(t, err, &exited, "%s: %s", role, out)
+			require.Contains(t, string(out), "network.enabled requires a Go host embedding server.New with a network authenticator", role)
+			require.NotContains(t, string(out), "parse postgres config", role)
+		}
 		for _, c := range []struct {
 			name string
 			code string
@@ -389,6 +412,9 @@ func TestHostDeps(t *testing.T) {
 		command.Dir, command.Env = dir, env
 		out, err := command.CombinedOutput()
 		require.NoError(t, err, "the implicit config.yaml is optional: %s", out)
+		out, err = exec.CommandContext(t.Context(), binary, "migrate", "status", "--help").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "Reads only the OpenRails PostgreSQL migration ledger")
 		for _, flag := range []string{"--config", "-c", ""} {
 			missing := filepath.Join(dir, "missing.yaml")
 			args := []string{"migrate", "status"}

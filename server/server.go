@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/app"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -36,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 	httpserver "github.com/open-rails/openrails/server/internal/http"
+	"github.com/open-rails/openrails/server/internal/lifecycle"
 	"github.com/open-rails/openrails/server/internal/operator"
 	"github.com/open-rails/openrails/web/console"
 	paypage "github.com/open-rails/openrails/web/pay"
@@ -164,16 +166,9 @@ func registrationGuard(host func(iam.Route, http.Handler) http.Handler) func(iam
 // Addr is c's public listener, host:port.
 func (c Config) Addr() string { return net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) }
 
-const (
-	// drainDelay is how long Run and Serve keep serving once ctx ends, with
-	// /health/ready failing, so load balancers stop routing here before the
-	// listener closes.
-	drainDelay = 5 * time.Second
-	// shutdownTimeout bounds finishing in-flight requests and closing the
-	// server, background work included, after the drain. With drainDelay it
-	// fits Kubernetes' default 30s grace period.
-	shutdownTimeout = 20 * time.Second
-)
+// drainDelay keeps the listener open after readiness fails so load balancers
+// have time to stop routing here.
+const drainDelay = 5 * time.Second
 
 // Deps is everything a standalone server reaches outside its process.
 type Deps struct {
@@ -247,6 +242,11 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		ctx = context.Background()
 	}
 	cfg = cfg.WithDefaults()
+	for _, raw := range cfg.Engine.TrustedProxies {
+		if err := config.ValidateSourceCIDR(raw); err != nil {
+			return nil, fmt.Errorf("trusted_proxies: %w", err)
+		}
+	}
 	for _, m := range cfg.Engine.Merchants {
 		if m.Issuer != "" {
 			return nil, fmt.Errorf("server: Engine.Merchants %q's Issuer binds an embedded host's own issuer to its merchant; a standalone server's credentials are bound to a merchant by its AuthKit group", m.Slug)
@@ -423,23 +423,33 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // Run serves Handler at Config's Host and Port and runs the background work until ctx
-// ends or serving fails, then drains for 5s, finishes in-flight requests and
-// closes the server within 20s. It is ready once the background work runs.
+// ends or serving fails. Shutdown withdraws readiness, stops billing job
+// intake and allows in-flight requests to finish within one 45s budget.
 func (s *Server) Run(ctx context.Context) error { return s.run(ctx, true) }
 
 // Serve is Run without the background work, which another process runs.
 func (s *Server) Serve(ctx context.Context) error { return s.run(ctx, false) }
 
+// RunWorkers runs the background work without serving HTTP until ctx ends,
+// then drains and closes the server.
+func (s *Server) RunWorkers(ctx context.Context) (err error) {
+	defer func() { err = errors.Join(err, s.shutdown(ctx, nil, 0)) }()
+	if err := s.Start(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
+}
+
 func (s *Server) run(ctx context.Context, workers bool) (err error) {
-	// One shutdownTimeout bounds the HTTP shutdown and Close together.
-	var deadline time.Time
+	served := make(chan error, 2)
+	var servers []*http.Server
+	var delay time.Duration
 	defer func() {
-		if deadline.IsZero() {
-			deadline = time.Now().Add(shutdownTimeout)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
 		}
-		closeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		defer cancel()
-		err = errors.Join(err, s.Close(closeCtx))
+		err = errors.Join(err, s.shutdown(ctx, served, delay, servers...))
 	}()
 	if !workers {
 		if _, err := s.cp.ReconcilePairedTestBooks(ctx); err != nil {
@@ -465,17 +475,16 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 		// Ready once Start returns.
 		s.surface.Starting()
 	}
-	served := make(chan error, 2)
+	servers = append(servers, hs)
 	go func() { served <- hs.Serve(ln) }()
 	s.log.InfoContext(ctx, "OpenRails serving", "addr", ln.Addr().String())
-	var metrics *http.Server
 	if s.cfg.MetricsPort != 0 {
 		mln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.MetricsPort)))
 		if err != nil {
-			_ = hs.Close()
 			return err
 		}
-		metrics = &http.Server{Handler: s.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+		metrics := &http.Server{Handler: s.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+		servers = append(servers, metrics)
 		go func() { served <- metrics.Serve(mln) }()
 		s.log.InfoContext(ctx, "OpenRails metrics listener", "addr", mln.Addr().String())
 	}
@@ -485,14 +494,9 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 	if err == nil {
 		select {
 		case <-ctx.Done():
-			err = drain(s.log, s.surface.Drain, effectiveDrainDelay(s.cfg.DevMode), served, hs)
+			delay = effectiveDrainDelay(s.cfg.DevMode)
 		case err = <-served:
 		}
-	}
-	deadline = time.Now().Add(shutdownTimeout)
-	shutdown(s.log, deadline, hs, metrics)
-	if errors.Is(err, http.ErrServerClosed) {
-		err = nil
 	}
 	return err
 }
@@ -506,42 +510,64 @@ func effectiveDrainDelay(devMode bool) time.Duration {
 	return drainDelay
 }
 
-// drain marks the process unready and keeps serving for delay, with
-// keep-alives off so clients reconnect to another instance. A server failing
-// meanwhile ends it early.
-func drain(logger *slog.Logger, unready func(), delay time.Duration, served <-chan error, servers ...*http.Server) error {
-	if delay <= 0 {
-		return nil
+func (s *Server) shutdown(parent context.Context, served <-chan error, delay time.Duration, servers ...*http.Server) error {
+	ctx, cancel := lifecycle.ShutdownContext(parent)
+	defer cancel()
+	s.surface.Drain()
+	if fleet := s.graph.Runtime.Fleet(); fleet != nil {
+		// Stop signals the billing fleet before checking the wait context.
+		noWait, cancelWait := context.WithCancel(ctx)
+		cancelWait()
+		_ = fleet.Stop(noWait)
 	}
-	unready()
+
 	for _, hs := range servers {
 		hs.SetKeepAlivesEnabled(false)
 	}
-	logger.Info("server: draining", "delay", delay.String())
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
+	var errs []error
+	if delay > 0 {
+		s.log.Info("server: draining", "delay", delay.String())
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case err := <-served:
+			if !errors.Is(err, http.ErrServerClosed) {
+				errs = append(errs, err)
+			}
+		case <-ctx.Done():
+		}
+	}
+
+	errs = append(errs, shutdownHTTP(ctx, servers...))
+
+	// Pool Close waits for borrowed connections, even after ctx is done.
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close(ctx) }()
 	select {
-	case <-timer.C:
-		return nil
-	case err := <-served:
-		return err
+	case err := <-closed:
+		return errors.Join(append(errs, err)...)
+	case <-ctx.Done():
+		return errors.Join(append(errs, fmt.Errorf("server: shutdown: %w", ctx.Err()))...)
 	}
 }
 
-// shutdown stops the servers accepting and lets in-flight requests finish
-// by deadline, then closes whatever is left.
-func shutdown(logger *slog.Logger, deadline time.Time, servers ...*http.Server) {
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
+func shutdownHTTP(ctx context.Context, servers ...*http.Server) error {
+	done := make(chan error, len(servers))
 	for _, hs := range servers {
-		if hs == nil {
-			continue
-		}
-		if err := hs.Shutdown(ctx); err != nil {
-			logger.ErrorContext(ctx, "server: HTTP shutdown; closing the remaining connections", logx.Err(err))
-			_ = hs.Close()
-		}
+		go func() {
+			var err error
+			if shutdownErr := hs.Shutdown(ctx); shutdownErr != nil {
+				err = fmt.Errorf("server: HTTP shutdown: %w", errors.Join(shutdownErr, hs.Close()))
+			}
+			done <- err
+		}()
 	}
+	var errs []error
+	for range servers {
+		errs = append(errs, <-done)
+	}
+	return errors.Join(errs...)
 }
 
 // Close stops the background work and closes the engine, AuthKit and the
@@ -549,12 +575,19 @@ func shutdown(logger *slog.Logger, deadline time.Time, servers ...*http.Server) 
 func (s *Server) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.stopDirectEmail(ctx)
-		if s.engine != nil {
-			s.closeErr = s.engine.Close(ctx)
+		// Billing jobs may still use AuthKit. Let them finish before closing it.
+		if fleet := s.graph.Runtime.Fleet(); fleet != nil {
+			if err := fleet.Stop(ctx); err != nil {
+				_ = fleet.StopAndCancel(ctx)
+				s.closeErr = fmt.Errorf("server: stop billing River: %w", err)
+			}
 		}
 		if s.cp != nil {
-			s.cp.Close()
+			if err := s.cp.Core().Close(ctx); err != nil {
+				s.closeErr = errors.Join(s.closeErr, fmt.Errorf("server: close AuthKit: %w", err))
+			}
 		}
+		s.closeErr = errors.Join(s.closeErr, s.engine.Close(ctx))
 		if s.pool != nil {
 			s.pool.Close()
 		}
