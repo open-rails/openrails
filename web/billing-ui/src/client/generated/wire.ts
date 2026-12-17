@@ -2333,6 +2333,17 @@ export type MerchantProfile = {
   statement_descriptor?: string
 }
 
+export type MerchantProfilePatch = {
+  logo_url?: string | null
+  from_email?: string | null
+  support_url?: string | null
+  subscribe_url?: string | null
+  billing_url?: string | null
+  terms_url?: string | null
+  privacy_url?: string | null
+  statement_descriptor?: string | null
+}
+
 export type Meter = {
   key: string
   event_type: string
@@ -4453,7 +4464,7 @@ export type UpdateMerchantConfigurationParams = {
   expected_revision?: number | null
   display_name?: string
   usage_billing?: UsageBillingSettings
-  profile?: MerchantProfile
+  profile?: MerchantProfilePatch
   billing_period_boundary?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"

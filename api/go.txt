@@ -1149,6 +1149,8 @@ pkg openrails/billing, const SubscriptionSortCurrentPeriodEndsAt SubscriptionSor
 pkg openrails/billing, const SubscriptionSortStartedAt SubscriptionSort = "started_at"
 pkg openrails/billing, const SubscriptionTermsPrice SubscriptionTermsSource = "price"
 pkg openrails/billing, const SubscriptionTermsProvider SubscriptionTermsSource = "provider"
+pkg openrails/billing, const SubscriptionViewAwaitingMethod SubscriptionListView = "awaiting_method"
+pkg openrails/billing, const SubscriptionViewRenewingSoon SubscriptionListView = "renewing_soon"
 pkg openrails/billing, const SyncStatusDrifted SyncStatus = "drifted"
 pkg openrails/billing, const SyncStatusInSync SyncStatus = "in_sync"
 pkg openrails/billing, const SyncStatusMissing SyncStatus = "missing"
@@ -3592,6 +3594,7 @@ pkg openrails/billing, type InvoiceLineUsage struct, UsageSessionID *UsageSessio
 pkg openrails/billing, type InvoiceListParams struct
 pkg openrails/billing, type InvoiceListParams struct, CustomerID CustomerID `form:"customer_id"`
 pkg openrails/billing, type InvoiceListParams struct, IDs []InvoiceID `form:"ids,comma"`
+pkg openrails/billing, type InvoiceListParams struct, Imported bool `form:"imported"`
 pkg openrails/billing, type InvoiceListParams struct, Origin InvoiceOrigin `form:"origin"`
 pkg openrails/billing, type InvoiceListParams struct, Overdue bool `form:"overdue"`
 pkg openrails/billing, type InvoiceListParams struct, PriceID PriceID `form:"price_id"`
@@ -3797,6 +3800,15 @@ pkg openrails/billing, type MerchantProfile struct, StatementDescriptor string `
 pkg openrails/billing, type MerchantProfile struct, SubscribeURL string `json:"subscribe_url,omitempty"`
 pkg openrails/billing, type MerchantProfile struct, SupportURL string `json:"support_url,omitempty"`
 pkg openrails/billing, type MerchantProfile struct, TermsURL string `json:"terms_url,omitempty"`
+pkg openrails/billing, type MerchantProfilePatch struct
+pkg openrails/billing, type MerchantProfilePatch struct, BillingURL catalog.Field[string] `json:"billing_url,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, FromEmail catalog.Field[string] `json:"from_email,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, LogoURL catalog.Field[string] `json:"logo_url,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, PrivacyURL catalog.Field[string] `json:"privacy_url,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, StatementDescriptor catalog.Field[string] `json:"statement_descriptor,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, SubscribeURL catalog.Field[string] `json:"subscribe_url,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, SupportURL catalog.Field[string] `json:"support_url,omitzero"`
+pkg openrails/billing, type MerchantProfilePatch struct, TermsURL catalog.Field[string] `json:"terms_url,omitzero"`
 pkg openrails/billing, type MerchantPurge struct
 pkg openrails/billing, type MerchantPurge struct, CleanupQueued bool `json:"cleanup_queued"`
 pkg openrails/billing, type MerchantPurge struct, Rows int `json:"rows"`
@@ -5697,7 +5709,9 @@ pkg openrails/billing, type SubscriptionListParams struct, Sort SubscriptionSort
 pkg openrails/billing, type SubscriptionListParams struct, StartedAfter time.Time `form:"started_after"`
 pkg openrails/billing, type SubscriptionListParams struct, StartedBefore time.Time `form:"started_before"`
 pkg openrails/billing, type SubscriptionListParams struct, Status SubscriptionStatus `form:"status"`
+pkg openrails/billing, type SubscriptionListParams struct, View SubscriptionListView `form:"view"`
 pkg openrails/billing, type SubscriptionListParams struct, embedded PageRequest
+pkg openrails/billing, type SubscriptionListView string
 pkg openrails/billing, type SubscriptionMRR struct
 pkg openrails/billing, type SubscriptionMRR struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type SubscriptionMRR struct, Currency catalog.Currency `json:"currency"`
@@ -6025,6 +6039,7 @@ pkg openrails/billing, type UpdateMerchantCheckoutSessionParams struct, Shipping
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, DisplayName *string `json:"display_name,omitempty"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, ExpectedRevision *int64 `json:"expected_revision"`
+pkg openrails/billing, type UpdateMerchantConfigurationParams struct, Profile *MerchantProfilePatch `json:"profile,omitempty"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, embedded *MerchantSettings
 pkg openrails/billing, type UpdatePSPImportParams struct
 pkg openrails/billing, type UpdatePSPImportParams struct, Rules *[]PSPImportRule `json:"rules,omitempty"`
