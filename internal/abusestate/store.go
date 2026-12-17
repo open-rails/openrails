@@ -214,17 +214,19 @@ return 1`)
 
 // OpenProbeCircuit keeps the deadline until a successful probe closes the
 // breaker. A replica arriving after cooldown still needs the recovery lease.
-func (s *Store) OpenProbeCircuit(ctx context.Context, key string, until time.Time) {
+func (s *Store) OpenProbeCircuit(ctx context.Context, key string, until time.Time) bool {
 	ms := ceilMilli(until)
 	if s.rdb != nil {
 		if err := openProbeCircuit.Run(ctx, s.rdb, []string{redisKey(key)}, ms).Err(); err != nil {
 			s.fail(ctx, err)
+			return false
 		}
-		return
+		return true
 	}
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
 	s.slots.extend(key, ms, breakerDeadlineExpiry, s.now())
+	return true
 }
 
 var breakerDeadlineExpiry = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -245,28 +247,31 @@ return 1`)
 
 // CompleteProbe updates the deadline and releases the probe under the same
 // ownership check, so expired probes cannot change a newer probe's circuit.
-func (s *Store) CompleteProbe(ctx context.Context, key, token string, until time.Time) {
+func (s *Store) CompleteProbe(ctx context.Context, key, token string, until time.Time) bool {
 	probe := key + ":probe"
 	var ms int64
 	if !until.IsZero() {
 		ms = ceilMilli(until)
 	}
 	if s.rdb != nil {
-		if err := completeProbe.Run(ctx, s.rdb, []string{redisKey(key), redisKey(probe)}, token, ms).Err(); err != nil {
+		completed, err := completeProbe.Run(ctx, s.rdb, []string{redisKey(key), redisKey(probe)}, token, ms).Int()
+		if err != nil {
 			s.fail(ctx, err)
+			return false
 		}
-		return
+		return completed == 1
 	}
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
 	if !s.values.deleteValue(probe, token, s.now()) {
-		return
+		return false
 	}
 	if until.IsZero() {
 		s.slots.remove([]string{key})
 	} else {
 		s.slots.extend(key, ms, breakerDeadlineExpiry, s.now())
 	}
+	return true
 }
 
 // ProbeDeadline reads a breaker deadline even after its cooldown. An

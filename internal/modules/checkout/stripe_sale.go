@@ -113,9 +113,13 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 				networkTokenID = models.DerefStr(row.NetworkTokenID)
 			}
 		}
-		result, err = submitProxiedStripeEnginePayment(ctx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, p.Token, chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = submitProxiedStripeEnginePayment(providerCtx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, p.Token, chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		cancel()
 	} else {
-		result, err = engine.CreateEnginePayment(ctx, target, params)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = engine.CreateEnginePayment(providerCtx, target, params)
+		cancel()
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		if history.Resends != 0 {

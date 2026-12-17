@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -36,7 +37,9 @@ func (h *CardSaleIntentHandler) executeNMIZeroVerify(
 ) intents.Outcome {
 	orderRef := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
 	if sessionProxy != nil {
-		ref, callErr := sessionProxy.Verify(ctx, orderRef, true)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		ref, callErr := sessionProxy.Verify(providerCtx, orderRef, true)
+		cancel()
 		if callErr != nil {
 			return h.handleNMIZeroVerifyError(ctx, in, p, checkoutRail, target, "", callErr)
 		}
@@ -56,7 +59,9 @@ func (h *CardSaleIntentHandler) executeNMIZeroVerify(
 		if p.Token == "" {
 			source.MethodRef = p.Instrument.RailMethodRef
 		}
-		ref, callErr := tokenProxy.WithSource(source).Verify(ctx, orderRef, true)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		ref, callErr := tokenProxy.WithSource(source).Verify(providerCtx, orderRef, true)
+		cancel()
 		if callErr != nil {
 			return h.handleNMIZeroVerifyError(ctx, in, p, checkoutRail, target, "", callErr)
 		}
@@ -84,7 +89,9 @@ func (h *CardSaleIntentHandler) executeNMIZeroVerify(
 		var err error
 		if p.DirectCard {
 			wantVault, wantBilling := intents.CardVaultID(in.ID), intents.CardBillingID(in.ID)
-			vaulted, err = vaultAdapter.CreateVaultedCardFromCard(ctx, target, wantVault, wantBilling, *newCardVault(p.Billing), directCard)
+			providerCtx, cancel := breakerProviderContext(ctx)
+			vaulted, err = vaultAdapter.CreateVaultedCardFromCard(providerCtx, target, wantVault, wantBilling, *newCardVault(p.Billing), directCard)
+			cancel()
 			if err == nil && vaulted.CustomerRef != wantVault {
 				if derr := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), vaulted.CustomerRef, h.Collector.now()); derr != nil {
 					h.Log.WarnContext(ctx, "queue unexpected direct-card vault removal", logx.Err(derr), "vault_id", vaulted.CustomerRef)
@@ -98,7 +105,9 @@ func (h *CardSaleIntentHandler) executeNMIZeroVerify(
 		} else {
 			vaultBilling := *newCardVault(p.Billing)
 			vaultBilling.PaymentToken = p.Token
-			vaulted, err = vaultAdapter.CreateVaultedCard(ctx, target, vaultBilling)
+			providerCtx, cancel := breakerProviderContext(ctx)
+			vaulted, err = vaultAdapter.CreateVaultedCard(providerCtx, target, vaultBilling)
+			cancel()
 		}
 		if err != nil {
 			return h.handleNMIZeroVerifyError(ctx, in, p, checkoutRail, target, "", err)
@@ -109,7 +118,9 @@ func (h *CardSaleIntentHandler) executeNMIZeroVerify(
 		}
 	}
 
-	ref, callErr := vaultAdapter.VerifyStoredCredential(ctx, target, vaultID, billingID, orderRef, true)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	ref, callErr := vaultAdapter.VerifyStoredCredential(providerCtx, target, vaultID, billingID, orderRef, true)
+	cancel()
 	if callErr != nil {
 		return h.handleNMIZeroVerifyError(ctx, in, p, checkoutRail, target, vaultID, callErr)
 	}
@@ -157,6 +168,9 @@ func (h *CardSaleIntentHandler) handleNMIZeroVerifyError(
 	}
 	duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
 	if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && !errors.Is(callErr, charge.ErrNotDispatched) && rails.RequiresVerification(callErr) {
+		if breakerProbe(ctx) != 0 {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(callErr))
+		}
 		return intents.Ambiguous("zero-amount verification outcome requires provider verification")
 	}
 	var refusal *rails.CardRefusal
@@ -335,11 +349,13 @@ func (h *CardSaleIntentHandler) submitStripeZeroVerify(ctx context.Context, in g
 	}
 
 	if proxied {
+		providerCtx, cancel := breakerProviderContext(ctx)
 		setiID, callErr := submitProxiedStripeZeroVerify(
-			ctx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry,
+			providerCtx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry,
 			h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports,
 			target, setupParams, p.Instrument, p.Token, p.CustodianBinding,
 		)
+		cancel()
 		if callErr != nil {
 			var refusal *rails.CardRefusal
 			if errors.As(callErr, &refusal) {
@@ -359,6 +375,9 @@ func (h *CardSaleIntentHandler) submitStripeZeroVerify(ctx context.Context, in g
 					return intents.Ambiguous("cannot retain setup refusal: " + perr.Error())
 				}
 				return h.complete(ctx, in, nil, intents.TerminalWithEvidence("provider refused the verification request", evidence))
+			}
+			if breakerProbe(ctx) != 0 {
+				recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(callErr))
 			}
 			return intents.Ambiguous("Stripe proxied setup outcome requires recovery: " + callErr.Error())
 		}
@@ -381,7 +400,9 @@ func (h *CardSaleIntentHandler) submitStripeZeroVerify(ctx context.Context, in g
 		return h.complete(ctx, in, &receipt, intents.Succeeded(nil))
 	}
 
-	setup, callErr := setupAdapter.ConfirmCardSetup(ctx, target, setupParams, setupParams.MethodRef)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	setup, callErr := setupAdapter.ConfirmCardSetup(providerCtx, target, setupParams, setupParams.MethodRef)
+	cancel()
 	if callErr != nil {
 		var refusal *rails.CardRefusal
 		if errors.As(callErr, &refusal) {
@@ -401,6 +422,9 @@ func (h *CardSaleIntentHandler) submitStripeZeroVerify(ctx context.Context, in g
 				return intents.Ambiguous("cannot retain setup refusal: " + perr.Error())
 			}
 			return h.complete(ctx, in, nil, intents.TerminalWithEvidence("provider refused the verification request", evidence))
+		}
+		if breakerProbe(ctx) != 0 {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(callErr))
 		}
 		return intents.Ambiguous("Stripe setup outcome requires provider readback")
 	}

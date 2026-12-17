@@ -1602,6 +1602,9 @@ func (h *CardSaleIntentHandler) completeSaleRefusal(ctx context.Context, d *db.D
 	if intermediate {
 		return nil
 	}
+	if evidenceText(evidence, "not_executed_code") == intents.NonexecutionPSPUnavailable {
+		return errNoPSPFailover
+	}
 	failure := invoiceFailure(in.Rail, evidence)
 	if p.CheckoutSessionID != uuid.Nil {
 		return h.Collector.sessions.Declined(ctx, d, p.CheckoutSessionID, in.ID, failure)

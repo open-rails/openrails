@@ -51,11 +51,28 @@ func saleFailoverCtxFrom(ctx context.Context) (saleFailoverCtx, bool) {
 	return v, ok
 }
 
+const probeUnavailable = "PSP recovery probe unavailable"
+
+var errNoPSPFailover = errors.New(probeUnavailable)
+
 type breakerProbeKey struct{}
 
+type dispatchProbe struct {
+	token    uint64
+	deadline time.Time
+	config   psphealth.BreakerConfig
+}
+
 func breakerProbe(ctx context.Context) uint64 {
-	token, _ := ctx.Value(breakerProbeKey{}).(uint64)
-	return token
+	probe, _ := ctx.Value(breakerProbeKey{}).(dispatchProbe)
+	return probe.token
+}
+
+func breakerProviderContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if probe, ok := ctx.Value(breakerProbeKey{}).(dispatchProbe); ok {
+		return context.WithDeadline(ctx, probe.deadline)
+	}
+	return ctx, func() {}
 }
 
 func beginBreakerDispatch(ctx context.Context, b *psphealth.Breaker, d *db.DB, in gen.BillingAction, recovery bool) (context.Context, func(), bool) {
@@ -67,14 +84,12 @@ func beginBreakerDispatch(ctx context.Context, b *psphealth.Breaker, d *db.DB, i
 	if err != nil {
 		return ctx, func() {}, false
 	}
-	probeCtx, cancel := b.ProbeContext(ctx)
-	allowed, _, token := b.AllowDispatch(probeCtx, in.MerchantID, psp, cfg, recovery)
+	deadline := b.ProbeDispatchDeadline()
+	allowed, _, token := b.AllowDispatch(ctx, in.MerchantID, psp, cfg, recovery)
 	if token == 0 {
-		cancel()
 		return ctx, func() {}, allowed
 	}
-	return context.WithValue(probeCtx, breakerProbeKey{}, token), func() {
-		cancel()
+	return context.WithValue(ctx, breakerProbeKey{}, dispatchProbe{token, deadline, cfg}), func() {
 		b.ReleaseProbe(in.MerchantID, psp, token)
 	}, true
 }
@@ -118,6 +133,10 @@ func recordBreakerSuccess(ctx context.Context, breaker *psphealth.Breaker, merch
 
 func recordBreakerFailure(ctx context.Context, breaker *psphealth.Breaker, d *db.DB, merchantID, pspID uuid.UUID, probeToken uint64, immediateOpen bool) {
 	if breaker == nil || merchantID == uuid.Nil || pspID == uuid.Nil {
+		return
+	}
+	if probe, ok := ctx.Value(breakerProbeKey{}).(dispatchProbe); ok {
+		breaker.RecordFailure(ctx, merchantID, pspID, probe.config, probeToken, immediateOpen)
 		return
 	}
 	cfg, err := failoverBreakerConfig(ctx, d)
@@ -217,7 +236,7 @@ func canCascadeSaleEvidence(rail string, evidence map[string]any, policy decline
 	}
 	if evidence["not_executed"] == true {
 		code := evidenceText(evidence, "not_executed_code")
-		if code == "not_dispatched" {
+		if code == "not_dispatched" || code == intents.NonexecutionPSPUnavailable {
 			return true, billing.AttemptCertaintyPreDispatchRefused
 		}
 		return false, billing.AttemptCertaintyUnknown

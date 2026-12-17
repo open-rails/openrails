@@ -317,8 +317,10 @@ func (s *blockingSharedStore) ProbeDeadline(ctx context.Context, _ string) (time
 		return time.Time{}, ctx.Err()
 	}
 }
-func (*blockingSharedStore) OpenProbeCircuit(context.Context, string, time.Time)      {}
-func (*blockingSharedStore) CompleteProbe(context.Context, string, string, time.Time) {}
+func (*blockingSharedStore) OpenProbeCircuit(context.Context, string, time.Time) bool { return false }
+func (*blockingSharedStore) CompleteProbe(context.Context, string, string, time.Time) bool {
+	return false
+}
 func (*blockingSharedStore) AcquireProbe(context.Context, string, string, time.Duration) bool {
 	return false
 }
@@ -412,6 +414,83 @@ func TestBreakerSharedStoreConvergence(t *testing.T) {
 		require.False(t, ok)
 		require.Equal(t, StateOpen, state)
 		require.True(t, podB.Status(t.Context(), merchantID, pspID).OpenUntil.Equal(podA.Status(t.Context(), merchantID, pspID).OpenUntil))
+	})
+
+	t.Run("a replica observes recovery without polling after its own open", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 1234, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		a := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+
+		a.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+		ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.True(t, ok)
+		b.RecordSuccess(t.Context(), merchant, psp, token)
+
+		ok, state, token := a.AllowDispatch(t.Context(), merchant, psp, cfg, false)
+		require.True(t, ok)
+		require.Equal(t, StateClosed, state)
+		require.Zero(t, token)
+	})
+
+	t.Run("remote recovery closes a shorter open cycle after local recovery", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		a := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+		ctx := t.Context()
+
+		a.RecordFailure(ctx, merchant, psp, cfg, 0, true)
+		ok, _, token := a.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		a.RecordFailure(ctx, merchant, psp, cfg, token, false)
+
+		clock.Advance(5 * time.Second)
+		ok, _, token = a.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		a.RecordSuccess(ctx, merchant, psp, token)
+
+		clock.Advance(5 * time.Second)
+		a.RecordFailure(ctx, merchant, psp, cfg, 0, true)
+		clock.Advance(5 * time.Second)
+		ok, _, token = b.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		b.RecordSuccess(ctx, merchant, psp, token)
+
+		ok, state, token := a.AllowDispatch(ctx, merchant, psp, cfg, false)
+		require.Equal(t, StateClosed, state)
+		require.True(t, ok)
+		require.Zero(t, token)
+	})
+
+	t.Run("a longer shared deadline preserves an in-flight probe", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 1234, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+		key := (pspKey{merchant, psp}).storeKey()
+
+		b.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+		ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.True(t, ok)
+		shared.OpenProbeCircuit(t.Context(), key, clock.Now().Add(cfg.Cooldown+time.Second))
+		ok, _, _ = b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.False(t, ok)
+		require.True(t, b.Status(t.Context(), merchant, psp).ProbeInFlight)
+
+		b.RecordSuccess(t.Context(), merchant, psp, token)
+		deadline, err := shared.ProbeDeadline(t.Context(), key)
+		require.NoError(t, err)
+		require.True(t, deadline.IsZero())
+		require.Equal(t, StateClosed, b.Status(t.Context(), merchant, psp).State)
 	})
 
 	t.Run("hung shared store refuses dispatch within opTimeout", func(t *testing.T) {

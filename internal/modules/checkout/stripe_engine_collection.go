@@ -47,7 +47,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context,
 	}
 	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
 	if !allowed {
-		return intents.Parked("PSP recovery probe unavailable")
+		return h.completeNotExecuted(ctx, in, p, intents.NonexecutionPSPUnavailable, probeUnavailable)
 	}
 	defer releaseProbe()
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
@@ -75,13 +75,18 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	existing, found, err := engine.ReadEngineRenewal(ctx, target, params)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	existing, found, err := engine.ReadEngineRenewal(providerCtx, target, params)
+	cancel()
 	if existing.PaymentIntentID != "" {
 		if retainErr := intents.NewStore(h.DB).RetainCollectionCandidate(ctx, in, intents.CollectionCandidate{TransactionID: existing.PaymentIntentID}); retainErr != nil {
 			return intents.Ambiguous("retain existing Stripe renewal: " + retainErr.Error())
 		}
 	}
 	if err != nil {
+		if breakerProbe(ctx) != 0 {
+			recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
+		}
 		return h.unresolved(ctx, in, p, "Stripe renewal history cannot authorize a charge: "+err.Error())
 	}
 	if found {
@@ -120,9 +125,13 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 				networkTokenID = models.DerefStr(row.NetworkTokenID)
 			}
 		}
-		result, err = submitProxiedStripeEnginePayment(ctx, h.Resolver.Custodians, h.Resolver.Rails, h.Config, h.DB, h.Resolver.CustodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = submitProxiedStripeEnginePayment(providerCtx, h.Resolver.Custodians, h.Resolver.Rails, h.Config, h.DB, h.Resolver.CustodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+		cancel()
 	} else {
-		result, err = engine.CreateEnginePayment(ctx, target, params)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = engine.CreateEnginePayment(providerCtx, target, params)
+		cancel()
 	}
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())

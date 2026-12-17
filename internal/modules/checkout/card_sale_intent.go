@@ -126,7 +126,6 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	var directCard *cardguard.Card
 	if p.DirectCard {
 		directCard = cardguard.CardFrom(ctx)
-		defer directCard.Zero()
 		if !config.DirectCardEnabled(h.Collector.deps.effectiveConfig()) {
 			return h.complete(ctx, in, nil, intents.TerminalWithEvidence(payments.ErrDirectCardNotEnabled.Error(), map[string]any{"not_executed": true}))
 		}
@@ -215,7 +214,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	}
 	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Collector.Breaker(), h.database(), in, p.RecoveryProbe)
 	if !allowed {
-		return intents.Parked("PSP recovery probe unavailable")
+		return h.skipUnavailableSalePSP(ctx, in, p)
 	}
 	defer releaseProbe()
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
@@ -259,7 +258,9 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			saleParams.Billing = newCardVault(p.Billing)
 		}
 	}
-	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	response, callErr := checkoutRail.SubmitCardSale(providerCtx, target, saleParams)
+	cancel()
 	if callErr != nil {
 		if errors.Is(callErr, rails.ErrCredentialsRejected) && !rails.RequiresVerification(callErr) {
 			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), true)
@@ -364,6 +365,15 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	return h.collect(ctx, in, response.TransactionID)
 }
 
+func (h *CardSaleIntentHandler) skipUnavailableSalePSP(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) intents.Outcome {
+	if len(p.FailoverRoutes) == 0 {
+		return intents.Parked(probeUnavailable)
+	}
+	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(probeUnavailable, map[string]any{
+		"not_executed": true, "not_executed_code": intents.NonexecutionPSPUnavailable,
+	}))
+}
+
 func (h *CardSaleIntentHandler) saleCredentialsRefused(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) intents.Outcome {
 	const reason = "NMI sale refused credentials"
 	if !p.NewCard {
@@ -379,8 +389,10 @@ func (h *CardSaleIntentHandler) saleCredentialsRefused(ctx context.Context, in g
 // through the custodian's NMI proxy: the customer-present storing charge of the
 // subscription the invoice opens.
 func (h *CardSaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, proxy *proxyChargeBridge, minor moneyutil.Cents) intents.Outcome {
-	result, refusal, err := proxy.ChargeInitialRecurring(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
+	providerCtx, cancel := breakerProviderContext(ctx)
+	result, refusal, err := proxy.ChargeInitialRecurring(providerCtx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
+	cancel()
 	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
@@ -391,8 +403,10 @@ func (h *CardSaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen
 	if p.Token == "" {
 		source.MethodRef = p.Instrument.RailMethodRef
 	}
-	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
+	providerCtx, cancel := breakerProviderContext(ctx)
+	result, refusal, err := proxy.WithSource(source).Sale(providerCtx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
+	cancel()
 	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
@@ -486,8 +500,9 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 	var submitted bool
 	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.database().NewWithPgxTx(tx)
-		if p.InvoiceID != uuid.Nil && !p.NewCard && !p.ZeroVerify() {
-			q := d.Gen(ctx)
+		budgeted := p.InvoiceID != uuid.Nil && !p.NewCard && !p.ZeroVerify()
+		q := d.Gen(ctx)
+		if budgeted {
 			customer, err := uuid.Parse(p.UserID)
 			if err != nil {
 				return err
@@ -498,9 +513,6 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 			if _, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID}); err != nil {
 				return err
 			}
-			if err := checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.Collector.now()); err != nil {
-				return err
-			}
 		}
 		store := intents.NewStore(d)
 		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().UTC().Format(time.RFC3339Nano)); err != nil {
@@ -508,7 +520,10 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 		}
 		var err error
 		submitted, err = store.RecordProgressIfAbsent(ctx, in.ID, "sale_submitted", true)
-		return err
+		if err != nil || !submitted || !budgeted {
+			return err
+		}
+		return checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.Collector.now())
 	})
 	if _, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true})), false
@@ -561,7 +576,7 @@ func (h *CardSaleIntentHandler) executeStripeSale(ctx context.Context, in gen.Bi
 	}
 	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Collector.Breaker(), h.database(), in, p.RecoveryProbe)
 	if !allowed {
-		return intents.Parked("PSP recovery probe unavailable")
+		return h.skipUnavailableSalePSP(ctx, in, p)
 	}
 	defer releaseProbe()
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
@@ -1093,6 +1108,9 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil
 	})
+	if errors.Is(err, errNoPSPFailover) {
+		return intents.Parked(probeUnavailable)
+	}
 	if err != nil {
 		return intents.Ambiguous("sale receipt retained; local completion pending: " + err.Error())
 	}
