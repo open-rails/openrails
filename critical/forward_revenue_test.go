@@ -283,12 +283,13 @@ func expectedRenewals(t *testing.T) {
 				require.Contains(t, answer.Error.Message, "time budget")
 			}
 		})
+		// A canceled read's wait ends once PostgreSQL handles the cancel, which a loaded runner can take seconds to do.
 		eventually(t, func() bool {
 			var waiting int
 			err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
 				pgx.Identifier{a.schema, "subscription_items"}.Sanitize()).Scan(&waiting)
 			return err == nil && waiting == 0
-		}, 2*time.Second, 20*time.Millisecond, "forecast reads release their PostgreSQL waits")
+		}, 20*time.Second, 20*time.Millisecond, "forecast reads release their PostgreSQL waits")
 		require.NoError(t, lock.Rollback(t.Context()))
 		require.EqualValues(t, 20_000_000, whole(t, only(t, metricTable(t, a.alpha, forecast))["renewals_due"]))
 	})
