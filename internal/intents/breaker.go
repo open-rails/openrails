@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -97,16 +96,6 @@ func isReversibleStripeCancel(in gen.BillingAction) bool {
 // approval).
 func WaitsOnArmingForImmediateDelete(in gen.BillingAction) bool {
 	return !isAcceptedCustomerCancel(in) && !isChargebackStop(in) && !isApprovedDestructiveAction(in)
-}
-
-// ArmedIntentTypes returns the types destructive arming holds, sorted.
-func ArmedIntentTypes() []string {
-	out := make([]string, 0, len(armedIntentTypes))
-	for t := range armedIntentTypes {
-		out = append(out, t)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // spentAtAdmission reports a write whose action the breaker counted when it

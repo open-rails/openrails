@@ -122,14 +122,3 @@ func InvoiceCollectionRetryKeyValid(invoiceID uuid.UUID, key string) bool {
 	decoded, err := hex.DecodeString(encoded)
 	return err == nil && len(decoded) == 16 && encoded == strings.ToLower(encoded)
 }
-
-// IsInvoiceCollectionKey reports whether key was made for an invoice collection.
-func IsInvoiceCollectionKey(key string) bool {
-	return strings.HasPrefix(key, TypeInvoiceCollection+":")
-}
-
-// InvoiceCollectionKeyValid reports whether key is a collection key of the
-// customer's invoice: the customer's own payment or a merchant retry.
-func InvoiceCollectionKeyValid(customer, invoice uuid.UUID, key string) bool {
-	return customer != uuid.Nil && (payments.CustomerPaymentKeyValid(TypeInvoiceCollection, customer, key) || InvoiceCollectionRetryKeyValid(invoice, key))
-}

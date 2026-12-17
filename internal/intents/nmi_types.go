@@ -63,10 +63,6 @@ func AcceptedNMIDeleteTarget(in gen.BillingAction) (NMIDeletePayload, error) {
 	return target, nil
 }
 
-func acceptedNMIDeleteTarget(in gen.BillingAction) (NMIDeletePayload, error) {
-	return AcceptedNMIDeleteTarget(in)
-}
-
 // TypeNMISchedulePause pauses or resumes an NMI schedule.
 const TypeNMISchedulePause = "nmi_schedule_pause"
 

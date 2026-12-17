@@ -178,7 +178,7 @@ func TestFilterDiscountedOptionsExcludesFixedProviderRailsOnVariableShipping(t *
 		{PSPID: uuid.New(), Rail: string(models.RailSolana)},
 	}
 	// When variable shipping applies (shippingAmount > 0), CCBill FlexForm and recurring Solana are filtered out.
-	filtered := FilterDiscountedOptions(opts, true, []*models.Price{recurringPrice})
+	filtered := FilterInvoiceOptions(opts, OptionFilter{Discounted: true}, []*models.Price{recurringPrice})
 	require.Len(t, filtered, 2)
 	for _, o := range filtered {
 		require.NotEqual(t, string(models.RailCCBill), o.Rail)

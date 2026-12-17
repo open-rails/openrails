@@ -195,7 +195,7 @@ func TestObligationDerivedStripeOperationIDs(t *testing.T) {
 	require.ErrorContains(t, err, "does not name its obligation")
 }
 
-func TestCollectedReceiptValidateStripeInvoiceCollectionBothFamilies(t *testing.T) {
+func TestCollectedReceiptValidateStripeInvoiceCollectionEngineReceipt(t *testing.T) {
 	mandate := &charge.Mandate{
 		ID:                   uuid.New(),
 		Kind:                 charge.AgreementUnscheduled,
@@ -217,39 +217,14 @@ func TestCollectedReceiptValidateStripeInvoiceCollectionBothFamilies(t *testing.
 		CustomerID:      p.CustomerID,
 		OperationID:     in.ID,
 	}
-	legacyReceipt := &rails.StripeCollectionReceipt{
-		InvoiceID:             "in_legacy123",
-		Status:                "paid",
-		CustomerID:            "cus_usage123",
-		PaymentMethodID:       "pm_invoice123",
-		AmountPaid:            int64(p.AmountMinor),
-		Currency:              p.Currency,
-		ChargeID:              "ch_legacy123",
-		PaymentIntentID:       "pi_legacy123",
-		CollectionKey:         in.ID.String(),
-		ChargedAmount:         int64(p.AmountMinor),
-		ChargeCurrency:        p.Currency,
-		ChargeCustomerID:      "cus_usage123",
-		ChargePaid:            true,
-		ChargeCaptured:        true,
-		ChargeStatus:          "succeeded",
-		ChargeInvoiceID:       "in_legacy123",
-		ChargePaymentIntentID: "pi_legacy123",
-	}
 
 	rEngine := CollectedReceipt{data: collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, StripeEngine: engineReceipt}}
 	require.NoError(t, rEngine.Validate(in))
 	require.Equal(t, "ch_usage123", rEngine.TransactionID())
 	require.Equal(t, "pi_usage123", rEngine.StripeEnginePaymentIntentID())
-	require.Empty(t, rEngine.ExternalInvoiceID())
 
-	rLegacy := CollectedReceipt{data: collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, Stripe: legacyReceipt}}
-	require.NoError(t, rLegacy.Validate(in))
-	require.Equal(t, "ch_legacy123", rLegacy.TransactionID())
-	require.Equal(t, "in_legacy123", rLegacy.ExternalInvoiceID())
-
-	rBoth := CollectedReceipt{data: collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, StripeEngine: engineReceipt, Stripe: legacyReceipt}}
-	require.Error(t, rBoth.Validate(in))
+	rEmpty := CollectedReceipt{data: collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding}}
+	require.Error(t, rEmpty.Validate(in))
 }
 
 func TestLoadStripeRecurringDeclineInvoiceCollection(t *testing.T) {

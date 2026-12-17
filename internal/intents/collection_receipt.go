@@ -45,13 +45,12 @@ type receiptBinding struct {
 	PayloadSHA256 string    `json:"payload_sha256"`
 }
 type collectedReceipt struct {
-	Version      int                            `json:"version"`
-	Family       string                         `json:"family"`
-	Binding      receiptBinding                 `json:"binding"`
-	NMI          *rails.SaleEvidence            `json:"nmi,omitempty"`
-	Stripe       *rails.StripeCollectionReceipt `json:"stripe,omitempty"`
-	StripeEngine *rails.EngineReceipt           `json:"stripe_engine,omitempty"`
-	StripeSetup  *rails.EngineSetupReceipt      `json:"stripe_setup,omitempty"`
+	Version      int                       `json:"version"`
+	Family       string                    `json:"family"`
+	Binding      receiptBinding            `json:"binding"`
+	NMI          *rails.SaleEvidence       `json:"nmi,omitempty"`
+	StripeEngine *rails.EngineReceipt      `json:"stripe_engine,omitempty"`
+	StripeSetup  *rails.EngineSetupReceipt `json:"stripe_setup,omitempty"`
 }
 
 // Each kind decodes its own accepted payload. These private expected fields
@@ -191,34 +190,6 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingAction, railReg
 	return receipt, true, receipt.Validate(in)
 }
 
-// ReadStripeCollectionReceipt resolves the accepted Stripe account through the
-// rail registry and reads back the collected invoice receipt. It never accepts
-// caller-supplied amount/customer terms or a boolean settled verdict.
-func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
-	binding, err := collectionBinding(in)
-	if err != nil {
-		return CollectedReceipt{}, false, err
-	}
-	p, _ := decodeCollectedTerms(in)
-	if p.Rail != "stripe" {
-		return CollectedReceipt{}, false, errors.New("Stripe receipt reader does not match accepted provider account")
-	}
-	target, err := intentPSPTarget(in)
-	if err != nil {
-		return CollectedReceipt{}, false, err
-	}
-	provider, ok := rails.As[rails.CollectionAdapterProvider](railReg, models.RailStripe)
-	if !ok {
-		return CollectedReceipt{}, false, errors.New("Stripe collection adapter is not configured")
-	}
-	read, found, err := provider.ReadCollectionReceipt(ctx, target, rails.CollectionReceiptQuery{Reference: reference})
-	if err != nil || !found || read.Stripe == nil {
-		return CollectedReceipt{}, found, err
-	}
-	receipt := CollectedReceipt{collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, Stripe: read.Stripe}}
-	return receipt, true, receipt.Validate(in)
-}
-
 func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
@@ -230,7 +201,7 @@ func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 	p, _ := decodeCollectedTerms(in)
 	if p.Rail == "stripe" {
 		if in.IntentType == payments.TypeCardSale && p.ZeroVerify {
-			if r.data.StripeSetup == nil || r.data.StripeEngine != nil || r.data.Stripe != nil || r.data.NMI != nil {
+			if r.data.StripeSetup == nil || r.data.StripeEngine != nil || r.data.NMI != nil {
 				return errors.New("qualified setup receipt has wrong provider family")
 			}
 			setupParams, proxied, err := StripeSetupParams(in)
@@ -239,34 +210,16 @@ func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 			}
 			return r.data.StripeSetup.Matches(setupParams, proxied)
 		}
-		if in.IntentType == subscriptions.TypeInitialMembership || in.IntentType == subscriptions.TypeSubscriptionCollection || in.IntentType == payments.TypeCardSale || (in.IntentType == TypeInvoiceCollection && r.data.StripeEngine != nil) {
-			if r.data.StripeEngine == nil || r.data.StripeSetup != nil || r.data.Stripe != nil || r.data.NMI != nil {
-				return errors.New("qualified engine receipt has wrong provider family")
-			}
-			params, err := StripeEngineParams(in)
-			if err != nil {
-				return err
-			}
-			return r.data.StripeEngine.Matches(params)
+		if r.data.StripeEngine == nil || r.data.StripeSetup != nil || r.data.NMI != nil {
+			return errors.New("qualified engine receipt has wrong provider family")
 		}
-		if r.data.Stripe == nil || r.data.NMI != nil || r.data.StripeEngine != nil || r.data.StripeSetup != nil {
-			return errors.New("qualified collection receipt has wrong provider family")
-		}
-		facts := r.data.Stripe
-		if err := facts.MatchesOperation(in.ID.String(), p.AmountMinor, p.Currency); err != nil {
+		params, err := StripeEngineParams(in)
+		if err != nil {
 			return err
 		}
-		if facts.ChargeID == "" || !facts.ChargePaid || !facts.ChargeCaptured || facts.ChargeStatus != "succeeded" || facts.ChargedAmount != int64(p.AmountMinor) || facts.ChargeCurrency != p.Currency || facts.ChargeCustomerID != p.ProviderCustomerRef {
-			return errors.New("Stripe captured charge does not match frozen collection")
-		}
-		if facts.ChargePaymentIntentID != facts.PaymentIntentID || facts.ChargeInvoiceID != facts.InvoiceID {
-			return errors.New("captured Stripe charge is not linked to this collection's Stripe invoice")
-		}
-		if facts.InvoiceID == "" || facts.CustomerID != p.ProviderCustomerRef || facts.PaymentMethodID != p.Instrument.RailMethodRef {
-			return errors.New("Stripe receipt does not match frozen customer and payment method")
-		}
+		return r.data.StripeEngine.Matches(params)
 	} else {
-		if r.data.NMI == nil || r.data.Stripe != nil || r.data.StripeEngine != nil || r.data.StripeSetup != nil {
+		if r.data.NMI == nil || r.data.StripeEngine != nil || r.data.StripeSetup != nil {
 			return errors.New("qualified collection receipt has wrong provider family")
 		}
 		facts := r.data.NMI
@@ -326,15 +279,6 @@ func (r CollectedReceipt) TransactionID() string {
 	}
 	if r.data.NMI != nil {
 		return r.data.NMI.TransactionID
-	}
-	if s := r.data.Stripe; s != nil {
-		return s.ChargeID
-	}
-	return ""
-}
-func (r CollectedReceipt) ExternalInvoiceID() string {
-	if r.data.Stripe != nil {
-		return r.data.Stripe.InvoiceID
 	}
 	return ""
 }
@@ -480,8 +424,7 @@ func canonicalReceiptJSON(raw []byte) ([]byte, error) {
 const collectionCandidateKey = "collection_candidate"
 
 type CollectionCandidate struct {
-	TransactionID     string `json:"transaction_id"`
-	ExternalInvoiceID string `json:"external_invoice_id,omitempty"`
+	TransactionID string `json:"transaction_id"`
 }
 
 // RetainCollectionCandidate preserves a possible provider object, not proof of

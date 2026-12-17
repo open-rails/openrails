@@ -92,9 +92,6 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 		evidence["transaction_id"] = receipt.TransactionID()
 		evidence["rail"] = current.Rail
 		evidence["verified_existing"] = true
-		if invoice := receipt.ExternalInvoiceID(); invoice != "" {
-			evidence["external_invoice_id"] = invoice
-		}
 		evidence[qualifiedReceiptKey] = receipt.data
 	} else {
 		if found {

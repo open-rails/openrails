@@ -268,13 +268,6 @@ func FilterInvoiceOptions(options []InvoiceOption, filter OptionFilter, prices [
 	return filtered
 }
 
-// FilterDiscountedOptions removes fixed-amount provider options (CCBill
-// FlexForm and recurring Solana plans) that cannot collect a discounted or
-// variable-shipping total.
-func FilterDiscountedOptions(options []InvoiceOption, discounted bool, prices []*models.Price) []InvoiceOption {
-	return FilterInvoiceOptions(options, OptionFilter{Discounted: discounted}, prices)
-}
-
 // CustomerInvoiceOptions adds saved platform cards with active reuse consent on
 // an offered NMI account. Changing custody for new cards does not move these cards.
 func (s *Collector) CustomerInvoiceOptions(ctx context.Context, customer uuid.UUID, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {

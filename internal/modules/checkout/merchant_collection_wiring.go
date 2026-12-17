@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -123,15 +122,14 @@ func (a *railCollectionAdapter) Prepare(ctx context.Context, method gen.BillingP
 			return ChargeResult{}, err
 		}
 		return ChargeResult{
-			Rail:              res.Rail,
-			TransactionID:     res.TransactionID,
-			ExternalInvoiceID: res.ExternalInvoiceID,
-			Declined:          res.Declined,
-			FailureCode:       res.FailureCode,
-			FailureMessage:    res.FailureMessage,
-			Advice:            res.Advice,
-			NetworkAdvice:     res.NetworkAdvice,
-			IssuerCode:        res.IssuerCode,
+			Rail:           res.Rail,
+			TransactionID:  res.TransactionID,
+			Declined:       res.Declined,
+			FailureCode:    res.FailureCode,
+			FailureMessage: res.FailureMessage,
+			Advice:         res.Advice,
+			NetworkAdvice:  res.NetworkAdvice,
+			IssuerCode:     res.IssuerCode,
 		}, nil
 	}, nil
 }
@@ -366,35 +364,31 @@ func (b *MerchantCollectionAdapterBuilder) ConfirmCollectionNotExecuted(ctx cont
 	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return errors.New("operation has no accepted provider account")
 	}
-	provider, ok := rails.As[rails.CollectionAdapterProvider](b.Rails, models.Rail(p.Rail))
-	if !ok {
-		return fmt.Errorf("collection adapter for rail %s is unavailable", p.Rail)
-	}
 	target := rails.PSPTarget{
 		MerchantID: billing.MerchantID(in.MerchantID),
 		ID:         *in.PspID,
 		Rail:       models.Rail(p.Rail),
 	}
 	if p.Rail == string(models.RailStripe) {
-		if isStripeEngineCollection(in) {
-			engine, ok := rails.As[rails.CardEngineAdapter](b.Rails, models.RailStripe)
-			if !ok {
-				return errors.New("Stripe engine adapter is unavailable")
-			}
-			params, err := intents.StripeEngineParams(in)
-			if err != nil {
-				return err
-			}
-			result, found, err := engine.ReadEnginePayment(ctx, target, params, "")
-			if err != nil {
-				return err
-			}
-			if found {
-				return fmt.Errorf("Stripe holds PaymentIntent %s for this collection; resolve with its receipt or wait for verification", result.PaymentIntentID)
-			}
-			return nil
+		engine, ok := rails.As[rails.CardEngineAdapter](b.Rails, models.RailStripe)
+		if !ok {
+			return errors.New("Stripe engine adapter is unavailable")
 		}
-		return provider.ConfirmCollectionNotExecuted(ctx, target, p.ProviderCustomerRef, in.ID.String(), rails.CollectionReceiptQuery{})
+		params, err := intents.StripeEngineParams(in)
+		if err != nil {
+			return err
+		}
+		result, found, err := engine.ReadEnginePayment(ctx, target, params, "")
+		if err != nil {
+			return err
+		}
+		if found {
+			return fmt.Errorf("Stripe holds PaymentIntent %s for this collection; resolve with its receipt or wait for verification", result.PaymentIntentID)
+		}
+		return nil
+	}
+	if _, ok := rails.As[rails.CollectionAdapterProvider](b.Rails, models.Rail(p.Rail)); !ok {
+		return fmt.Errorf("collection adapter for rail %s is unavailable", p.Rail)
 	}
 	receipt, found, err := b.ReadCollectionReceipt(ctx, in, "")
 	if errors.Is(err, rails.ErrReceiptMismatch) {
@@ -418,9 +412,6 @@ func (b *MerchantCollectionAdapterBuilder) ReadCollectionReceipt(ctx context.Con
 	}
 	if p.Rail != string(models.RailStripe) {
 		return intents.ReadNMICollectionReceipt(ctx, in, b.Rails, reference)
-	}
-	if strings.HasPrefix(strings.TrimSpace(reference), "in_") {
-		return intents.ReadStripeCollectionReceipt(ctx, in, b.Rails, reference)
 	}
 	return intents.ReadStripeEngineReceipt(ctx, in, b.Rails, reference)
 }

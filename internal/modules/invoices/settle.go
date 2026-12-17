@@ -80,13 +80,6 @@ type Enrolled struct {
 	PriceID *uuid.UUID
 }
 
-// ProviderBills reports a first payment that opened a subscription its
-// provider bills whether or not OpenRails records it (a CCBill sale): it
-// lands beside what the customer holds, and the duplicate finding takes over.
-func (c *Charge) ProviderBills() bool {
-	return c != nil && c.Enrolled != nil && models.ProviderCollectionPolicy(c.Rail) != models.CollectionPolicyEngine
-}
-
 // lineage is the agreement references the charge leaves on the card.
 func (c *Charge) lineage() *paycharge.Mandate {
 	if c.Cites != nil {
@@ -463,161 +456,210 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 	return s.Memberships.AdoptPurchaseCard(ctx, d, card)
 }
 
+// LineKind classifies how a paid invoice line is fulfilled.
+type LineKind int
+
+const (
+	lineKindAccess LineKind = iota
+	lineKindInstallment
+	lineKindTrueup
+	lineKindRecurring
+	lineKindCredit
+)
+
+func classifyLineKind(line gen.BillingInvoiceLine) LineKind {
+	if line.Source != nil {
+		switch *line.Source {
+		case commits.LineSourceInstallment:
+			return lineKindInstallment
+		case commits.LineSourceTrueup:
+			return lineKindTrueup
+		}
+	}
+	if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
+		return lineKindRecurring
+	}
+	if hasCreditGrant(line) {
+		return lineKindCredit
+	}
+	return lineKindAccess
+}
+
+func hasCreditGrant(line gen.BillingInvoiceLine) bool {
+	return len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null"
+}
+
 // fulfil delivers one paid line: a subscription for a recurring line, a
 // wallet grant for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
 func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
-	if line.Source != nil {
-		switch *line.Source {
-		case commits.LineSourceInstallment:
-			var paymentID *uuid.UUID
-			if charge != nil && charge.PaymentID != uuid.Nil {
-				id := charge.PaymentID
-				paymentID = &id
-			}
-			return commits.SettleInstallmentLine(ctx, d, invoice.BillingInvoice, line, paymentID, now, s.Clock)
-		case commits.LineSourceTrueup:
-			svc, err := commits.SettleTrueupLine(ctx, d, invoice.BillingInvoice, line, now)
-			if err != nil {
-				return err
-			}
-			if svc != nil {
-				services[line.ID] = *svc
-			}
-			return nil
+	switch classifyLineKind(line) {
+	case lineKindInstallment:
+		return s.fulfilInstallment(ctx, d, invoice, line, charge, now)
+	case lineKindTrueup:
+		return s.fulfilTrueup(ctx, d, invoice, line, services, now)
+	case lineKindRecurring:
+		if err := s.fulfilRecurring(ctx, d, invoice, line, charge, own, services, now); err != nil {
+			return err
 		}
+		if hasCreditGrant(line) {
+			return s.fulfilCreditGrant(ctx, d, line, charge, now)
+		}
+		return nil
+	case lineKindCredit:
+		return s.fulfilCreditGrant(ctx, d, line, charge, now)
+	default:
+		return s.fulfilAccess(ctx, d, invoice, line, charge)
+	}
+}
+
+func (s *Service) fulfilInstallment(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, now time.Time) error {
+	var paymentID *uuid.UUID
+	if charge != nil && charge.PaymentID != uuid.Nil {
+		id := charge.PaymentID
+		paymentID = &id
+	}
+	return commits.SettleInstallmentLine(ctx, d, invoice.BillingInvoice, line, paymentID, now, s.Clock)
+}
+
+func (s *Service) fulfilTrueup(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
+	svc, err := commits.SettleTrueupLine(ctx, d, invoice.BillingInvoice, line, now)
+	if err != nil {
+		return err
+	}
+	if svc != nil {
+		services[line.ID] = *svc
+	}
+	return nil
+}
+
+func (s *Service) fulfilCreditGrant(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, charge *Charge, now time.Time) error {
+	if charge == nil {
+		return errors.New("a credit line needs its charge")
+	}
+	return fundCreditLine(ctx, d, line, charge.PaymentID, now, s.Clock)
+}
+
+func (s *Service) fulfilRecurring(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
+	if charge == nil || s.Memberships == nil {
+		return errors.New("a recurring line needs its charge and the membership service")
+	}
+	end, err := recurringFirstPeriodEnd(line, now)
+	if err != nil {
+		return err
+	}
+	terms := subscriptions.InitialMembershipTerms{
+		Rail: models.Rail(charge.Rail), CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: uuidutil.NewV7(), CustomerID: invoice.CustomerID, PSPID: charge.PSPID,
+		ProductID: models.DerefUUID(line.ProductID), PriceID: models.DerefUUID(line.PriceID), PaymentMethodID: charge.PaymentMethodID, OwnCard: own, ProductName: line.Description,
+		RecurringAmount: line.Amount, Currency: invoice.Currency, AccessDurationHours: intPtr(line.AccessDurationHours), ProviderAccessDefault: line.ProviderAccessDefault,
+		RecurringIntervalHours: intPtr(line.BillingIntervalHours),
+		AcceptedAt:             now, PeriodStart: now, PeriodEnd: end, Quantity: models.DerefIntPtr(line.Quantity),
+	}
+	if line.BillingIntervalMonths != nil {
+		terms.RecurringIntervalMonths, terms.CalendarAnchor = intPtr(line.BillingIntervalMonths), &now
+		terms.CalendarAccessDefault = line.AccessDurationHours == nil
+		if terms.CalendarAccessDefault {
+			terms.AccessDurationHours = new(int(end.Sub(now) / time.Hour))
+		}
+	}
+	terms.AwaitingMethod = charge.PaymentMethodID == uuid.Nil && charge.Enrolled == nil && (charge.Rail == string(models.RailNMI) || charge.Rail == string(models.RailStripe))
+	params := &subscriptions.CreateMembershipParams{
+		Prepared: &terms, UserID: invoice.CustomerID.String(), PriceID: models.DerefUUID(line.PriceID), Rail: models.Rail(charge.Rail), PurchasedAt: &now,
+		ExistingInvoiceID: &invoice.ID, PaymentMetadata: map[string]any{"invoice_id": invoice.ID.String()}, Paid: linePaid(invoice, line, charge),
+	}
+	if e := charge.Enrolled; e != nil {
+		if len(invoice.Lines) != 1 {
+			return errors.New("a provider enrolls an invoice of one subscription")
+		}
+		terms.CollectionPolicy, terms.PeriodStart, terms.PeriodEnd = models.ProviderCollectionPolicy(charge.Rail), e.PeriodStart, e.PeriodEnd
+		params.RailSubscriptionID = &e.RailSubscriptionID
+		if e.PriceID != nil {
+			terms.PriceID, params.PriceID = *e.PriceID, *e.PriceID
+		}
+	}
+	sub, _, err := s.Memberships.CreateMembershipTx(db.WithPSPID(ctx, charge.PSPID), d, params)
+	if err != nil {
+		return err
 	}
 	q := d.Gen(ctx)
-	switch {
-	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:
-		if charge == nil || s.Memberships == nil {
-			return errors.New("a recurring line needs its charge and the membership service")
-		}
-		end := now
-		if line.BillingIntervalMonths != nil {
-			var err error
-			end, err = calendarutil.NextBoundary(now, now, int(*line.BillingIntervalMonths))
-			if err != nil {
-				return err
-			}
-		} else {
-			end = now.Add(time.Duration(*line.BillingIntervalHours) * time.Hour)
-		}
-		terms := subscriptions.InitialMembershipTerms{
-			Rail: models.Rail(charge.Rail), CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: uuidutil.NewV7(), CustomerID: invoice.CustomerID, PSPID: charge.PSPID,
-			ProductID: models.DerefUUID(line.ProductID), PriceID: models.DerefUUID(line.PriceID), PaymentMethodID: charge.PaymentMethodID, OwnCard: own, ProductName: line.Description,
-			RecurringAmount: line.Amount, Currency: invoice.Currency, AccessDurationHours: intPtr(line.AccessDurationHours), ProviderAccessDefault: line.ProviderAccessDefault,
-			RecurringIntervalHours: intPtr(line.BillingIntervalHours),
-			AcceptedAt:             now, PeriodStart: now, PeriodEnd: end, Quantity: models.DerefIntPtr(line.Quantity),
-		}
-		if line.BillingIntervalMonths != nil {
-			terms.RecurringIntervalMonths, terms.CalendarAnchor = intPtr(line.BillingIntervalMonths), &now
-			terms.CalendarAccessDefault = line.AccessDurationHours == nil
-			if terms.CalendarAccessDefault {
-				terms.AccessDurationHours = new(int(end.Sub(now) / time.Hour))
-			}
-		}
-		terms.AwaitingMethod = charge.PaymentMethodID == uuid.Nil && charge.Enrolled == nil && (charge.Rail == string(models.RailNMI) || charge.Rail == string(models.RailStripe))
-		params := &subscriptions.CreateMembershipParams{
-			Prepared: &terms, UserID: invoice.CustomerID.String(), PriceID: models.DerefUUID(line.PriceID), Rail: models.Rail(charge.Rail), PurchasedAt: &now,
-			ExistingInvoiceID: &invoice.ID, PaymentMetadata: map[string]any{"invoice_id": invoice.ID.String()}, Paid: linePaid(invoice, line, charge),
-		}
-		if e := charge.Enrolled; e != nil {
-			if len(invoice.Lines) != 1 {
-				return errors.New("a provider enrolls an invoice of one subscription")
-			}
-			terms.CollectionPolicy, terms.PeriodStart, terms.PeriodEnd = models.ProviderCollectionPolicy(charge.Rail), e.PeriodStart, e.PeriodEnd
-			params.RailSubscriptionID = &e.RailSubscriptionID
-			if e.PriceID != nil {
-				terms.PriceID, params.PriceID = *e.PriceID, *e.PriceID
-			}
-		}
-		sub, _, err := s.Memberships.CreateMembershipTx(db.WithPSPID(ctx, charge.PSPID), d, params)
-		if err != nil {
+	// Its bills name the checkout that bought it.
+	if invoice.Origin == string(billing.InvoiceOriginCheckout) {
+		if _, err := subscriptionlog.SetCheckout(ctx, q, subscriptionlog.By(ctx, ""), gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID}); err != nil {
 			return err
 		}
-		// Its bills name the checkout that bought it.
-		if invoice.Origin == string(billing.InvoiceOriginCheckout) {
-			if _, err := subscriptionlog.SetCheckout(ctx, q, subscriptionlog.By(ctx, ""), gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID}); err != nil {
-				return err
-			}
-		}
-		// The engine's card agreement; a provider holds its own.
-		if charge.Enrolled == nil && charge.PaymentMethodID != uuid.Nil {
-			if _, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
-				Rail: charge.Rail, Kind: paycharge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: charge.lineage(), AcceptedAt: now}); err != nil {
-				return err
-			}
-		}
-		services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
-		if line.BillingIntervalMonths != nil {
-			services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
-		}
-		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
+	}
+	// The engine's card agreement; a provider holds its own.
+	if charge.Enrolled == nil && charge.PaymentMethodID != uuid.Nil {
+		if _, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
+			Rail: charge.Rail, Kind: paycharge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: charge.lineage(), AcceptedAt: now}); err != nil {
 			return err
 		}
-		if charge.Enrolled == nil && invoice.DiscountID != nil && line.DiscountAmount > 0 && terms.CollectionPolicy == models.CollectionPolicyEngine {
-			if err := discounts.AttachSubscriptionDiscount(ctx, q, invoice.MerchantID, sub.ID, invoice.BillingInvoice, now); err != nil {
-				return err
-			}
-		}
-		if charge.Enrolled != nil {
-			owner := string(terms.CollectionPolicy)
-			n, err := q.BindObservedInvoiceOwner(ctx, gen.BindObservedInvoiceOwnerParams{MerchantID: invoice.MerchantID, InvoiceID: invoice.ID,
-				CollectionOwner: owner, PspID: charge.PSPID})
-			if err != nil || n != 1 {
-				return errors.Join(err, observed.ErrConflict)
-			}
-			invoice.CollectionOwner, invoice.PspID = owner, &charge.PSPID
-			if charge.Rail == string(models.RailNMI) || charge.Rail == string(models.RailCCBill) {
-				if err := observed.SeedSchedule(ctx, d, invoice.ID, sub.ID, terms.PeriodEnd, int(*line.BillingIntervalHours), terms.RecurringAmount, now); err != nil {
-					return err
-				}
-			}
-		}
-		if len(invoice.Lines) == 1 && charge.PaymentID != uuid.Nil {
-			if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID}); err != nil {
-				return err
-			}
-		}
-	case len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null":
-		// Credit delivery is shared with recurring lines below. A one-time
-		// credit purchase produces no subscription or product-access window.
-	default:
-		params := entitlements.PushAccessParams{UserID: invoice.CustomerID.String(), CustomerID: invoice.CustomerID, ProductID: models.DerefUUID(line.ProductID),
-			SourceType: models.AccessSourcePurchase, SourceID: line.ID.String()}
-		if charge != nil {
-			params.PaymentID = &charge.PaymentID
-		}
-		if line.AccessDurationHours != nil {
-			duration, ok := accessDuration(int(*line.AccessDurationHours), seats(line.Quantity))
-			if !ok {
-				return fmt.Errorf("access duration %dh x %d exceeds maximum duration", *line.AccessDurationHours, seats(line.Quantity))
-			}
-			params.Duration = &duration
-		} else {
-			params.Indefinite = true
-		}
-		access, err := entitlements.NewEntitlementService(d, s.Clock).PushAccess(ctx, params)
-		if err != nil {
+	}
+	services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
+	if line.BillingIntervalMonths != nil {
+		services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
+	}
+	if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
+		return err
+	}
+	if charge.Enrolled == nil && invoice.DiscountID != nil && line.DiscountAmount > 0 && terms.CollectionPolicy == models.CollectionPolicyEngine {
+		if err := discounts.AttachSubscriptionDiscount(ctx, q, invoice.MerchantID, sub.ID, invoice.BillingInvoice, now); err != nil {
 			return err
 		}
-		if access != nil {
-			if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, ProductAccessID: &access.ID}); err != nil {
+	}
+	if charge.Enrolled != nil {
+		owner := string(terms.CollectionPolicy)
+		n, err := q.BindObservedInvoiceOwner(ctx, gen.BindObservedInvoiceOwnerParams{MerchantID: invoice.MerchantID, InvoiceID: invoice.ID,
+			CollectionOwner: owner, PspID: charge.PSPID})
+		if err != nil || n != 1 {
+			return errors.Join(err, observed.ErrConflict)
+		}
+		invoice.CollectionOwner, invoice.PspID = owner, &charge.PSPID
+		if charge.Rail == string(models.RailNMI) || charge.Rail == string(models.RailCCBill) {
+			if err := observed.SeedSchedule(ctx, d, invoice.ID, sub.ID, terms.PeriodEnd, int(*line.BillingIntervalHours), terms.RecurringAmount, now); err != nil {
 				return err
 			}
 		}
 	}
-	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
-		if charge == nil {
-			return errors.New("a credit line needs its charge")
-		}
-		if err := fundCreditLine(ctx, d, line, charge.PaymentID, now, s.Clock); err != nil {
+	if len(invoice.Lines) == 1 && charge.PaymentID != uuid.Nil {
+		if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func recurringFirstPeriodEnd(line gen.BillingInvoiceLine, now time.Time) (time.Time, error) {
+	if line.BillingIntervalMonths != nil {
+		return calendarutil.NextBoundary(now, now, int(*line.BillingIntervalMonths))
+	}
+	return now.Add(time.Duration(*line.BillingIntervalHours) * time.Hour), nil
+}
+
+func (s *Service) fulfilAccess(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) error {
+	params := entitlements.PushAccessParams{UserID: invoice.CustomerID.String(), CustomerID: invoice.CustomerID, ProductID: models.DerefUUID(line.ProductID),
+		SourceType: models.AccessSourcePurchase, SourceID: line.ID.String()}
+	if charge != nil {
+		params.PaymentID = &charge.PaymentID
+	}
+	if line.AccessDurationHours != nil {
+		duration, ok := accessDuration(int(*line.AccessDurationHours), seats(line.Quantity))
+		if !ok {
+			return fmt.Errorf("access duration %dh x %d exceeds maximum duration", *line.AccessDurationHours, seats(line.Quantity))
+		}
+		params.Duration = &duration
+	} else {
+		params.Indefinite = true
+	}
+	access, err := entitlements.NewEntitlementService(d, s.Clock).PushAccess(ctx, params)
+	if err != nil {
+		return err
+	}
+	if access == nil {
+		return nil
+	}
+	return d.Gen(ctx).SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, ProductAccessID: &access.ID})
 }
 
 // seats is a line's quantity as a count; a recurring line without seats bills

@@ -186,6 +186,56 @@ type InvoiceState struct {
 // Compute validates params against the authoritative invoice state and computes
 // exact native-unit totals, line items, and allocations without writing.
 func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedCreditNote, error) {
+	memo, err := validateCreditNoteHeader(params, st)
+	if err != nil {
+		return nil, err
+	}
+	lines, subtotal, taxTotal, taxInclusiveTotal, err := computeCreditNoteLines(params, st)
+	if err != nil {
+		return nil, err
+	}
+	if subtotal <= 0 {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note subtotal must be positive").WithParam("lines")
+	}
+	if subtotal > math.MaxInt64-taxTotal {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note total overflows").WithParam("lines")
+	}
+	total := subtotal + taxTotal
+	remainingCreditable := max(st.Invoice.Total-st.PriorCNTotal-st.StandaloneRefunded, 0)
+	if total > remainingCreditable {
+		return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "credit note total exceeds remaining creditable balance on the invoice").WithParam("lines")
+	}
+
+	alloc, err := computeCreditNoteAllocations(params, st, total, remainingCreditable)
+	if err != nil {
+		return nil, err
+	}
+
+	inv := st.Invoice
+	return &ComputedCreditNote{
+		InvoiceID:              inv.ID,
+		InvoiceNumber:          *inv.Number,
+		CustomerID:             inv.CustomerID,
+		Currency:               inv.Currency,
+		Subtotal:               subtotal,
+		TaxAmount:              taxTotal,
+		TaxInclusiveAmount:     taxInclusiveTotal,
+		Total:                  total,
+		RefundAmount:           alloc.refund,
+		CreditAmount:           alloc.credit,
+		AppliedToInvoiceAmount: alloc.applied,
+		OutOfBandAmount:        alloc.outOfBand,
+		RemainingCreditable:    remainingCreditable,
+		InvoiceAmountDue:       st.InvoiceAmountDue,
+		RefundableRemaining:    alloc.refundableRemaining,
+		TargetRefundPaymentID:  alloc.targetRefundPaymentID,
+		Memo:                   memo,
+		CreditExpiresAt:        alloc.creditExpiresAt,
+		Lines:                  lines,
+	}, nil
+}
+
+func validateCreditNoteHeader(params billing.CreateCreditNoteParams, st InvoiceState) (*string, error) {
 	if params.InvoiceID.IsZero() {
 		return nil, apperr.Invalidf("invoice_id is required").WithParam("invoice_id")
 	}
@@ -204,191 +254,237 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 		inv.Number == nil || inv.FinalizedAt == nil {
 		return nil, apperr.New(http.StatusConflict, billing.CodeInvoiceNotFinalized, "only finalized invoices (open, paid, or uncollectible) can receive a credit note").WithParam("invoice_id")
 	}
+	return memo, nil
+}
 
-	lineByID := make(map[uuid.UUID]gen.BillingInvoiceLine, len(st.Lines))
+type lineComputeAccum struct {
+	st                InvoiceState
+	lineByID          map[uuid.UUID]gen.BillingInvoiceLine
+	lineTotals        map[uuid.UUID]int64
+	lineTaxTotals     map[uuid.UUID]int64
+	lineTaxInclTotals map[uuid.UUID]int64
+	taxStep           int64
+	invNetSubtotal    int64
+	subtotal          int64
+	taxTotal          int64
+	taxInclusiveTotal int64
+}
+
+func computeCreditNoteLines(params billing.CreateCreditNoteParams, st InvoiceState) ([]ComputedLine, int64, int64, int64, error) {
+	inv := st.Invoice
+	acc := lineComputeAccum{
+		st:                st,
+		lineByID:          make(map[uuid.UUID]gen.BillingInvoiceLine, len(st.Lines)),
+		lineTotals:        make(map[uuid.UUID]int64),
+		lineTaxTotals:     make(map[uuid.UUID]int64),
+		lineTaxInclTotals: make(map[uuid.UUID]int64),
+		taxStep:           tax.MinorUnitStep(inv.Currency),
+		invNetSubtotal:    max(inv.Subtotal-inv.DiscountAmount, 0),
+	}
 	for _, il := range st.Lines {
-		lineByID[il.ID] = il
+		acc.lineByID[il.ID] = il
 	}
 
 	computedLines := make([]ComputedLine, 0, len(params.Lines))
-	lineTotals := make(map[uuid.UUID]int64)
-	lineTaxTotals := make(map[uuid.UUID]int64)
-	lineTaxInclTotals := make(map[uuid.UUID]int64)
-	taxStep := tax.MinorUnitStep(inv.Currency)
-	invNetSubtotal := max(inv.Subtotal-inv.DiscountAmount, 0)
-	var subtotal, taxTotal, taxInclusiveTotal int64
-
 	for i, lp := range params.Lines {
-		prefix := fmt.Sprintf("lines[%d]", i)
-		lineType := lp.Type
-		if lineType == "" {
-			if lp.InvoiceLineID != nil && !lp.InvoiceLineID.IsZero() {
-				lineType = billing.CreditNoteLineInvoiceLineItem
-			} else {
-				lineType = billing.CreditNoteLineCustomLineItem
-			}
-		}
-		if !lineType.Valid() {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line type must be invoice_line_item or custom_line_item").WithParam(prefix + ".type")
-		}
-
-		var il gen.BillingInvoiceLine
-		var ilID *uuid.UUID
-		if lineType == billing.CreditNoteLineInvoiceLineItem {
-			if lp.InvoiceLineID == nil || lp.InvoiceLineID.IsZero() {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id is required for invoice_line_item").WithParam(prefix + ".invoice_line_id")
-			}
-			var ok bool
-			il, ok = lineByID[lp.InvoiceLineID.UUID()]
-			if !ok {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id does not belong to the invoice").WithParam(prefix + ".invoice_line_id")
-			}
-			idCopy := il.ID
-			ilID = &idCopy
-		} else if lp.InvoiceLineID != nil && !lp.InvoiceLineID.IsZero() {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id is not allowed for custom_line_item").WithParam(prefix + ".invoice_line_id")
-		}
-
-		descInput := lp.Description
-		if strings.TrimSpace(descInput) == "" && lineType == billing.CreditNoteLineInvoiceLineItem {
-			descInput = il.Description
-		}
-		descPtr, err := sanitizeText(&descInput, prefix+".description", MaxDescriptionBytes, false)
+		cl, err := acc.computeLine(i, lp)
 		if err != nil {
-			return nil, err
+			return nil, 0, 0, 0, err
 		}
+		computedLines = append(computedLines, cl)
+	}
+	return computedLines, acc.subtotal, acc.taxTotal, acc.taxInclusiveTotal, nil
+}
 
-		var qty *int32
-		if lp.Quantity != nil {
-			if *lp.Quantity <= 0 || *lp.Quantity > math.MaxInt32 {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "quantity must be a positive integer").WithParam(prefix + ".quantity")
-			}
-			q32 := int32(*lp.Quantity)
-			qty = &q32
-		}
+func (a *lineComputeAccum) computeLine(i int, lp billing.CreditNoteLineParams) (ComputedLine, error) {
+	prefix := fmt.Sprintf("lines[%d]", i)
+	inv := a.st.Invoice
+	lineType, il, ilID, err := a.resolveLineTarget(prefix, lp)
+	if err != nil {
+		return ComputedLine{}, err
+	}
 
-		var parsedUnit *int64
-		if lp.UnitAmount != nil {
-			v, err := moneyutil.ParseWire(st.Reg, inv.Currency, *lp.UnitAmount)
-			if err != nil || v <= 0 {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "unit_amount must be a positive decimal in the invoice currency").WithParam(prefix + ".unit_amount")
-			}
-			parsedUnit = &v
-		}
-		var parsedAmount *int64
-		if lp.Amount != nil {
-			v, err := moneyutil.ParseWire(st.Reg, inv.Currency, *lp.Amount)
-			if err != nil || v <= 0 {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "amount must be a positive decimal in the invoice currency").WithParam(prefix + ".amount")
-			}
-			parsedAmount = &v
-		}
-		var lineTax int64
-		if lp.TaxAmount != nil {
-			v, err := moneyutil.ParseWire(st.Reg, inv.Currency, *lp.TaxAmount)
-			if err != nil || v < 0 {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "tax_amount must be a non-negative decimal in the invoice currency").WithParam(prefix + ".tax_amount")
-			}
-			lineTax = v
-		}
+	descInput := lp.Description
+	if strings.TrimSpace(descInput) == "" && lineType == billing.CreditNoteLineInvoiceLineItem {
+		descInput = il.Description
+	}
+	descPtr, err := sanitizeText(&descInput, prefix+".description", MaxDescriptionBytes, false)
+	if err != nil {
+		return ComputedLine{}, err
+	}
 
-		unitAmount, lineAmount, err := resolveLineAmounts(prefix, lineType, il, st.PriorLineCredited[il.ID]+lineTotals[il.ID], qty, parsedUnit, parsedAmount)
-		if err != nil {
-			return nil, err
-		}
+	qty, parsedUnit, parsedAmount, explicitTax, err := parseLineInputs(prefix, inv.Currency, a.st.Reg, lp)
+	if err != nil {
+		return ComputedLine{}, err
+	}
 
-		invRemExclTax := max(inv.TaxAmount-st.PriorInvoiceTaxExclusiveReversed-taxTotal, 0)
-		invRemInclTax := max(inv.TaxInclusiveAmount-st.PriorInvoiceTaxInclusiveReversed-taxInclusiveTotal, 0)
-		var lineTaxIncl int64
+	unitAmount, lineAmount, err := resolveLineAmounts(prefix, lineType, il, a.st.PriorLineCredited[il.ID]+a.lineTotals[il.ID], qty, parsedUnit, parsedAmount)
+	if err != nil {
+		return ComputedLine{}, err
+	}
 
-		if lp.TaxAmount != nil {
-			if lineTax > 0 && inv.TaxAmount == 0 {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "tax_amount cannot be positive on an invoice with no exclusive tax").WithParam(prefix + ".tax_amount")
-			}
-			if lineTax > invRemExclTax {
-				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on the invoice").WithParam(prefix + ".tax_amount")
-			}
-		}
+	lineTax, lineTaxIncl, err := a.computeLineTaxes(prefix, lineType, il, lineAmount, lp.TaxAmount != nil, explicitTax)
+	if err != nil {
+		return ComputedLine{}, err
+	}
 
-		if lineType == billing.CreditNoteLineInvoiceLineItem {
-			lineNet := max(il.Amount-il.DiscountAmount, 0)
-			prior := st.PriorLineCredited[il.ID] + lineTotals[il.ID]
-			if lineAmount > lineNet-prior {
-				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line credit amount exceeds remaining creditable net amount on invoice line").WithParam(prefix)
-			}
-			lineRemTax := max(il.TaxAmount-st.PriorLineTaxCredited[il.ID]-lineTaxTotals[il.ID], 0)
-			if lp.TaxAmount != nil && il.TaxAmount > 0 && lineTax > lineRemTax {
-				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on invoice line").WithParam(prefix + ".tax_amount")
-			}
-			if lp.TaxAmount == nil && inv.TaxAmount > 0 {
-				if il.TaxAmount > 0 {
-					exhausting := lineAmount == lineNet-prior || (invNetSubtotal > 0 && st.PriorNetCredited+subtotal+lineAmount >= invNetSubtotal)
-					lineTax = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxAmount, lineRemTax, invRemExclTax, exhausting, taxStep)
-				} else if invNetSubtotal > 0 {
-					// Invoice-level external tax with zero per-line breakdown: prorate at invoice level.
-					lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, invNetSubtotal, inv.TaxAmount, st.PriorNetCredited+subtotal, invRemExclTax, taxStep)
-				}
-			}
-			if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 {
-				if il.TaxInclusiveAmount > 0 {
-					lineRemInclTax := max(il.TaxInclusiveAmount-st.PriorLineTaxInclusiveCredited[il.ID]-lineTaxInclTotals[il.ID], 0)
-					exhaustingIncl := lineAmount == lineNet-prior || (inv.Total > 0 && st.PriorCNTotal+st.StandaloneRefunded+subtotal+lineAmount >= inv.Total)
-					lineTaxIncl = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxInclusiveAmount, lineRemInclTax, invRemInclTax, exhaustingIncl, taxStep)
-				} else if inv.Total > 0 {
-					lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, st.PriorCNTotal+st.StandaloneRefunded+subtotal, invRemInclTax, taxStep)
-				}
-			}
-			lineTotals[il.ID] += lineAmount
-			lineTaxTotals[il.ID] += lineTax
-			lineTaxInclTotals[il.ID] += lineTaxIncl
+	if a.subtotal > math.MaxInt64-lineAmount {
+		return ComputedLine{}, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note subtotal overflows").WithParam("lines")
+	}
+	a.subtotal += lineAmount
+	if a.taxTotal > math.MaxInt64-lineTax {
+		return ComputedLine{}, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_amount overflows").WithParam("lines")
+	}
+	a.taxTotal += lineTax
+	if a.taxInclusiveTotal > math.MaxInt64-lineTaxIncl {
+		return ComputedLine{}, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_inclusive_amount overflows").WithParam("lines")
+	}
+	a.taxInclusiveTotal += lineTaxIncl
+
+	return ComputedLine{
+		Position:           int32(i),
+		Type:               lineType,
+		InvoiceLineID:      ilID,
+		Description:        *descPtr,
+		Quantity:           qty,
+		UnitAmount:         unitAmount,
+		Amount:             lineAmount,
+		TaxAmount:          lineTax,
+		TaxInclusiveAmount: lineTaxIncl,
+	}, nil
+}
+
+func (a *lineComputeAccum) resolveLineTarget(prefix string, lp billing.CreditNoteLineParams) (billing.CreditNoteLineType, gen.BillingInvoiceLine, *uuid.UUID, error) {
+	lineType := lp.Type
+	if lineType == "" {
+		if lp.InvoiceLineID != nil && !lp.InvoiceLineID.IsZero() {
+			lineType = billing.CreditNoteLineInvoiceLineItem
 		} else {
-			if lp.TaxAmount == nil && inv.TaxAmount > 0 && invNetSubtotal > 0 {
-				lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, invNetSubtotal, inv.TaxAmount, st.PriorNetCredited+subtotal, invRemExclTax, taxStep)
+			lineType = billing.CreditNoteLineCustomLineItem
+		}
+	}
+	if !lineType.Valid() {
+		return "", gen.BillingInvoiceLine{}, nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line type must be invoice_line_item or custom_line_item").WithParam(prefix + ".type")
+	}
+	if lineType == billing.CreditNoteLineInvoiceLineItem {
+		if lp.InvoiceLineID == nil || lp.InvoiceLineID.IsZero() {
+			return "", gen.BillingInvoiceLine{}, nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id is required for invoice_line_item").WithParam(prefix + ".invoice_line_id")
+		}
+		il, ok := a.lineByID[lp.InvoiceLineID.UUID()]
+		if !ok {
+			return "", gen.BillingInvoiceLine{}, nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id does not belong to the invoice").WithParam(prefix + ".invoice_line_id")
+		}
+		idCopy := il.ID
+		return lineType, il, &idCopy, nil
+	}
+	if lp.InvoiceLineID != nil && !lp.InvoiceLineID.IsZero() {
+		return "", gen.BillingInvoiceLine{}, nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "invoice_line_id is not allowed for custom_line_item").WithParam(prefix + ".invoice_line_id")
+	}
+	return lineType, gen.BillingInvoiceLine{}, nil, nil
+}
+
+func parseLineInputs(prefix, curr string, reg currency.Registry, lp billing.CreditNoteLineParams) (qty *int32, unitAmount, amount *int64, taxAmount int64, err error) {
+	if lp.Quantity != nil {
+		if *lp.Quantity <= 0 || *lp.Quantity > math.MaxInt32 {
+			return nil, nil, nil, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "quantity must be a positive integer").WithParam(prefix + ".quantity")
+		}
+		q32 := int32(*lp.Quantity)
+		qty = &q32
+	}
+	if lp.UnitAmount != nil {
+		v, perr := moneyutil.ParseWire(reg, curr, *lp.UnitAmount)
+		if perr != nil || v <= 0 {
+			return nil, nil, nil, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "unit_amount must be a positive decimal in the invoice currency").WithParam(prefix + ".unit_amount")
+		}
+		unitAmount = &v
+	}
+	if lp.Amount != nil {
+		v, perr := moneyutil.ParseWire(reg, curr, *lp.Amount)
+		if perr != nil || v <= 0 {
+			return nil, nil, nil, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "amount must be a positive decimal in the invoice currency").WithParam(prefix + ".amount")
+		}
+		amount = &v
+	}
+	if lp.TaxAmount != nil {
+		v, perr := moneyutil.ParseWire(reg, curr, *lp.TaxAmount)
+		if perr != nil || v < 0 {
+			return nil, nil, nil, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "tax_amount must be a non-negative decimal in the invoice currency").WithParam(prefix + ".tax_amount")
+		}
+		taxAmount = v
+	}
+	return qty, unitAmount, amount, taxAmount, nil
+}
+
+func (a *lineComputeAccum) computeLineTaxes(prefix string, lineType billing.CreditNoteLineType, il gen.BillingInvoiceLine, lineAmount int64, hasExplicitTax bool, lineTax int64) (int64, int64, error) {
+	inv := a.st.Invoice
+	invRemExclTax := max(inv.TaxAmount-a.st.PriorInvoiceTaxExclusiveReversed-a.taxTotal, 0)
+	invRemInclTax := max(inv.TaxInclusiveAmount-a.st.PriorInvoiceTaxInclusiveReversed-a.taxInclusiveTotal, 0)
+
+	if hasExplicitTax {
+		if lineTax > 0 && inv.TaxAmount == 0 {
+			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "tax_amount cannot be positive on an invoice with no exclusive tax").WithParam(prefix + ".tax_amount")
+		}
+		if lineTax > invRemExclTax {
+			return 0, 0, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on the invoice").WithParam(prefix + ".tax_amount")
+		}
+	}
+
+	var lineTaxIncl int64
+	if lineType == billing.CreditNoteLineInvoiceLineItem {
+		lineNet := max(il.Amount-il.DiscountAmount, 0)
+		prior := a.st.PriorLineCredited[il.ID] + a.lineTotals[il.ID]
+		if lineAmount > lineNet-prior {
+			return 0, 0, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line credit amount exceeds remaining creditable net amount on invoice line").WithParam(prefix)
+		}
+		lineRemTax := max(il.TaxAmount-a.st.PriorLineTaxCredited[il.ID]-a.lineTaxTotals[il.ID], 0)
+		if hasExplicitTax && il.TaxAmount > 0 && lineTax > lineRemTax {
+			return 0, 0, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on invoice line").WithParam(prefix + ".tax_amount")
+		}
+		if !hasExplicitTax && inv.TaxAmount > 0 {
+			if il.TaxAmount > 0 {
+				exhausting := lineAmount == lineNet-prior || (a.invNetSubtotal > 0 && a.st.PriorNetCredited+a.subtotal+lineAmount >= a.invNetSubtotal)
+				lineTax = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxAmount, lineRemTax, invRemExclTax, exhausting, a.taxStep)
+			} else if a.invNetSubtotal > 0 {
+				// Invoice-level external tax with zero per-line breakdown: prorate at invoice level.
+				lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, a.invNetSubtotal, inv.TaxAmount, a.st.PriorNetCredited+a.subtotal, invRemExclTax, a.taxStep)
 			}
-			if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 && inv.Total > 0 {
-				lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, st.PriorCNTotal+st.StandaloneRefunded+subtotal, invRemInclTax, taxStep)
+		}
+		if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 {
+			if il.TaxInclusiveAmount > 0 {
+				lineRemInclTax := max(il.TaxInclusiveAmount-a.st.PriorLineTaxInclusiveCredited[il.ID]-a.lineTaxInclTotals[il.ID], 0)
+				exhaustingIncl := lineAmount == lineNet-prior || (inv.Total > 0 && a.st.PriorCNTotal+a.st.StandaloneRefunded+a.subtotal+lineAmount >= inv.Total)
+				lineTaxIncl = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxInclusiveAmount, lineRemInclTax, invRemInclTax, exhaustingIncl, a.taxStep)
+			} else if inv.Total > 0 {
+				lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, a.st.PriorCNTotal+a.st.StandaloneRefunded+a.subtotal, invRemInclTax, a.taxStep)
 			}
 		}
-
-		if subtotal > math.MaxInt64-lineAmount {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note subtotal overflows").WithParam("lines")
-		}
-		subtotal += lineAmount
-		if taxTotal > math.MaxInt64-lineTax {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_amount overflows").WithParam("lines")
-		}
-		taxTotal += lineTax
-		if taxInclusiveTotal > math.MaxInt64-lineTaxIncl {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_inclusive_amount overflows").WithParam("lines")
-		}
-		taxInclusiveTotal += lineTaxIncl
-
-		computedLines = append(computedLines, ComputedLine{
-			Position:           int32(i),
-			Type:               lineType,
-			InvoiceLineID:      ilID,
-			Description:        *descPtr,
-			Quantity:           qty,
-			UnitAmount:         unitAmount,
-			Amount:             lineAmount,
-			TaxAmount:          lineTax,
-			TaxInclusiveAmount: lineTaxIncl,
-		})
+		a.lineTotals[il.ID] += lineAmount
+		a.lineTaxTotals[il.ID] += lineTax
+		a.lineTaxInclTotals[il.ID] += lineTaxIncl
+		return lineTax, lineTaxIncl, nil
 	}
 
-	if subtotal <= 0 {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note subtotal must be positive").WithParam("lines")
+	if !hasExplicitTax && inv.TaxAmount > 0 && a.invNetSubtotal > 0 {
+		lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, a.invNetSubtotal, inv.TaxAmount, a.st.PriorNetCredited+a.subtotal, invRemExclTax, a.taxStep)
 	}
-	if subtotal > math.MaxInt64-taxTotal {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note total overflows").WithParam("lines")
+	if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 && inv.Total > 0 {
+		lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, a.st.PriorCNTotal+a.st.StandaloneRefunded+a.subtotal, invRemInclTax, a.taxStep)
 	}
-	total := subtotal + taxTotal
+	return lineTax, lineTaxIncl, nil
+}
 
-	remainingCreditable := max(inv.Total-st.PriorCNTotal-st.StandaloneRefunded, 0)
-	if total > remainingCreditable {
-		return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "credit note total exceeds remaining creditable balance on the invoice").WithParam("lines")
-	}
+type creditNoteAllocations struct {
+	refund                int64
+	credit                int64
+	applied               int64
+	outOfBand             int64
+	refundableRemaining   int64
+	targetRefundPaymentID *uuid.UUID
+	creditExpiresAt       *time.Time
+}
 
+func computeCreditNoteAllocations(params billing.CreateCreditNoteParams, st InvoiceState, total, remainingCreditable int64) (creditNoteAllocations, error) {
+	inv := st.Invoice
 	parseAlloc := func(d *catalog.Decimal, param string) (int64, error) {
 		if d == nil {
 			return 0, nil
@@ -399,71 +495,94 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 		}
 		return v, nil
 	}
-	refundAmt, err := parseAlloc(params.RefundAmount, "refund_amount")
-	if err != nil {
-		return nil, err
+
+	var out creditNoteAllocations
+	var err error
+	if out.refund, err = parseAlloc(params.RefundAmount, "refund_amount"); err != nil {
+		return out, err
 	}
-	creditAmt, err := parseAlloc(params.CreditAmount, "credit_amount")
-	if err != nil {
-		return nil, err
+	if out.credit, err = parseAlloc(params.CreditAmount, "credit_amount"); err != nil {
+		return out, err
 	}
-	appliedAmt, err := parseAlloc(params.AppliedToInvoiceAmount, "applied_to_invoice_amount")
-	if err != nil {
-		return nil, err
+	if out.applied, err = parseAlloc(params.AppliedToInvoiceAmount, "applied_to_invoice_amount"); err != nil {
+		return out, err
 	}
-	outOfBandAmt, err := parseAlloc(params.OutOfBandAmount, "out_of_band_amount")
-	if err != nil {
-		return nil, err
+	if out.outOfBand, err = parseAlloc(params.OutOfBandAmount, "out_of_band_amount"); err != nil {
+		return out, err
 	}
 
-	allocSum, ok := addInt64(refundAmt, creditAmt, appliedAmt, outOfBandAmt)
+	allocSum, ok := addInt64(out.refund, out.credit, out.applied, out.outOfBand)
 	if !ok || allocSum != total {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "refund_amount + credit_amount + applied_to_invoice_amount + out_of_band_amount must equal total")
+		return out, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "refund_amount + credit_amount + applied_to_invoice_amount + out_of_band_amount must equal total")
 	}
 
-	var creditExpiresAt *time.Time
 	if params.CreditExpiresAt != nil {
-		if creditAmt == 0 {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_expires_at requires a positive credit_amount").WithParam("credit_expires_at")
+		if out.credit == 0 {
+			return out, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_expires_at requires a positive credit_amount").WithParam("credit_expires_at")
 		}
 		t := params.CreditExpiresAt.UTC()
 		if !t.After(st.Now) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_expires_at must be in the future").WithParam("credit_expires_at")
+			return out, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_expires_at must be in the future").WithParam("credit_expires_at")
 		}
-		creditExpiresAt = &t
+		out.creditExpiresAt = &t
 	}
 
-	if appliedAmt > 0 {
-		if inv.Status != string(billing.InvoiceOpen) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is only allowed on open invoices").WithParam("applied_to_invoice_amount")
+	if err := validateAppliedAllocation(st, out.applied); err != nil {
+		return out, err
+	}
+
+	maxSingleRefundable, targetPaymentID := selectRefundablePayment(st.RefundablePayments, out.refund)
+	out.refundableRemaining = min(maxSingleRefundable, remainingCreditable)
+	out.targetRefundPaymentID = targetPaymentID
+
+	if err := validateRefundAllocation(inv.Currency, out.refund, out.refundableRemaining, targetPaymentID); err != nil {
+		return out, err
+	}
+	if params.ReturnPrepaidCredit {
+		if err := validateReturnPrepaidCredit(params, st, out, maxSingleRefundable); err != nil {
+			return out, err
 		}
-		if inv.Origin == string(billing.InvoiceOriginSubscription) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is not allowed on subscription invoices").WithParam("applied_to_invoice_amount")
-		}
-		if inv.CollectionOwner != string(billing.InvoiceCollectionEngine) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is only allowed on engine-collected open invoices").WithParam("applied_to_invoice_amount")
-		}
-		if inv.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) {
-			return nil, apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "cannot apply credit to an invoice while a payment is processing or awaiting customer action").WithParam("applied_to_invoice_amount")
-		}
-		if appliedAmt > st.InvoiceAmountDue {
-			return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "applied_to_invoice_amount exceeds the remaining amount due on the invoice").WithParam("applied_to_invoice_amount")
-		}
-		if appliedAmt == st.InvoiceAmountDue && inv.Origin != string(billing.InvoiceOriginUsage) {
-			for _, il := range st.Lines {
-				if il.BillingIntervalHours != nil || il.BillingIntervalMonths != nil {
-					return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cannot settle an invoice with recurring lines in full via applied_to_invoice_amount").WithParam("applied_to_invoice_amount")
-				}
-				if len(il.CreditGrant) > 0 && string(il.CreditGrant) != "null" {
-					return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cannot settle an invoice with credit-grant lines in full via applied_to_invoice_amount").WithParam("applied_to_invoice_amount")
-				}
+	}
+	return out, nil
+}
+
+func validateAppliedAllocation(st InvoiceState, appliedAmt int64) error {
+	if appliedAmt == 0 {
+		return nil
+	}
+	inv := st.Invoice
+	if inv.Status != string(billing.InvoiceOpen) {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is only allowed on open invoices").WithParam("applied_to_invoice_amount")
+	}
+	if inv.Origin == string(billing.InvoiceOriginSubscription) {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is not allowed on subscription invoices").WithParam("applied_to_invoice_amount")
+	}
+	if inv.CollectionOwner != string(billing.InvoiceCollectionEngine) {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "applied_to_invoice_amount is only allowed on engine-collected open invoices").WithParam("applied_to_invoice_amount")
+	}
+	if inv.PaymentStatus != string(billing.PaymentIntentRequiresPaymentMethod) {
+		return apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "cannot apply credit to an invoice while a payment is processing or awaiting customer action").WithParam("applied_to_invoice_amount")
+	}
+	if appliedAmt > st.InvoiceAmountDue {
+		return apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "applied_to_invoice_amount exceeds the remaining amount due on the invoice").WithParam("applied_to_invoice_amount")
+	}
+	if appliedAmt == st.InvoiceAmountDue && inv.Origin != string(billing.InvoiceOriginUsage) {
+		for _, il := range st.Lines {
+			if il.BillingIntervalHours != nil || il.BillingIntervalMonths != nil {
+				return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cannot settle an invoice with recurring lines in full via applied_to_invoice_amount").WithParam("applied_to_invoice_amount")
+			}
+			if len(il.CreditGrant) > 0 && string(il.CreditGrant) != "null" {
+				return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cannot settle an invoice with credit-grant lines in full via applied_to_invoice_amount").WithParam("applied_to_invoice_amount")
 			}
 		}
 	}
+	return nil
+}
 
+func selectRefundablePayment(payments []gen.ListInvoiceRefundablePaymentsRow, refundAmt int64) (int64, *uuid.UUID) {
 	var maxSingleRefundable int64
 	var targetPaymentID *uuid.UUID
-	for _, p := range st.RefundablePayments {
+	for _, p := range payments {
 		rem := max(p.Amount-p.RefundedAmount, 0)
 		if rem > maxSingleRefundable {
 			maxSingleRefundable = rem
@@ -473,64 +592,74 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 			targetPaymentID = &id
 		}
 	}
-	refundableRemaining := min(maxSingleRefundable, remainingCreditable)
+	return maxSingleRefundable, targetPaymentID
+}
 
-	if refundAmt > 0 {
-		if currency.IsUnitCode(inv.Currency) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cash refund_amount is not allowed for merchant unit invoices").WithParam("refund_amount")
-		}
-		if _, err := moneyutil.NativeToRailMinorExact(inv.Currency, refundAmt); err != nil {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "refund_amount must be a whole number of minor units").WithParam("refund_amount")
-		}
-		if targetPaymentID == nil || refundAmt > refundableRemaining {
-			return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "refund_amount exceeds the remaining refundable payment balance on the invoice").WithParam("refund_amount")
-		}
+func validateRefundAllocation(curr string, refundAmt, refundableRemaining int64, targetPaymentID *uuid.UUID) error {
+	if refundAmt == 0 {
+		return nil
 	}
-
-	if params.ReturnPrepaidCredit {
-		if !models.IsMixedMembershipPeriod(inv, st.Lines, st.RefundablePayments) {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "return_prepaid_credit requires a single paid membership period funded by card and prepaid credit").WithParam("return_prepaid_credit")
-		}
-		if creditAmt != inv.CreditedAmount || params.CreditExpiresAt != nil || outOfBandAmt != 0 {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_amount must match the prepaid share and use its original expiry").WithParam("credit_amount")
-		}
-		if refundAmt > 0 && refundAmt != maxSingleRefundable {
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "a combined unwind must include the remaining card share").WithParam("refund_amount")
-		}
-		if refundAmt > 0 && st.PrepaidCashRefundPending {
-			return nil, apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "wait for the pending refund before unwinding the card share").WithParam("refund_amount")
-		}
-		if st.PrepaidCreditReturned {
-			return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "the prepaid share of the invoice has already been returned").WithParam("credit_amount")
-		}
+	if currency.IsUnitCode(curr) {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "cash refund_amount is not allowed for merchant unit invoices").WithParam("refund_amount")
 	}
+	if _, err := moneyutil.NativeToRailMinorExact(curr, refundAmt); err != nil {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "refund_amount must be a whole number of minor units").WithParam("refund_amount")
+	}
+	if targetPaymentID == nil || refundAmt > refundableRemaining {
+		return apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "refund_amount exceeds the remaining refundable payment balance on the invoice").WithParam("refund_amount")
+	}
+	return nil
+}
 
-	return &ComputedCreditNote{
-		InvoiceID:              inv.ID,
-		InvoiceNumber:          *inv.Number,
-		CustomerID:             inv.CustomerID,
-		Currency:               inv.Currency,
-		Subtotal:               subtotal,
-		TaxAmount:              taxTotal,
-		TaxInclusiveAmount:     taxInclusiveTotal,
-		Total:                  total,
-		RefundAmount:           refundAmt,
-		CreditAmount:           creditAmt,
-		AppliedToInvoiceAmount: appliedAmt,
-		OutOfBandAmount:        outOfBandAmt,
-		RemainingCreditable:    remainingCreditable,
-		InvoiceAmountDue:       st.InvoiceAmountDue,
-		RefundableRemaining:    refundableRemaining,
-		TargetRefundPaymentID:  targetPaymentID,
-		Memo:                   memo,
-		CreditExpiresAt:        creditExpiresAt,
-		Lines:                  computedLines,
-	}, nil
+func validateReturnPrepaidCredit(params billing.CreateCreditNoteParams, st InvoiceState, alloc creditNoteAllocations, maxSingleRefundable int64) error {
+	if !models.IsMixedMembershipPeriod(st.Invoice, st.Lines, st.RefundablePayments) {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "return_prepaid_credit requires a single paid membership period funded by card and prepaid credit").WithParam("return_prepaid_credit")
+	}
+	if alloc.credit != st.Invoice.CreditedAmount || params.CreditExpiresAt != nil || alloc.outOfBand != 0 {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit_amount must match the prepaid share and use its original expiry").WithParam("credit_amount")
+	}
+	if alloc.refund > 0 && alloc.refund != maxSingleRefundable {
+		return apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "a combined unwind must include the remaining card share").WithParam("refund_amount")
+	}
+	if alloc.refund > 0 && st.PrepaidCashRefundPending {
+		return apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "wait for the pending refund before unwinding the card share").WithParam("refund_amount")
+	}
+	if st.PrepaidCreditReturned {
+		return apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "the prepaid share of the invoice has already been returned").WithParam("credit_amount")
+	}
+	return nil
 }
 
 func resolveLineAmounts(prefix string, lineType billing.CreditNoteLineType, il gen.BillingInvoiceLine, priorLineCredited int64, qty *int32, unitAmount, amount *int64) (int64, int64, error) {
-	switch {
-	case qty == nil && unitAmount == nil && amount == nil:
+	if unitAmount == nil && amount == nil {
+		return resolveImplicitLineAmounts(prefix, lineType, il, priorLineCredited, qty)
+	}
+	q := int64(1)
+	if qty != nil {
+		q = int64(*qty)
+	}
+	if unitAmount != nil {
+		if *unitAmount > math.MaxInt64/q {
+			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line amount overflows").WithParam(prefix + ".amount")
+		}
+		prod := *unitAmount * q
+		if amount != nil && *amount != prod {
+			msg := "amount must equal unit_amount * quantity"
+			if qty == nil {
+				msg = "when quantity is omitted, amount must equal unit_amount"
+			}
+			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, msg).WithParam(prefix + ".amount")
+		}
+		return *unitAmount, prod, nil
+	}
+	if *amount%q != 0 {
+		return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "amount must be evenly divisible by quantity when unit_amount is omitted").WithParam(prefix + ".amount")
+	}
+	return *amount / q, *amount, nil
+}
+
+func resolveImplicitLineAmounts(prefix string, lineType billing.CreditNoteLineType, il gen.BillingInvoiceLine, priorLineCredited int64, qty *int32) (int64, int64, error) {
+	if qty == nil {
 		if lineType != billing.CreditNoteLineInvoiceLineItem {
 			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "custom_line_item requires amount or quantity and unit_amount").WithParam(prefix + ".amount")
 		}
@@ -539,60 +668,28 @@ func resolveLineAmounts(prefix string, lineType billing.CreditNoteLineType, il g
 			return 0, 0, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "invoice line has no remaining creditable amount").WithParam(prefix)
 		}
 		return rem, rem, nil
-
-	case qty == nil && amount != nil && unitAmount == nil:
-		return *amount, *amount, nil
-
-	case qty == nil && unitAmount != nil && amount == nil:
-		return *unitAmount, *unitAmount, nil
-
-	case qty == nil && unitAmount != nil && amount != nil:
-		if *unitAmount != *amount {
-			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "when quantity is omitted, amount must equal unit_amount").WithParam(prefix + ".amount")
+	}
+	if lineType != billing.CreditNoteLineInvoiceLineItem {
+		return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "custom_line_item requires unit_amount or amount").WithParam(prefix + ".unit_amount")
+	}
+	q := int64(*qty)
+	if il.DiscountAmount == 0 && il.UnitAmount > 0 {
+		if il.UnitAmount > math.MaxInt64/q {
+			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line amount overflows").WithParam(prefix + ".quantity")
 		}
-		return *unitAmount, *amount, nil
-
-	case qty != nil && unitAmount != nil:
-		q := int64(*qty)
-		if *unitAmount > math.MaxInt64/q {
-			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line amount overflows").WithParam(prefix + ".amount")
-		}
-		prod := *unitAmount * q
-		if amount != nil && *amount != prod {
-			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "amount must equal unit_amount * quantity").WithParam(prefix + ".amount")
-		}
-		return *unitAmount, prod, nil
-
-	case qty != nil && amount != nil && unitAmount == nil:
-		q := int64(*qty)
-		if *amount%q != 0 {
-			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "amount must be evenly divisible by quantity when unit_amount is omitted").WithParam(prefix + ".amount")
-		}
-		return *amount / q, *amount, nil
-
-	default: // qty != nil && unitAmount == nil && amount == nil
-		if lineType != billing.CreditNoteLineInvoiceLineItem {
-			return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "custom_line_item requires unit_amount or amount").WithParam(prefix + ".unit_amount")
-		}
-		q := int64(*qty)
-		if il.DiscountAmount == 0 && il.UnitAmount > 0 {
-			if il.UnitAmount > math.MaxInt64/q {
+		return il.UnitAmount, il.UnitAmount * q, nil
+	}
+	if il.Quantity != nil && *il.Quantity > 0 {
+		net := il.Amount - il.DiscountAmount
+		if net > 0 && net%int64(*il.Quantity) == 0 {
+			netUnit := net / int64(*il.Quantity)
+			if netUnit > math.MaxInt64/q {
 				return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line amount overflows").WithParam(prefix + ".quantity")
 			}
-			return il.UnitAmount, il.UnitAmount * q, nil
+			return netUnit, netUnit * q, nil
 		}
-		if il.Quantity != nil && *il.Quantity > 0 {
-			net := il.Amount - il.DiscountAmount
-			if net > 0 && net%int64(*il.Quantity) == 0 {
-				netUnit := net / int64(*il.Quantity)
-				if netUnit > math.MaxInt64/q {
-					return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "line amount overflows").WithParam(prefix + ".quantity")
-				}
-				return netUnit, netUnit * q, nil
-			}
-		}
-		return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "discounted invoice line requires explicit amount or unit_amount").WithParam(prefix + ".amount")
 	}
+	return 0, 0, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "discounted invoice line requires explicit amount or unit_amount").WithParam(prefix + ".amount")
 }
 
 func sanitizeText(in *string, param string, maxBytes int, allowEmpty bool) (*string, error) {

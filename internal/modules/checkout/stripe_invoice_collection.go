@@ -25,31 +25,11 @@ import (
 )
 
 const (
-	// stripeInvoiceEngineKey marks an invoice_collection operation fenced for
-	// the Stripe Engine PaymentIntent path, distinguishing it from legacy
-	// pre-upgrade Stripe Invoicing (in_...) operations during the 1-release drain.
-	stripeInvoiceEngineKey = "stripe_engine"
-
 	// invoiceCollectionAuthWindow bounds how long an off-session Stripe
 	// invoice_collection waits on customer 3DS authentication before canceling
 	// the abandoned PaymentIntent.
 	invoiceCollectionAuthWindow = 24 * time.Hour
 )
-
-// isStripeEngineCollection reports whether a submitted Stripe invoice_collection
-// belongs to the Engine PaymentIntent path (vs a legacy in_... Stripe Invoice).
-func isStripeEngineCollection(in gen.BillingAction) bool {
-	if intents.EvidenceBool(in, stripeInvoiceEngineKey) {
-		return true
-	}
-	if strings.HasPrefix(intents.EvidenceString(in, "stripe_payment_intent_id"), "pi_") {
-		return true
-	}
-	if candidate, found, err := intents.LoadCollectionCandidate(in); err == nil && found && strings.HasPrefix(candidate.TransactionID, "pi_") {
-		return true
-	}
-	return false
-}
 
 func stripeEngineCandidateRef(in gen.BillingAction) (string, error) {
 	if candidate, found, err := intents.LoadCollectionCandidate(in); err != nil {
@@ -97,7 +77,7 @@ func (h *InvoiceCollectionHandler) executeStripeEngine(ctx context.Context, in g
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
-	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, true, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
+	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginCollectedPayment(ctx, in, h.now())
 	})
 	if err != nil {
@@ -125,7 +105,6 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 	ctx context.Context,
 	in gen.BillingAction,
 	p intents.InvoiceCollectionPayload,
-	markEngine bool,
 	fence submissionFence,
 ) (owned, notCollectible bool, proof intents.CollectionNonexecutionProof, first bool, err error) {
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -211,13 +190,7 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		owned = true
 		store := intents.NewStore(txdb)
 		proof, first, err = fence(ctx, store)
-		if err != nil || !first {
-			return err
-		}
-		if markEngine {
-			return store.RecordProgress(ctx, in.ID, map[string]any{stripeInvoiceEngineKey: true})
-		}
-		return nil
+		return err
 	})
 	return owned, notCollectible, proof, first, err
 }
@@ -354,7 +327,7 @@ func (h *InvoiceCollectionHandler) resendLostStripeEngine(
 	if attempt == 0 {
 		return h.Verify(ctx, in)
 	}
-	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, false, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
+	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginLostSubmissionResend(ctx, in, attempt, h.now())
 	})
 	if err != nil {
