@@ -309,13 +309,17 @@ func TestApplyHistoryRecordsPaymentsIdempotentlyAndBoundsPeriod(t *testing.T) {
 		  )`, mid.UUID()).Scan(&missingAttempts))
 	require.Zero(t, missingAttempts, "every settled CCBill DataLink renewal must have an approved payment_attempts row")
 
+	var beforeReplayPayments int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.payments WHERE merchant_id = $1`, mid.UUID()).Scan(&beforeReplayPayments))
+	require.Equal(t, 6, beforeReplayPayments, "expected 3 (subUnknown) + 2 (subPriced; anonymous chargeback not booked) + 0 (subEUR) + 1 (subScheduleOnly) payments")
+
 	// Replay ApplyHistory with the exact same rows: must be 100% idempotent with zero duplicates.
 	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
 		return ApplyHistory(ctx, database, mid.UUID(), pspID, rows, now.Add(time.Minute))
 	}))
 	var totalPayments int
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.payments WHERE merchant_id = $1`, mid.UUID()).Scan(&totalPayments))
-	require.Equal(t, 7, totalPayments, "replaying ApplyHistory must create zero duplicate payments")
+	require.Equal(t, beforeReplayPayments, totalPayments, "replaying ApplyHistory must create zero duplicate payments")
 }
 
 func TestApplyHistoryAdvancesPaidPeriodAndRejectsStalePreRenewalProbe(t *testing.T) {

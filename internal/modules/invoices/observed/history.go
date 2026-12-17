@@ -97,7 +97,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		// or whether it is a live lead-cycle renewal/decline (e.g. NMI's schedule
 		// read advanced terms_due_at ahead of the current cycle's transaction pull).
 		if sub.Status.Live() && !receipt.HistoryOnly {
-			if _, ok, err := openCycleInvoiceForReceipt(ctx, q, sub, receipt); err != nil {
+			if ok, err := hasOpenCycleInvoiceInWindow(ctx, q, sub, receipt); err != nil {
 				return History{}, err
 			} else if ok {
 				return History{}, nil

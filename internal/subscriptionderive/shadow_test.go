@@ -550,3 +550,106 @@ func TestShadowBuildInput_PreservesProviderAccessDefaultSnapshot(t *testing.T) {
 		require.Nil(t, derived.AccessDurationHoursSnapshot)
 	})
 }
+
+func TestShadowSynthesizeMissingFacts_ReasonOnlyCancelDoesNotReviveEndedSub(t *testing.T) {
+	now := time.Date(2026, 5, 5, 12, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	canceledAt := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	chargebackAt := time.Date(2026, 4, 20, 14, 0, 0, 0, time.UTC)
+	endedAt := time.Date(2026, 4, 30, 23, 59, 59, 0, time.UTC)
+
+	subID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	pspID := uuid.New()
+	merchantID := uuid.New()
+	custID := uuid.New()
+	railSubID := "0555666777"
+	unknownReason := string(models.EndReasonUnknown)
+	userReason := string(models.EndReasonUser)
+	cbReason := string(models.EndReasonChargeback)
+	immFalse := false
+
+	userPayload, err := json.Marshal(map[string]any{
+		"reason":      userReason,
+		"immediate":   false,
+		"reason_only": true,
+		"canceled_at": canceledAt,
+	})
+	require.NoError(t, err)
+	cbPayload, err := json.Marshal(map[string]any{
+		"reason":      cbReason,
+		"immediate":   false,
+		"reason_only": true,
+		"canceled_at": chargebackAt,
+	})
+	require.NoError(t, err)
+
+	// Step 1: Legacy ended sub (no opening/cancel fact) receives a reason_only user cancel recovery.
+	sub1 := gen.BillingSubscription{
+		ID:                            subID,
+		MerchantID:                    merchantID,
+		CustomerID:                    custID,
+		PspID:                         pspID,
+		Rail:                          string(models.RailCCBill),
+		CollectionPolicy:              string(models.CollectionPolicyProvider),
+		RailSubscriptionID:            &railSubID,
+		PriceID:                       &priceID,
+		ProductID:                     prodID,
+		Status:                        string(models.StatusEnded),
+		EndReason:                     &unknownReason,
+		StartedAt:                     &started,
+		EndedAt:                       &endedAt,
+		ProviderAccessDefaultSnapshot: true,
+		CreatedAt:                     started,
+		UpdatedAt:                     now,
+	}
+	facts1 := []gen.ListSubscriptionFactsBySubscriptionIDsRow{{
+		ID:             uuid.New(),
+		SubscriptionID: subID,
+		FactType:       string(FactCancelRequested),
+		EffectiveAt:    now,
+		ObservedAt:     now,
+		Source:         "provider",
+		EndReason:      &userReason,
+		Immediate:      &immFalse,
+		Payload:        userPayload,
+	}}
+	in1 := shadowBuildInput(sub1, now, collection.DefaultPolicy, MerchantControls{}, shadowPSPFreshness{}, map[uuid.UUID]PriceCadence{}, facts1, nil, nil, nil, nil, nil, nil, nil)
+	d1 := Derive(in1)
+	require.NoError(t, ValidateDerivedInvariants(d1))
+	require.Equal(t, models.StatusEnded, d1.Status, "reason_only cancel recovery must never revive a pre-fact-log ended subscription")
+	require.NotNil(t, d1.EndReason)
+	require.Equal(t, models.EndReasonUser, *d1.EndReason)
+	require.NotNil(t, d1.CanceledAt)
+	require.True(t, d1.CanceledAt.UTC().Equal(canceledAt))
+	require.NotNil(t, d1.EndedAt)
+	require.True(t, d1.EndedAt.UTC().Equal(endedAt))
+
+	// Step 2: Subsequent chargeback recovery (Apr 20) after EndedAt > CanceledAt (Apr 30 > Apr 15)
+	// must not clamp EndedAt back to Apr 15 or clamp CanceledAt to Apr 15.
+	sub2 := sub1
+	sub2.EndReason = &userReason
+	sub2.CanceledAt = &canceledAt
+	facts2 := append(facts1, gen.ListSubscriptionFactsBySubscriptionIDsRow{
+		ID:             uuid.New(),
+		SubscriptionID: subID,
+		FactType:       string(FactCancelRequested),
+		EffectiveAt:    now.Add(time.Microsecond),
+		ObservedAt:     now,
+		Source:         "provider",
+		EndReason:      &cbReason,
+		Immediate:      &immFalse,
+		Payload:        cbPayload,
+	})
+	in2 := shadowBuildInput(sub2, now, collection.DefaultPolicy, MerchantControls{}, shadowPSPFreshness{}, map[uuid.UUID]PriceCadence{}, facts2, nil, nil, nil, nil, nil, nil, nil)
+	d2 := Derive(in2)
+	require.NoError(t, ValidateDerivedInvariants(d2))
+	require.Equal(t, models.StatusEnded, d2.Status)
+	require.NotNil(t, d2.EndReason)
+	require.Equal(t, models.EndReasonChargeback, *d2.EndReason)
+	require.NotNil(t, d2.CanceledAt)
+	require.True(t, d2.CanceledAt.UTC().Equal(chargebackAt), "expected chargeback canceled_at %s, got %s", chargebackAt, d2.CanceledAt.UTC())
+	require.NotNil(t, d2.EndedAt)
+	require.True(t, d2.EndedAt.UTC().Equal(endedAt), "expected ended_at preserved at %s, got %s", endedAt, d2.EndedAt.UTC())
+}

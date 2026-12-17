@@ -35,7 +35,7 @@ import (
 
 func seedNMIWebhookFixture(t *testing.T, prefix string, now time.Time) (*db.DB, string, billing.MerchantID, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID) {
 	t.Helper()
-	database, schema := testNMIPostgres(t, prefix)
+	database, schema := testNMIPostgresWithRiver(t, prefix)
 	mid := billing.MerchantID(uuid.New())
 	pspID := uuid.New()
 	prodID := uuid.New()

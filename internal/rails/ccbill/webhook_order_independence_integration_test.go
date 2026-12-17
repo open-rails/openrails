@@ -45,13 +45,14 @@ func seedCCBillWebhookFixture(t *testing.T, prefix string, now time.Time) (*db.D
 
 	schema := prefix + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema, Logger: logger}))
 	t.Cleanup(func() {
 		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
 	})
 
 	database, err := db.NewWithPGXPool(logger, rawPool, schema)
 	require.NoError(t, err)
+	require.NoError(t, database.BindInsertOnlyRiver(ctx, schema))
 
 	mid := billing.MerchantID(uuid.New())
 	pspID := uuid.New()

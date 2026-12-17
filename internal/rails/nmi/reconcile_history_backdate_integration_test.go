@@ -23,7 +23,7 @@ import (
 )
 
 func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.T) {
-	database, schema := testNMIPostgres(t, "nmi_backdate_end")
+	database, schema := testNMIPostgresWithRiver(t, "nmi_backdate_end")
 	now := time.Date(2026, 12, 11, 1, 45, 25, 0, time.UTC)
 	historyNow := now.Add(3 * time.Hour)
 
@@ -88,10 +88,16 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 			}); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx,
+			if _, err := tx.Exec(ctx,
 				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at)
 				 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, $7, $8, $9)`,
-				mid.UUID(), subID, custID, prodID, priceID, pspID, schedID, status, startedAt)
+				mid.UUID(), subID, custID, prodID, priceID, pspID, schedID, status, startedAt); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+				 VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+				mid.UUID(), uuid.New(), subID, custID, prodID, priceID)
 			return err
 		}))
 		return custID, subID
@@ -151,10 +157,16 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 		}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, canceled_at, ended_at, provider_read_at)
 			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-user-c', 'ended', 'user', $7, $8, $9, $10)`,
-			mid.UUID(), subCID, custC, prodID, priceID, pspID, subCStart, subCCanceledAt, subCBookEnd, now)
+			mid.UUID(), subCID, custC, prodID, priceID, pspID, subCStart, subCCanceledAt, subCBookEnd, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+			 VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+			mid.UUID(), uuid.New(), subCID, custC, prodID, priceID)
 		return err
 	}))
 
@@ -176,10 +188,16 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 		}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, canceled_at, ended_at, provider_read_at, updated_at)
 			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-cutoff-d', 'ended', 'unpaid_cutoff', $7, $8, $8, $8, $8)`,
-			mid.UUID(), subDID, custD, prodID, priceID, pspID, subDStart, now)
+			mid.UUID(), subDID, custD, prodID, priceID, pspID, subDStart, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+			 VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+			mid.UUID(), uuid.New(), subDID, custD, prodID, priceID)
 		return err
 	}))
 
@@ -234,21 +252,21 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 	require.True(t, gotA.CanceledAt.UTC().Equal(subAWantEnd), "sub A canceled_at: got %s want %s", gotA.CanceledAt.UTC(), subAWantEnd)
 
 	// Verify Sub A's subscription_changes has an amended cancel row with to_ended_at = subAWantEnd
-	// preserving the original cancel reason, and mrr_movements reflects it immediately.
+	// preserving the original cancel end_reason, and mrr_movements reflects it immediately.
 	var action string
 	var decidedAt, endsAt time.Time
-	var reason *string
+	var endReason *string
 	err = database.DataPool().QueryRow(mctx,
-		`SELECT cancel_action, to_canceled_at, to_ended_at, reason FROM `+schema+`.subscription_changes
+		`SELECT cancel_action, to_canceled_at, to_ended_at, end_reason FROM `+schema+`.subscription_changes
 		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'status' AND cancel_action IS NOT NULL
 		 ORDER BY occurred_at DESC, id DESC LIMIT 1`,
-		mid.UUID(), subAID).Scan(&action, &decidedAt, &endsAt, &reason)
+		mid.UUID(), subAID).Scan(&action, &decidedAt, &endsAt, &endReason)
 	require.NoError(t, err)
 	require.Equal(t, "amended", action)
 	require.True(t, endsAt.UTC().Equal(subAWantEnd), "subscription_changes amended to_ended_at: got %s want %s", endsAt.UTC(), subAWantEnd)
 	require.True(t, decidedAt.UTC().Equal(subAWantEnd), "subscription_changes amended to_canceled_at: got %s want %s", decidedAt.UTC(), subAWantEnd)
-	require.NotNil(t, reason)
-	require.Contains(t, *reason, "absent_from_exhaustive_roster")
+	require.NotNil(t, endReason)
+	require.Equal(t, "provider_ended", *endReason)
 
 	// Verify derived MRR movements for custA churn at subAWantEnd (2026-08-29)
 	// with ZERO movement on discovery day (2026-12-11).

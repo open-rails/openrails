@@ -849,7 +849,9 @@ func appendSynthesizedRawRowBaseline(
 		case FactProviderTermsObserved:
 			hasTerms = true
 		case FactCancelRequested:
-			hasCancel = true
+			if facts[i].Cancel == nil || !facts[i].Cancel.ReasonOnly {
+				hasCancel = true
+			}
 		case FactCollectionResumed:
 			hasResumed = true
 		}
@@ -964,7 +966,9 @@ func appendSynthesizedRawRowBaseline(
 		} else if sub.EndedAt != nil && !sub.EndedAt.IsZero() {
 			cEff = sub.EndedAt.UTC()
 		}
-		imm := !sub.CancelAtPeriodEnd && (er == models.EndReasonChargeback ||
+		endedAfterCancel := sub.CanceledAt != nil && !sub.CanceledAt.IsZero() &&
+			sub.EndedAt != nil && !sub.EndedAt.IsZero() && sub.EndedAt.UTC().After(sub.CanceledAt.UTC())
+		imm := !sub.CancelAtPeriodEnd && !endedAfterCancel && (er == models.EndReasonChargeback ||
 			(sub.EndedAt != nil && (sub.CurrentPeriodEndsAt == nil || !sub.EndedAt.After(*sub.CurrentPeriodEndsAt))))
 		out = append(out, Fact{
 			ID:          uuid.NewSHA1(uuid.NameSpaceOID, []byte("raw_cancel:"+sub.ID.String())),

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -22,11 +23,13 @@ import (
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 func TestStepHistoryActiveMembersFirstCatchUp(t *testing.T) {
@@ -146,6 +149,11 @@ func TestStepHistoryActiveMembersFirstCatchUp(t *testing.T) {
 			mid.UUID(), subRenewed, custRenewed, prodID, priceID, pspID, earlierKnownStart, fresherStart, fresherEnd); err != nil {
 			return err
 		}
+		if _, err := pool.Exec(ctx, `INSERT INTO billing.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, period_starts_at, period_ends_at, due_at, completed_at, finalized_at)
+			VALUES ($1, $2, $3, $4, $5, 'subscription', 'renewal', 'paid', 'USD', 23000000, 23000000, 104, 'succeeded', 'charge_automatically', 'provider', $6, $7, $6, $8, $8)`,
+			uuid.New(), mid.UUID(), custRenewed, subRenewed, pspID, fresherStart, fresherEnd, now.Add(-time.Hour)); err != nil {
+			return err
+		}
 		// 5. Active sub ABSENT from ACTIVEMEMBERS: must NOT be ended/revoked and keeps its psp_reads row for normal probing.
 		if _, err := pool.Exec(ctx, `INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at, provider_access_default_snapshot)
 			VALUES ($1, $2, $3, $4, $5, $6, 'ccbill', 'provider', false, '0550099', 'active', NULL, NULL, true)`,
@@ -153,18 +161,24 @@ func TestStepHistoryActiveMembersFirstCatchUp(t *testing.T) {
 			return err
 		}
 
-		// Queue psp_reads and awaiting_read import_records for every subscription.
+		// Queue psp_reads, primary subscription_items, and awaiting_read import_records for every subscription.
 		type seedRow struct {
 			subID, custID uuid.UUID
 			ref           string
+			priceID       *uuid.UUID
 		}
 		for _, r := range []seedRow{
-			{subPriced, custPriced, "550001"},
-			{subUnpriced, custUnpriced, "0550002"},
-			{subExpiryOnly, custExpiryOnly, "0550003"},
-			{subRenewed, custRenewed, "0550004"},
-			{subAbsent, custAbsent, "0550099"},
+			{subPriced, custPriced, "550001", &priceID},
+			{subUnpriced, custUnpriced, "0550002", nil},
+			{subExpiryOnly, custExpiryOnly, "0550003", &priceID},
+			{subRenewed, custRenewed, "0550004", &priceID},
+			{subAbsent, custAbsent, "0550099", &priceID},
 		} {
+			if _, err := pool.Exec(ctx, `INSERT INTO billing.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+				VALUES ($1, $2, $3, $4, 0, true, $5, $6, true)`,
+				mid.UUID(), uuid.New(), r.subID, r.custID, prodID, r.priceID); err != nil {
+				return err
+			}
 			if _, err := pool.Exec(ctx, `INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
 				VALUES ($1, $2, $3, ARRAY['import'], $4)`,
 				mid.UUID(), r.subID, pspID, now.Add(-time.Minute)); err != nil {
@@ -288,10 +302,27 @@ func TestStepHistoryActiveMembersFirstCatchUp(t *testing.T) {
 		require.True(t, psPriced.StartedAt.UTC().Equal(signupPriced))
 		require.True(t, psPriced.ObservedAt.UTC().Equal(now))
 
-		var pricedAccess int
-		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM billing.product_access WHERE merchant_id = $1 AND customer_id = $2 AND product_id = $3 AND starts_at <= $4 AND (ends_at IS NULL OR ends_at > $4)`,
-			mid.UUID(), custPriced, prodID, now).Scan(&pricedAccess))
-		require.GreaterOrEqual(t, pricedAccess, 1, "active hydrated sub must project product_access immediately")
+		// Subscription access is derived on read (#1376), not materialized into billing.product_access.
+		entSvc := entitlements.NewEntitlementService(database, clockwork.NewFakeClockAt(now))
+		held, err := entSvc.Check(ctx, custPriced, billing.CheckEntitlementsParams{
+			CustomerID:   billing.CustomerID(custPriced),
+			Entitlements: []string{"pro:usd"},
+			At:           now,
+		})
+		require.NoError(t, err)
+		require.True(t, held.Entitlements["pro:usd"], "active hydrated sub must grant derived entitlement immediately")
+		liveAccess, _, err := entSvc.ListProductAccessPage(ctx, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{custPriced},
+			LiveOnly:  true,
+		}, nil, 10)
+		require.NoError(t, err)
+		var sawSubWindow bool
+		for _, w := range liveAccess {
+			if w.ProductID == prodID && w.SourceType == string(models.AccessSourceSubscription) && w.SourceID == subPriced.String() {
+				sawSubWindow = true
+			}
+		}
+		require.True(t, sawSubWindow, "active hydrated sub must expose a live derived subscription access window immediately")
 
 		var pricedMRR int
 		var pricedOccurredAt time.Time
