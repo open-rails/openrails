@@ -831,6 +831,7 @@ func applyDunningAttempt(
 		if errors.Is(err, collection.ErrUnknownCycle) {
 			rs.out.UnknownCycle = true
 			rs.c.NextAttemptAt = nil
+			rs.c.RetryReason, rs.c.ScheduledWindow = "", ""
 		}
 		return
 	}
