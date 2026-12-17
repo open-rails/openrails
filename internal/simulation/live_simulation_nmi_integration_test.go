@@ -42,11 +42,13 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -1285,6 +1287,9 @@ func (h *simHarness) verifyPostImportState() {
 
 	// Verify A4: legacy paused unpaid schedules must NEVER adopt NMI's rolling
 	// next_billing_at into current_period_ends_at or grant live subscription product_access.
+	rtImport := internalengine.Graph(h.engine).Runtime
+	entSvcImport := entitlements.NewEntitlementService(rtImport.DB, h.clock)
+	mctxImport := merchant.WithID(ctx, h.mid)
 	for _, m := range h.members {
 		if m.Cohort != cohortLegacyPaused {
 			continue
@@ -1296,12 +1301,17 @@ func (h *simHarness) verifyPostImportState() {
 		if endAt != nil {
 			require.False(h.t, endAt.After(h.clock.Now()), "A4: paused unpaid sub %s must not have future current_period_ends_at=%v", m.SubID, endAt)
 		}
+		accessRows, _, err := entSvcImport.ListProductAccessPage(mctxImport, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{m.CustomerID.UUID()},
+			LiveOnly:  true,
+		}, nil, 50)
+		require.NoError(h.t, err)
 		var liveSubAccess int64
-		require.NoError(h.t, h.pool.QueryRow(ctx,
-			`SELECT count(*) FROM `+pgx.Identifier{h.schema, "product_access"}.Sanitize()+`
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription'
-			   AND revoked_at IS NULL AND deleted_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
-			h.mid.UUID(), m.CustomerID.UUID(), h.clock.Now()).Scan(&liveSubAccess))
+		for _, ar := range accessRows {
+			if ar.SourceType == "subscription" {
+				liveSubAccess++
+			}
+		}
 		require.Zero(h.t, liveSubAccess, "A4: paused unpaid sub %s must not hold live subscription product_access", m.SubID)
 	}
 
@@ -1884,9 +1894,15 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 	}
 
 	// === INVARIANT 2: Zero missing access for verified, non-paused active payers ===
-	var missingAccess []string
+	mctxDaily := merchant.WithID(ctx, h.mid)
+	entSvcDaily := entitlements.NewEntitlementService(rt.DB, h.clock)
+	type activeSubCheck struct {
+		subID, custID, prodID uuid.UUID
+		endsAt                time.Time
+	}
+	var activeSubs []activeSubCheck
 	rows, err := h.pool.Query(ctx,
-		`SELECT s.id::text, s.customer_id::text, s.current_period_ends_at
+		`SELECT s.id, s.customer_id, s.product_id, s.current_period_ends_at
 		 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` s
 		 LEFT JOIN `+pgx.Identifier{h.schema, "provider_schedules"}.Sanitize()+` ps
 		   ON ps.merchant_id = s.merchant_id
@@ -1899,44 +1915,92 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 		   AND s.current_period_ends_at > $2
 		   AND COALESCE(ps.status, '') <> 'paused'
 		   AND NOT EXISTS (
-		       SELECT 1 FROM `+pgx.Identifier{h.schema, "product_access"}.Sanitize()+` pa
-		       WHERE pa.merchant_id = s.merchant_id
-		         AND pa.customer_id = s.customer_id
-		         AND pa.product_id = s.product_id
-		         AND pa.revoked_at IS NULL
-		         AND pa.deleted_at IS NULL
-		         AND (pa.ends_at IS NULL OR pa.ends_at > $2)
+		       SELECT 1 FROM `+pgx.Identifier{h.schema, "payments"}.Sanitize()+` rp
+		       WHERE rp.merchant_id = s.merchant_id
+		         AND rp.subscription_id = s.id
+		         AND rp.deleted_at IS NULL
+		         AND rp.access_revoked_at IS NOT NULL
+		         AND rp.access_revoked_at <= $2
+		         AND NOT EXISTS (
+		             SELECT 1 FROM `+pgx.Identifier{h.schema, "payments"}.Sanitize()+` np
+		             WHERE np.merchant_id = s.merchant_id
+		               AND np.subscription_id = s.id
+		               AND np.deleted_at IS NULL
+		               AND np.reversal_kind IS NULL
+		               AND np.amount > 0
+		               AND np.occurred_at > rp.occurred_at
+		         )
 		   )
-		 ORDER BY s.id
-		 LIMIT 20`,
+		 ORDER BY s.id`,
 		h.mid.UUID(), now)
 	require.NoError(h.t, err)
 	for rows.Next() {
-		var sid, cid string
-		var endsAt time.Time
-		require.NoError(h.t, rows.Scan(&sid, &cid, &endsAt))
-		missingAccess = append(missingAccess, fmt.Sprintf("sub=%s cust=%s period_end=%s", sid, cid, endsAt.Format(time.RFC3339)))
+		var item activeSubCheck
+		require.NoError(h.t, rows.Scan(&item.subID, &item.custID, &item.prodID, &item.endsAt))
+		activeSubs = append(activeSubs, item)
 	}
 	rows.Close()
 	require.NoError(h.t, rows.Err())
+	var missingAccess []string
+	require.NoError(h.t, rt.DB.RunInMerchantConn(mctxDaily, func(connCtx context.Context) error {
+		q := rt.DB.Gen(connCtx)
+		for _, item := range activeSubs {
+			live, err := q.HasLiveProductAccess(connCtx, gen.HasLiveProductAccessParams{
+				MerchantID: h.mid.UUID(),
+				CustomerID: item.custID,
+				ProductID:  item.prodID,
+				AtTime:     now,
+			})
+			if err != nil {
+				return err
+			}
+			if !live {
+				missingAccess = append(missingAccess, fmt.Sprintf("sub=%s cust=%s period_end=%s", item.subID, item.custID, item.endsAt.Format(time.RFC3339)))
+				if len(missingAccess) >= 20 {
+					break
+				}
+			}
+		}
+		return nil
+	}))
 	require.Empty(h.t, missingAccess, "day %d (%s): INVARIANT 2 FAILED — verified active paying subscriptions missing live product_access", day, now.Format(time.RFC3339))
 
 	// === INVARIANT 3: Zero unauthorized access (ended subs & legacy paused unpaid schedules) ===
-	var endedLiveAccess int64
-	require.NoError(h.t, h.pool.QueryRow(ctx,
-		`SELECT count(*)
+	endedRows, err := h.pool.Query(ctx,
+		`SELECT s.id, s.customer_id
 		 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` s
-		 JOIN `+pgx.Identifier{h.schema, "product_access"}.Sanitize()+` pa
-		   ON pa.merchant_id = s.merchant_id
-		  AND pa.source_type = 'subscription'
-		  AND pa.source_id = s.id::text
 		 WHERE s.merchant_id = $1
 		   AND s.deleted_at IS NULL
-		   AND s.status = 'ended'
-		   AND pa.revoked_at IS NULL
-		   AND pa.deleted_at IS NULL
-		   AND (pa.ends_at IS NULL OR pa.ends_at > $2)`,
-		h.mid.UUID(), now).Scan(&endedLiveAccess))
+		   AND s.status = 'ended'`,
+		h.mid.UUID())
+	require.NoError(h.t, err)
+	endedSubIDs := map[string]bool{}
+	endedCustSeen := map[uuid.UUID]bool{}
+	var endedCustIDs []uuid.UUID
+	for endedRows.Next() {
+		var sid, cid uuid.UUID
+		require.NoError(h.t, endedRows.Scan(&sid, &cid))
+		endedSubIDs[sid.String()] = true
+		if !endedCustSeen[cid] {
+			endedCustSeen[cid] = true
+			endedCustIDs = append(endedCustIDs, cid)
+		}
+	}
+	endedRows.Close()
+	require.NoError(h.t, endedRows.Err())
+	var endedLiveAccess int64
+	if len(endedCustIDs) > 0 {
+		accessRows, _, err := entSvcDaily.ListProductAccessPage(mctxDaily, entitlements.ProductAccessFilter{
+			Customers: endedCustIDs,
+			LiveOnly:  true,
+		}, nil, 500)
+		require.NoError(h.t, err)
+		for _, ar := range accessRows {
+			if ar.SourceType == "subscription" && endedSubIDs[ar.SourceID] {
+				endedLiveAccess++
+			}
+		}
+	}
 	require.Zero(h.t, endedLiveAccess, "day %d: INVARIANT 3 FAILED — ended subscriptions holding live subscription product_access", day)
 
 	for _, m := range h.members {
@@ -1950,12 +2014,17 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 		if endAt != nil {
 			require.False(h.t, endAt.After(now), "day %d: INVARIANT 3 (A4) FAILED — legacy paused unpaid sub %s got future current_period_ends_at=%s", day, m.SubID, endAt.Format(time.RFC3339))
 		}
+		accessRows, _, err := entSvcDaily.ListProductAccessPage(mctxDaily, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{m.CustomerID.UUID()},
+			LiveOnly:  true,
+		}, nil, 50)
+		require.NoError(h.t, err)
 		var livePausedAccess int64
-		require.NoError(h.t, h.pool.QueryRow(ctx,
-			`SELECT count(*) FROM `+pgx.Identifier{h.schema, "product_access"}.Sanitize()+`
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription'
-			   AND revoked_at IS NULL AND deleted_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
-			h.mid.UUID(), m.CustomerID.UUID(), now).Scan(&livePausedAccess))
+		for _, ar := range accessRows {
+			if ar.SourceType == "subscription" {
+				livePausedAccess++
+			}
+		}
 		require.Zero(h.t, livePausedAccess, "day %d: INVARIANT 3 (A4) FAILED — legacy paused unpaid customer %s holds live subscription product_access", day, m.CustomerID)
 	}
 

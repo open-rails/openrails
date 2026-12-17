@@ -689,7 +689,7 @@ func (v *Verifier) planQueuedReads(
 		}
 	}
 	plan.bootstrap = len(full) > bootstrapRows
-	plan.deferEndedImport = plan.initialImportBeforeHotWindow && (plan.bootstrap || !plan.hadLiveFull)
+	plan.deferEndedImport = plan.initialImportBeforeHotWindow
 	plan.full, plan.pausedEndedImport = filterPausedEndedImport(full, plan.deferEndedImport)
 	return plan, nil
 }

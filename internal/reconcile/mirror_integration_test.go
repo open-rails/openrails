@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -45,13 +47,17 @@ func setupMirrorTestDB(t *testing.T) (context.Context, *db.DB, *pgxpool.Pool, st
 
 	schema := "mirror_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema, Logger: logger}))
 	t.Cleanup(func() {
 		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
 	})
 
 	database, err := db.NewWithPGXPool(logger, rawPool, schema)
 	require.NoError(t, err)
+	rc, err := river.NewClient(riverpgxv5.New(rawPool), &river.Config{Schema: schema})
+	require.NoError(t, err)
+	database.SetRiverJobInserter(rc)
+	database.SetNoticeDestinations(noPubDestinations{})
 
 	mid := billing.MerchantID(uuid.New())
 	_, err = rawPool.Exec(ctx,

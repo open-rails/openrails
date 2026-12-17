@@ -177,16 +177,21 @@ func TestMerchantHealthObserveAccessEndedAndPausedEndedCancelInReadOnlyPG(t *tes
 	`, mid, pspID, now)
 	require.NoError(t, err)
 
-	// custLost had a window that closed 5 days ago (outside 25h healthActiveWindow, inside 30d AccessEndedLookback).
+	// Seed subscription_items so derived subscription access windows close at ended_at
+	// (5 days ago: outside 25h healthActiveWindow, inside 30d AccessEndedLookback);
+	// custRetained also holds a live independent comp grant in product_access.
+	_, err = rawPool.Exec(ctx, `
+		INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)
+		VALUES
+		  ($1, $2, $3, $4, 0, true, $5, $6, true),
+		  ($1, $7, $8, $9, 0, true, $5, $6, true)
+	`, mid, uuid.New(), subPausedEnded, custLost, prodID, priceID,
+		uuid.New(), subActiveEnded, custRetained)
+	require.NoError(t, err)
 	_, err = rawPool.Exec(ctx, `
 		INSERT INTO `+schema+`.product_access (merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, revoked_at, revoke_reason, grant_reason, actor, created_at)
-		VALUES
-		  ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7, 'dunning', NULL, NULL, $6),
-		  ($1, $8, $9, $4, 'subscription', $10, $6, $7, $7, 'dunning', NULL, NULL, $6),
-		  ($1, $11, $9, $4, 'grant', 'comp-active', $6, $12, NULL, NULL, 'comp', 'staff:test', $6)
-	`, mid, uuid.New(), custLost, prodID, subPausedEnded.String(), started, closedFiveDaysAgo,
-		uuid.New(), custRetained, subActiveEnded.String(),
-		uuid.New(), now.Add(15*24*time.Hour))
+		VALUES ($1, $2, $3, $4, 'grant', 'comp-active', $5, $6, NULL, NULL, 'comp', 'staff:test', $5)
+	`, mid, uuid.New(), custRetained, prodID, started, now.Add(15*24*time.Hour))
 	require.NoError(t, err)
 
 	worker := MerchantHealthWorker{DB: database, Clock: clockwork.NewFakeClockAt(now)}

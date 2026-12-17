@@ -52,7 +52,8 @@ func deriveProviderCancelIntent(
 		providerAlreadyGone(st) ||
 		out.BookOnlyEnd ||
 		isHistoricalBackfillEnd(ci, st, out) ||
-		isCanceledFromProviderOnly(ci, st, out) {
+		isCanceledFromProviderOnly(ci, st, out) ||
+		isUnknownEndObservedActive(st, out) {
 		return nil
 	}
 	anchor := cancelAnchorTime(ci, out)
@@ -186,6 +187,24 @@ func isCanceledFromProviderOnly(ci canonicalInput, _ stage1State, out DerivedSub
 		}
 	}
 	return false
+}
+
+// isUnknownEndObservedActive suppresses automatic provider_cancel (and
+// deletion_scheduled_at) when a subscription ended with end_reason=unknown is
+// observed actively billing (not paused) at the provider. Active remote
+// schedules on unreasoned local ends require operator triage via
+// drift.still_billing_canceled rather than automatic remote deletion; paused
+// schedules are still cleaned up.
+func isUnknownEndObservedActive(st stage1State, out DerivedSubscription) bool {
+	if out.Status != models.StatusEnded || out.CancelAtPeriodEnd {
+		return false
+	}
+	if out.EndReason != nil && *out.EndReason != models.EndReasonUnknown {
+		return false
+	}
+	return st.latestObs != nil &&
+		!st.latestObs.Paused &&
+		(st.latestObs.Status == ObsStatusActive || st.latestObs.Status == ObsStatusTrialing || st.latestObs.Status == ObsStatusPastDue)
 }
 
 func actionSucceeded(actions []ActionFact, kind DesiredIntentKind, key string) bool {

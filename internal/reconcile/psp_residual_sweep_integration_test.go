@@ -322,31 +322,19 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 				er := "unknown"
 				endReason = &er
 			}
-			var row gen.BillingSubscription
-			if err := tx.QueryRow(ctx, `
+			if _, err := tx.Exec(ctx, `
 				INSERT INTO billing.subscriptions (
 					id, merchant_id, customer_id, product_id, price_id, psp_id, rail,
 					collection_policy, card_subscription, rail_subscription_id, status,
 					started_at, ended_at, current_period_ends_at, end_reason, provider_read_at, created_at, updated_at
-				) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$14)
-				RETURNING *`,
+				) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$14)`,
 				subID, mid.UUID(), custID, productID, priceID, pspID, railID,
 				spec.status, spec.startedAt, spec.endedAt, spec.currentPeriodEndsAt, endReason, spec.providerReadAt, now.Add(-48*time.Hour),
-			).Scan(
-				&row.ID, &row.PriceID, &row.ProductID, &row.Status, &row.Rail, &row.CollectionPolicy,
-				&row.CardSubscription, &row.RailSubscriptionID, &row.PaymentMethodID,
-				&row.CurrentPeriodStartsAt, &row.CurrentPeriodEndsAt, &row.StartedAt, &row.EndedAt,
-				&row.CanceledAt, &row.CreatedAt, &row.UpdatedAt,
-				&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
-				&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
-				&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,
-				&row.ProviderReadAt, &row.TermsSource,
-				&row.TermsPriceID, &row.TermsAmount, &row.TermsCurrency, &row.TermsCadenceHours,
-				&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
-				&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
-				&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-				&row.CancelAtPeriodEnd, &row.EndReason,
 			); err != nil {
+				return err
+			}
+			row, err := txq.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subID})
+			if err != nil {
 				return err
 			}
 			if err := subscriptionlog.Changed(ctx, txq, nil, &row, subscriptionlog.By(ctx, "")); err != nil {
