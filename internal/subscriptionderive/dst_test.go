@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1043,8 +1044,129 @@ func shuffleSlice[T any](rng *rand.Rand, s []T) {
 
 func derivedSubFullEq(a, b DerivedSubscription) bool {
 	return derivedSubEq(a, b) &&
-		slices.EqualFunc(a.DesiredIntents, b.DesiredIntents, desiredIntentEq) &&
-		slices.EqualFunc(a.DesiredNotifications, b.DesiredNotifications, desiredNotificationEq)
+		slices.EqualFunc(a.DesiredIntents, b.DesiredIntents, desiredIntentEq)
+}
+
+func derivedSubEq(a, b DerivedSubscription) bool {
+	return a.SubscriptionID == b.SubscriptionID &&
+		a.MerchantID == b.MerchantID &&
+		a.CustomerID == b.CustomerID &&
+		a.PspID == b.PspID &&
+		a.Rail == b.Rail &&
+		a.CollectionPolicy == b.CollectionPolicy &&
+		a.RailSubscriptionID == b.RailSubscriptionID &&
+		a.PriceID == b.PriceID &&
+		a.ProductID == b.ProductID &&
+		reflect.DeepEqual(a.Quantity, b.Quantity) &&
+		reflect.DeepEqual(a.PaymentMethodID, b.PaymentMethodID) &&
+		equalTimePtr(a.CalendarAnchorAt, b.CalendarAnchorAt) &&
+		reflect.DeepEqual(a.AccessDurationHoursSnapshot, b.AccessDurationHoursSnapshot) &&
+		a.ProviderAccessDefaultSnapshot == b.ProviderAccessDefaultSnapshot &&
+		reflect.DeepEqual(a.Pending, b.Pending) &&
+		reflect.DeepEqual(a.ProviderTerms, b.ProviderTerms) &&
+		a.Status == b.Status &&
+		reflect.DeepEqual(a.DunningState, b.DunningState) &&
+		a.CancelAtPeriodEnd == b.CancelAtPeriodEnd &&
+		equalTimePtr(a.StartedAt, b.StartedAt) &&
+		equalTimePtr(a.CurrentPeriodStartsAt, b.CurrentPeriodStartsAt) &&
+		equalTimePtr(a.CurrentPeriodEndsAt, b.CurrentPeriodEndsAt) &&
+		equalTimePtr(a.GraceCutoffAt, b.GraceCutoffAt) &&
+		equalTimePtr(a.UnpaidCycleDue, b.UnpaidCycleDue) &&
+		equalTimePtr(a.CanceledAt, b.CanceledAt) &&
+		equalTimePtr(a.EndedAt, b.EndedAt) &&
+		reflect.DeepEqual(a.EndReason, b.EndReason) &&
+		a.CancelReason == b.CancelReason &&
+		equalTimePtr(a.DeletionScheduledAt, b.DeletionScheduledAt) &&
+		equalTimePtr(a.ProviderReadAt, b.ProviderReadAt) &&
+		equalTimePtr(a.DeletedAt, b.DeletedAt) &&
+		a.UnverifiedRisk == b.UnverifiedRisk &&
+		a.BookOnlyEnd == b.BookOnlyEnd &&
+		a.EvidenceFloored == b.EvidenceFloored &&
+		reflect.DeepEqual(a.TerminalHold, b.TerminalHold) &&
+		dunningCaseEq(a.Dunning, b.Dunning) &&
+		slices.EqualFunc(a.PaidSpans, b.PaidSpans, paidSpanEq) &&
+		slices.Equal(a.ChargeAfterCancelIDs, b.ChargeAfterCancelIDs)
+}
+
+func paidSpanEq(a, b PaidSpan) bool {
+	return equalTimePtr(a.Start, b.Start) &&
+		a.End.Equal(b.End) &&
+		a.Source == b.Source &&
+		a.EvidenceAt.Equal(b.EvidenceAt) &&
+		reflect.DeepEqual(a.PaymentID, b.PaymentID) &&
+		reflect.DeepEqual(a.InvoiceID, b.InvoiceID) &&
+		a.KeepCanceled == b.KeepCanceled &&
+		a.FromPayment == b.FromPayment
+}
+
+func dunningCaseEq(a, b *DerivedDunningCase) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Open == b.Open &&
+		a.Due.Equal(b.Due) &&
+		a.PeriodStart.Equal(b.PeriodStart) &&
+		a.PeriodEnd.Equal(b.PeriodEnd) &&
+		a.Method == b.Method &&
+		a.Declines == b.Declines &&
+		a.TransientDeclines == b.TransientDeclines &&
+		equalTimePtr(a.DeclinedAt, b.DeclinedAt) &&
+		equalTimePtr(a.AdvisedAt, b.AdvisedAt) &&
+		equalTimePtr(a.NextAttemptAt, b.NextAttemptAt) &&
+		a.Wait == b.Wait &&
+		equalTimePtr(a.EndsAt, b.EndsAt) &&
+		equalTimePtr(a.ResumedAt, b.ResumedAt) &&
+		reflect.DeepEqual(a.State, b.State) &&
+		a.TerminalOutcome == b.TerminalOutcome &&
+		equalTimePtr(a.TerminalAt, b.TerminalAt) &&
+		equalTimePtr(a.ConfirmedFailureAt, b.ConfirmedFailureAt) &&
+		a.TerminalCertainty == b.TerminalCertainty &&
+		a.IssuerDeferred == b.IssuerDeferred &&
+		reflect.DeepEqual(a.TriggerAttemptID, b.TriggerAttemptID) &&
+		attemptPtrEq(a.TriggerAttempt, b.TriggerAttempt) &&
+		a.AdviceReason == b.AdviceReason &&
+		reflect.DeepEqual(a.WakeFactID, b.WakeFactID) &&
+		a.UnknownCycle == b.UnknownCycle &&
+		a.RetryHandoffResolved == b.RetryHandoffResolved
+}
+
+func attemptPtrEq(a, b *AttemptFact) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ID == b.ID &&
+		reflect.DeepEqual(a.InvoiceID, b.InvoiceID) &&
+		a.AttemptedAt.Equal(b.AttemptedAt) &&
+		a.Kind == b.Kind &&
+		a.Outcome == b.Outcome &&
+		a.Rail == b.Rail &&
+		a.TransactionID == b.TransactionID &&
+		a.FailureCode == b.FailureCode &&
+		a.FailureText == b.FailureText &&
+		a.IssuerCode == b.IssuerCode &&
+		a.IssuerText == b.IssuerText &&
+		a.AVS == b.AVS &&
+		a.CVV == b.CVV &&
+		a.Advice == b.Advice &&
+		a.NetworkAdvice == b.NetworkAdvice &&
+		reflect.DeepEqual(a.Classified, b.Classified) &&
+		a.ActionOverride == b.ActionOverride &&
+		a.RetryAfter == b.RetryAfter &&
+		a.CustomerAttempt == b.CustomerAttempt &&
+		a.ProviderSchedule == b.ProviderSchedule &&
+		a.Terminal == b.Terminal &&
+		a.Unrecorded == b.Unrecorded &&
+		equalTimePtr(a.PeriodStartsAt, b.PeriodStartsAt) &&
+		equalTimePtr(a.PeriodEndsAt, b.PeriodEndsAt)
+}
+
+func desiredIntentEq(a, b DesiredIntent) bool {
+	return a.Kind == b.Kind &&
+		a.IdempotencyKey == b.IdempotencyKey &&
+		equalTimePtr(a.DueAt, b.DueAt) &&
+		a.Pause == b.Pause &&
+		a.Reason == b.Reason &&
+		a.RailSubscriptionID == b.RailSubscriptionID
 }
 
 func formatSubJSON(d DerivedSubscription) string {
@@ -1294,29 +1416,21 @@ func TestDSTSubscriptionDerive(t *testing.T) {
 			got := Derive(w.in)
 			w.assertInvariants(t, 0, got)
 
-			sess := NewSession(w.in)
 			for step := 1; step <= cfg.steps; step++ {
 				w.step(step, got)
 				got = Derive(w.in)
 				w.assertInvariants(t, step, got)
 
-				// Keep incremental causal-graph session in lockstep and verify
-				// exact parity every 20 steps and on the final step.
+				// Verify exact parity between Derive and DeriveWithExplanation
+				// every 20 steps and on the final step.
 				if step%20 == 0 || step == cfg.steps {
-					sess.UpdateFacts(w.in.Facts)
-					sess.UpdateObservations(w.in.Observations)
-					sess.UpdateInvoices(w.in.Invoices)
-					sess.UpdatePayments(w.in.Payments)
-					sess.UpdateAttempts(w.in.Attempts)
-					sess.UpdateDisputes(w.in.Disputes)
-					sess.UpdateImportBooks(w.in.ImportBooks)
-					sess.UpdateActions(w.in.Actions)
-					sess.UpdateControls(w.in.Controls)
-					sess.UpdateNow(w.in.Now)
-					sessGot := sess.Result()
-					if !derivedSubFullEq(got, sessGot) {
-						w.failf(t, step, "incremental SubscriptionSession diverged from Derive:\nfull=%s\nsess=%s",
-							formatSubJSON(got), formatSubJSON(sessGot))
+					expGot, exp := DeriveWithExplanation(w.in)
+					if !derivedSubFullEq(got, expGot) {
+						w.failf(t, step, "DeriveWithExplanation diverged from Derive:\nfull=%s\nexplain=%s",
+							formatSubJSON(got), formatSubJSON(expGot))
+					}
+					if exp.Node != "desired_outbox" {
+						w.failf(t, step, "unexpected explanation root node %q", exp.Node)
 					}
 				}
 			}
