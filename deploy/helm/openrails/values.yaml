@@ -154,9 +154,8 @@ readinessProbe:
   periodSeconds: 10
   timeoutSeconds: 3
 
-# On SIGTERM the server turns unready, keeps serving for 5s, then stops within
-# 20s: 25s, inside this period.
-terminationGracePeriodSeconds: 30
+# The 45s shutdown cap includes the server's 5s readiness drain.
+terminationGracePeriodSeconds: 60
 
 strategy: {}
 
