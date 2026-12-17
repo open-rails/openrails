@@ -1313,8 +1313,13 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
   })
 
   it("exposes Payment providers in Settings sidebar and redirects /settings?tab=psps to /settings/psps", async () => {
+    // Each /configuration read with the page URL it was made from: the
+    // redirect must land before Settings reads it, and a caller without
+    // merchant configuration access never reads it.
+    let configReads = []
     const handlers = {
       "GET /configuration": async (route) => {
+        configReads.push(route.request().frame().url())
         await route.fulfill({ json: baseMerchantConfiguration })
       },
       "GET /psps": async (route) => {
@@ -1325,8 +1330,8 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       },
     }
 
-    // 1. Legacy bookmark /settings?tab=psps redirects cleanly to /settings/psps.
-    // The PSPs tab reads the configuration itself (outbound IPs).
+    // 1. Legacy bookmark /settings?tab=psps redirects to /settings/psps before
+    // any read; the PSPs tab then reads the configuration itself (outbound IPs).
     const redirected = await openHarness("/admin/billing/settings?tab=psps", {
       handlers,
     })
@@ -1338,6 +1343,11 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       await redirected.page
         .getByRole("heading", { name: "Card vaults", exact: true })
         .waitFor()
+      assert.deepEqual(
+        configReads.filter((url) => !/\/admin\/billing\/settings\/psps$/.test(url)),
+        [],
+        "Legacy /settings?tab=psps must redirect before /configuration is read"
+      )
       assert.equal(
         await redirected.page
           .locator('nav[aria-label="breadcrumb"]')
@@ -1413,6 +1423,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
     }
 
     // 3. Denied-access caller visiting legacy /settings?tab=psps lands on NoAccess.
+    configReads = []
     const denied = await openHarness("/admin/billing/settings?tab=psps", {
       access: { ...emptyAccess, admin: "read", merchant_config: "none" },
       handlers,
@@ -1424,6 +1435,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
           name: "You don't have access to merchant configuration",
         })
         .waitFor()
+      assert.deepEqual(configReads, [], "a caller without access never reads /configuration")
     } finally {
       await denied.context.close()
     }

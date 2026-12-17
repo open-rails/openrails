@@ -164,8 +164,8 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
         ],
         rows: [
           ["duplicate_coverage", "drift.duplicate_billing", "true", "critical", 1075],
-          ["freeloader", "access.missing", "true", "critical", 312],
-          ["orphaned", "orphan.unplaced", "false", "low", 69],
+          ["orphaned", "access.missing", "true", "critical", 312],
+          ["", "orphan.unplaced", "false", "low", 69],
         ],
       })
       qc.setQueryData(

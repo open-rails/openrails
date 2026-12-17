@@ -351,8 +351,9 @@ describe("Pass-4 Engineer 3 regressions (Incidents, Ops, Imports, Settings)", ()
           rows: [
             ["duplicate_coverage", "drift.duplicate_billing", "true", "critical", 720],
             ["", "drift.still_billing_canceled", "true", "medium", 353],
-            ["orphaned", "orphan.unplaced", "false", "low", 50],
-            ["freeloader", "access.missing", "true", "critical", 28],
+            ["", "orphan.unplaced", "false", "low", 50],
+            ["orphaned", "access.missing", "true", "critical", 28],
+          ["freeloader", "access.unjustified", "true", "critical", 6],
           ],
         })
         qc.setQueryData(
