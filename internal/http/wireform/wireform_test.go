@@ -16,11 +16,11 @@ func TestOfNormalizesTimesAndNilSlicesWithoutMutatingInput(t *testing.T) {
 	ptrTime := local
 
 	type nested struct {
-		When  time.Time   `json:"when"`
-		PTime *time.Time  `json:"ptime"`
-		Items []string    `json:"items"`
-		Raw   []byte      `json:"raw"`
-		Meta  map[string]any `json:"meta"`
+		When  time.Time         `json:"when"`
+		PTime *time.Time        `json:"ptime"`
+		Items []string          `json:"items"`
+		Raw   []byte            `json:"raw"`
+		Meta  map[string]any    `json:"meta"`
 		Empty map[string]string `json:"empty"`
 	}
 
