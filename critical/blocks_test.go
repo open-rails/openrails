@@ -310,9 +310,16 @@ func TestBlocks(t *testing.T) {
 		}
 
 		// Model elapsed database time at the remaining slots without waiting
-		// out the recovery grace period. Lose the last slot's River wake.
-		_, err = fleet.JobDelete(t.Context(), third.ID)
-		require.NoError(t, err)
+		// out the recovery grace period. Lose the last slot's River wake once
+		// any early attempt has snoozed.
+		eventually(t, func() bool {
+			_, err := fleet.JobDelete(t.Context(), third.ID)
+			if errors.Is(err, rivertype.ErrJobRunning) {
+				return false
+			}
+			require.NoError(t, err)
+			return true
+		}, 20*time.Second, 50*time.Millisecond, "the last slot's wake is deleted")
 		actions := pgx.Identifier{c.a.schema, "actions"}.Sanitize()
 		ageSlot := func(id uuid.UUID) {
 			t.Helper()
