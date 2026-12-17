@@ -529,6 +529,26 @@ func TestEngineLifecycleScenarios(t *testing.T) {
 	feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 
+	t.Run("an authorization deferral leaves an active subscription active", func(t *testing.T) {
+		now := feb1.Add(time.Hour)
+		in := baseInput(models.CollectionPolicyEngine, models.RailNMI, now)
+		in.Facts = []Fact{{
+			ID: fixedUUID(80), Type: FactOpeningAgreement, EffectiveAt: jan1,
+			Opening: &OpeningAgreementPayload{
+				CollectionPolicy: models.CollectionPolicyEngine, Rail: models.RailNMI,
+				PriceID: fixedUUID(10), ProductID: fixedUUID(11), PeriodStart: &jan1, PeriodEnd: &feb1,
+			},
+		}}
+		in.Actions = []ActionFact{{
+			ID: fixedUUID(81), Kind: IntentSubscriptionCollection, Status: "failed_terminal",
+			AuthorizationDueAt: feb1, AuthorizationDeferredAt: now, AuthorizationRetryAt: feb1.Add(24 * time.Hour),
+		}}
+
+		got := Derive(in)
+		require.Equal(t, models.StatusActive, got.Status)
+		require.Nil(t, got.Dunning)
+	})
+
 	t.Run("discard suppresses the old retry until a verified outcome for the same period", func(t *testing.T) {
 		declinedAt := feb1.Add(time.Hour)
 		discardedAt := feb1.Add(24 * time.Hour)

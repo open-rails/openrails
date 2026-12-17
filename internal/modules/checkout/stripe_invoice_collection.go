@@ -79,7 +79,7 @@ func (h *InvoiceCollectionHandler) executeStripeEngine(ctx context.Context, in g
 	}
 	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
 	if !allowed {
-		return intents.Parked("PSP recovery probe unavailable")
+		return h.finalizeNotExecuted(ctx, in, p, intents.NonexecutionPSPUnavailable, probeUnavailable)
 	}
 	defer releaseProbe()
 	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, true, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
@@ -157,13 +157,11 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		}
 		owned = true
 		store := intents.NewStore(txdb)
-		if initialSubmission {
-			if err := checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.now()); err != nil {
-				return err
-			}
-		}
 		proof, first, err = fence(ctx, store)
-		return err
+		if err != nil || !first || !initialSubmission {
+			return err
+		}
+		return checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.now())
 	})
 	return owned, notCollectible, proof, first, err
 }
@@ -210,9 +208,13 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 				networkTokenID = models.DerefStr(row.NetworkTokenID)
 			}
 		}
-		result, err = submitProxiedStripeEnginePayment(ctx, h.Verifier.Custodians, h.Verifier.Rails, h.Verifier.effectiveConfig(), h.DB, h.Verifier.CustodianTransports, target, params, "", chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = submitProxiedStripeEnginePayment(providerCtx, h.Verifier.Custodians, h.Verifier.Rails, h.Verifier.effectiveConfig(), h.DB, h.Verifier.CustodianTransports, target, params, "", chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		cancel()
 	} else {
-		result, err = engine.CreateEnginePayment(ctx, target, params)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = engine.CreateEnginePayment(providerCtx, target, params)
+		cancel()
 	}
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())

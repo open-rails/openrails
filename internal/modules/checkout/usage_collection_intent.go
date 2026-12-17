@@ -209,7 +209,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	// collection lock or wedged 'processing' invoice.
 	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, intent, p.RecoveryProbe)
 	if !allowed {
-		return intents.Parked("PSP recovery probe unavailable")
+		return h.finalizeNotExecuted(ctx, intent, p, intents.NonexecutionPSPUnavailable, probeUnavailable)
 	}
 	defer releaseProbe()
 	var owned, notCollectible, first bool
@@ -225,12 +225,12 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		if err := bindCollectibleInvoice(ctx, txdb, row, intent, p, h.now()); err != nil {
 			return err
 		}
-		if err := checkAuthorizationBudget(ctx, q, intent, p.InvoiceID, p.PaymentMethodID, h.now()); err != nil {
-			return err
-		}
 		owned = true
 		proof, first, err = intents.NewStore(txdb).BeginCollectedPayment(ctx, intent, h.now())
-		return err
+		if err != nil || !first {
+			return err
+		}
+		return checkAuthorizationBudget(ctx, q, intent, p.InvoiceID, p.PaymentMethodID, h.now())
 	})
 	if err != nil {
 		if spent, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
@@ -248,7 +248,9 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return h.Verify(ctx, intent)
 	}
 
-	res, err := prepared.Submit(ctx)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	res, err := prepared.Submit(providerCtx)
+	cancel()
 	if errors.Is(err, payments.ErrInstrumentChanged) {
 		// Only this executor owns the freshly inserted fence, and the scoped
 		// charger raises this refusal before entering its provider callback.
@@ -823,33 +825,41 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		} else if settled {
 			return fmt.Errorf("payment %s already settled; non-execution contradicts a recorded charge", p.PaymentID)
 		}
-		if owned, err := collectionOwned(ctx, q, intent, p); err != nil {
+		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+		if err != nil {
 			return err
-		} else if !owned {
+		}
+		owned := collectionLive(row, intent.ID)
+		if !owned && code != intents.NonexecutionPSPUnavailable {
 			return complete()
 		}
-		next := now
-		if code == "not_dispatched" {
-			retryAt, err := authorizationRetryAt(ctx, q, intent.MerchantID, p.InvoiceID, p.PaymentMethodID, uuid.Nil, now)
+		var retryAt time.Time
+		if code == "not_dispatched" || code == intents.NonexecutionPSPUnavailable {
+			retryAt, err = authorizationRetryAt(ctx, q, intent.MerchantID, p.InvoiceID, p.PaymentMethodID, uuid.Nil, now)
 			if err != nil {
 				return err
 			}
-			if !retryAt.IsZero() {
-				next = retryAt
+			cand, err := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, nil, retryAt)
+			if err != nil {
+				return err
 			}
-			if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, nil, retryAt); ferr != nil {
-				return ferr
-			} else if cand != nil {
+			if cand != nil && (code != intents.NonexecutionPSPUnavailable || !cand.cand.FailSafe) {
 				nextHop = cand
 				if err := complete(); err != nil {
 					return err
 				}
-				var eerr error
-				nextActionID, eerr = h.enqueueInvoiceFailoverHop(ctx, txdb, intent, p, cand, now)
-				return eerr
+				nextActionID, err = h.enqueueInvoiceFailoverHop(ctx, txdb, intent, p, cand, now)
+				return err
 			}
 		}
-		if err := usage.EndCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, &next, now); err != nil {
+		if code == intents.NonexecutionPSPUnavailable {
+			return errNoPSPFailover
+		}
+		if !retryAt.IsZero() && p.Initiator != charge.InitiatorCustomer && row.Status == string(billing.InvoiceOpen) {
+			if err := deferInvoiceAuthorizationRetry(ctx, txdb, row, intent.ID, retryAt, now); err != nil {
+				return err
+			}
+		} else if err := usage.EndCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
 			return err
 		}
 		if err := ledger.ResolveWonReopened(ctx, txdb, intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
@@ -857,6 +867,9 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		}
 		return complete()
 	})
+	if errors.Is(err, errNoPSPFailover) {
+		return intents.Parked(probeUnavailable)
+	}
 	if err != nil {
 		// Only sealed custody can survive a failed local transaction. Never
 		// promote an arbitrary or stale outcome map to replayable proof.
@@ -1017,6 +1030,9 @@ func (h *InvoiceCollectionHandler) enqueueInvoiceFailoverHop(
 	})
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if lockedPrev.CollectionBoundAt == nil {
+		return enqueued.ID, nil
 	}
 	q := d.Gen(ctx)
 	bound, err := q.BindActionCollection(ctx, gen.BindActionCollectionParams{

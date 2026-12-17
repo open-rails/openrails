@@ -1600,9 +1600,9 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 			RenewalHandoffAt:    r.RenewalHandoffAt,
 			RenewalHandoffDueAt: r.RenewalHandoffDueAt,
 
-			AuthorizationDeferredAt: r.AuthorizationDeferredAt,
-			AuthorizationRetryAt:    r.AuthorizationRetryAt,
-			AuthorizationDueAt:      r.AuthorizationDueAt,
+			AuthorizationDeferredAt: r.AuthorizationDeferredAt.UTC(),
+			AuthorizationRetryAt:    r.AuthorizationRetryAt.UTC(),
+			AuthorizationDueAt:      r.AuthorizationDueAt.UTC(),
 		})
 	}
 	return out

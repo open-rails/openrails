@@ -231,8 +231,44 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 	})
 
 	t.Run("OR-J26-S89", func(t *testing.T) {
+		t.Run("spent-budget-rolls-back-the-first-submission-fence", func(t *testing.T) {
+			profile := newStatementProfile()
+			a, p, customer, method := stripeUsageBillingWorld(t, profile.traced(t))
+			setControl(t, a.world, "writes", "readonly", a.alpha.MerchantID())
+			oneUsage(t, a.alpha, usageInput(customer, "stripe-first-fence-budget", 3))
+			a.clock.Advance(time.Second)
+			fleet := quietFleet(t, a.world)
+			runUsageDue(t, fleet)
+
+			var opID, invoiceID, pspID uuid.UUID
+			eventually(t, func() bool {
+				err := a.pool.QueryRow(t.Context(), "SELECT id, invoice_id, psp_id FROM "+booksTable(a.world, "actions")+
+					" WHERE merchant_id=$1 AND intent_type=$2 AND status=$3 AND result_evidence->>'submitted_at' IS NULL",
+					a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection, intents.StatusPending).Scan(&opID, &invoiceID, &pspID)
+				return err == nil
+			}, 20*time.Second, 20*time.Millisecond, "readonly must stage an unsubmitted Stripe invoice collection")
+			require.NoError(t, fleet.StopAndCancel(t.Context()))
+			for range 10 {
+				seedInvoiceAuthorization(t, a.world, billing.InvoiceID(invoiceID), method.ID, billing.PSPID(pspID), billing.RailStripe,
+					a.clock.Now().Add(-time.Minute), map[string]any{"released_unconfirmed": true})
+			}
+			setControl(t, a.world, "writes", "full", a.alpha.MerchantID())
+
+			runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+			stats, _ := profile.measure(func() {
+				attempt, err := runner.ExecuteNowByID(ctx, opID)
+				require.NoError(t, err)
+				require.Equal(t, intents.StatusFailedTerminal, attempt.Status)
+				require.Equal(t, ptr("card authorization retry budget spent"), attempt.LastFailureReason)
+				require.Empty(t, intents.EvidenceString(attempt, "submitted_at"))
+			})
+			require.Equal(t, 1, stats["RecordActionProgressIfAbsent"].n, "the budget must reject the send after the fence write")
+			require.Empty(t, p.core.Submitted("/v1/payment_intents"))
+		})
+
 		t.Run("lost-post-resends-under-obligation-key-and-refuses-early-release-on-skewed-ahead-clock", func(t *testing.T) {
-			a, p, customer, _ := stripeUsageBillingWorld(t)
+			a, p, customer, method := stripeUsageBillingWorld(t)
 			runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 
@@ -280,6 +316,11 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			a.clock.Advance(25 * time.Hour)
 			_, err := runner.Resolve(ctx, opID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Skewed app clock claims 25h elapsed"})
 			require.ErrorIs(t, err, intents.ErrResolutionRejected, "skewed app clock ahead of DB time must not allow premature --not-executed release")
+
+			for range 10 {
+				seedInvoiceAuthorization(t, a.world, inv.ID, method.ID, billing.PSPID(pspID), billing.RailStripe,
+					a.clock.Now().Add(-time.Minute), map[string]any{"released_unconfirmed": true})
+			}
 
 			// Verify arms resend and Execute resends with the exact same obligation key.
 			armed, err := runner.VerifyByID(ctx, opID)

@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -332,7 +331,10 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 					recoveryProbe = primaryRes.AllOpenFailSafe
 					if len(primaryRes.Healthy) == 0 || recoveryProbe {
 						// Primary PSP is degraded (circuit-open/disarmed/held): try pre-dispatch skip to an MIT-eligible backup PSP.
-						ri := renewalFailoverRoutingInput(ctx, s.deps.prices, terms.PriceID, terms.Currency)
+						ri, err := renewalFailoverRoutingInput(ctx, d, terms.PriceID, terms.Currency)
+						if err != nil {
+							return err
+						}
 						backups, mitSkipped, berr := resolveMITFailoverCandidates(ctx, d, configuration, s.deps.breaker, s.deps.pspDisarmed, fc, method, instrument.Mandate, charge.AgreementRecurring, ri, map[uuid.UUID]bool{instrument.PSPID: true})
 						if berr == nil && len(backups) > 0 && !(recoveryProbe && backups[0].FailSafe) {
 							chosenBackup := backups[0]
@@ -473,32 +475,26 @@ func sameEngineMethodRequest(a, b *uuid.UUID) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-func renewalFailoverRoutingInput(ctx context.Context, prices *catalog.PriceService, priceID uuid.UUID, currency string) RoutingInput {
-	fallback := RoutingInput{
-		Mode:  models.PurchaseSubscription,
-		Price: &models.Price{Currency: currency},
-	}
-	if prices == nil || priceID == uuid.Nil {
-		return fallback
-	}
-	loaded, err := prices.GetWithProductByIDs(ctx, []uuid.UUID{priceID})
+func renewalFailoverRoutingInput(ctx context.Context, d *db.DB, priceID uuid.UUID, currency string) (RoutingInput, error) {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return fallback
+		return RoutingInput{}, err
 	}
-	price := loaded[priceID]
-	if price == nil {
-		return fallback
+	rows, err := d.Gen(ctx).ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{
+		MerchantID: mid.UUID(),
+		Ids:        []uuid.UUID{priceID},
+	})
+	if err != nil {
+		return RoutingInput{}, err
 	}
-	if price.Currency != currency {
-		cp := *price
-		cp.Currency = currency
-		price = &cp
+	if len(rows) == 0 {
+		return RoutingInput{}, pgx.ErrNoRows
 	}
 	return RoutingInput{
 		Mode:    models.PurchaseSubscription,
-		Price:   price,
-		Product: price.Product,
-	}
+		Price:   &models.Price{Key: rows[0].BillingPrice.Key, Currency: currency},
+		Product: &models.Product{Key: rows[0].BillingProduct.Key},
+	}, nil
 }
 
 // RenewalInvoiceOf is the renewal invoice of terms' period.

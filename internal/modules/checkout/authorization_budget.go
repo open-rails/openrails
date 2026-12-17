@@ -36,8 +36,9 @@ func authorizationRetryAt(ctx context.Context, q *gen.Queries, merchant, invoice
 	return collection.AuthorizationRetryAt(sends, now), nil
 }
 
-// The caller holds the payable's lock through this check and the committed
-// submission marker. A later execution of that same action is a replay.
+// Check this under the payable lock in the transaction writing the first
+// submission marker. A spent budget rolls the marker back, and a replay uses
+// the existing authorization identity.
 func checkAuthorizationBudget(ctx context.Context, q *gen.Queries, action gen.BillingAction, invoice, method uuid.UUID, now time.Time) error {
 	until, err := authorizationRetryAt(ctx, q, action.MerchantID, invoice, method, action.ID, now)
 	if err != nil {
@@ -71,15 +72,6 @@ func (h *InvoiceCollectionHandler) budgetDeferred(ctx context.Context, in gen.Bi
 			(!owned && (row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.PaymentStatus == string(billing.PaymentIntentRequiresAction))) {
 			return complete()
 		}
-		policy, _, err := subscriptions.DunningPolicyAndTimezone(ctx, d)
-		if err != nil {
-			return err
-		}
-		c, _ := collection.CaseOf(row)
-		exhausted, err := c.LimitAuthorizationRetry(policy, spent.until)
-		if err != nil {
-			return err
-		}
 		// Bind even if no send was made so the next scheduled collection
 		// gets the next ordinal and an independent provider identity.
 		if !owned {
@@ -87,20 +79,8 @@ func (h *InvoiceCollectionHandler) budgetDeferred(ctx context.Context, in gen.Bi
 				return err
 			}
 		}
-		if err := usage.EndCollection(ctx, d, in.MerchantID, p.InvoiceID, in.ID, c.NextAttemptAt, now); err != nil {
+		if err := deferInvoiceAuthorizationRetry(ctx, d, row, in.ID, spent.until, now); err != nil {
 			return err
-		}
-		if err := subscriptions.SaveCase(ctx, d, in.MerchantID, c, now); err != nil {
-			return err
-		}
-		if exhausted {
-			current, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID})
-			if err != nil {
-				return err
-			}
-			if _, err := usage.MarkUncollectible(ctx, d, current, now); err != nil {
-				return err
-			}
 		}
 		if err := ledger.ResolveWonReopened(ctx, d, in.MerchantID, p.InvoiceID, h.Clock); err != nil {
 			return err
@@ -111,6 +91,33 @@ func (h *InvoiceCollectionHandler) budgetDeferred(ctx context.Context, in gen.Bi
 		return intents.Parked("schedule the invoice after its authorization limit: " + err.Error())
 	}
 	return outcome
+}
+
+func deferInvoiceAuthorizationRetry(ctx context.Context, d *db.DB, row gen.BillingInvoice, action uuid.UUID, retryAt, now time.Time) error {
+	c, scheduled := collection.CaseOf(row)
+	if !scheduled || c.Wait == collection.WaitPaymentMethod {
+		return usage.EndCollection(ctx, d, row.MerchantID, row.ID, action, nil, now)
+	}
+	policy, _, err := subscriptions.DunningPolicyAndTimezone(ctx, d)
+	if err != nil {
+		return err
+	}
+	exhausted, err := c.LimitAuthorizationRetry(policy, retryAt)
+	if err != nil {
+		return err
+	}
+	if err := usage.EndCollection(ctx, d, row.MerchantID, row.ID, action, c.NextAttemptAt, now); err != nil {
+		return err
+	}
+	if err := subscriptions.SaveCase(ctx, d, row.MerchantID, c, now); err != nil || !exhausted {
+		return err
+	}
+	current, err := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: row.MerchantID, ID: row.ID})
+	if err != nil {
+		return err
+	}
+	_, err = usage.MarkUncollectible(ctx, d, current, now)
+	return err
 }
 
 func (h *SubscriptionCollectionHandler) budgetDeferred(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, spent *authorizationBudgetSpent) intents.Outcome {
@@ -126,6 +133,9 @@ func (h *SubscriptionCollectionHandler) budgetDeferred(ctx context.Context, in g
 		c, ok, err := subscriptions.LockCase(ctx, d, sub)
 		if err != nil || !ok {
 			return err
+		}
+		if c.Wait == collection.WaitPaymentMethod {
+			return h.renewalInvoiceUnpaid(ctx, d, current, p, billing.DeclineReason("try_again_later").Failure())
 		}
 		policy, _, err := subscriptions.DunningPolicyAndTimezone(ctx, d)
 		if err != nil {

@@ -495,8 +495,8 @@ func applyDunningEvent(
 			rs.out.UnknownCycle = errors.Is(err, collection.ErrUnknownCycle)
 			return
 		}
-		rs.out.Open = true
 		if exhausted {
+			rs.out.Open = true
 			rs.out.TerminalOutcome = collection.Exhausted
 			rs.out.TerminalCertainty = collection.CertaintyDunningExhausted
 			rs.out.TerminalAt = cloneTimePtr(&ev.at)
