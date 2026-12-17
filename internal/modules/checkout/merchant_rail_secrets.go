@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -215,21 +214,6 @@ func (s *Collector) resolveRailTargetForPSP(ctx context.Context, rail string, ps
 	return railTarget{}, fmt.Errorf("payment provider account %s is not armed on rail %q", pspID, rail)
 }
 
-// ResolvePSPID resolves the PSP for new work on the given provider/rail name,
-// for provenance stamping. uuid.Nil when no resolver is wired or nothing is
-// armed: provenance is never invented. The caller decides what an unresolved
-// PSP means; every provider-bound write refuses one.
-func (s *Collector) ResolvePSPID(ctx context.Context, name string) uuid.UUID {
-	if s.merchants() == nil {
-		return uuid.Nil
-	}
-	target, err := s.resolveRailTarget(ctx, name)
-	if err != nil || target.Scope == nil {
-		return uuid.Nil
-	}
-	return target.Scope.ID
-}
-
 // railSource exposes the merchant rail plane for routing.
 func (s *Collector) railSource() railresolve.Source {
 	if s == nil || s.deps == nil {
@@ -278,18 +262,4 @@ func (s *Collector) capturedPSPScope(ctx context.Context, pspID uuid.UUID) (merc
 		return merchants.PSPScope{}, fmt.Errorf("PSP %q (%s) is archived: %w: %w", scope.Key, scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
 	return scope, nil
-}
-
-func (s *Collector) operationRailTarget(ctx context.Context, selector string) (railTarget, error) {
-	if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
-		scope, err := s.capturedPSPScope(ctx, pspID)
-		if err != nil {
-			return railTarget{}, err
-		}
-		if _, known := knownRails[selector]; known && selector != scope.Rail {
-			return railTarget{}, errors.New("captured PSP rail mismatch")
-		}
-		return railTarget{PSP: scope.Key, Rail: scope.Rail, Scope: &scope}, nil
-	}
-	return s.resolveRailTarget(ctx, selector)
 }

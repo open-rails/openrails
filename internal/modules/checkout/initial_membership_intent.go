@@ -471,169 +471,13 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 		if current.ClaimToken != claimToken {
 			return intents.ErrClaimLost
 		}
-		if success && p.Terms.ItemChange != nil {
-			transaction := ""
-			if paid {
-				transaction = receipt.TransactionID()
-			}
-			evidence["subscription_id"], evidence["subscription_item_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), p.Terms.ItemChange.ItemID.String(), "", transaction, "success"
-			if p.Terms.ItemChange.Action == subscriptions.ItemMutationAdd {
-				evidence["message"] = "Added " + p.Terms.ProductName
-			} else {
-				evidence["message"] = "Updated " + p.Terms.ProductName
-			}
-			if receipt.ReversalKind() != "" {
-				evidence["message"] = "Payment reversed by the provider; subscription items unchanged"
-			} else if _, err := h.Collector.deps.lifecycle.ApplyItemMutationTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.PurchaseIdempotencyKey, p.Staff); err != nil {
+		if success {
+			if err := h.applyInitialChangeOutcome(ctx, d, in, p, receipt, paid, evidence); err != nil {
 				return err
-			}
-			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
-					return err
-				}
-			}
-		} else if success && p.Terms.Adds != nil {
-			transaction := ""
-			if paid {
-				transaction = receipt.TransactionID()
-			}
-			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), "", transaction, "success"
-			evidence["message"] = fmt.Sprintf("Now %d seats", *p.Terms.Quantity)
-			if receipt.ReversalKind() != "" {
-				// The provider already reversed the charge: no seats were bought.
-				evidence["message"] = "Payment reversed by the provider; seats unchanged"
-				if p.Terms.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
-						upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
-						return err
-					}
-				}
-			} else if err := h.Collector.deps.lifecycle.AddSeatsTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.Staff); err != nil {
-				return err
-			}
-			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
-					return err
-				}
-			}
-		} else if success && p.Upgrade() {
-			transaction := ""
-			if paid {
-				transaction = receipt.TransactionID()
-			}
-			order := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
-			metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
-			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.Membership().String(), "", transaction, "success"
-			evidence["message"] = "Upgraded to " + p.Terms.ProductName
-			var attemptPaymentID *uuid.UUID
-			if receipt.ReversalKind() != "" {
-				// The provider already reversed the charge: the subscription stays unchanged.
-				evidence["message"] = "Payment reversed by the provider; plan unchanged"
-				if p.Terms.CreditedAmount > 0 {
-					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
-						upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
-						return err
-					}
-				}
-			} else {
-				upgraded, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata)
-				if err != nil {
-					return err
-				}
-				attemptPaymentID = &p.Terms.PaymentID
-				if upgraded.Status == models.StatusEnded {
-					if p.Terms.CreditedAmount > 0 {
-						if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
-							upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
-							return err
-						}
-					}
-					evidence["message"] = "Subscription ended before the upgrade settled; nothing was charged"
-					if paid {
-						clock := h.Collector.Clock()
-						payment, err := payments.NewPaymentService(d, clock).GetByID(ctx, p.Terms.PaymentID)
-						if err != nil {
-							return err
-						}
-						refundQueued, err := intents.RefundChargeAfterCancel(ctx, d, payment, clock)
-						if err != nil {
-							return err
-						}
-						if refundQueued {
-							evidence["message"] = "Subscription ended before the upgrade settled; this charge is being refunded"
-						} else {
-							evidence["message"] = "Subscription ended before the upgrade settled; the merchant will refund this charge"
-						}
-					}
-				} else if paid && p.Initiator() == charge.InitiatorCustomer {
-					// The customer agreed to the new amount: its charge refreshes
-					// the membership's mandate, as a new enrollment's records one.
-					if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
-						return err
-					}
-					if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction), h.Collector.now()); err != nil {
-						return err
-					}
-				}
-			}
-			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: attemptPaymentID}, h.Collector.now()); err != nil {
-					return err
-				}
-			}
-		} else if success {
-			transaction := ""
-			if paid {
-				transaction = receipt.TransactionID()
-			}
-			order := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
-			metadata := p.Staff.Metadata(map[string]any{"order_id": order, "provider_transaction_id": transaction})
-			if reversal := receipt.ReversalKind(); reversal != "" {
-				metadata["initial_payment_reversal"] = reversal
-			}
-			created, _, err := h.Collector.deps.lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata})
-			if err != nil {
-				return err
-			}
-			if p.Staff != nil && created != nil {
-				if _, err := subscriptions.QueueStaffChangeNotice(ctx, d, created, subscriptions.StaffChangeNotice{
-					Key: p.Terms.PaymentID.String(), PriceID: p.Terms.PriceID, ProductName: p.Terms.ProductName, Quantity: p.Terms.Quantity,
-					Charged: p.Terms.Amount, Currency: p.Terms.Currency, TransactionID: transaction, NextAmount: p.Terms.RecurringAmount, EffectiveAt: p.Terms.AcceptedAt,
-				}); err != nil {
-					return err
-				}
-			}
-			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
-					return err
-				}
-			}
-			if paid && p.Initiator() == charge.InitiatorCustomer {
-				if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
-					return err
-				}
-			}
-			if _, err := payments.CreateMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction)); err != nil {
-				return err
-			}
-			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), "", transaction, "success", "Subscription created successfully"
-			if receipt.ReversalKind() != "" {
-				evidence["message"] = "Payment recorded; enrollment canceled after provider reversal"
 			}
 		} else {
-			if p.Terms.CreditedAmount > 0 {
-				if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
-					upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
-					return err
-				}
-			}
-			if answer, transaction, declined := refusal.Declined(); declined && p.Terms.Amount > 0 {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Collector.now()); err != nil {
-					return err
-				}
-			}
-			for key, value := range outcome.Evidence {
-				evidence[key] = value
+			if err := h.applyInitialRefusalOutcome(ctx, d, in, p, refusal, outcome.Evidence, evidence); err != nil {
+				return err
 			}
 		}
 		if record := intents.OperatorResolutionRecord(ctx); record != nil {
@@ -660,13 +504,144 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 	return outcome
 }
 
-// nmiIntentClientName picks the client-resolution name for an NMI intent: the
-// payload's pinned PSP, else the intent's rail (active account).
-func nmiIntentClientName(psp, rail string) string {
-	if name := strings.ToLower(strings.TrimSpace(psp)); name != "" {
-		return name
+func (h *InitialMembershipIntentHandler) applyInitialChangeOutcome(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, evidence map[string]any) error {
+	transaction := ""
+	if paid {
+		transaction = receipt.TransactionID()
 	}
-	return strings.ToLower(strings.TrimSpace(rail))
+	switch {
+	case p.Terms.ItemChange != nil:
+		return h.completeItemChange(ctx, d, in, p, receipt, paid, transaction, evidence)
+	case p.Terms.Adds != nil:
+		return h.completeAddSeats(ctx, d, in, p, receipt, paid, transaction, evidence)
+	case p.Upgrade():
+		return h.completeUpgrade(ctx, d, in, p, receipt, paid, transaction, evidence)
+	default:
+		return errors.New("initial_membership requires a subscription change target")
+	}
+}
+
+func (h *InitialMembershipIntentHandler) restoreUpgradeCredit(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload) error {
+	if p.Terms.CreditedAmount <= 0 {
+		return nil
+	}
+	return restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency,
+		upgradeCreditDraw(p.PurchaseIdempotencyKey), p.Terms.CreditedAmount, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil)
+}
+
+func (h *InitialMembershipIntentHandler) completeItemChange(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string, evidence map[string]any) error {
+	evidence["subscription_id"], evidence["subscription_item_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), p.Terms.ItemChange.ItemID.String(), "", transaction, "success"
+	if p.Terms.ItemChange.Action == subscriptions.ItemMutationAdd {
+		evidence["message"] = "Added " + p.Terms.ProductName
+	} else {
+		evidence["message"] = "Updated " + p.Terms.ProductName
+	}
+	if receipt.ReversalKind() != "" {
+		evidence["message"] = "Payment reversed by the provider; subscription items unchanged"
+	} else if _, err := h.Collector.deps.lifecycle.ApplyItemMutationTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.PurchaseIdempotencyKey, p.Staff); err != nil {
+		return err
+	}
+	if !paid {
+		return nil
+	}
+	return recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now())
+}
+
+func (h *InitialMembershipIntentHandler) completeAddSeats(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string, evidence map[string]any) error {
+	evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), "", transaction, "success"
+	evidence["message"] = fmt.Sprintf("Now %d seats", *p.Terms.Quantity)
+	if receipt.ReversalKind() != "" {
+		// The provider already reversed the charge: no seats were bought.
+		evidence["message"] = "Payment reversed by the provider; seats unchanged"
+		if err := h.restoreUpgradeCredit(ctx, d, in, p); err != nil {
+			return err
+		}
+	} else if err := h.Collector.deps.lifecycle.AddSeatsTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.Staff); err != nil {
+		return err
+	}
+	if !paid {
+		return nil
+	}
+	return recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now())
+}
+
+func (h *InitialMembershipIntentHandler) completeUpgrade(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string, evidence map[string]any) error {
+	order := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
+	metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
+	evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.Membership().String(), "", transaction, "success"
+	evidence["message"] = "Upgraded to " + p.Terms.ProductName
+	var attemptPaymentID *uuid.UUID
+	if receipt.ReversalKind() != "" {
+		// The provider already reversed the charge: the subscription stays unchanged.
+		evidence["message"] = "Payment reversed by the provider; plan unchanged"
+		if err := h.restoreUpgradeCredit(ctx, d, in, p); err != nil {
+			return err
+		}
+	} else {
+		upgraded, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata)
+		if err != nil {
+			return err
+		}
+		attemptPaymentID = &p.Terms.PaymentID
+		if upgraded.Status == models.StatusEnded {
+			if err := h.handleUpgradeSubscriptionEnded(ctx, d, in, p, paid, evidence); err != nil {
+				return err
+			}
+		} else if paid && p.Initiator() == charge.InitiatorCustomer {
+			// The customer agreed to the new amount: its charge refreshes
+			// the membership's mandate, as a new enrollment's records one.
+			if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
+				return err
+			}
+			if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction), h.Collector.now()); err != nil {
+				return err
+			}
+		}
+	}
+	if !paid {
+		return nil
+	}
+	return recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: attemptPaymentID}, h.Collector.now())
+}
+
+func (h *InitialMembershipIntentHandler) handleUpgradeSubscriptionEnded(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, paid bool, evidence map[string]any) error {
+	if err := h.restoreUpgradeCredit(ctx, d, in, p); err != nil {
+		return err
+	}
+	evidence["message"] = "Subscription ended before the upgrade settled; nothing was charged"
+	if !paid {
+		return nil
+	}
+	clock := h.Collector.Clock()
+	payment, err := payments.NewPaymentService(d, clock).GetByID(ctx, p.Terms.PaymentID)
+	if err != nil {
+		return err
+	}
+	refundQueued, err := intents.RefundChargeAfterCancel(ctx, d, payment, clock)
+	if err != nil {
+		return err
+	}
+	if refundQueued {
+		evidence["message"] = "Subscription ended before the upgrade settled; this charge is being refunded"
+	} else {
+		evidence["message"] = "Subscription ended before the upgrade settled; the merchant will refund this charge"
+	}
+	return nil
+}
+
+func (h *InitialMembershipIntentHandler) applyInitialRefusalOutcome(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, refusal intents.InitialMembershipRefusal, outcomeEvidence, evidence map[string]any) error {
+	if err := h.restoreUpgradeCredit(ctx, d, in, p); err != nil {
+		return err
+	}
+	if answer, transaction, declined := refusal.Declined(); declined && p.Terms.Amount > 0 {
+		if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Collector.now()); err != nil {
+			return err
+		}
+	}
+	for key, value := range outcomeEvidence {
+		evidence[key] = value
+	}
+	return nil
 }
 
 // finalize registers the confirmed remote subscription locally through the

@@ -78,31 +78,34 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// An upgrade replaces, and a seat increase changes, exactly one live
-		// membership of its tier group; the partial unique index admits no
-		// second one, so that row is the only conflict it may name.
+		// TypeInitialMembership only runs engine subscription changes (upgrades,
+		// seat increases, and item mutations); new enrollments go through card_sale.
 		changed, change := terms.Terms.Changed()
-		if change {
-			if p.SubscriptionID == nil || *p.SubscriptionID != changed {
-				return errors.New("engine change must name the membership it changes")
-			}
-			lock := subscriptions.LockReplacedMembership
-			if terms.Terms.ItemChange != nil {
-				lock = subscriptions.LockItemMutationSubscription
-			} else if !terms.Upgrade() {
-				lock = subscriptions.LockSeatMembership
-			}
-			if _, err := lock(ctx, d, terms.Terms, models.Rail(p.Provider), true); err != nil {
-				return err
-			}
-			if _, err := d.Gen(ctx).GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{
-				MerchantID:     p.MerchantID,
-				SubscriptionID: changed,
-			}); err == nil {
-				return apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, "another change is already in flight for this subscription")
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
+		if !change {
+			return errors.New("initial_membership requires a subscription change target")
+		}
+		if terms.Terms.CollectionPolicy != models.CollectionPolicyEngine {
+			return errors.New("initial_membership requires engine collection policy")
+		}
+		if p.SubscriptionID == nil || *p.SubscriptionID != changed {
+			return errors.New("engine change must name the membership it changes")
+		}
+		lock := subscriptions.LockReplacedMembership
+		if terms.Terms.ItemChange != nil {
+			lock = subscriptions.LockItemMutationSubscription
+		} else if !terms.Upgrade() {
+			lock = subscriptions.LockSeatMembership
+		}
+		if _, err := lock(ctx, d, terms.Terms, models.Rail(p.Provider), true); err != nil {
+			return err
+		}
+		if _, err := d.Gen(ctx).GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{
+			MerchantID:     p.MerchantID,
+			SubscriptionID: changed,
+		}); err == nil {
+			return apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, "another change is already in flight for this subscription")
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
 		if mut := terms.Terms.ItemChange; mut != nil {
 			if mut.Action == subscriptions.ItemMutationAdd {
@@ -146,28 +149,7 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 				}
 			}
 		} else {
-			if !change {
-				product, err := d.Gen(ctx).GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: p.MerchantID, ID: terms.Terms.ProductID})
-				if err != nil {
-					return err
-				}
-				conflict, err := d.Gen(ctx).HasCustomerLiveSubscriptionItemConflict(ctx, gen.HasCustomerLiveSubscriptionItemConflictParams{
-					MerchantID: p.MerchantID,
-					CustomerID: customer,
-					ProductID:  terms.Terms.ProductID,
-					TierGroup:  product.TierGroup,
-				})
-				if err != nil {
-					return err
-				}
-				if conflict {
-					return apperr.New(http.StatusConflict, billing.CodeAlreadyOwned, "customer already holds this product or another product in its tier group")
-				}
-			}
-			slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt}
-			if change {
-				slot.Changes = &changed
-			}
+			slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt, Changes: &changed}
 			if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
 				return err
 			}
@@ -185,10 +167,8 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 		if err := payments.RecheckMandate(ctx, d.Gen(ctx), p.MerchantID, terms.Instrument.Mandate); err != nil {
 			return err
 		}
-		if terms.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-			if err := payments.RecheckCustodianBinding(ctx, nil, d.Gen(ctx), payments.CustodyOf(d), method, terms.Instrument.PSPID, "", terms.CustodianBinding); err != nil {
-				return err
-			}
+		if err := payments.RecheckCustodianBinding(ctx, nil, d.Gen(ctx), payments.CustodyOf(d), method, terms.Instrument.PSPID, "", terms.CustodianBinding); err != nil {
+			return err
 		}
 		p.operationID = InitialMembershipOperationID(p.MerchantID, target, customer, p.IdempotencyKey)
 		row, err = store.enqueue(ctx, p)

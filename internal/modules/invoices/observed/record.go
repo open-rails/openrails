@@ -121,67 +121,8 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err != nil {
 		return result, err
 	}
-	// A subscription's overpaid bill is converge's (drift.duplicate_billing
-	// "charge"): one incident per cause.
-	if bill.SubscriptionID == nil && captured > result.Invoice.Total {
-		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
-			"billed_amount": strconv.FormatInt(result.Invoice.Total, 10), "captured_amount": strconv.FormatInt(captured, 10)})
-		action := "Review the distinct captured payments and refund any excess; do not collect this invoice again."
-		key := "order:" + result.Invoice.ID.String()
-		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.ChargeUnexpected, Subject: Overpaid + key,
-			Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
-			return result, err
-		}
-	}
-	if result.PaymentCreated && bill.SubscriptionID != nil {
-		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: *bill.SubscriptionID})
-		if err != nil {
-			return result, err
-		}
-		terminal := models.EndReason(models.DerefStr(sub.EndReason)).Terminal()
-		canceled := incidents.EffectiveCancelAt(sub.Status == "ended", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
-		// An engine charge after cancellation is its collection's; this
-		// names the provider's. Only charges within the 180-day refund window
-		// raise an actionable refund review.
-		if (sub.Status == "ended" || sub.CancelAtPeriodEnd) && canceled != nil && result.Payment.OccurredAt.After(*canceled) && !bill.Restores && bill.Owner != OwnerEngine && terminal &&
-			incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
-			endReason := models.DerefStr(sub.EndReason)
-			ev := map[string]any{
-				"customer_id":     billing.CustomerID(result.Payment.CustomerID).String(),
-				"subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
-				"payment_id":      billing.PaymentID(result.Payment.ID).String(),
-				"invoice_id":      billing.InvoiceID(result.Invoice.ID).String(),
-				"amount":          strconv.FormatInt(result.Payment.Amount, 10),
-				"currency":        result.Payment.Currency,
-				"charged_at":      result.Payment.OccurredAt.UTC().Format(time.RFC3339),
-				"end_reason":      endReason,
-			}
-			recommend.RefundChargeOffer(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Apply(ev)
-			if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
-				ev["canceled_at"] = validCanceled.UTC().Format(time.RFC3339)
-			}
-			if sub.EndedAt != nil {
-				ev["ended_at"] = sub.EndedAt.UTC().Format(time.RFC3339)
-			}
-			if sub.RailSubscriptionID != nil && *sub.RailSubscriptionID != "" {
-				ev["rail_subscription_id"] = *sub.RailSubscriptionID
-			}
-			if result.Payment.TransactionID != "" {
-				ev["transaction_id"] = result.Payment.TransactionID
-			}
-			var scheduleActive *bool
-			if sub.DeletionScheduledAt != nil {
-				active := true
-				scheduleActive = &active
-				ev["schedule_active"] = true
-			}
-			evidence, _ := json.Marshal(ev)
-			action := incidents.ChargeAfterCancelAction(result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, canceled, endReason, scheduleActive)
-			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
-				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
-				return result, err
-			}
-		}
+	if err := recordObservedIncidents(ctx, q, mid.UUID(), bill, result, captured, now); err != nil {
+		return result, err
 	}
 	if !bill.Settled {
 		return result, nil
@@ -244,7 +185,86 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 // charged more than its total.
 const Overpaid = "overpaid:"
 
+func recordObservedIncidents(ctx context.Context, q *gen.Queries, mid uuid.UUID, bill Bill, result Result, captured int64, now time.Time) error {
+	// A subscription's overpaid bill is converge's (drift.duplicate_billing
+	// "charge"): one incident per cause.
+	if bill.SubscriptionID == nil && captured > result.Invoice.Total {
+		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
+			"billed_amount": strconv.FormatInt(result.Invoice.Total, 10), "captured_amount": strconv.FormatInt(captured, 10)})
+		action := "Review the distinct captured payments and refund any excess; do not collect this invoice again."
+		key := "order:" + result.Invoice.ID.String()
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid, PSP: &bill.PSPID, Type: incidents.ChargeUnexpected, Subject: Overpaid + key,
+			Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
+			return err
+		}
+	}
+	if !result.PaymentCreated || bill.SubscriptionID == nil {
+		return nil
+	}
+	sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: *bill.SubscriptionID})
+	if err != nil {
+		return err
+	}
+	terminal := models.EndReason(models.DerefStr(sub.EndReason)).Terminal()
+	canceled := incidents.EffectiveCancelAt(sub.Status == "ended", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+	// An engine charge after cancellation is its collection's; this
+	// names the provider's. Only charges within the 180-day refund window
+	// raise an actionable refund review.
+	if !(sub.Status == "ended" || sub.CancelAtPeriodEnd) || canceled == nil || !result.Payment.OccurredAt.After(*canceled) || bill.Restores || bill.Owner == OwnerEngine || !terminal ||
+		!incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
+		return nil
+	}
+	endReason := models.DerefStr(sub.EndReason)
+	ev := map[string]any{
+		"customer_id":     billing.CustomerID(result.Payment.CustomerID).String(),
+		"subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
+		"payment_id":      billing.PaymentID(result.Payment.ID).String(),
+		"invoice_id":      billing.InvoiceID(result.Invoice.ID).String(),
+		"amount":          strconv.FormatInt(result.Payment.Amount, 10),
+		"currency":        result.Payment.Currency,
+		"charged_at":      result.Payment.OccurredAt.UTC().Format(time.RFC3339),
+		"end_reason":      endReason,
+	}
+	recommend.RefundChargeOffer(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Apply(ev)
+	if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
+		ev["canceled_at"] = validCanceled.UTC().Format(time.RFC3339)
+	}
+	if sub.EndedAt != nil {
+		ev["ended_at"] = sub.EndedAt.UTC().Format(time.RFC3339)
+	}
+	if sub.RailSubscriptionID != nil && *sub.RailSubscriptionID != "" {
+		ev["rail_subscription_id"] = *sub.RailSubscriptionID
+	}
+	if result.Payment.TransactionID != "" {
+		ev["transaction_id"] = result.Payment.TransactionID
+	}
+	var scheduleActive *bool
+	if sub.DeletionScheduledAt != nil {
+		active := true
+		scheduleActive = &active
+		ev["schedule_active"] = true
+	}
+	evidence, _ := json.Marshal(ev)
+	action := incidents.ChargeAfterCancelAction(result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, canceled, endReason, scheduleActive)
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid, PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
+		Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence})
+	return err
+}
+
 func validate(b Bill) error {
+	if err := validateHeader(b); err != nil {
+		return err
+	}
+	if err := validateLines(b); err != nil {
+		return err
+	}
+	if err := validateSettlement(b); err != nil {
+		return err
+	}
+	return validatePayment(b)
+}
+
+func validateHeader(b Bill) error {
 	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || len(b.SourceKind) > 128 || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 || b.CreditedAmount < 0 || b.CreditedAmount > b.Total {
 		return errors.New("provider bill identity or amount is invalid")
 	}
@@ -273,35 +293,22 @@ func validate(b Bill) error {
 	default:
 		return errors.New("provider bill kind is invalid")
 	}
+	if b.ExistingInvoiceID == nil && (strings.TrimSpace(b.SourceKind) == "" || strings.TrimSpace(b.SourceKey) == "") {
+		return errors.New("provider bill identity is invalid")
+	}
+	return nil
+}
+
+func validateLines(b Bill) error {
 	if len(b.Lines) == 0 || len(b.Lines) > 100 {
 		return errors.New("provider bill requires between one and one hundred frozen lines")
 	}
 	var sum int64
 	for _, l := range b.Lines {
-		if l.ProviderAccessDefault && l.AccessDurationHours != nil {
-			return errors.New("provider-default access contradicts an explicit hourly duration")
+		net, err := validateLine(l)
+		if err != nil {
+			return err
 		}
-		if l.BillingIntervalMonths != nil && (l.BillingIntervalHours != nil || *l.BillingIntervalMonths < 1 || *l.BillingIntervalMonths > 1200) {
-			return errors.New("provider line calendar cadence is invalid")
-		}
-		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
-			return errors.New("invalid provider bill line")
-		}
-		if l.DiscountAmount < 0 || (l.Amount >= 0 && l.DiscountAmount > l.Amount) || (l.Amount < 0 && l.DiscountAmount != 0) {
-			return errors.New("invalid provider bill line discount")
-		}
-		if l.TaxAmount < 0 {
-			return errors.New("invalid provider bill line tax")
-		}
-		// A catalog line names its product; an imported sale whose price its
-		// source never recorded names no price.
-		if l.Source == "" && l.ProductID == nil {
-			return errors.New("catalog bill line requires its product")
-		}
-		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
-			return errors.New("provider adjustment must not pretend to be a catalog line")
-		}
-		net := l.Amount - l.DiscountAmount + l.TaxAmount
 		if net > 0 && sum > math.MaxInt64-net || net < 0 && sum < math.MinInt64-net {
 			return errors.New("provider bill total overflow")
 		}
@@ -310,22 +317,58 @@ func validate(b Bill) error {
 	if sum != b.Total {
 		return errors.New("provider bill lines do not match its frozen total")
 	}
+	return nil
+}
+
+func validateLine(l Line) (int64, error) {
+	if l.ProviderAccessDefault && l.AccessDurationHours != nil {
+		return 0, errors.New("provider-default access contradicts an explicit hourly duration")
+	}
+	if l.BillingIntervalMonths != nil && (l.BillingIntervalHours != nil || *l.BillingIntervalMonths < 1 || *l.BillingIntervalMonths > 1200) {
+		return 0, errors.New("provider line calendar cadence is invalid")
+	}
+	if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
+		return 0, errors.New("invalid provider bill line")
+	}
+	if l.DiscountAmount < 0 || (l.Amount >= 0 && l.DiscountAmount > l.Amount) || (l.Amount < 0 && l.DiscountAmount != 0) {
+		return 0, errors.New("invalid provider bill line discount")
+	}
+	if l.TaxAmount < 0 {
+		return 0, errors.New("invalid provider bill line tax")
+	}
+	// A catalog line names its product; an imported sale whose price its
+	// source never recorded names no price.
+	if l.Source == "" && l.ProductID == nil {
+		return 0, errors.New("catalog bill line requires its product")
+	}
+	if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
+		return 0, errors.New("provider adjustment must not pretend to be a catalog line")
+	}
+	return l.Amount - l.DiscountAmount + l.TaxAmount, nil
+}
+
+func validateSettlement(b Bill) error {
 	if b.Settled {
 		switch b.SettlementSource {
 		case "cash", "credit", "out_of_band", "mixed":
+			return nil
 		default:
 			return errors.New("verified settlement source is required")
 		}
-	} else if b.SettlementSource != "" {
+	}
+	if b.SettlementSource != "" {
 		return errors.New("unsettled bill contains settlement facts")
 	}
-	if b.ExistingInvoiceID == nil && (strings.TrimSpace(b.SourceKind) == "" || strings.TrimSpace(b.SourceKey) == "") {
-		return errors.New("provider bill identity is invalid")
+	return nil
+}
+
+func validatePayment(b Bill) error {
+	p := b.Payment
+	if p == nil {
+		return nil
 	}
-	if p := b.Payment; p != nil {
-		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !payments.IsCharge(p) || payments.StatusOf(p) != "" || p.Channel == string(models.ChannelManual) || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
-			return errors.New("bill payment must be an actual scoped positive capture")
-		}
+	if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !payments.IsCharge(p) || payments.StatusOf(p) != "" || p.Channel == string(models.ChannelManual) || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
+		return errors.New("bill payment must be an actual scoped positive capture")
 	}
 	return nil
 }

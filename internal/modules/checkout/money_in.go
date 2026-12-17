@@ -41,9 +41,8 @@ type ChargeRequest struct {
 }
 
 type ChargeResult struct {
-	Rail              string
-	TransactionID     string
-	ExternalInvoiceID string
+	Rail          string
+	TransactionID string
 	// Declined = the provider definitively refused this submission without
 	// moving money (card decline or request rejection); FailureCode says which.
 	// An error from Submit instead means the outcome is unknown.

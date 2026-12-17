@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -231,133 +229,6 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			require.Empty(t, p.core.Unexpected())
 			require.Len(t, p.effects(t), 1)
 			require.EqualValues(t, 3000, p.effects(t)[0].Amount)
-		})
-
-		t.Run("legacy-stripe-invoice-drain-read-and-settle", func(t *testing.T) {
-			a, p, customer, saved := stripeUsageBillingWorld(t)
-			oneUsage(t, a.alpha, usageInput(customer, "stripe-legacy-drain", 3))
-			a.clock.Advance(time.Second)
-
-			// Issue the usage invoice via billing pass while holding execution so we can
-			// simulate a pre-upgrade submitted legacy Stripe Invoice (in_...) candidate.
-			fleet := startFleet(t, a.world)
-			setControl(t, a.world, "writes", "readonly", a.alpha.MerchantID())
-			runUsageDue(t, fleet)
-			var inv billing.Invoice
-			eventually(t, func() bool {
-				list := periodUsageInvoices(t, a.alpha, customer)
-				if len(list) == 1 && list[0].Status == billing.InvoiceOpen {
-					inv = list[0]
-					return true
-				}
-				return false
-			}, 20*time.Second, 20*time.Millisecond, "usage invoice must be issued open")
-
-			// Wait for the staged invoice_collection action (held by readonly).
-			var opID uuid.UUID
-			eventually(t, func() bool {
-				err := a.pool.QueryRow(t.Context(),
-					"SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-						" WHERE merchant_id=$1 AND intent_type=$2 AND invoice_id=$3 ORDER BY created_at DESC LIMIT 1",
-					a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection, inv.ID.UUID()).Scan(&opID)
-				return err == nil && opID != uuid.Nil
-			}, 15*time.Second, 20*time.Millisecond, "staged invoice_collection action must exist")
-			require.NoError(t, fleet.StopAndCancel(t.Context()))
-
-			// Look up the frozen customer ref & payment method ref from the action payload.
-			var payloadRaw []byte
-			var pspID uuid.UUID
-			require.NoError(t, a.pool.QueryRow(t.Context(),
-				"SELECT payload, psp_id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-					" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), opID).Scan(&payloadRaw, &pspID))
-			var frozen intents.InvoiceCollectionPayload
-			require.NoError(t, json.Unmarshal(payloadRaw, &frozen))
-
-			// Simulate pre-upgrade state: invoice locked to opID in processing, action in
-			// unknown_needs_verify with submitted_at + collection_candidate{external_invoice_id: "in_legacy_drain1"}
-			// and NO stripe_engine marker.
-			now := a.clock.Now().UTC()
-			legacyInvID := "in_legacy_drain1"
-			legacyPIID := "pi_legacy_drain1"
-			legacyChID := "ch_legacy_drain1"
-			ev, err := json.Marshal(map[string]any{
-				"submitted_at": now.Format(time.RFC3339Nano),
-				"collection_candidate": map[string]any{
-					"transaction_id":      legacyChID,
-					"external_invoice_id": legacyInvID,
-				},
-			})
-			require.NoError(t, err)
-			_, err = a.pool.Exec(t.Context(),
-				"UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-					" SET status='unknown_needs_verify', collection_bound_at=$1, blocked_by=NULL, last_failure_reason=NULL, result_evidence=$2, updated_at=$1 WHERE merchant_id=$3 AND id=$4",
-				now, ev, a.alpha.MerchantID().UUID(), opID)
-			require.NoError(t, err)
-			_, err = a.pool.Exec(t.Context(),
-				"UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
-					" SET payment_status='processing', collection_id=NULL, collection_action_id=$1, payment_method_id=$2, psp_id=$3, next_collection_attempt_at=NULL, updated_at=$4"+
-					" WHERE merchant_id=$5 AND id=$6",
-				opID, saved.ID.UUID(), pspID, now, a.alpha.MerchantID().UUID(), inv.ID.UUID())
-			require.NoError(t, err)
-
-			// Serve the legacy Stripe Invoice + captured Charge on readback.
-			p.core.Intercept(func(r *http.Request) bool {
-				return r.Method == http.MethodGet && (r.URL.Path == "/v1/invoices/"+legacyInvID || r.URL.Path == "/v1/charges/"+legacyChID)
-			}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
-				var body []byte
-				if r.URL.Path == "/v1/invoices/"+legacyInvID {
-					body, _ = json.Marshal(map[string]any{
-						"id":          legacyInvID,
-						"status":      "paid",
-						"customer":    frozen.ProviderCustomerRef,
-						"currency":    "usd",
-						"amount_paid": int64(frozen.AmountMinor),
-						"metadata": map[string]string{
-							"openrails_collection_key": opID.String(),
-						},
-						"payments": map[string]any{
-							"data": []map[string]any{{
-								"status":  "paid",
-								"invoice": legacyInvID,
-								"payment": map[string]any{
-									"payment_intent": legacyPIID,
-									"charge":         legacyChID,
-								},
-							}},
-						},
-					})
-				} else {
-					body, _ = json.Marshal(map[string]any{
-						"id":              legacyChID,
-						"amount_captured": int64(frozen.AmountMinor),
-						"currency":        "usd",
-						"customer":        frozen.ProviderCustomerRef,
-						"payment_method":  frozen.Instrument.RailMethodRef,
-						"payment_intent":  legacyPIID,
-						"paid":            true,
-						"captured":        true,
-						"status":          "succeeded",
-					})
-				}
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(string(body))),
-				}, nil
-			})
-			defer p.core.ClearIntercepts()
-
-			setControl(t, a.world, "writes", "full", a.alpha.MerchantID())
-			rt := internalengine.Graph(a.engine).Runtime
-			var settled gen.BillingAction
-			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-				var verr error
-				settled, verr = rt.IntentRunner().VerifyByID(ctx, opID)
-				return verr
-			}))
-			require.Equal(t, intents.StatusSucceeded, settled.Status)
-			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
-			require.Empty(t, p.core.Submitted("/v1/payment_intents"), "draining a legacy in_... candidate must not create a duplicate PaymentIntent")
 		})
 	})
 

@@ -687,47 +687,6 @@ func CalendarScheduleAnchor(terms gen.ListSubscriptionTermsRow, boundary time.Ti
 	return &anchor, nil
 }
 
-// NextScheduledDue is the first due instant of sub's accepted provider terms
-// after t, read without locks: when the provider bills next. ok is false
-// without accepted terms that date it.
-func NextScheduledDue(ctx context.Context, q *gen.Queries, sub *models.Subscription, t time.Time) (time.Time, bool, error) {
-	if sub == nil || sub.RailSubscriptionID == "" {
-		return time.Time{}, false, nil
-	}
-	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	sortTermsVersions(versions)
-	for i, terms := range versions {
-		// A version governs from its first due until the next one's.
-		later := i+1 < len(versions)
-		if later && !versions[i+1].FromDueAt.After(t) {
-			continue
-		}
-		anchor, index, err := termsTimebase(terms)
-		if err != nil {
-			return time.Time{}, false, nil
-		}
-		hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
-		if hours > 0 {
-			index = max(index, int(t.Sub(anchor)/(time.Duration(hours)*time.Hour)))
-		} else {
-			index = max(index, ((t.Year()-anchor.Year())*12+int(t.Month()-anchor.Month()))/months-1)
-		}
-		next := scheduleBoundary(anchor, hours, months, index)
-		for !next.After(t) {
-			index++
-			next = scheduleBoundary(anchor, hours, months, index)
-		}
-		if later && versions[i+1].FromDueAt.Before(next) {
-			next = versions[i+1].FromDueAt.UTC()
-		}
-		return next, true, nil
-	}
-	return time.Time{}, false, nil
-}
-
 // NMI and CCBill expose billing days. Match that declared boundary to the
 // immutable accepted cadence; do not round an arbitrary changed retry date or
 // infer from the subscription's mutable paid-through value.

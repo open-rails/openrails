@@ -49,7 +49,6 @@ const TypeInvoiceCollection = intents.TypeInvoiceCollection
 // Evidence keys retained on the operation.
 const (
 	collectionEvidenceTransactionID = "transaction_id"
-	collectionEvidenceExternalID    = "external_invoice_id"
 	collectionEvidenceRail          = "rail"
 	collectionEvidenceDeclined      = "declined"
 	collectionEvidenceFailureCode   = "failure_code"
@@ -168,9 +167,9 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 			return intents.Parked("invoice is not owned by this engine collection")
 		}
 		// Resumed after a possible submission. Stripe engine PaymentIntents
-		// run gated decline cancellation or armed resends; legacy pre-upgrade
-		// Stripe Invoicing rows and NMI-family rails may only read.
-		if p.Rail == string(models.RailStripe) && isStripeEngineCollection(intent) {
+		// run gated decline cancellation or armed resends; NMI-family rails may
+		// only read.
+		if p.Rail == string(models.RailStripe) {
 			return h.executeStripeEngineDecline(ctx, intent, p)
 		}
 		return h.Verify(ctx, intent)
@@ -322,15 +321,11 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 	if strings.TrimSpace(res.TransactionID) == "" {
 		return intents.Ambiguous("successful collection response has no transaction receipt")
 	}
-	candidate := intents.CollectionCandidate{TransactionID: res.TransactionID, ExternalInvoiceID: res.ExternalInvoiceID}
+	candidate := intents.CollectionCandidate{TransactionID: res.TransactionID}
 	if err := intents.NewStore(h.DB).RetainCollectionCandidate(ctx, intent, candidate); err != nil {
 		return intents.Ambiguous("retain provider candidate: " + err.Error())
 	}
-	reference := candidate.TransactionID
-	if p.Rail == "stripe" {
-		reference = candidate.ExternalInvoiceID
-	}
-	return h.qualifyAndSettle(ctx, intent, reference)
+	return h.qualifyAndSettle(ctx, intent, candidate.TransactionID)
 }
 
 // Verify reconciles a submitted operation from retained evidence or a
@@ -364,9 +359,6 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		return intents.Retryable("collection has no submission fence; resume execution")
 	}
 	if p.Rail == string(models.RailStripe) {
-		if !isStripeEngineCollection(intent) {
-			return intents.Ambiguous("legacy Stripe invoice collection requires resolution with the exact stripe invoice or provider-confirmed non-execution")
-		}
 		reference, err := stripeEngineCandidateRef(intent)
 		if err != nil {
 			return intents.Ambiguous(err.Error())
@@ -411,7 +403,7 @@ func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.Billi
 		if contradiction := intents.EvidenceString(intent, collectionEvidenceContradiction); contradiction != "" {
 			return intents.Outcome{}, intents.RejectResolution("provider evidence contradicts this operation (%s); non-execution cannot be attested, repair from the provider record", contradiction)
 		}
-		if p.Rail == string(models.RailStripe) && isStripeEngineCollection(intent) {
+		if p.Rail == string(models.RailStripe) {
 			if ref, err := stripeEngineCandidateRef(intent); err != nil {
 				return intents.Outcome{}, intents.RejectResolution("cannot read retained Stripe payment identity: %v", err)
 			} else if ref != "" {
@@ -505,9 +497,6 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 		return intents.Ambiguous(err.Error()), true
 	} else if found {
 		if p.Rail == string(models.RailStripe) {
-			if strings.HasPrefix(candidate.ExternalInvoiceID, "in_") {
-				return h.qualifyAndSettle(ctx, intent, candidate.ExternalInvoiceID), true
-			}
 			return intents.Outcome{}, false
 		}
 		return h.qualifyAndSettle(ctx, intent, candidate.TransactionID), true
@@ -539,11 +528,8 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 	if err != nil {
 		return intents.Ambiguous("retain qualified receipt before local settlement: " + err.Error())
 	}
-	transactionID, externalInvoiceID, rail := retained.TransactionID(), retained.ExternalInvoiceID(), p.Rail
+	transactionID, rail := retained.TransactionID(), p.Rail
 	evidence := map[string]any{collectionEvidenceTransactionID: transactionID, collectionEvidenceRail: rail, "verified_existing": true}
-	if ext := strings.TrimSpace(externalInvoiceID); ext != "" {
-		evidence[collectionEvidenceExternalID] = ext
-	}
 	now := h.now()
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
