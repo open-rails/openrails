@@ -1099,7 +1099,8 @@ func TestPaymentFailover(t *testing.T) {
 		t.Run("renewal-keeps-the-network-wait", func(t *testing.T) { checkRenewalAdvice(t, "insufficient_funds", "25") })
 
 		checkRenewalBudgetHold := func(t *testing.T, cardAdvice bool) {
-			a, p, _ := usageBillingWorld(t, false)
+			profile := newStatementProfile()
+			a, p, _ := usageBillingWorld(t, false, profile.traced(t))
 			enableLifecycleMaintenance(t, a)
 			sub := nmiEngineMembershipOn(t, a, p, 7*24)
 			method := chargedCard(t, a, sub)
@@ -1149,13 +1150,15 @@ func TestPaymentFailover(t *testing.T) {
 				return response, nil
 			})
 			before := saleAttemptCount(p.core)
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			eventually(t, func() bool {
-				var count int
-				err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "actions")+
-					" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND status='failed_terminal'", bill.UUID()).Scan(&count)
-				return err == nil && count == 2
-			}, 20*time.Second, 20*time.Millisecond, "the capped renewal attempt must finish")
+			stats, _ := profile.measure(func() {
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				eventually(t, func() bool {
+					var count int
+					err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "actions")+
+						" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND status='failed_terminal'", bill.UUID()).Scan(&count)
+					return err == nil && count == 2
+				}, 20*time.Second, 20*time.Millisecond, "the capped renewal attempt must finish")
+			})
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionPastDue, current.Status)
@@ -1163,6 +1166,11 @@ func TestPaymentFailover(t *testing.T) {
 			require.NotNil(t, c.declines)
 			require.Equal(t, 1, *c.declines)
 			if cardAdvice {
+				require.Equal(t, 1, stats["RecordActionProgressIfAbsent"].n, "the capped renewal must win the fence before rolling it back")
+				var submitted bool
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result_evidence ? 'submitted_at' FROM "+booksTable(a.world, "actions")+
+					" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND result_evidence->>'not_executed_code'='not_executed'", bill.UUID()).Scan(&submitted))
+				require.False(t, submitted)
 				require.Equal(t, ptr("payment_method"), c.wait)
 				require.Nil(t, c.next)
 				require.Equal(t, before, saleAttemptCount(p.core))

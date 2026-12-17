@@ -200,6 +200,39 @@ func TestAuditB1EngineSubscriptionCollectionSuppressedByActiveSibling(t *testing
 	}))
 	require.Equal(t, intents.StatusPending, staged.Status)
 
+	t.Run("stale-renewal-snapshot-keeps-the-existing-fence-at-the-budget-limit", func(t *testing.T) {
+		tx, err := rawPool.Begin(mctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(mctx) }()
+		d := database.NewWithPgxTx(tx)
+		store := intents.NewStore(d)
+		claimed, ok, err := store.ClaimNowByID(mctx, staged.ID, now, time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		handler := NewSubscriptionCollectionHandler(d, nil, &cfg, clk)
+
+		_, _, first, err := handler.validateAndFence(mctx, claimed, stagedPayload, handler.firstSubmission(claimed))
+		require.NoError(t, err)
+		require.True(t, first)
+		fenced, err := store.Get(mctx, claimed.ID)
+		require.NoError(t, err)
+		require.NotNil(t, fenced.InvoiceID)
+		marker := intents.EvidenceString(fenced, "submitted_at")
+		require.NotEmpty(t, marker)
+		_, err = tx.Exec(mctx, `INSERT INTO `+schema+`.actions
+			(merchant_id, invoice_id, payment_method_id, psp_id, rail, intent_type, idempotency_key, status, origin, next_attempt_at, result_evidence)
+			SELECT $1, $2, $3, $4, 'nmi', 'subscription_collection', 'prior-send-' || n, 'failed_terminal', 'system', $5,
+			       jsonb_build_object('submitted_at', $6::text)
+			FROM generate_series(1, 10) AS n`, mid, *fenced.InvoiceID, pmID, pspID, now, now.Add(-time.Minute).Format(time.RFC3339Nano))
+		require.NoError(t, err)
+		_, _, first, err = handler.validateAndFence(mctx, claimed, stagedPayload, handler.firstSubmission(claimed))
+		require.NoError(t, err, "an existing fence must lead to verification even at the budget limit")
+		require.False(t, first)
+		current, err := store.Get(mctx, claimed.ID)
+		require.NoError(t, err)
+		require.Equal(t, marker, intents.EvidenceString(current, "submitted_at"))
+	})
+
 	// Now an active provider-managed sibling exists for the same customer & product/tier_group.
 	_, err = rawPool.Exec(ctx, `
 		INSERT INTO `+schema+`.subscriptions (

@@ -490,13 +490,11 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 					return err
 				}
 			}
-			if intents.EvidenceString(in, "submitted_at") == "" {
-				if err := checkAuthorizationBudget(ctx, q, in, inv.ID, p.PaymentMethodID, h.now()); err != nil {
-					return err
-				}
-			}
 			proof, first, err = fence(ctx, intents.NewStore(d))
-			return err
+			if err != nil || !first || intents.EvidenceString(in, "submitted_at") != "" {
+				return err
+			}
+			return checkAuthorizationBudget(ctx, q, in, inv.ID, p.PaymentMethodID, h.now())
 		}
 		return nil
 	})
