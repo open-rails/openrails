@@ -238,19 +238,6 @@ func needsMRRLog(plan *Plan) bool {
 	return false
 }
 
-// usesEventStore reports whether plan reads from the external event store
-// (ClickHouse) in addition to or instead of PostgreSQL.
-func usesEventStore(plan *Plan) bool {
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			if storeFamily(leaf.Family) || leaf.Family == FamDepletion {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // needsDelinquent reports whether plan reads the delinquency set.
 func needsDelinquent(plan *Plan) bool {
 	byState := byDim(plan, "member_state")

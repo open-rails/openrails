@@ -694,7 +694,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
-		BaseWhere: `NOT ` + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
+		BaseWhere: `p.deleted_at IS NULL AND NOT ` + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},

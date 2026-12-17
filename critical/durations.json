@@ -241,7 +241,7 @@
     "TestRenewalCollectors": 12.3,
     "TestReplicaSet": 76.5,
     "TestReplicaSetWithStandalone": 34.8,
-    "TestReporting": 22.8,
+    "TestReporting": 146.7,
     "TestReportingMRR": 48.7,
     "TestRequestIdempotency": 4.3,
     "TestResumedCollection": 57.4,

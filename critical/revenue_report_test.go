@@ -3,22 +3,30 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // TestRevenueReport is a merchant keeping its books in New York over a June
 // and July, every revenue source read through public figures: what an
 // accountant's monthly report shows.
 func TestRevenueReport(t *testing.T) {
-	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees", revenueReport)
+	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees", func(t *testing.T) {
+		t.Run("monthly-figures", revenueReport)
+		t.Run("one-committed-snapshot", revenueReportSnapshot)
+	})
 	t.Run("OR-J53-S44/a-month-that-has-not-started-is-refused", revenueReportMonthAhead)
 }
 
@@ -164,6 +172,19 @@ func revenueReport(t *testing.T) {
 	_, err = invoke[*billing.RevenueReport](t.Context(), a.alpha, "GetRevenueReport", billing.GetRevenueReportParams{Month: "2026-7"})
 	require.Error(t, err, "a month is YYYY-MM")
 
+	// The debt posting uses the database clock. It belongs to the
+	// accounting month that includes its posting, and carries into the next.
+	var posted time.Time
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT min(posted_at) FROM "+booksTable(w, "usage_line_postings")+" WHERE merchant_id = $1",
+		a.alpha.MerchantID().UUID()).Scan(&posted))
+	posted = posted.In(york)
+	nextMonth := time.Date(posted.Year(), posted.Month()+1, 1, 0, 0, 0, 0, york)
+	debtMonth := reportFigures(t, a, posted.Format("2006-01"))
+	carryMonth := reportFigures(t, a, nextMonth.Format("2006-01"))
+	assert.Zero(t, debtMonth[billing.RevenueFigureUsageOwedOpening])
+	assert.EqualValues(t, 3_000_000, debtMonth[billing.RevenueFigureUsageOwedClosing], "debt in the posting month's closing figure")
+	assert.EqualValues(t, 3_000_000, carryMonth[billing.RevenueFigureUsageOwedOpening], "debt carried into the next month's opening figure")
+
 	// August's activity (the monthly plan refunded in part, a new purchase)
 	// changes neither month.
 	a.clock.advanceTo(time.Date(y, time.August, 3, 15, 0, 0, 0, time.UTC))
@@ -173,6 +194,98 @@ func revenueReport(t *testing.T) {
 	passAt(t, a, fleet, time.Date(y, time.August, 6, 5, 0, 0, 0, time.UTC))
 	require.Equal(t, june, reportFigures(t, a, isoMonth(y, time.June)), "June reads the same")
 	require.Equal(t, julyReport, reportFigures(t, a, isoMonth(y, time.July)), "July reads the same")
+
+	// Settling the dollar invoice in August keeps its opening debt while
+	// clearing the closing figure.
+	for _, invoice := range usageInvoices(t, a.alpha, s.customer) {
+		if invoice.Currency == "USD" && invoice.Usage != nil {
+			remit(t, a, invoice.ID, 3_000_000, "s15-settle-owed")
+		}
+	}
+	require.Zero(t, owed(t, a.alpha, s.customer))
+	august := reportFigures(t, a, isoMonth(y, time.August))
+	assert.EqualValues(t, 3_000_000, august[billing.RevenueFigureUsageOwedOpening])
+	assert.Zero(t, august[billing.RevenueFigureUsageOwedClosing])
+}
+
+// A discounted dollar pack pays an entire usage posting. Pause the report
+// between the credit movement and invoice posting reads.
+func revenueReportSnapshot(t *testing.T) {
+	pause := &statementPause{name: "select i.currency, p.amount,", paused: make(chan struct{}), release: make(chan struct{})}
+	s := newCreditShop(t, func(w *world) {
+		config := w.pool.Config()
+		config.ConnConfig.Tracer = pause
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		w.deps.Postgres = pool
+	})
+	a := s.a
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "snapshot-credit", DisplayName: "Snapshot credit", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(decUSD(10_000_000))},
+	})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: product.ID, Key: "snapshot-credit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)},
+	})
+	require.NoError(t, err)
+	s.buy(t, price.ID, 5_000_000, "snapshot-credit")
+	a.clock.Advance(time.Second)
+	params := billing.GetRevenueReportParams{Month: a.clock.Now().UTC().Format("2006-01")}
+	readReport := func() *billing.RevenueReport {
+		t.Helper()
+		report, err := invoke[*billing.RevenueReport](t.Context(), a.alpha, "GetRevenueReport", params)
+		require.NoError(t, err)
+		return report
+	}
+	usageRevenue := func(report *billing.RevenueReport) int64 {
+		t.Helper()
+		var sum int64
+		for _, line := range report.Lines {
+			if line.Currency == "USD" && (line.Figure == billing.RevenueFigureUsageRevenue || line.Figure == billing.RevenueFigureRevenueAdjustments) {
+				sum += parseUSD(t, line.Amount)
+			}
+		}
+		return sum
+	}
+	before := readReport()
+	require.Zero(t, usageRevenue(before))
+
+	id := uuid.NewString()
+	pause.request.Store(&id)
+	type response struct {
+		status int
+		raw    []byte
+		err    error
+	}
+	done := make(chan response, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	defer close(pause.release)
+	go func() {
+		status, raw, err := a.doWith(ctx, a.server.Client(), http.MethodGet, "/v1/revenue-report?month="+params.Month,
+			a.alphaKey.Secret, nil, map[string]string{"X-Request-Id": id})
+		done <- response{status, raw, err}
+	}()
+	select {
+	case <-pause.paused:
+	case reply := <-done:
+		t.Fatalf("report returned before the usage posting read: %d %s %v", reply.status, reply.raw, reply.err)
+	case <-ctx.Done():
+		t.Fatal("report never reached the usage posting read")
+	}
+	s.owe(t, 10_000_000, "snapshot-usage")
+	a.clock.Advance(time.Second)
+	after := readReport()
+	require.EqualValues(t, 5_000_000, usageRevenue(after), "discounted credit has five dollars of economic value")
+	pause.release <- struct{}{}
+	reply := <-done
+	require.NoError(t, reply.err)
+	require.Equal(t, http.StatusOK, reply.status, string(reply.raw))
+	var overlapping billing.RevenueReport
+	require.NoError(t, json.Unmarshal(reply.raw, &overlapping))
+	require.Contains(t, []int64{usageRevenue(before), usageRevenue(after)}, usageRevenue(&overlapping), "the report reads one complete committed view")
 }
 
 // reportFigures is a month's revenue report in USD, each figure summed over

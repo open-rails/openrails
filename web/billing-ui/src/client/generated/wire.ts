@@ -2459,6 +2459,7 @@ export type MetricsPageAnswer = {
   currencies: string[]
   currency: string | null
   products: MetricsPageProduct[]
+  cleared_products: string[]
   freshness: PSPKnownThrough[]
 }
 
