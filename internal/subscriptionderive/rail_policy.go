@@ -279,7 +279,9 @@ func (nmiSchedulePolicy) addPolicySpans(ci canonicalInput, st stage1State, ctx s
 	}
 }
 
-func (nmiSchedulePolicy) fallbackUnpaidCycleDue(_ canonicalInput, _ stage1State) *time.Time { return nil }
+func (nmiSchedulePolicy) fallbackUnpaidCycleDue(_ canonicalInput, _ stage1State) *time.Time {
+	return nil
+}
 
 func (nmiSchedulePolicy) resolveDunning(ci canonicalInput, st stage1State, s2 stage2Result) *DerivedDunningCase {
 	if s2.unpaidCycleDue == nil {
@@ -287,9 +289,9 @@ func (nmiSchedulePolicy) resolveDunning(ci canonicalInput, st stage1State, s2 st
 	}
 	if resumed := detectNMIResumedCase(ci, st, s2); resumed != nil {
 		return replayDunningEvents(ci, st, s2, dunningReplayConfig{
-			due:       resumed.due,
+			due:        resumed.due,
 			isNMISched: true,
-			resumed:   resumed,
+			resumed:    resumed,
 		})
 	}
 	return replayDunningEvents(ci, st, s2, dunningReplayConfig{
