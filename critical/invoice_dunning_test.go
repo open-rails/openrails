@@ -717,6 +717,7 @@ func TestInvoiceDunning(t *testing.T) {
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), *bought.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
+		method := chargedCard(t, a, sub)
 
 		a.clock.advanceTo(due)
 		// NMI 200 + ISO issuer code 19 ("re-enter transaction" / try_again_later -> Transient=true).
@@ -745,6 +746,12 @@ func TestInvoiceDunning(t *testing.T) {
 				return cerr == nil && c.transient != nil && *c.transient == stepIdx+1 && c.declines != nil && *c.declines == 0 && c.next != nil
 			}, 20*time.Second, 20*time.Millisecond, "smart issuer outage backoff step")
 
+			if stepIdx == 1 {
+				sameInstant(t, due.Add(24*time.Hour), *c.next)
+				require.Nil(t, c.retryReason)
+				a.clock.advanceTo(c.next.Add(time.Second))
+				continue
+			}
 			require.NotNil(t, c.retryReason)
 			require.Equal(t, string(billing.DunningRetryReasonIssuerOutageBackoff), *c.retryReason)
 			require.NotNil(t, c.scheduledWindow)
@@ -754,6 +761,15 @@ func TestInvoiceDunning(t *testing.T) {
 			require.GreaterOrEqual(t, gap, wantMin-time.Minute, "step %d gap %v below %v", stepIdx+1, gap, wantMin)
 			require.LessOrEqual(t, gap, wantMin+16*time.Minute, "step %d gap %v above %v+15m jitter", stepIdx+1, gap, wantMin)
 
+			if stepIdx == 0 {
+				var bill uuid.UUID
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
+					" WHERE merchant_id=$1 AND subscription_id=$2 AND period_starts_at=$3",
+					a.alpha.MerchantID().UUID(), sub.ID.UUID(), due).Scan(&bill))
+				for range 8 {
+					seedInvoiceAuthorization(t, a.world, billing.InvoiceID(bill), method, sub.PSPID, billing.RailNMI, due, map[string]any{"declined": true})
+				}
+			}
 			a.clock.advanceTo(c.next.Add(time.Second))
 		}
 

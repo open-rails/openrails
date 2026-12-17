@@ -353,27 +353,28 @@ type PaymentFact struct {
 
 // AttemptFact is a charge attempt recorded for the subscription.
 type AttemptFact struct {
-	ID               uuid.UUID
-	InvoiceID        *uuid.UUID
-	AttemptedAt      time.Time
-	Kind             string
-	Outcome          string
-	Rail             string
-	TransactionID    string
-	FailureCode      string
-	FailureText      string
-	IssuerCode       string
-	IssuerText       string
-	AVS              string
-	CVV              string
-	Advice           string
-	NetworkAdvice    string
-	Classified       *decline.Result
-	ActionOverride   decline.Action
-	RetryAfter       time.Duration
-	CustomerAttempt  bool
-	ProviderSchedule bool
-	Terminal         bool
+	ID                   uuid.UUID
+	InvoiceID            *uuid.UUID
+	AttemptedAt          time.Time
+	Kind                 string
+	Outcome              string
+	Rail                 string
+	TransactionID        string
+	FailureCode          string
+	FailureText          string
+	IssuerCode           string
+	IssuerText           string
+	AVS                  string
+	CVV                  string
+	Advice               string
+	NetworkAdvice        string
+	Classified           *decline.Result
+	ActionOverride       decline.Action
+	RetryAfter           time.Duration
+	AuthorizationRetryAt time.Time
+	CustomerAttempt      bool
+	ProviderSchedule     bool
+	Terminal             bool
 	// Unrecorded marks an attempt skipped for missing data rather than a real
 	// processor refusal; skipped attempts never confer exhaustion certainty.
 	Unrecorded     bool
@@ -424,6 +425,10 @@ type ActionFact struct {
 
 	RenewalHandoffAt    time.Time
 	RenewalHandoffDueAt time.Time
+
+	AuthorizationDeferredAt time.Time
+	AuthorizationRetryAt    time.Time
+	AuthorizationDueAt      time.Time
 }
 
 // PriceCadence holds the recurring cadence and access defaults for a price.

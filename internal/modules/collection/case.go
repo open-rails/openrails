@@ -131,6 +131,8 @@ func CaseOf(inv gen.BillingInvoice) (Case, bool) {
 	}
 	if inv.DueAt != nil {
 		c.Due = inv.DueAt.UTC()
+	} else if inv.FinalizedAt != nil {
+		c.Due = inv.FinalizedAt.UTC()
 	}
 	if inv.PeriodStartsAt != nil && inv.PeriodEndsAt != nil {
 		c.PeriodStart, c.PeriodEnd = inv.PeriodStartsAt.UTC(), inv.PeriodEndsAt.UTC()
@@ -208,6 +210,25 @@ func (c Case) End(policy Policy) (time.Time, error) {
 	return c.PeriodEnd, nil
 }
 
+// LimitAuthorizationRetry applies a network budget to the case's next slot.
+// It reports exhaustion if the first allowed send falls outside the case.
+func (c *Case) LimitAuthorizationRetry(policy Policy, until time.Time) (bool, error) {
+	if c.NextAttemptAt != nil && !until.After(*c.NextAttemptAt) {
+		return false, nil
+	}
+	end, err := c.End(policy)
+	if err != nil {
+		return false, err
+	}
+	if !until.Before(end) || (c.Renewal && !until.Before(c.PeriodEnd)) {
+		c.Close()
+		return true, nil
+	}
+	c.NextAttemptAt = &until
+	c.RetryReason, c.ScheduledWindow = "", ""
+	return false, nil
+}
+
 // Close clears what the case scheduled; its counts stay as evidence.
 func (c *Case) Close() {
 	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt, c.ResumedAt = nil, nil, WaitNone, nil, nil
@@ -224,6 +245,8 @@ type Answer struct {
 	At time.Time
 	// RetryAfter is the network's earliest next attempt after At.
 	RetryAfter time.Duration
+	// AuthorizationRetryAt is the first slot allowed by the card network caps.
+	AuthorizationRetryAt time.Time
 	// Customer is the customer's own attempt: it charges no decline.
 	Customer bool
 	// Terminal is an answer its caller already decided ends the case.
@@ -291,7 +314,19 @@ func Decline(policy Policy, c Case, a Answer) (Decision, error) {
 	}
 	d, err := decide(policy, c, a, action)
 	d.Action = action
-	return d, err
+	if err != nil || d.Case.NextAttemptAt == nil || !a.AuthorizationRetryAt.After(*d.Case.NextAttemptAt) {
+		return d, err
+	}
+	exhausted, err := d.Case.LimitAuthorizationRetry(policy, a.AuthorizationRetryAt)
+	if err != nil {
+		return Decision{}, err
+	}
+	if exhausted {
+		d.Outcome = Exhausted
+	} else if d.Outcome == Unchanged {
+		d.Outcome = Retry
+	}
+	return d, nil
 }
 
 func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, error) {

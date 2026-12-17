@@ -231,7 +231,6 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 	if opts.initiator == "" {
 		opts.initiator = charge.InitiatorMerchant
 	}
-	var admittedProbeToken uint64
 	var admittedSkipped []failoverSkippedPSP
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -361,7 +360,6 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			return err // committed readback; no new operation or invented initiator
 		}
 		method, psp, pspRail, custody, instrument, due, amountMinor, providerCustomerRef := next.method, next.psp, next.rail, next.custody, next.instrument, next.due, next.amountMinor, next.providerCustomerRef
-		admittedProbeToken = next.probeToken
 		admittedSkipped = next.skipped
 		key := opts.operationKey
 		if key == "" {
@@ -391,7 +389,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 				ProviderCustomerRef: providerCustomerRef,
 				// The provider's description names the invoice as the invoice it
 				// renders; recovery finds a collection's sale by it.
-				Description: fmt.Sprintf("invoice %s", invoiceID),
+				Description: fmt.Sprintf("invoice %s", invoiceID), RecoveryProbe: next.recoveryProbe,
 			},
 			// A customer's own payment runs in its request; a scheduled one in
 			// its operation's job.
@@ -428,7 +426,6 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 		return uuid.Nil, false, err
 	}
 	if !replayed && intentID != uuid.Nil {
-		rememberActionProbeToken(intentID, admittedProbeToken)
 		if len(admittedSkipped) > 0 {
 			recordFailoverSkippedEvidence(ctx, s.deps.db, intentID, admittedSkipped)
 		}
@@ -466,7 +463,7 @@ type usageCharge struct {
 	providerCustomerRef string
 	receipt             ObservedNMIUsageReceipt
 	failoverGroupID     *uuid.UUID
-	probeToken          uint64
+	recoveryProbe       bool
 	skipped             []failoverSkippedPSP
 }
 
@@ -496,7 +493,7 @@ func (s *Collector) usageCharge(ctx context.Context, q *gen.Queries, merchantID,
 	// The account the charge goes through: the card's own PSP, or the primary
 	// reachable PSP on its neutral vault (with optional failover pre-dispatch
 	// circuit-breaker skip).
-	psp, pspRail, instrument, failoverGroupID, probeToken, skipped, err := s.selectUsageCollectionTarget(ctx, q, merchantID, customerID, invoice, *method, opts)
+	psp, pspRail, instrument, failoverGroupID, recoveryProbe, skipped, err := s.selectUsageCollectionTarget(ctx, q, merchantID, customerID, invoice, *method, opts)
 	if err != nil {
 		return usageCharge{}, fmt.Errorf("route invoice %s collection: %w", invoice.ID, err)
 	}
@@ -539,7 +536,7 @@ func (s *Collector) usageCharge(ctx context.Context, q *gen.Queries, merchantID,
 	return usageCharge{
 		kind: usageChargeCard, method: method, psp: psp, rail: pspRail, custody: custody, instrument: instrument,
 		due: due, amountMinor: amountMinor, providerCustomerRef: providerCustomerRef,
-		failoverGroupID: failoverGroupID, probeToken: probeToken, skipped: skipped,
+		failoverGroupID: failoverGroupID, recoveryProbe: recoveryProbe, skipped: skipped,
 	}, nil
 }
 
@@ -646,11 +643,11 @@ func (s *Collector) selectUsageCollectionTarget(
 	invoice gen.BillingInvoice,
 	method gen.BillingPaymentMethod,
 	opts usageCollectionEnqueue,
-) (uuid.UUID, string, payments.FrozenInstrument, *uuid.UUID, uint64, []failoverSkippedPSP, error) {
+) (uuid.UUID, string, payments.FrozenInstrument, *uuid.UUID, bool, []failoverSkippedPSP, error) {
 	custody := payments.CustodyOf(s.deps.db)
 	cands, err := payments.RoutePSPCandidates(ctx, custody, method)
 	if err != nil {
-		return uuid.Nil, "", payments.FrozenInstrument{}, nil, 0, nil, err
+		return uuid.Nil, "", payments.FrozenInstrument{}, nil, false, nil, err
 	}
 
 	primaryPSP := cands[0]
@@ -676,17 +673,17 @@ func (s *Collector) selectUsageCollectionTarget(
 
 	instrument, err := collectionInstrument(ctx, q, method, primaryPSP, opts.initiator)
 	if err != nil {
-		return uuid.Nil, "", payments.FrozenInstrument{}, nil, 0, nil, err
+		return uuid.Nil, "", payments.FrozenInstrument{}, nil, false, nil, err
 	}
 
 	// Only neutral-vaulted cards participate in cascading failover.
 	if method.PspID != nil {
-		return primaryPSP, primaryRail, instrument, nil, 0, nil, nil
+		return primaryPSP, primaryRail, instrument, nil, false, nil, nil
 	}
 	fc := loadPaymentFailoverConfig(ctx, s.deps.db)
 	failoverEligible := fc != nil && fc.Enabled && (opts.initiator == charge.InitiatorCustomer || fc.AllowMIT)
 	if !failoverEligible {
-		return primaryPSP, primaryRail, instrument, nil, 0, nil, nil
+		return primaryPSP, primaryRail, instrument, nil, false, nil, nil
 	}
 
 	gid := uuidutil.NewV7()
@@ -695,10 +692,7 @@ func (s *Collector) selectUsageCollectionTarget(
 		{PSPID: primaryPSP, Key: primaryKey, Rail: primaryRail},
 	}, s.deps.breaker, merchantconfig.BreakerConfigOf(fc), s.deps.pspDisarmed)
 	if len(primaryRes.Healthy) == 1 && !primaryRes.AllOpenFailSafe {
-		return primaryPSP, primaryRail, instrument, groupID, primaryRes.Healthy[0].ProbeToken, nil, nil
-	}
-	if len(primaryRes.Healthy) == 1 && primaryRes.Healthy[0].ProbeToken != 0 && s.deps.breaker != nil {
-		s.deps.breaker.ReleaseProbe(merchantID, primaryRes.Healthy[0].PSPID, primaryRes.Healthy[0].ProbeToken)
+		return primaryPSP, primaryRail, instrument, groupID, false, nil, nil
 	}
 
 	ri := RoutingInput{Mode: models.PurchaseOneOff, Price: &models.Price{Currency: invoice.Currency}}
@@ -710,13 +704,8 @@ func (s *Collector) selectUsageCollectionTarget(
 	} else {
 		backups, extraSkip, err = resolveCITInvoiceFailoverCandidates(ctx, s.deps.db, custody, s.deps.breaker, s.deps.pspDisarmed, fc, method, ri, exclude)
 	}
-	if err != nil || len(backups) == 0 {
-		return primaryPSP, primaryRail, instrument, groupID, 0, primarySkip, nil
-	}
-	for i := 1; i < len(backups); i++ {
-		if backups[i].ProbeToken != 0 && s.deps.breaker != nil {
-			s.deps.breaker.ReleaseProbe(merchantID, backups[i].PSPID, backups[i].ProbeToken)
-		}
+	if err != nil || len(backups) == 0 || (primaryRes.AllOpenFailSafe && backups[0].FailSafe) {
+		return primaryPSP, primaryRail, instrument, groupID, primaryRes.AllOpenFailSafe, primarySkip, nil
 	}
 	chosen := backups[0]
 	backupInst := payments.FreezeInstrument(method, chosen.PSPID)
@@ -731,7 +720,7 @@ func (s *Collector) selectUsageCollectionTarget(
 	if len(primarySkip) == 0 {
 		primarySkip = []failoverSkippedPSP{{Key: primaryKey, PSPID: primaryPSP.String(), Rail: primaryRail, Reason: string(psphealth.SkipReasonCircuitOpen)}}
 	}
-	return chosen.PSPID, normalizeRail(chosen.Rail), backupInst, groupID, chosen.ProbeToken, append(primarySkip, extraSkip...), nil
+	return chosen.PSPID, normalizeRail(chosen.Rail), backupInst, groupID, chosen.FailSafe, append(primarySkip, extraSkip...), nil
 }
 
 // stopCollectionForAgreement stops collecting a usage invoice whose collection

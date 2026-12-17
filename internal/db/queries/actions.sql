@@ -1317,3 +1317,34 @@ SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
+
+-- name: ListInvoiceAuthorizations :many
+-- A provider action is one authorization identity, including its idempotent
+-- replays. A qualified response can also establish a send found by readback.
+SELECT history.sent_at::timestamptz AS sent_at
+FROM (
+    SELECT COALESCE(
+        CASE WHEN a.intent_type <> 'card_sale' OR a.result_evidence ->> 'sale_submitted' = 'true'
+             THEN NULLIF(a.result_evidence ->> 'submitted_at', '')::timestamptz END,
+        (SELECT min(p.attempted_at)
+         FROM billing.payment_attempts p
+         WHERE p.merchant_id = a.merchant_id AND p.invoice_id = sqlc.arg(invoice_id)::uuid
+           AND p.action_id = a.id AND p.kind <> 'verify'
+           AND (p.outcome = 'approved' OR p.outcome_certainty = 'definitive'))
+    ) AS sent_at
+    FROM billing.actions a
+    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.id <> sqlc.arg(exclude_action_id)::uuid
+      AND (
+        (a.intent_type IN ('invoice_collection', 'subscription_collection')
+         AND a.invoice_id = sqlc.arg(invoice_id)::uuid AND a.payment_method_id = sqlc.arg(payment_method_id)::uuid)
+        OR
+        (a.intent_type = 'card_sale' AND a.origin = 'user'
+         AND a.payload ->> 'order_id' = sqlc.arg(invoice_id)::uuid::text
+         AND a.payload ->> 'payment_method_id' = sqlc.arg(payment_method_id)::uuid::text)
+      )
+      AND (a.result_evidence ? 'resent_1_at'
+          OR COALESCE(a.result_evidence #>> '{qualified_collection_nonexecution,code}', '') NOT IN ('not_dispatched', 'instrument_changed'))
+      AND a.result_evidence ->> 'not_dispatched' IS DISTINCT FROM 'true'
+) history
+WHERE history.sent_at IS NOT NULL
+ORDER BY history.sent_at;

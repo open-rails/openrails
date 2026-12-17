@@ -77,10 +77,18 @@ func (h *InvoiceCollectionHandler) executeStripeEngine(ctx context.Context, in g
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
-	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
+	if !allowed {
+		return intents.Parked("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
+	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, true, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginCollectedPayment(ctx, in, h.now())
 	})
 	if err != nil {
+		if spent, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
+			return h.budgetDeferred(ctx, in, p, spent)
+		}
 		if errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.finalizeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
 		}
@@ -105,6 +113,7 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 	ctx context.Context,
 	in gen.BillingAction,
 	p intents.InvoiceCollectionPayload,
+	initialSubmission bool,
 	fence submissionFence,
 ) (owned, notCollectible bool, proof intents.CollectionNonexecutionProof, first bool, err error) {
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -148,6 +157,11 @@ func (h *InvoiceCollectionHandler) validateAndFenceStripeEngine(
 		}
 		owned = true
 		store := intents.NewStore(txdb)
+		if initialSubmission {
+			if err := checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.now()); err != nil {
+				return err
+			}
+		}
 		proof, first, err = fence(ctx, store)
 		return err
 	})
@@ -170,7 +184,8 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 	if err != nil {
 		return intents.Ambiguous("read Stripe submission fence: " + err.Error())
 	}
-	if _, err := intents.LoadSubmissionHistory(current); err != nil {
+	history, err := intents.LoadSubmissionHistory(current)
+	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
@@ -203,10 +218,13 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
+		if history.Resends != 0 {
+			return intents.Ambiguous("Stripe invoice collection still requires readback after an unsent replay")
+		}
 		return h.finalizeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
 	if err != nil {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe engine submission requires receipt recovery")
 	}
 	if result.PaymentIntentID == "" {
@@ -287,7 +305,12 @@ func (h *InvoiceCollectionHandler) resendLostStripeEngine(
 	if attempt == 0 {
 		return h.Verify(ctx, in)
 	}
-	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
+	if !allowed {
+		return intents.Ambiguous("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
+	owned, notCollectible, proof, first, err := h.validateAndFenceStripeEngine(ctx, in, p, false, func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginLostSubmissionResend(ctx, in, attempt, h.now())
 	})
 	if err != nil {

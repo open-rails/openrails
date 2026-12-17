@@ -160,8 +160,16 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 		}
 		return intents.ParkedOn(reason, err)
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
+	if !allowed {
+		return intents.Parked("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
+		if spent, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
+			return h.budgetDeferred(ctx, in, p, spent)
+		}
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.completeInvalidEngineRenewal(ctx, in, p, err)
 		}
@@ -271,7 +279,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if errors.Is(err, rails.ErrCredentialsRejected) && errors.Is(err, charge.ErrNotDispatched) {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), true)
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), true)
 		return holdNMICollection(ctx, h.DB, in, "NMI renewal refused credentials", "submitted_at", intents.SubmittedDBAtKey)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
@@ -292,7 +300,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 		return h.Verify(ctx, in)
 	}
 	if err != nil {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		reason := "engine submission requires exact receipt recovery: " + err.Error()
 		var response *rails.UnverifiedNMISaleResponse
 		if errors.As(err, &response) {
@@ -476,6 +484,11 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			}
 			if inv.CollectionActionID == nil || *inv.CollectionActionID != in.ID {
 				if err := invoices.StartRenewalCollection(ctx, q, inv, in.ID, p.Instrument.PSPID, &p.PaymentMethodID, h.now()); err != nil {
+					return err
+				}
+			}
+			if intents.EvidenceString(in, "submitted_at") == "" {
+				if err := checkAuthorizationBudget(ctx, q, in, inv.ID, p.PaymentMethodID, h.now()); err != nil {
 					return err
 				}
 			}
@@ -744,7 +757,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 		return h.refundedRenewalAccess(ctx, d, in, retained, params)
 	})
 	if out.Class == intents.OutcomeSucceeded {
-		recordBreakerSuccess(ctx, h.Breaker, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID))
+		recordBreakerSuccess(ctx, h.Breaker, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx))
 	}
 	return out
 }
@@ -846,13 +859,22 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 	if declined.IsZero() {
 		declined = h.now()
 	}
-	recordBreakerVerdict(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), verdict)
+	recordBreakerVerdict(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), verdict)
 
 	var nextHop *subscriptionFailoverNext
 	var nextActionID uuid.UUID
+	var failureParams *subscriptions.FailMembershipParams
 	out := h.completionWithFollowUp(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
-		if !sub.CancelAtPeriodEnd && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-			if cand, err := h.prepareSubscriptionFailoverHop(ctx, d, sub, current, p, &verdict); err != nil {
+		invoice := resolveRenewalInvoiceID(ctx, d.Gen(ctx), current, p)
+		retryAt, err := authorizationRetryAt(ctx, d.Gen(ctx), current.MerchantID, invoice, p.PaymentMethodID, uuid.Nil, h.now())
+		if err != nil {
+			return err
+		}
+		if !retryAt.IsZero() {
+			outcome.Evidence["authorization_retry_at"] = retryAt.UTC().Format(time.RFC3339Nano)
+		}
+		if retryAt.IsZero() && !sub.CancelAtPeriodEnd && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+			if cand, err := h.prepareSubscriptionFailoverHop(ctx, d, sub, current, p, &verdict, retryAt); err != nil {
 				return err
 			} else if cand != nil {
 				nextHop = cand
@@ -873,7 +895,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		}, declined); err != nil {
 			return err
 		}
-		if in.Rail == "nmi" {
+		if in.Rail == "nmi" && retryAt.IsZero() {
 			switch code {
 			case "410", "411", "440", "441", "460":
 				// NMI refused our account (410, 411) or our request (440, 441, 460),
@@ -916,10 +938,14 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 			if action == decline.NonRecoverable {
 				certainty = collection.CertaintyNonRetryableDecline
 			}
-			return h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer})
+			failureParams = &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer}
 		}
 		return nil
 	}, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
+		if failureParams != nil {
+			// The projection reads the authorization retry time from the completed action.
+			return h.lifecycle(d).FailMembership(ctx, failureParams)
+		}
 		if nextHop == nil {
 			return nil
 		}
@@ -928,12 +954,9 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		return err
 	})
 	if nextHop != nil && nextActionID != uuid.Nil {
-		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
 		if len(nextHop.skipped) > 0 {
 			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
 		}
-	} else if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
-		h.Breaker.ReleaseProbe(in.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
 	}
 	return out
 }
@@ -958,18 +981,19 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 		}
 	}
 	if code == "not_dispatched" {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), false)
-	} else {
-		if tok := consumeActionProbeToken(in.ID); tok != 0 && h.Breaker != nil {
-			h.Breaker.ReleaseProbe(in.MerchantID, p.Instrument.PSPID, tok)
-		}
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), false)
 	}
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"not_executed": true, "declined": false, "not_executed_code": code})
 	var nextHop *subscriptionFailoverNext
 	var nextActionID uuid.UUID
 	out := h.completionWithFollowUp(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
 		if code == "not_dispatched" && !sub.CancelAtPeriodEnd && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-			if cand, err := h.prepareSubscriptionFailoverHop(ctx, d, sub, current, p, nil); err != nil {
+			invoice := resolveRenewalInvoiceID(ctx, d.Gen(ctx), current, p)
+			retryAt, err := authorizationRetryAt(ctx, d.Gen(ctx), current.MerchantID, invoice, p.PaymentMethodID, uuid.Nil, h.now())
+			if err != nil {
+				return err
+			}
+			if cand, err := h.prepareSubscriptionFailoverHop(ctx, d, sub, current, p, nil, retryAt); err != nil {
 				return err
 			} else if cand != nil {
 				nextHop = cand
@@ -992,12 +1016,9 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 		return err
 	})
 	if nextHop != nil && nextActionID != uuid.Nil {
-		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
 		if len(nextHop.skipped) > 0 {
 			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
 		}
-	} else if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
-		h.Breaker.ReleaseProbe(in.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
 	}
 	return out
 }
@@ -1016,8 +1037,11 @@ func (h *SubscriptionCollectionHandler) prepareSubscriptionFailoverHop(
 	sub *models.Subscription,
 	current gen.BillingAction,
 	p subscriptions.SubscriptionCollectionPayload,
-	verdict *decline.Result,
+	verdict *decline.Result, retryAt time.Time,
 ) (*subscriptionFailoverNext, error) {
+	if !retryAt.IsZero() {
+		return nil, nil
+	}
 	if !p.Instrument.Proxied() || h.Resolver == nil {
 		return nil, nil
 	}
@@ -1053,18 +1077,10 @@ func (h *SubscriptionCollectionHandler) prepareSubscriptionFailoverHop(
 	if cfg := h.Resolver.effectiveConfig(); cfg != nil {
 		deploymentURL = cfg.HyperSwitch.APIBaseURL
 	}
-	for i, cand := range cands {
+	for _, cand := range cands {
 		binding, bindErr := engineCollectionBinding(ctx, h.Resolver.custodiansRegistry(), q, configuration, method, cand.PSPID, deploymentURL)
 		if bindErr != nil {
-			if cand.ProbeToken != 0 && h.Breaker != nil {
-				h.Breaker.ReleaseProbe(current.MerchantID, cand.PSPID, cand.ProbeToken)
-			}
 			continue
-		}
-		for j := i + 1; j < len(cands); j++ {
-			if cands[j].ProbeToken != 0 && h.Breaker != nil {
-				h.Breaker.ReleaseProbe(current.MerchantID, cands[j].PSPID, cands[j].ProbeToken)
-			}
 		}
 		groupID := current.ID
 		if current.FailoverGroupID != nil && *current.FailoverGroupID != uuid.Nil {
@@ -1110,6 +1126,7 @@ func (h *SubscriptionCollectionHandler) enqueueSubscriptionFailoverHop(
 		inst.NetworkTransactionID = next.cand.NetworkTransactionID
 	}
 	nextPayload := p
+	nextPayload.RecoveryProbe = next.cand.FailSafe
 	nextPayload.Attempt = p.Attempt + 1
 	nextPayload.Instrument = inst
 	nextPayload.CustodianBinding = next.binding

@@ -28,6 +28,7 @@ var saleRails = map[string]bool{"nmi": true, "stripe": true}
 // NMISalePayload is an invoice's accepted card sale: its money, instrument
 // and binding. Paying settles the invoice's own frozen lines.
 type NMISalePayload struct {
+	RecoveryProbe bool `json:"recovery_probe,omitempty"`
 	// FailoverRoutes are the remaining PSPs accepted for this purchase.
 	FailoverRoutes []SaleFailoverRoute `json:"failover_routes,omitempty"`
 

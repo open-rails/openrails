@@ -22,6 +22,7 @@ const (
 	dunningEvCardAdvice
 	dunningEvMethodWakeup
 	dunningEvPassOver
+	dunningEvAuthorizationLimit
 )
 
 type dunningEvent struct {
@@ -30,6 +31,7 @@ type dunningEvent struct {
 	id      uuid.UUID
 	attempt *AttemptFact
 	fact    *Fact
+	retryAt time.Time
 }
 
 type dunningReplayConfig struct {
@@ -324,6 +326,14 @@ func collectDunningEvents(ci canonicalInput, st stage1State, s2 stage2Result, cf
 		}
 	}
 
+	for _, a := range ci.actions {
+		if a.Kind == IntentSubscriptionCollection && a.AuthorizationDueAt.Equal(due) &&
+			a.AuthorizationDeferredAt.After(s2.latestSettledPaymentAt) && !a.AuthorizationDeferredAt.After(ci.now) {
+			col.events = append(col.events, dunningEvent{
+				at: a.AuthorizationDeferredAt, kind: dunningEvAuthorizationLimit, id: a.ID, retryAt: a.AuthorizationRetryAt,
+			})
+		}
+	}
 	return col
 }
 
@@ -474,6 +484,22 @@ func applyDunningEvent(
 			rs.c.RetryReason, rs.c.ScheduledWindow = "", ""
 			rs.c.Wait = collection.WaitProvider
 			rs.c.EndsAt = &waitEnd
+		}
+
+	case dunningEvAuthorizationLimit:
+		if rs.out.TerminalOutcome != 0 || rs.c.Wait == collection.WaitPaymentMethod {
+			return
+		}
+		exhausted, err := rs.c.LimitAuthorizationRetry(ci.policy, ev.retryAt)
+		if err != nil {
+			rs.out.UnknownCycle = errors.Is(err, collection.ErrUnknownCycle)
+			return
+		}
+		rs.out.Open = true
+		if exhausted {
+			rs.out.TerminalOutcome = collection.Exhausted
+			rs.out.TerminalCertainty = collection.CertaintyDunningExhausted
+			rs.out.TerminalAt = cloneTimePtr(&ev.at)
 		}
 
 	case dunningEvAttempt:
@@ -814,16 +840,17 @@ func applyDunningAttempt(
 		seed = *a.InvoiceID
 	}
 	ans := collection.Answer{
-		Decline:           classified,
-		Action:            a.ActionOverride,
-		At:                evAt,
-		RetryAfter:        retryAfter,
-		Customer:          a.CustomerAttempt && !a.Terminal,
-		Terminal:          a.Terminal,
-		ProviderRetries:   st.collectionPolicy == models.CollectionPolicyNMISchedule,
-		ProviderGraceEnds: laterOf(due, evAt).Add(PeriodGrace),
-		Timezone:          ci.in.RetryTimezone,
-		JitterSeed:        seed,
+		Decline:              classified,
+		Action:               a.ActionOverride,
+		At:                   evAt,
+		RetryAfter:           retryAfter,
+		AuthorizationRetryAt: a.AuthorizationRetryAt,
+		Customer:             a.CustomerAttempt && !a.Terminal,
+		Terminal:             a.Terminal,
+		ProviderRetries:      st.collectionPolicy == models.CollectionPolicyNMISchedule,
+		ProviderGraceEnds:    laterOf(due, evAt).Add(PeriodGrace),
+		Timezone:             ci.in.RetryTimezone,
+		JitterSeed:           seed,
 	}
 
 	dec, err := collection.Decline(ci.policy, rs.c, ans)

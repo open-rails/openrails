@@ -2693,6 +2693,70 @@ func (q *Queries) ListCompletedManualRebillPaymentCoverage(ctx context.Context, 
 	return items, nil
 }
 
+const listInvoiceAuthorizations = `-- name: ListInvoiceAuthorizations :many
+SELECT history.sent_at::timestamptz AS sent_at
+FROM (
+    SELECT COALESCE(
+        CASE WHEN a.intent_type <> 'card_sale' OR a.result_evidence ->> 'sale_submitted' = 'true'
+             THEN NULLIF(a.result_evidence ->> 'submitted_at', '')::timestamptz END,
+        (SELECT min(p.attempted_at)
+         FROM billing.payment_attempts p
+         WHERE p.merchant_id = a.merchant_id AND p.invoice_id = $1::uuid
+           AND p.action_id = a.id AND p.kind <> 'verify'
+           AND (p.outcome = 'approved' OR p.outcome_certainty = 'definitive'))
+    ) AS sent_at
+    FROM billing.actions a
+    WHERE a.merchant_id = $2::uuid AND a.id <> $3::uuid
+      AND (
+        (a.intent_type IN ('invoice_collection', 'subscription_collection')
+         AND a.invoice_id = $1::uuid AND a.payment_method_id = $4::uuid)
+        OR
+        (a.intent_type = 'card_sale' AND a.origin = 'user'
+         AND a.payload ->> 'order_id' = $1::uuid::text
+         AND a.payload ->> 'payment_method_id' = $4::uuid::text)
+      )
+      AND (a.result_evidence ? 'resent_1_at'
+          OR COALESCE(a.result_evidence #>> '{qualified_collection_nonexecution,code}', '') NOT IN ('not_dispatched', 'instrument_changed'))
+      AND a.result_evidence ->> 'not_dispatched' IS DISTINCT FROM 'true'
+) history
+WHERE history.sent_at IS NOT NULL
+ORDER BY history.sent_at
+`
+
+type ListInvoiceAuthorizationsParams struct {
+	InvoiceID       uuid.UUID
+	MerchantID      uuid.UUID
+	ExcludeActionID uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+// A provider action is one authorization identity, including its idempotent
+// replays. A qualified response can also establish a send found by readback.
+func (q *Queries) ListInvoiceAuthorizations(ctx context.Context, arg ListInvoiceAuthorizationsParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, listInvoiceAuthorizations,
+		arg.InvoiceID,
+		arg.MerchantID,
+		arg.ExcludeActionID,
+		arg.PaymentMethodID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var sent_at time.Time
+		if err := rows.Scan(&sent_at); err != nil {
+			return nil, err
+		}
+		items = append(items, sent_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveProviderOperations = `-- name: ListLiveProviderOperations :many
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at FROM billing.actions
 WHERE merchant_id = $1::uuid

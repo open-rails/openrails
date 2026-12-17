@@ -1515,28 +1515,29 @@ func shadowDecodeAttempts(rows []gen.ListSubscriptionAttemptsForDerivationRow) [
 			failureText = shadowStrVal(r.Reason)
 		}
 		out = append(out, AttemptFact{
-			ID:               r.ID,
-			InvoiceID:        cloneUUIDPtr(r.InvoiceID),
-			AttemptedAt:      r.AttemptedAt.UTC(),
-			Kind:             r.Kind,
-			Outcome:          r.Outcome,
-			Rail:             r.Rail,
-			TransactionID:    shadowStrVal(r.TransactionID),
-			FailureCode:      shadowStrVal(r.ResponseCode),
-			FailureText:      failureText,
-			IssuerCode:       shadowStrVal(r.IssuerCode),
-			IssuerText:       shadowStrVal(r.IssuerText),
-			AVS:              shadowStrVal(r.AvsResult),
-			CVV:              shadowStrVal(r.CvvResult),
-			Advice:           shadowStrVal(r.AdviceCode),
-			NetworkAdvice:    shadowStrVal(r.NetworkAdviceCode),
-			Classified:       classified,
-			ActionOverride:   actionOverride,
-			RetryAfter:       ev.RetryAfter,
-			CustomerAttempt:  r.Kind == "customer_retry" || r.Source == "customer" || r.Owner == "customer",
-			ProviderSchedule: r.Source == "provider_schedule",
-			Terminal:         terminal,
-			PeriodStartsAt:   cloneTimePtr(r.RenewalDueAt),
+			ID:                   r.ID,
+			InvoiceID:            cloneUUIDPtr(r.InvoiceID),
+			AttemptedAt:          r.AttemptedAt.UTC(),
+			Kind:                 r.Kind,
+			Outcome:              r.Outcome,
+			Rail:                 r.Rail,
+			TransactionID:        shadowStrVal(r.TransactionID),
+			FailureCode:          shadowStrVal(r.ResponseCode),
+			FailureText:          failureText,
+			IssuerCode:           shadowStrVal(r.IssuerCode),
+			IssuerText:           shadowStrVal(r.IssuerText),
+			AVS:                  shadowStrVal(r.AvsResult),
+			CVV:                  shadowStrVal(r.CvvResult),
+			Advice:               shadowStrVal(r.AdviceCode),
+			NetworkAdvice:        shadowStrVal(r.NetworkAdviceCode),
+			Classified:           classified,
+			ActionOverride:       actionOverride,
+			RetryAfter:           ev.RetryAfter,
+			AuthorizationRetryAt: r.AuthorizationRetryAt.UTC(),
+			CustomerAttempt:      r.Kind == "customer_retry" || r.Source == "customer" || r.Owner == "customer",
+			ProviderSchedule:     r.Source == "provider_schedule",
+			Terminal:             terminal,
+			PeriodStartsAt:       cloneTimePtr(r.RenewalDueAt),
 		})
 	}
 	return out
@@ -1598,6 +1599,10 @@ func shadowDecodeActions(rows []gen.ListSubscriptionActionsForDerivationRow) []A
 
 			RenewalHandoffAt:    r.RenewalHandoffAt,
 			RenewalHandoffDueAt: r.RenewalHandoffDueAt,
+
+			AuthorizationDeferredAt: r.AuthorizationDeferredAt,
+			AuthorizationRetryAt:    r.AuthorizationRetryAt,
+			AuthorizationDueAt:      r.AuthorizationDueAt,
 		})
 	}
 	return out

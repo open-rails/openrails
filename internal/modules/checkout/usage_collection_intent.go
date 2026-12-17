@@ -197,7 +197,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	}
 	if err != nil {
 		if errors.Is(err, rails.ErrCredentialsRejected) {
-			recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), true)
+			recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), true)
 			return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials")
 		}
 		// Nothing reached the provider: park without consuming the attempt.
@@ -207,6 +207,11 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	// notes), bind usage.StartCollection, and record the write-ahead submission
 	// fence in one transaction so a parked/failed Prepare never leaves a live
 	// collection lock or wedged 'processing' invoice.
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, intent, p.RecoveryProbe)
+	if !allowed {
+		return intents.Parked("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
 	var owned, notCollectible, first bool
 	var proof intents.CollectionNonexecutionProof
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -220,11 +225,17 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		if err := bindCollectibleInvoice(ctx, txdb, row, intent, p, h.now()); err != nil {
 			return err
 		}
+		if err := checkAuthorizationBudget(ctx, q, intent, p.InvoiceID, p.PaymentMethodID, h.now()); err != nil {
+			return err
+		}
 		owned = true
 		proof, first, err = intents.NewStore(txdb).BeginCollectedPayment(ctx, intent, h.now())
 		return err
 	})
 	if err != nil {
+		if spent, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
+			return h.budgetDeferred(ctx, intent, p, spent)
+		}
 		return intents.Parked("fence invoice collection: " + err.Error())
 	}
 	if notCollectible {
@@ -245,7 +256,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return h.finalizeNotExecuted(ctx, intent, p, "instrument_changed", err.Error(), proof)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), true)
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), true)
 		return holdNMICollection(ctx, h.DB, intent, "NMI invoice collection refused credentials", collectionEvidenceSubmittedAt, intents.SubmittedDBAtKey)
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
@@ -283,7 +294,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 		return contradicted(err)
 	}
 	if err != nil {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("collection outcome unknown: " + err.Error())
 	}
 	rail := normalizeRail(res.Rail)
@@ -644,7 +655,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 	if err != nil {
 		return intents.AmbiguousWithEvidence("collection charged, but local settlement failed: "+err.Error(), evidence)
 	}
-	recordBreakerSuccess(ctx, h.Breaker, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID))
+	recordBreakerSuccess(ctx, h.Breaker, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx))
 	return intents.Succeeded(evidence)
 }
 
@@ -670,7 +681,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 	var action collection.Decision
 	var invoice *gen.BillingInvoice
 	classified := decline.ClassifyEvidence(answer)
-	recordBreakerVerdict(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), classified)
+	recordBreakerVerdict(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), classified)
 	var nextHop *invoiceFailoverNext
 	var nextActionID uuid.UUID
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -695,7 +706,11 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 			return complete()
 		}
 		invoice = &row
-		if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, &classified); ferr != nil {
+		retryAt, err := authorizationRetryAt(ctx, q, intent.MerchantID, p.InvoiceID, p.PaymentMethodID, uuid.Nil, now)
+		if err != nil {
+			return err
+		}
+		if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, &classified, retryAt); ferr != nil {
 			return ferr
 		} else if cand != nil {
 			nextHop = cand
@@ -733,7 +748,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 			return err
 		}
 		action, err = collection.Decline(policy, c, collection.Answer{Decline: classified, At: now, RetryAfter: classified.RetryAfter,
-			Customer: p.Initiator == charge.InitiatorCustomer, Timezone: retryTZ, JitterSeed: c.InvoiceID})
+			Customer: p.Initiator == charge.InitiatorCustomer, AuthorizationRetryAt: retryAt, Timezone: retryTZ, JitterSeed: c.InvoiceID})
 		if err != nil {
 			return err
 		}
@@ -759,13 +774,9 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		}
 	}
 	if err != nil {
-		if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
-			h.Breaker.ReleaseProbe(intent.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
-		}
 		return intents.AmbiguousWithEvidence("collection refused, but local record failed: "+err.Error(), evidence)
 	}
 	if nextHop != nil && nextActionID != uuid.Nil {
-		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
 		if len(nextHop.skipped) > 0 {
 			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
 		}
@@ -791,9 +802,7 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		}
 	}
 	if code == "not_dispatched" {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(intent.ID), false)
-	} else if tok := consumeActionProbeToken(intent.ID); tok != 0 && h.Breaker != nil {
-		h.Breaker.ReleaseProbe(intent.MerchantID, p.Instrument.PSPID, tok)
+		recordBreakerFailure(ctx, h.Breaker, h.DB, intent.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), false)
 	}
 	evidence := map[string]any{collectionEvidenceNotExecuted: true, collectionEvidenceDeclined: false,
 		collectionEvidenceFailureCodeNotExecuted: code, collectionEvidenceFailureMsg: reason}
@@ -819,8 +828,16 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		} else if !owned {
 			return complete()
 		}
+		next := now
 		if code == "not_dispatched" {
-			if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, nil); ferr != nil {
+			retryAt, err := authorizationRetryAt(ctx, q, intent.MerchantID, p.InvoiceID, p.PaymentMethodID, uuid.Nil, now)
+			if err != nil {
+				return err
+			}
+			if !retryAt.IsZero() {
+				next = retryAt
+			}
+			if cand, ferr := h.prepareInvoiceFailoverHop(ctx, txdb, intent, p, nil, retryAt); ferr != nil {
 				return ferr
 			} else if cand != nil {
 				nextHop = cand
@@ -832,7 +849,7 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 				return eerr
 			}
 		}
-		if err := usage.EndCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
+		if err := usage.EndCollection(ctx, txdb, intent.MerchantID, p.InvoiceID, intent.ID, &next, now); err != nil {
 			return err
 		}
 		if err := ledger.ResolveWonReopened(ctx, txdb, intent.MerchantID, p.InvoiceID, h.Clock); err != nil {
@@ -841,15 +858,11 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		return complete()
 	})
 	if err != nil {
-		if nextHop != nil && nextHop.cand.ProbeToken != 0 && h.Breaker != nil {
-			h.Breaker.ReleaseProbe(intent.MerchantID, nextHop.cand.PSPID, nextHop.cand.ProbeToken)
-		}
 		// Only sealed custody can survive a failed local transaction. Never
 		// promote an arbitrary or stale outcome map to replayable proof.
 		return intents.Ambiguous("collection nonexecution could not commit: " + err.Error())
 	}
 	if nextHop != nil && nextActionID != uuid.Nil {
-		rememberActionProbeToken(nextActionID, nextHop.cand.ProbeToken)
 		if len(nextHop.skipped) > 0 {
 			recordFailoverSkippedEvidence(ctx, h.DB, nextActionID, nextHop.skipped)
 		}
@@ -870,8 +883,11 @@ func (h *InvoiceCollectionHandler) prepareInvoiceFailoverHop(
 	d *db.DB,
 	current gen.BillingAction,
 	p intents.InvoiceCollectionPayload,
-	verdict *decline.Result,
+	verdict *decline.Result, retryAt time.Time,
 ) (*invoiceFailoverNext, error) {
+	if !retryAt.IsZero() {
+		return nil, nil
+	}
 	if !p.Instrument.Proxied() || h.Verifier == nil {
 		return nil, nil
 	}
@@ -916,18 +932,10 @@ func (h *InvoiceCollectionHandler) prepareInvoiceFailoverHop(
 	if cfg := h.Verifier.effectiveConfig(); cfg != nil {
 		deploymentURL = cfg.HyperSwitch.APIBaseURL
 	}
-	for i, cand := range cands {
+	for _, cand := range cands {
 		binding, bindErr := engineCollectionBinding(ctx, h.Verifier.Custodians, q, configuration, method, cand.PSPID, deploymentURL)
 		if bindErr != nil {
-			if cand.ProbeToken != 0 && h.Breaker != nil {
-				h.Breaker.ReleaseProbe(current.MerchantID, cand.PSPID, cand.ProbeToken)
-			}
 			continue
-		}
-		for j := i + 1; j < len(cands); j++ {
-			if cands[j].ProbeToken != 0 && h.Breaker != nil {
-				h.Breaker.ReleaseProbe(current.MerchantID, cands[j].PSPID, cands[j].ProbeToken)
-			}
 		}
 		groupID := current.ID
 		if current.FailoverGroupID != nil && *current.FailoverGroupID != uuid.Nil {
@@ -973,6 +981,7 @@ func (h *InvoiceCollectionHandler) enqueueInvoiceFailoverHop(
 		inst.NetworkTransactionID = next.cand.NetworkTransactionID
 	}
 	nextPayload := p
+	nextPayload.RecoveryProbe = next.cand.FailSafe
 	nextPayload.PaymentID = uuidutil.NewV7()
 	nextPayload.Rail = next.cand.Rail
 	nextPayload.Instrument = inst

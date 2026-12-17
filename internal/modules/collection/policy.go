@@ -321,3 +321,23 @@ func (p Policy) NextTransientAttempt(used int, at time.Time) (time.Time, bool) {
 	}
 	return at.Add(p.Transient[used]), true
 }
+
+// AuthorizationRetryAt returns the first future instant at which both network
+// windows allow another authorization. Sends are sorted oldest first and
+// include the first authorization, which is exempt from the Visa retry cap.
+func AuthorizationRetryAt(sends []time.Time, now time.Time) time.Time {
+	var next time.Time
+	if len(sends) >= networkAttempts24h {
+		at := sends[len(sends)-networkAttempts24h].Add(24 * time.Hour)
+		if at.After(now) {
+			next = at
+		}
+	}
+	if len(sends) > networkReattempts30d {
+		at := sends[len(sends)-networkReattempts30d].Add(30 * 24 * time.Hour)
+		if at.After(now) && at.After(next) {
+			next = at
+		}
+	}
+	return next
+}
