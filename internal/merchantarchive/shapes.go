@@ -180,7 +180,7 @@ var operationShapes = func() map[string]shape {
 			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"custodian_binding": hyperswitch, "instrument": instrument}),
 		"invoice_collection.result_evidence": keys("transaction_id external_invoice_id rail declined failure_code failure_message not_executed advice_code " +
 			"network_advice_code network_decline_code not_executed_code submitted_at submitted_db_at provider_contradiction verified_existing " +
-			"stripe_engine stripe_payment_intent_id authentication_required decline_code invoice_closed resend_armed").
+			"stripe_engine stripe_payment_intent_id authentication_required decline_code invoice_closed resend_armed resent_1_at").
 			with(map[string]shape{
 				"stripe_recurring_decline": keys("decline_code advice_code network_advice_code network_decline_code failure_code payment_intent_id").
 					with(map[string]shape{"binding": binding}),
@@ -190,7 +190,8 @@ var operationShapes = func() map[string]shape {
 		"subscription_collection.payload": keys("order_captcha_subjects initiator requested_payment_method_id previous_period_end accepted_at payment_method_id " +
 			"attempt failure_count amount_minor:amount order_reference order_id").with(map[string]shape{"renewal": renewal, "instrument": instrument, "custodian_binding": hyperswitch}),
 		"subscription_collection.result_evidence": keys("cancel_revoked_access_at failure_code stripe_payment_intent_id authentication_required transaction_id rail " +
-			"verified_existing submitted_at submitted_db_at declined response_code not_executed not_executed_code resend_armed").with(map[string]shape{
+			"verified_existing submitted_at submitted_db_at declined response_code not_executed not_executed_code resend_armed resent_1_at " +
+			"authorization_retry_at authorization_deferred_at").with(map[string]shape{
 			"stripe_recurring_decline": keys("decline_code advice_code network_advice_code network_decline_code failure_code payment_intent_id").
 				with(map[string]shape{"binding": binding}),
 			"qualified_receipt": receipt, "operator_resolution": resolution, "rebill_decline": rebillDecline, "qualified_collection_nonexecution": nonexecution,
@@ -214,7 +215,7 @@ var operationShapes = func() map[string]shape {
 				"card":    keys("brand last4 exp_month exp_year"),
 			}),
 		"card_sale.result_evidence": keys("stripe_payment_intent_id authentication_required decline_code sale_submitted submitted_at submitted_db_at transaction_id payment_id " +
-			"delayed_start declined not_executed reenter_card request_refused response_code response_text localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
+			"delayed_start declined not_executed not_dispatched reenter_card request_refused response_code response_text localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
 			"advice_code network_advice_code network_decline_code network_transaction_id " +
 			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4 resend_armed answer_booked answer_checked").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),
