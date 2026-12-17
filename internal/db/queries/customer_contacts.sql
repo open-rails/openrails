@@ -35,6 +35,12 @@ ORDER BY (lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = 
   c.created_at DESC, c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: LockCustomerKeyForErasure :one
+-- Take the customer's spend lock before erasure touches the checkout rows.
+SELECT key FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+FOR NO KEY UPDATE;
+
 -- name: EraseCustomerContact :exec
 -- Empty the customer's contact, dated no earlier than its erasure so an older
 -- report cannot restore it, its invoice billing contacts and the merchant's

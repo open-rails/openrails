@@ -18681,6 +18681,7 @@
           "psp_exists",
           "psp_key_taken",
           "psp_probe_limited",
+          "resource_conflict",
           "revision_mismatch",
           "service_unavailable",
           "stripe_raw_card_data_not_enabled"
@@ -19027,6 +19028,7 @@
           "psp_exists",
           "psp_last_active",
           "psp_probe_limited",
+          "resource_conflict",
           "resource_not_found",
           "revision_mismatch",
           "service_unavailable",
@@ -19541,7 +19543,7 @@
           "merchant_config"
         ],
         "operationId": "ListChanges",
-        "description": "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, meter or limit, to the merchant, messages, PSP and custodian documents and to its operator controls, with who made it and how. A credential reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a time range.",
+        "description": "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, meter or limit, to the merchant, messages, PSP, custodian, tax and shipping provider documents and to its operator controls, with who made it and how. A credential reads \"changed\", never its value. ObjectType and ObjectID narrow it to one object, Since and Until to a time range.",
         "parameters": [
           {
             "name": "cursor",
@@ -25356,6 +25358,14 @@
       "CardVault": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },
@@ -34996,6 +35006,14 @@
           "revision": {
             "type": "integer"
           },
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "refused_revision": {
             "oneOf": [
               {
@@ -36313,6 +36331,14 @@
       "PSP": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -42643,6 +42669,14 @@
       "ShippingProviderConfig": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },
@@ -44977,6 +45011,14 @@
       "TaxProviderConfig": {
         "type": "object",
         "properties": {
+          "application_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "pending",
+              "refused"
+            ]
+          },
           "key": {
             "type": "string"
           },

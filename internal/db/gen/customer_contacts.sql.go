@@ -353,6 +353,25 @@ func (q *Queries) ListKeptContactIssuers(ctx context.Context, merchantID uuid.UU
 	return items, nil
 }
 
+const lockCustomerKeyForErasure = `-- name: LockCustomerKeyForErasure :one
+SELECT key FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR NO KEY UPDATE
+`
+
+type LockCustomerKeyForErasureParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// Take the customer's spend lock before erasure touches the checkout rows.
+func (q *Queries) LockCustomerKeyForErasure(ctx context.Context, arg LockCustomerKeyForErasureParams) (*string, error) {
+	row := q.db.QueryRow(ctx, lockCustomerKeyForErasure, arg.MerchantID, arg.CustomerID)
+	var key *string
+	err := row.Scan(&key)
+	return key, err
+}
+
 const recordCustomerContactClaims = `-- name: RecordCustomerContactClaims :exec
 INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
 SELECT c.merchant_id, c.id, $1::text, $2::text, $3::text, $4::timestamptz

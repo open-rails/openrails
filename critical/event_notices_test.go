@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -124,7 +126,7 @@ func (e *noticeEndpoint) holdNext() (waiting <-chan struct{}, release func()) {
 	defer e.mu.Unlock()
 	e.held, e.waiting = make(chan struct{}), make(chan struct{})
 	held := e.held
-	return e.waiting, func() { close(held) }
+	return e.waiting, sync.OnceFunc(func() { close(held) })
 }
 
 // deliveries is every delivery so far, and every refused one.
@@ -158,6 +160,22 @@ func hostFact(t *testing.T, database *db.DB, mid billing.MerchantID, key string)
 	}))
 }
 
+func notificationFact(t *testing.T, database *db.DB, mid billing.MerchantID) {
+	t.Helper()
+	require.NoError(t, database.DataPool().MerchantTx(t.Context(), mid, func(ctx context.Context, tx pgx.Tx) error {
+		return eventlog.Append(ctx, gen.New(tx), eventlog.Event{
+			MerchantID:  mid.UUID(),
+			ID:          "ntf_" + uuid.NewString(),
+			Source:      "notification",
+			Type:        "one_off_purchase_completed",
+			OccurredAt:  time.Now(),
+			SubjectType: "customer",
+			SubjectID:   uuid.NewString(),
+			Data:        []byte(`{}`),
+		})
+	}))
+}
+
 // eventNoticeJobs are the world's event notice jobs, in states (all when
 // none).
 func eventNoticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.JobState) []*rivertype.JobRow {
@@ -185,8 +203,9 @@ func noticesSettle(t *testing.T, fleet *river.Client[pgx.Tx], ep *noticeEndpoint
 			}
 			done = done && job.State == rivertype.JobStateCompleted
 		}
-		return done && slices.Equal(ep.accepted(), want)
-	}, 30*time.Second, 20*time.Millisecond, "the host is told %v", want)
+		return done
+	}, 30*time.Second, 20*time.Millisecond, "the notice jobs complete")
+	require.Equal(t, want, ep.accepted(), "positions the host was told")
 	_, refused := ep.deliveries()
 	require.Empty(t, refused, "every delivery verifies")
 }
@@ -217,7 +236,9 @@ func TestEventNotices(t *testing.T) {
 		require.Equal(t, billing.EventLogUpdated, n.notice.Type)
 		require.Equal(t, mid, n.notice.Data.MerchantID)
 		require.Equal(t, billing.MerchantEnvironmentTest, n.notice.Data.Environment)
-		require.Equal(t, eventnotice.MessageID(mid, 1), n.id)
+		stream, err := database.GenDirectory().GetEventLogStream(t.Context(), mid.UUID())
+		require.NoError(t, err)
+		assert.Equal(t, "msg_"+strings.ReplaceAll(mid.String(), "-", "")+"_"+strings.ReplaceAll(stream.Epoch.String(), "-", "")+"_1", n.id)
 		require.ElementsMatch(t, []string{"type", "data"}, fieldNames(n.raw), "a notice carries no event")
 		require.ElementsMatch(t, []string{"merchant_id", "environment", "position"}, fieldNames(n.raw["data"].(map[string]any)))
 		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: start.NextCursor})
@@ -225,36 +246,71 @@ func TestEventNotices(t *testing.T) {
 		require.Len(t, page.Data, 1, "the host reads what it was told of from its cursor")
 		require.Equal(t, hostevents.ID("told-1"), page.Data[0].ID)
 		require.Len(t, eventNoticeJobs(t, fleet), 1, "one fact, one job")
+		hostFact(t, database, mid, "told-1")
+		require.Equal(t, int64(1), streamHead(t, database, mid))
+		require.Len(t, eventNoticeJobs(t, fleet), 1, "replaying a retained host ID queues no notice")
 	})
 
 	t.Run("OR-J39-S64/a-burst-is-told-once-and-facts-committed-during-a-post-by-one-follow-up", func(t *testing.T) {
-		var ep *noticeEndpoint
-		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
-		database := configuredDB(t, w)
-		mid := w.alpha.MerchantID()
-		for _, key := range []string{"burst-1", "burst-2", "burst-3", "burst-4", "burst-5"} {
-			hostFact(t, database, mid, key)
-		}
-		fleet := manualFleet(t, w)
-		noticesSettle(t, fleet, ep, []int64{5})
-		require.Len(t, eventNoticeJobs(t, fleet), 1, "five facts before the job ran queue one notice")
+		t.Run("only-a-private-fact-arrives-during-the-post", func(t *testing.T) {
+			var ep *noticeEndpoint
+			w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
+			database := configuredDB(t, w)
+			mid := w.alpha.MerchantID()
+			waiting, release := ep.holdNext()
+			defer release()
+			hostFact(t, database, mid, "first-host-fact")
+			fleet := manualFleet(t, w)
+			select {
+			case <-waiting:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the notice of position 1 was not posted")
+			}
+			page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{})
+			require.NoError(t, err)
+			require.Len(t, page.Data, 1)
+			notificationFact(t, database, mid)
+			release()
+			next, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: page.NextCursor})
+			require.NoError(t, err)
+			require.Empty(t, next.Data)
+			noticesSettle(t, fleet, ep, []int64{1})
+			require.Len(t, eventNoticeJobs(t, fleet), 1, "a private append during the post schedules no follow-up")
+			got, _ := ep.deliveries()
+			require.Len(t, got, 1)
+		})
 
-		waiting, release := ep.holdNext()
-		hostFact(t, database, mid, "during-1")
-		select {
-		case <-waiting:
-		case <-time.After(20 * time.Second):
-			t.Fatal("the notice of position 6 is posted")
-		}
-		for _, key := range []string{"during-2", "during-3", "during-4"} {
-			hostFact(t, database, mid, key)
-		}
-		require.Len(t, eventNoticeJobs(t, fleet, rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateScheduled,
-			rivertype.JobStateRetryable, rivertype.JobStateRunning), 1, "facts committed while a notice is posted queue no second job")
-		release()
-		noticesSettle(t, fleet, ep, []int64{5, 6, 9})
-		require.Equal(t, int64(9), streamHead(t, database, mid))
-		require.Len(t, eventNoticeJobs(t, fleet), 3, "the post of 6 is followed by one notice of 9")
+		t.Run("a-burst-and-a-new-host-fact", func(t *testing.T) {
+			var ep *noticeEndpoint
+			w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
+			database := configuredDB(t, w)
+			mid := w.alpha.MerchantID()
+			for _, key := range []string{"burst-1", "burst-2", "burst-3", "burst-4", "burst-5"} {
+				hostFact(t, database, mid, key)
+			}
+			fleet := manualFleet(t, w)
+			noticesSettle(t, fleet, ep, []int64{5})
+			require.Len(t, eventNoticeJobs(t, fleet), 1, "five facts before the job ran queue one notice")
+
+			waiting, release := ep.holdNext()
+			defer release()
+			hostFact(t, database, mid, "during-1")
+			select {
+			case <-waiting:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the notice of position 6 is posted")
+			}
+			for _, key := range []string{"during-2", "during-3", "during-4"} {
+				hostFact(t, database, mid, key)
+			}
+			notificationFact(t, database, mid)
+			require.Len(t, eventNoticeJobs(t, fleet, rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateScheduled,
+				rivertype.JobStateRetryable, rivertype.JobStateRunning), 1, "facts committed while a notice is posted queue no second job")
+			release()
+			noticesSettle(t, fleet, ep, []int64{5, 6, 9})
+			require.Equal(t, int64(10), streamHead(t, database, mid))
+			require.Len(t, eventNoticeJobs(t, fleet), 3, "the post of 6 is followed by one notice of 9")
+		})
 	})
 
 	t.Run("OR-J39-S65/a-failing-destination-is-retried-with-the-same-notice", func(t *testing.T) {
@@ -269,7 +325,7 @@ func TestEventNotices(t *testing.T) {
 		got, _ := ep.deliveries()
 		require.Len(t, got, 3, "two refused attempts, then the accepted one")
 		for _, n := range got {
-			require.Equal(t, eventnotice.MessageID(mid, 1), n.id, "a retry is the same message")
+			require.Equal(t, got[0].id, n.id, "a retry is the same message")
 			require.Equal(t, int64(1), n.notice.Data.Position)
 		}
 		jobs := eventNoticeJobs(t, fleet)
@@ -335,7 +391,7 @@ func TestEventNotices(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond)
 		got, _ = ep.deliveries()
 		require.Len(t, got, 1)
-		require.Equal(t, eventnotice.MessageID(mid, 3), got[0].id)
+		require.Equal(t, int64(3), got[0].notice.Data.Position)
 	})
 
 	t.Run("internal-notification-facts-do-not-trigger-event-log-notices", func(t *testing.T) {
@@ -344,18 +400,7 @@ func TestEventNotices(t *testing.T) {
 		database := configuredDB(t, w)
 		mid := w.alpha.MerchantID()
 		fleet := manualFleet(t, w)
-		require.NoError(t, database.DataPool().MerchantTx(t.Context(), mid, func(ctx context.Context, tx pgx.Tx) error {
-			return eventlog.Append(ctx, gen.New(tx), eventlog.Event{
-				MerchantID:  mid.UUID(),
-				ID:          "ntf_" + uuid.NewString(),
-				Source:      "notification",
-				Type:        "one_off_purchase_completed",
-				OccurredAt:  time.Now(),
-				SubjectType: "customer",
-				SubjectID:   uuid.NewString(),
-				Data:        []byte(`{}`),
-			})
-		}))
+		notificationFact(t, database, mid)
 		require.Equal(t, int64(1), streamHead(t, database, mid))
 		require.Empty(t, eventNoticeJobs(t, fleet), "internal notification facts must not queue event_log.updated notices")
 		got, refused := ep.deliveries()

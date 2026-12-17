@@ -55,10 +55,10 @@ func (s *Service) GetMerchantConfigurationState(ctx context.Context) (*billing.M
 	if err != nil {
 		return nil, err
 	}
-	return s.configurationState(ctx, mid, set)
+	return s.configurationState(ctx, mid, set, "")
 }
 
-func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID, set merchantdocs.Set) (*billing.MerchantConfigurationState, error) {
+func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID, set merchantdocs.Set, status billing.ConfigurationApplicationStatus) (*billing.MerchantConfigurationState, error) {
 	var dirRow gen.GetMerchantDirectoryByIDRow
 	err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var err error
@@ -69,7 +69,10 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		return err
 	})
 	if err != nil {
-		return nil, err
+		if status == "" {
+			return nil, err
+		}
+		s.rt.Log.WarnContext(ctx, "merchant config: enriching saved configuration failed", "merchant_id", mid.String(), "err", err)
 	}
 	settings := set.Merchant.Value.MerchantSettings
 	if settings.Shipping != nil && settings.Shipping.Webhook != nil && settings.Shipping.Webhook.SigningSecret != "" {
@@ -80,7 +83,7 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		settings.Shipping = &sc
 	}
 	env := billing.MerchantEnvironment(dirRow.Environment)
-	if env == "" {
+	if env == "" && err == nil {
 		env = billing.MerchantEnvironmentLive
 	}
 	var paired *billing.MerchantID
@@ -91,6 +94,7 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	outboundIPs, outboundIPsSource := resolveOutboundIPs(ctx, s.rt)
 	state := &billing.MerchantConfigurationState{
 		Revision:          set.Merchant.Revision,
+		ApplicationStatus: status,
 		Environment:       env,
 		PairedMerchantID:  paired,
 		DisplayName:       set.Merchant.Value.DisplayName,
@@ -234,11 +238,14 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 				}
 			}
 		}
-		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
+		put := func(ctx context.Context) (merchantdocs.WriteResult, error) {
+			return cache.PutMerchant(ctx, mid, next, cas)
+		}
+		var saved merchantdocs.WriteResult
 		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.PricingUnits, settings.Currencies); len(changed) > 0 {
-			set, err = s.putUnitChange(ctx, mid, changed, put)
+			saved, err = s.putUnitChange(ctx, mid, changed, put)
 		} else {
-			set, err = put(ctx)
+			saved, err = put(ctx)
 		}
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 			if params.ExpectedRevision != nil || attempt >= 2 {
@@ -250,13 +257,13 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 			return nil, err
 		}
 		s.rt.MerchantChanged(mid)
-		if why, refused := set.Rejected[merchantdocs.MerchantDoc]; refused {
-			return nil, apperr.Conflictf("the configuration was written but is not served: %s", why)
+		if _, kept := saved.Rejected[merchantconfig.UnitsDoc]; kept && saved.Status == billing.ConfigurationApplied {
+			saved.Status = billing.ConfigurationRefused
 		}
-		if why, kept := set.Rejected[merchantconfig.UnitsDoc]; kept {
-			return nil, apperr.Conflictf("the configuration was written, but %s", why)
+		if saved.Status != billing.ConfigurationApplied {
+			saved.Merchant = merchantdocs.Doc[merchantdocs.Merchant]{Value: next, Revision: saved.Revision}
 		}
-		return s.configurationState(ctx, mid, set)
+		return s.configurationState(ctx, mid, saved.Set, saved.Status)
 	}
 }
 
@@ -283,8 +290,8 @@ func (s *Service) refuseUndeclaredLimitMeters(ctx context.Context, mid billing.M
 // putUnitChange writes settings that remove or rescale units under the
 // units lock every catalog write takes, refusing them while a balance, price,
 // credit policy counts one of changed.
-func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.Set, error)) (merchantdocs.Set, error) {
-	var set merchantdocs.Set
+func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, changed []string, put func(context.Context) (merchantdocs.WriteResult, error)) (merchantdocs.WriteResult, error) {
+	var saved merchantdocs.WriteResult
 	err := s.rt.DB.MerchantTx(ctx, func(txCtx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := q.LockCatalogKey(txCtx, ledger.UnitsLock(mid.UUID())); err != nil {
@@ -299,10 +306,14 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.pricing_units")
 			}
 		}
-		set, err = put(ctx)
+		saved, err = put(ctx)
 		return err
 	})
-	return set, err
+	if err != nil && saved.Status != "" {
+		s.rt.Log.WarnContext(ctx, "merchant config: releasing pricing unit lock after a save failed", "merchant_id", mid.String(), "err", err)
+		return saved, nil
+	}
+	return saved, err
 }
 
 func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.MerchantSettings {

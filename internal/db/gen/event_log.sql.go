@@ -28,17 +28,17 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 	return err
 }
 
-const appendEventLogEvents = `-- name: AppendEventLogEvents :exec
+const appendEventLogEvents = `-- name: AppendEventLogEvents :many
 WITH incoming AS (
     SELECT ord, id, source, event_type, occurred_at, subject_type, subject_id, data
     FROM unnest(
+        $1::text[],
         $2::text[],
         $3::text[],
-        $4::text[],
-        $5::timestamptz[],
+        $4::timestamptz[],
+        $5::text[],
         $6::text[],
-        $7::text[],
-        $8::jsonb[]
+        $7::jsonb[]
     ) WITH ORDINALITY AS t(id, source, event_type, occurred_at, subject_type, subject_id, data, ord)
 ),
 fresh AS (
@@ -55,7 +55,7 @@ fresh AS (
     WHERE NOT EXISTS (
         SELECT 1
         FROM billing.eventlog_events e
-        WHERE e.merchant_id = $1::uuid AND e.id = i.id
+        WHERE e.merchant_id = $8::uuid AND e.id = i.id
     )
 ),
 summary AS (
@@ -71,32 +71,35 @@ bump AS (
            head_id = sm.last_id,
            recorded_at = greatest(st.recorded_at + interval '1 microsecond', clock_timestamp()) + ((sm.added - 1) * interval '1 microsecond')
       FROM summary sm
-     WHERE st.merchant_id = $1::uuid
+     WHERE st.merchant_id = $8::uuid
     RETURNING st.position - sm.added AS base_position,
               st.recorded_at - ((sm.added - 1) * interval '1 microsecond') AS base_recorded_at
+),
+appended AS (
+    INSERT INTO billing.eventlog_events (
+        merchant_id, position, id, source, event_type,
+        occurred_at, recorded_at, subject_type, subject_id, data
+    )
+    SELECT
+        $8::uuid,
+        b.base_position + f.seq,
+        f.id,
+        f.source,
+        f.event_type,
+        f.occurred_at,
+        b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
+        f.subject_type,
+        f.subject_id,
+        f.data
+    FROM fresh f
+    CROSS JOIN bump b
+    ORDER BY f.seq
+    RETURNING id, source
 )
-INSERT INTO billing.eventlog_events (
-    merchant_id, position, id, source, event_type,
-    occurred_at, recorded_at, subject_type, subject_id, data
-)
-SELECT
-    $1::uuid,
-    b.base_position + f.seq,
-    f.id,
-    f.source,
-    f.event_type,
-    f.occurred_at,
-    b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
-    f.subject_type,
-    f.subject_id,
-    f.data
-FROM fresh f
-CROSS JOIN bump b
-ORDER BY f.seq
+SELECT id FROM appended WHERE source = 'host'
 `
 
 type AppendEventLogEventsParams struct {
-	MerchantID   uuid.UUID
 	Ids          []string
 	Sources      []string
 	EventTypes   []string
@@ -104,6 +107,7 @@ type AppendEventLogEventsParams struct {
 	SubjectTypes []string
 	SubjectIds   []string
 	Datas        [][]byte
+	MerchantID   uuid.UUID
 }
 
 // Numbers a batch of distinct-id facts for one merchant into its stream, whose
@@ -111,10 +115,10 @@ type AppendEventLogEventsParams struct {
 // recorded at least a microsecond after the previous fact so recorded_at is
 // strictly increasing in commit order (a customer notice's sequence) and a
 // restored stream resumes past it by the clock. Any id already retained,
-// erased or not, is skipped without leaving a position gap.
-func (q *Queries) AppendEventLogEvents(ctx context.Context, arg AppendEventLogEventsParams) error {
-	_, err := q.db.Exec(ctx, appendEventLogEvents,
-		arg.MerchantID,
+// erased or not, is skipped without leaving a position gap. Returns the IDs
+// of the host facts actually inserted.
+func (q *Queries) AppendEventLogEvents(ctx context.Context, arg AppendEventLogEventsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, appendEventLogEvents,
 		arg.Ids,
 		arg.Sources,
 		arg.EventTypes,
@@ -122,8 +126,24 @@ func (q *Queries) AppendEventLogEvents(ctx context.Context, arg AppendEventLogEv
 		arg.SubjectTypes,
 		arg.SubjectIds,
 		arg.Datas,
+		arg.MerchantID,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countMerchantNotificationFacts = `-- name: CountMerchantNotificationFacts :one
@@ -145,6 +165,29 @@ ON CONFLICT DO NOTHING
 // A merchant's stream exists from its registration on (internal/eventlog).
 func (q *Queries) EnsureEventLogStream(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, ensureEventLogStream, merchantID)
+	return err
+}
+
+const eraseCustomerCheckoutEventAttribution = `-- name: EraseCustomerCheckoutEventAttribution :exec
+UPDATE billing.eventlog_events e SET data = e.data - 'attribution'
+WHERE e.merchant_id = $1::uuid
+  AND e.source = 'host' AND e.event_type LIKE 'checkout.session.%' AND e.data ? 'attribution'
+  AND (e.data->>'customer_id' = $2::uuid::text
+       OR e.subject_id IN (
+           SELECT 'cs_' || c.id::text FROM billing.checkout_sessions c
+           WHERE c.merchant_id = $1::uuid AND c.customer_id = $2::uuid
+       ))
+`
+
+type EraseCustomerCheckoutEventAttributionParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// A checkout created before sign-in can belong to the customer even though
+// its creation fact was recorded before the customer was bound.
+func (q *Queries) EraseCustomerCheckoutEventAttribution(ctx context.Context, arg EraseCustomerCheckoutEventAttributionParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerCheckoutEventAttribution, arg.MerchantID, arg.CustomerID)
 	return err
 }
 
@@ -225,6 +268,28 @@ func (q *Queries) GetEventLogStream(ctx context.Context, merchantID uuid.UUID) (
 		&i.PrunedThrough,
 		&i.PrunedID,
 	)
+	return i, err
+}
+
+const getEventNoticeHead = `-- name: GetEventNoticeHead :one
+SELECT s.epoch, coalesce((
+    SELECT e.position FROM billing.eventlog_events e
+    WHERE e.merchant_id = s.merchant_id AND e.source = 'host' AND e.erased_at IS NULL
+    ORDER BY e.position DESC LIMIT 1
+), 0)::bigint AS position
+FROM billing.eventlog_streams s WHERE s.merchant_id = $1::uuid
+`
+
+type GetEventNoticeHeadRow struct {
+	Epoch    uuid.UUID
+	Position int64
+}
+
+// Wake-ups track the latest fact the host can read.
+func (q *Queries) GetEventNoticeHead(ctx context.Context, merchantID uuid.UUID) (GetEventNoticeHeadRow, error) {
+	row := q.db.QueryRow(ctx, getEventNoticeHead, merchantID)
+	var i GetEventNoticeHeadRow
+	err := row.Scan(&i.Epoch, &i.Position)
 	return i, err
 }
 

@@ -212,6 +212,11 @@ func (v *VaultSource) PutMerchant(ctx context.Context, id billing.MerchantID, do
 	return Doc[Merchant]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
 }
 
+func (v *VaultSource) PutMessages(ctx context.Context, id billing.MerchantID, doc billing.MessageSettings, cas int64) (Doc[billing.MessageSettings], error) {
+	written, err := v.put(ctx, v.MerchantPath(id)+"/"+messagesDoc, doc, cas)
+	return Doc[billing.MessageSettings]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
+}
+
 func (v *VaultSource) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Doc[PSP], error) {
 	if !KeyShape.MatchString(key) {
 		return Doc[PSP]{}, fmt.Errorf("merchantdocs: invalid PSP key %q", key)
