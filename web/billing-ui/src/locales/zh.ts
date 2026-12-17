@@ -399,6 +399,7 @@ export const zh: BillingUiMessageBundle = {
     resource_access_denied: "你无权访问此内容。",
     resource_not_found: "该项目已不存在。",
     resource_conflict: "内容已发生变化。请刷新后重试。",
+    already_owned: "你已拥有此订阅。请在账户中管理订阅或支付未结清的账单。",
     rate_limit_exceeded: "请求过多，请稍后再试。",
     provider_writes_disabled: "本网站目前已暂停收款。",
     service_unavailable: "计费服务暂时不可用，请稍后再试。",

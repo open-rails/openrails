@@ -415,6 +415,8 @@ export const ko: BillingUiMessageBundle = {
     resource_access_denied: "접근 권한이 없습니다.",
     resource_not_found: "이 항목은 더 이상 존재하지 않습니다.",
     resource_conflict: "내용이 변경되었습니다. 새로고침 후 다시 시도하세요.",
+    already_owned:
+      "이미 이 구독을 이용 중입니다. 계정에서 관리하거나 미결제 청구서를 결제하세요.",
     rate_limit_exceeded: "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
     provider_writes_disabled: "이 사이트는 현재 결제가 중단되어 있습니다.",
     service_unavailable:

@@ -7,6 +7,7 @@
 import * as React from "react"
 
 import { useMessages } from "./i18n/context"
+import { useUiSettings } from "./scope-context"
 
 /** The framed page's message when a payment has been accepted. */
 export const PAYMENT_COMPLETE_MESSAGE = "openrails.payment.complete"
@@ -27,6 +28,8 @@ export interface EmbeddedPaymentProps {
   onComplete?: (completion: EmbeddedPaymentCompletion) => void
   /** Called once when the pay page never loads (no message from the frame). */
   onLoadFailure?: () => void
+  /** Optional BCP 47 locale tag passed to the framed pay page (`?lang=...`); defaults to `BillingProvider`'s locale. */
+  locale?: string
   title?: string
   className?: string
 }
@@ -40,12 +43,15 @@ export function EmbeddedPayment(props: EmbeddedPaymentProps) {
 
 function PaymentFrame({
   url,
+  locale,
   onComplete,
   onLoadFailure,
   title,
   className,
 }: EmbeddedPaymentProps) {
   const { t } = useMessages()
+  const { locale: uiLocale } = useUiSettings()
+  const resolvedLocale = (locale ?? uiLocale)?.trim() || undefined
   const resolvedTitle = title ?? t("embeddedPayment.title")
   const frame = React.useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = React.useState<number>()
@@ -65,14 +71,20 @@ function PaymentFrame({
     try {
       const parsed = new URL(url)
       const payableId = /^\/pay\/([^/]+)$/.exec(parsed.pathname)?.[1]
-      return (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-        payableId
-        ? { origin: parsed.origin, payableId }
-        : null
+      if (
+        (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+        !payableId
+      ) {
+        return null
+      }
+      if (resolvedLocale && !parsed.searchParams.has("lang")) {
+        parsed.searchParams.set("lang", resolvedLocale)
+      }
+      return { origin: parsed.origin, payableId, src: parsed.toString() }
     } catch {
       return null
     }
-  }, [url])
+  }, [url, resolvedLocale])
   const origin = destination?.origin
   const payableId = destination?.payableId
 
@@ -134,7 +146,7 @@ function PaymentFrame({
     return () => window.clearTimeout(timer)
   }, [origin, loaded, failed, attempt])
 
-  if (!origin) return null
+  if (!destination) return null
   if (failed)
     return (
       <div role="alert" className="grid gap-3 p-6 text-center">
@@ -166,7 +178,7 @@ function PaymentFrame({
       <iframe
         key={attempt}
         ref={frame}
-        src={url}
+        src={destination.src}
         title={resolvedTitle}
         className={className}
         scrolling="no"

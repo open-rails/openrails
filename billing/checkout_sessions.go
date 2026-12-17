@@ -147,6 +147,10 @@ type CreateCheckoutSessionParams struct {
 	ExpectedTotal      *catalog.Decimal      `json:"expected_total,omitempty"`
 	PayURL             *CheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution        *Attribution          `json:"attribution,omitempty"`
+	// Brand optionally names the originating site brand key for customer
+	// notices (lowercase a-z0-9 and hyphens, <=63 chars). Empty falls back to
+	// the merchant's slug.
+	Brand string `json:"brand,omitempty"`
 }
 
 // UpdateCheckoutSessionParams updates a customer's open checkout session or
@@ -205,6 +209,10 @@ type CreateMyCheckoutSessionParams struct {
 	KeepDefault        bool                    `json:"keep_default,omitempty"`
 	PayURL             *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution        *Attribution            `json:"attribution,omitempty"`
+	// Brand optionally names the originating site brand key for customer
+	// notices (lowercase a-z0-9 and hyphens, <=63 chars). Empty falls back to
+	// the merchant's slug.
+	Brand string `json:"brand,omitempty"`
 }
 
 // CheckoutSessionListParams selects purchases newest first for staff lists.
@@ -306,6 +314,8 @@ type CheckoutFacts struct {
 	BillingCountry *string        `json:"billing_country"`
 	IPCountry      *string        `json:"ip_country"`
 	// Language is what the customer's browser preferred, language[-region].
-	Language    *string     `json:"language"`
+	Language *string `json:"language"`
+	// Brand is the originating site brand key recorded for customer notices, if any.
+	Brand       *string     `json:"brand"`
 	Attribution Attribution `json:"attribution"`
 }

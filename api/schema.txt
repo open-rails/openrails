@@ -464,6 +464,7 @@ table billing.checkout_sessions
   column tax_valuation jsonb
   column collection_action_id uuid
   column credited_amount bigint NOT NULL DEFAULT 0
+  column brand text
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -473,6 +474,7 @@ table billing.checkout_sessions
   constraint checkout_sessions_attribution_term_check CHECK ((attribution_term <> ''::text))
   constraint checkout_sessions_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint checkout_sessions_billing_country_check CHECK ((billing_country ~ '^[A-Z]{2}$'::text))
+  constraint checkout_sessions_brand_check CHECK ((brand ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'::text))
   constraint checkout_sessions_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint checkout_sessions_collection_action_id_fkey FOREIGN KEY (merchant_id, collection_action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE SET NULL (collection_action_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_collection_check CHECK ((num_nonnulls(collection_id, collection_action_id) <= 1))

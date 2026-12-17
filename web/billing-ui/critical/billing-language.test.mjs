@@ -252,6 +252,10 @@ let jaMessages
 let zhMessages
 let deMessages
 let CheckoutPayment
+let EmbeddedPayment
+let BillingError
+let createTranslator
+let resolveMessages
 let useCollectJS
 let useCardEntry
 let localeBundles
@@ -303,6 +307,11 @@ before(async () => {
   ;({ zh: zhMessages } = await ssr.ssrLoadModule("/src/locales/zh.ts"))
   ;({ de: deMessages } = await ssr.ssrLoadModule("/src/locales/de.ts"))
   ;({ CheckoutPayment } = await ssr.ssrLoadModule("/src/invoice-payment.tsx"))
+  ;({ EmbeddedPayment } = await ssr.ssrLoadModule("/src/embedded-payment.tsx"))
+  ;({ BillingError } = await ssr.ssrLoadModule("/src/client/errors.ts"))
+  ;({ createTranslator, resolveMessages } = await ssr.ssrLoadModule(
+    "/src/i18n/messages.ts"
+  ))
   ;({ useCollectJS } = await ssr.ssrLoadModule("/src/lib/collect.ts"))
   ;({ useCardEntry } = await ssr.ssrLoadModule("/src/lib/card-entry.ts"))
   localeBundles = {}
@@ -1073,6 +1082,121 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       )
     )
     assert.equal(html, `<p>ja-JP:${enMessages.subscriptions.title}</p>`)
+  })
+
+  it("translates errors.already_owned in every shipped locale without falling back to raw server text", () => {
+    const enErrorKeys = Object.keys(enMessages.errors)
+    assert.ok(
+      enErrorKeys.includes("already_owned"),
+      "en.errors must include already_owned"
+    )
+    const serverErr = new BillingError(409, {
+      type: "invalid_request_error",
+      code: "already_owned",
+      message: "Customer already holds this subscription.",
+    })
+    for (const [code, bundle] of Object.entries(localeBundles)) {
+      for (const key of enErrorKeys) {
+        assert.equal(
+          typeof bundle.errors?.[key],
+          "string",
+          `${code}: missing errors.${key}`
+        )
+        assert.ok(
+          bundle.errors[key].trim().length > 0,
+          `${code}: empty errors.${key}`
+        )
+      }
+      if (code !== "en") {
+        assert.notEqual(
+          bundle.errors.already_owned,
+          enMessages.errors.already_owned,
+          `${code}: errors.already_owned must be localized`
+        )
+      }
+      const translator = createTranslator(resolveMessages(bundle))
+      assert.equal(translator.error(serverErr), bundle.errors.already_owned)
+      assert.notEqual(translator.error(serverErr), serverErr.message)
+    }
+  })
+
+  it("passes BillingProvider language and locale override to EmbeddedPayment iframe via ?lang while preserving #pus fragment", () => {
+    const iframeSrc = (html) => {
+      const match = /<iframe[^>]*\ssrc="([^"]+)"/.exec(html)
+      assert.ok(match, `expected iframe src in ${html}`)
+      return match[1].replaceAll("&amp;", "&")
+    }
+
+    const fromProvider = renderToStaticMarkup(
+      React.createElement(
+        BillingProvider,
+        { language: "ja" },
+        React.createElement(EmbeddedPayment, {
+          url: "https://pay.test/pay/cs_123#pus_secret",
+        })
+      )
+    )
+    assert.equal(
+      iframeSrc(fromProvider),
+      "https://pay.test/pay/cs_123?lang=ja#pus_secret"
+    )
+
+    const withPropOverride = renderToStaticMarkup(
+      React.createElement(
+        BillingProvider,
+        { language: "ja" },
+        React.createElement(EmbeddedPayment, {
+          url: "https://pay.test/pay/cs_123#pus_secret",
+          locale: "de-AT",
+        })
+      )
+    )
+    assert.equal(
+      iframeSrc(withPropOverride),
+      "https://pay.test/pay/cs_123?lang=de-AT#pus_secret"
+    )
+
+    const withExistingQuery = renderToStaticMarkup(
+      React.createElement(
+        BillingProvider,
+        { language: "ko" },
+        React.createElement(EmbeddedPayment, {
+          url: "https://pay.test/pay/cs_123?theme=dark#pus_secret",
+        })
+      )
+    )
+    assert.equal(
+      iframeSrc(withExistingQuery),
+      "https://pay.test/pay/cs_123?theme=dark&lang=ko#pus_secret"
+    )
+
+    const keepsExistingLang = renderToStaticMarkup(
+      React.createElement(
+        BillingProvider,
+        { language: "ja" },
+        React.createElement(EmbeddedPayment, {
+          url: "https://pay.test/pay/cs_123?lang=es#pus_secret",
+        })
+      )
+    )
+    assert.equal(
+      iframeSrc(keepsExistingLang),
+      "https://pay.test/pay/cs_123?lang=es#pus_secret"
+    )
+
+    const withoutLocale = renderToStaticMarkup(
+      React.createElement(
+        BillingProvider,
+        null,
+        React.createElement(EmbeddedPayment, {
+          url: "https://pay.test/pay/cs_123#pus_secret",
+        })
+      )
+    )
+    assert.equal(
+      iframeSrc(withoutLocale),
+      "https://pay.test/pay/cs_123#pus_secret"
+    )
   })
 })
 

@@ -47,3 +47,27 @@ SELECT COALESCE(
      LIMIT 1),
     ''
 )::text AS locale;
+
+-- name: CustomerMessageBrand :one
+-- The originating site brand key recorded for a customer notice: from the
+-- fact's subscription's checkout session, else its invoice's checkout session
+-- or metadata, else the customer's most recent checkout session that recorded
+-- one. '' falls back to the merchant slug.
+SELECT COALESCE(
+    (SELECT cs.brand FROM billing.subscriptions s
+     JOIN billing.checkout_sessions cs ON cs.merchant_id = s.merchant_id AND cs.id = s.checkout_session_id
+     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid AND cs.brand IS NOT NULL),
+    (SELECT COALESCE(cs.brand, NULLIF(btrim(i.metadata->>'brand'), ''))
+     FROM billing.invoices i
+     LEFT JOIN billing.checkout_sessions cs ON cs.merchant_id = i.merchant_id AND cs.id = i.checkout_session_id
+     WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = sqlc.narg(invoice_id)::uuid
+       AND (cs.brand IS NOT NULL OR NULLIF(btrim(i.metadata->>'brand'), '') IS NOT NULL)),
+    (SELECT cs.brand FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.invoice_id = sqlc.narg(invoice_id)::uuid AND cs.brand IS NOT NULL
+     LIMIT 1),
+    (SELECT cs.brand FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.customer_id = sqlc.arg(customer_id)::uuid AND cs.brand IS NOT NULL
+     ORDER BY cs.created_at DESC, cs.id DESC
+     LIMIT 1),
+    ''
+)::text AS brand;

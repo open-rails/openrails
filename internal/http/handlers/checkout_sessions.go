@@ -196,6 +196,7 @@ func checkoutActor(r *httprequest.Request, id billing.CheckoutSessionID, present
 			Present:   true,
 			Country:   r.ClientCountry(),
 			Language:  r.ClientLanguage(),
+			Brand:     r.ClientBrand(),
 		}
 	}
 	r.ErrorCode(billing.CodeAuthenticationRequired, "")

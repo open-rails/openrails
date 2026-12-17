@@ -73,6 +73,12 @@ type Routes struct {
 	// query/preview routes). When false (default), staff routes rely on
 	// permission checks alone.
 	RequireRecentSignInForStaffWrites bool
+	// Brand optionally resolves the originating site brand key for customer
+	// checkouts on this mount (for example, from the request Host when several
+	// branded sites share one merchant). When nil or returning "", checkouts
+	// fall back to any explicit request brand, then the merchant slug on
+	// customer notices.
+	Brand func(*http.Request) string
 }
 
 // RouteGroups are Routes.RouteGroups: the route groups beyond the public,

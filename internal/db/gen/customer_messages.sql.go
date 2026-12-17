@@ -11,6 +11,50 @@ import (
 	"github.com/google/uuid"
 )
 
+const customerMessageBrand = `-- name: CustomerMessageBrand :one
+SELECT COALESCE(
+    (SELECT cs.brand FROM billing.subscriptions s
+     JOIN billing.checkout_sessions cs ON cs.merchant_id = s.merchant_id AND cs.id = s.checkout_session_id
+     WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND cs.brand IS NOT NULL),
+    (SELECT COALESCE(cs.brand, NULLIF(btrim(i.metadata->>'brand'), ''))
+     FROM billing.invoices i
+     LEFT JOIN billing.checkout_sessions cs ON cs.merchant_id = i.merchant_id AND cs.id = i.checkout_session_id
+     WHERE i.merchant_id = $1::uuid AND i.id = $3::uuid
+       AND (cs.brand IS NOT NULL OR NULLIF(btrim(i.metadata->>'brand'), '') IS NOT NULL)),
+    (SELECT cs.brand FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = $1::uuid AND cs.invoice_id = $3::uuid AND cs.brand IS NOT NULL
+     LIMIT 1),
+    (SELECT cs.brand FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = $1::uuid AND cs.customer_id = $4::uuid AND cs.brand IS NOT NULL
+     ORDER BY cs.created_at DESC, cs.id DESC
+     LIMIT 1),
+    ''
+)::text AS brand
+`
+
+type CustomerMessageBrandParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	InvoiceID      *uuid.UUID
+	CustomerID     uuid.UUID
+}
+
+// The originating site brand key recorded for a customer notice: from the
+// fact's subscription's checkout session, else its invoice's checkout session
+// or metadata, else the customer's most recent checkout session that recorded
+// one. '' falls back to the merchant slug.
+func (q *Queries) CustomerMessageBrand(ctx context.Context, arg CustomerMessageBrandParams) (string, error) {
+	row := q.db.QueryRow(ctx, customerMessageBrand,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.InvoiceID,
+		arg.CustomerID,
+	)
+	var brand string
+	err := row.Scan(&brand)
+	return brand, err
+}
+
 const customerMessageCard = `-- name: CustomerMessageCard :one
 SELECT COALESCE(CASE WHEN $1::uuid IS NOT NULL THEN
     (SELECT p.card_last4 FROM billing.payments p WHERE p.merchant_id = $2::uuid AND p.id = $1::uuid)

@@ -1900,6 +1900,7 @@ pkg openrails/billing, type CheckEntitlementsParams struct, Tenure bool `json:"t
 pkg openrails/billing, type CheckoutFacts struct
 pkg openrails/billing, type CheckoutFacts struct, Attribution Attribution `json:"attribution"`
 pkg openrails/billing, type CheckoutFacts struct, BillingCountry *string `json:"billing_country"`
+pkg openrails/billing, type CheckoutFacts struct, Brand *string `json:"brand"`
 pkg openrails/billing, type CheckoutFacts struct, Country *string `json:"country"`
 pkg openrails/billing, type CheckoutFacts struct, CountrySource *CountrySource `json:"country_source"`
 pkg openrails/billing, type CheckoutFacts struct, CustomerType CustomerType `json:"customer_type"`
@@ -2110,6 +2111,7 @@ pkg openrails/billing, type CountrySource string
 pkg openrails/billing, type CreateCheckoutSessionParams struct
 pkg openrails/billing, type CreateCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, BillingAddress *ShippingAddress `json:"billing_address,omitempty"`
+pkg openrails/billing, type CreateCheckoutSessionParams struct, Brand string `json:"brand,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, CollectShipping bool `json:"collect_shipping,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, CustomerID CustomerID `json:"customer_id,omitzero"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, DiscountCode string `json:"discount_code,omitempty"`
@@ -2254,6 +2256,7 @@ pkg openrails/billing, type CreateMerchantParams struct, Name string `json:"name
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, BillingAddress *ShippingAddress `json:"billing_address,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Brand string `json:"brand,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, CollectShipping bool `json:"collect_shipping,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DraftID CheckoutSessionID `json:"draft_id,omitzero"`
@@ -6757,6 +6760,7 @@ pkg openrails/embedded, type Route struct, Path string
 pkg openrails/embedded, type RouteGroups = billing.RouteGroups
 pkg openrails/embedded, type Routes struct
 pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
+pkg openrails/embedded, type Routes struct, Brand func(*http.Request) string
 pkg openrails/embedded, type Routes struct, Prefix string
 pkg openrails/embedded, type Routes struct, RequireRecentSignInForStaffWrites bool
 pkg openrails/embedded, type Routes struct, RouteGroups RouteGroups

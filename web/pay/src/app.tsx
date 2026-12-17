@@ -48,11 +48,22 @@ const pageSettled = (payable: Payable, isEmbedded: boolean) =>
 
 const isCheckout = (payable: Payable): payable is CheckoutSession => "invoice_id" in payable
 
-// The page speaks the browser's first language billing-ui has; with none of
-// them, English. The full tag stays for dates and amounts (de-AT, not de).
-export const language = navigator.languages.find((tag) =>
+const isSupportedLanguage = (tag: string): boolean =>
   (SUPPORTED_LANGUAGES as readonly string[]).includes(normalizeLanguage(tag) ?? "")
-)
+
+// The page speaks the host's requested language (?lang=...) when valid, else
+// the browser's first language billing-ui has; with none of them, English.
+// The full tag stays for dates and amounts (de-AT, not de).
+export function resolveLanguage(
+  search: string = typeof window !== "undefined" ? window.location.search : "",
+  languages: readonly string[] = (typeof navigator !== "undefined" ? navigator.languages : undefined) ?? []
+): string | undefined {
+  const requested = new URLSearchParams(search).get("lang")?.trim()
+  if (requested && isSupportedLanguage(requested)) return requested
+  return languages.find(isSupportedLanguage)
+}
+
+export const language = resolveLanguage()
 
 // An embedded payment page runs in the merchant's frame; opened on its own it
 // behaves as a hosted one.

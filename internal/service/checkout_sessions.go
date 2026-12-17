@@ -131,7 +131,16 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	case p.DraftID.IsZero() && p.ExpectedRevision != nil:
 		return nil, false, false, apperr.Invalidf("expected_revision names a draft's revision; send it with draft_id").WithParam("expected_revision")
 	}
+	if strings.TrimSpace(p.Brand) != "" {
+		if err := billing.ValidateMerchantSlug(p.Brand); err != nil {
+			return nil, false, false, apperr.Invalidf("brand must use lowercase a-z0-9 and hyphens, <=63 chars").WithParam("brand")
+		}
+	}
 	facts := actor.checkout()
+	// Host-resolved brand (Routes.Brand) takes precedence over client-supplied brand.
+	if invoices.Brand(facts.Brand) == "" {
+		facts.Brand = invoices.Brand(p.Brand)
+	}
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, Draft: p.DraftID.UUID(),
@@ -343,6 +352,11 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 			return nil, false, err
 		}
 	}
+	if strings.TrimSpace(p.Brand) != "" {
+		if err := billing.ValidateMerchantSlug(p.Brand); err != nil {
+			return nil, false, apperr.Invalidf("brand must use lowercase a-z0-9 and hyphens, <=63 chars").WithParam("brand")
+		}
+	}
 	digest, err := checkoutRequestDigest(p)
 	if err != nil {
 		return nil, false, err
@@ -353,7 +367,7 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		CollectShipping: p.CollectShipping, ShippingAddress: p.ShippingAddress, ShippingAddressID: p.ShippingAddressID.UUID(),
 		BillingAddress: p.BillingAddress, ShippingOptionID: p.ShippingOptionID, ShippingOptionCode: p.ShippingOptionCode,
 		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
-		Facts: invoices.RequestFacts{Attribution: s.attribution(ctx, p.Attribution)},
+		Facts: invoices.RequestFacts{Brand: invoices.Brand(p.Brand), Attribution: s.attribution(ctx, p.Attribution)},
 	}
 	var url string
 	if p.PayURL != nil {

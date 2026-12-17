@@ -55,6 +55,8 @@ export interface BuyButtonProps {
   returnUrl?: string
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
+  /** Optional originating site brand key for customer notices; defaults to `BillingProvider`'s `brand`. */
+  brand?: string
   /**
    * The checkout completed. The host's own access gate decides entitlement.
    */
@@ -93,6 +95,7 @@ export function BuyButton({
   amount,
   returnUrl,
   attribution,
+  brand,
   onPaid,
   onSignInRequired,
   signedIn,
@@ -103,7 +106,8 @@ export function BuyButton({
   className,
 }: BuyButtonProps) {
   const m = useMessages()
-  const { locale } = useUiSettings()
+  const { locale, brand: uiBrand } = useUiSettings()
+  const resolvedBrand = (brand ?? uiBrand)?.trim() || undefined
   const scales = useCurrencyScales()
   const minorScales = useOptionalCurrencyMinorScales()
   const buyerPricing = useOptionalBuyerPricingContext({
@@ -252,6 +256,7 @@ export function BuyButton({
         lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
         ...(embedded ? { payUrl: { embedded: true } } : {}),
         ...(attribution ? { attribution } : {}),
+        ...(resolvedBrand ? { brand: resolvedBrand } : {}),
       })
       if (session.status === "complete") return paid(session)
       if (!embedded) {
@@ -259,8 +264,13 @@ export function BuyButton({
         return
       }
       const url = session.pay_url
-      if (!url)
+      if (!url) {
+        if (session.payment?.status === "processing") {
+          setPaying({ kind: "inline", sessionId: session.id, session })
+          return
+        }
         throw localError("invalid_response", "the checkout answered no pay URL")
+      }
       setPaying({ kind: "embedded", sessionId: session.id, url })
     } catch (err) {
       if (isBillingError(err) && err.status === 401) onSignInRequired()

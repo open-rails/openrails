@@ -425,6 +425,8 @@ export const es: BillingUiMessageBundle = {
     resource_not_found: "Este elemento ya no existe.",
     resource_conflict:
       "Esto cambió mientras tanto. Actualiza e inténtalo de nuevo.",
+    already_owned:
+      "Ya tienes esta suscripción. Gestiónala o paga las facturas pendientes en tu cuenta.",
     rate_limit_exceeded:
       "Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.",
     provider_writes_disabled:

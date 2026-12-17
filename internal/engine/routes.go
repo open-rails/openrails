@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
@@ -12,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/inprocess"
+	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 )
@@ -21,6 +23,7 @@ type routeCacheKey struct {
 	prefix                            string
 	groups                            billing.RouteGroups
 	requireRecentSignInForStaffWrites bool
+	brand                             uintptr
 }
 
 // Routes materializes the HTTP surface selected for the host's root router,
@@ -28,7 +31,7 @@ type routeCacheKey struct {
 // mounted open. It is the public, customer and webhook routes and the route
 // groups turned on, under prefix. A standalone server's engine refuses: its
 // surface is the server's.
-func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool) (routes []router.Route, err error) {
+func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool, brand func(*http.Request) string) (routes []router.Route, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -39,11 +42,15 @@ func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, 
 	}
 	// Mounting one selection again reuses its handlers, so in-memory rate
 	// limits are shared rather than reset per mount.
-	key := fmt.Sprintf("%#v", routeCacheKey{auth: authenticator, prefix: prefix, groups: groups, requireRecentSignInForStaffWrites: requireRecentSignInForStaffWrites})
+	var brandPtr uintptr
+	if brand != nil {
+		brandPtr = reflect.ValueOf(brand).Pointer()
+	}
+	key := fmt.Sprintf("%#v", routeCacheKey{auth: authenticator, prefix: prefix, groups: groups, requireRecentSignInForStaffWrites: requireRecentSignInForStaffWrites, brand: brandPtr})
 	if routes, ok := e.routes[key]; ok {
 		return append([]router.Route(nil), routes...), nil
 	}
-	routes, err = e.buildRoutes(authenticator, prefix, groups, requireRecentSignInForStaffWrites)
+	routes, err = e.buildRoutes(authenticator, prefix, groups, requireRecentSignInForStaffWrites, brand)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +77,8 @@ func (e *Engine) PublicConfig(groups billing.RouteGroups) (billing.PublicConfig,
 
 // CustomerConfig serves GET /v1/me/config on the selected mount to the
 // customer r, the host's own request, is signed in as: its status and body.
-func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool, r *http.Request) (int, []byte, error) {
-	routes, err := e.Routes(authenticator, prefix, groups, requireRecentSignInForStaffWrites)
+func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool, brand func(*http.Request) string, r *http.Request) (int, []byte, error) {
+	routes, err := e.Routes(authenticator, prefix, groups, requireRecentSignInForStaffWrites, brand)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -96,7 +103,7 @@ func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix 
 	return 0, nil, fmt.Errorf("openrails: the mount serves no GET %s", path)
 }
 
-func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool) (routes []router.Route, err error) {
+func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, requireRecentSignInForStaffWrites bool, brand func(*http.Request) string) (routes []router.Route, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			mount, ok := v.(httproutes.MountError)
@@ -123,10 +130,10 @@ func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix str
 	}
 	logMount(e.Log, authenticator, prefix, groups, len(table.Entries))
 	routes = router.FromTable(table)
-	return e.guardRouteLifetimes(routes), nil
+	return e.guardRouteLifetimes(routes, brand), nil
 }
 
-func (e *Engine) guardRouteLifetimes(routes []router.Route) []router.Route {
+func (e *Engine) guardRouteLifetimes(routes []router.Route, brand func(*http.Request) string) []router.Route {
 	for i := range routes {
 		handler := routes[i].Handler
 		routes[i].Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +144,11 @@ func (e *Engine) guardRouteLifetimes(routes []router.Route) []router.Route {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = json.NewEncoder(w).Encode(api.Coded(billing.CodeServiceUnavailable, "OpenRails engine is closed").ToResponse())
 				return
+			}
+			if brand != nil {
+				if resolved := brand(r); resolved != "" {
+					r = r.WithContext(httprequest.WithClientBrand(r.Context(), resolved))
+				}
 			}
 			handler.ServeHTTP(w, r)
 		})

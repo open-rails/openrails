@@ -55,6 +55,7 @@ type InvoiceActor struct {
 	Present   bool
 	Country   string
 	Language  string
+	Brand     string
 }
 
 // checkout is what the actor's request tells a checkout of its customer.
@@ -62,7 +63,7 @@ func (a InvoiceActor) checkout() invoices.RequestFacts {
 	if !a.Present {
 		return invoices.RequestFacts{}
 	}
-	return invoices.RequestFacts{IPCountry: a.Country, Language: a.Language}
+	return invoices.RequestFacts{IPCountry: a.Country, Language: a.Language, Brand: a.Brand}
 }
 
 // attribution is what of given a checkout keeps. A field it leaves out is

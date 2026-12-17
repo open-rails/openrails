@@ -454,6 +454,32 @@ func (r *Request) ClientCountry() string {
 	return r.State.TrustedProxies.Country(r.Request)
 }
 
+type clientBrandContextKey struct{}
+
+// WithClientBrand attaches the originating site brand key resolved by the
+// embedded host mount to ctx when it is a valid slug.
+func WithClientBrand(ctx context.Context, brand string) context.Context {
+	normalized := billing.NormalizeMerchantSlug(brand)
+	if normalized == "" || billing.ValidateMerchantSlug(normalized) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, clientBrandContextKey{}, normalized)
+}
+
+// ClientBrand returns the normalized originating site brand key resolved by the
+// embedded host mount, or "".
+func (r *Request) ClientBrand() string {
+	if r == nil || r.Request == nil {
+		return ""
+	}
+	brand, _ := r.Request.Context().Value(clientBrandContextKey{}).(string)
+	normalized := billing.NormalizeMerchantSlug(brand)
+	if normalized == "" || billing.ValidateMerchantSlug(normalized) != nil {
+		return ""
+	}
+	return normalized
+}
+
 // ClientLanguage is the language the request's Accept-Language prefers, or "".
 func (r *Request) ClientLanguage() string {
 	if r.Request == nil {
