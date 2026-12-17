@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -85,11 +87,26 @@ func (s *Service) zoneAndRegistry(ctx context.Context) (*time.Location, currency
 	return zone, settings.Currencies, nil
 }
 
+const renewalForecastBudget = 5 * time.Second
+
+var errRenewalForecastBudget = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable,
+	"renewal forecast exceeded its time budget. Retry with a shorter range.")
+
 // Execute runs a validated plan and returns the merged tabular result; a
 // plan reading the MRR facts or the live revenue schedules may take its
 // figures from the cache (Cache). Every read reports the known-throughs at
 // it, never cached, and what they leave unknown (freshness.go).
-func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
+func (s *Service) Execute(ctx context.Context, plan *Plan) (result *Result, err error) {
+	if readsRenewalForecast(plan.Measures) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, renewalForecastBudget, errRenewalForecastBudget)
+		defer cancel()
+		defer func() {
+			if context.Cause(ctx) == errRenewalForecastBudget {
+				result, err = nil, errRenewalForecastBudget
+			}
+		}()
+	}
 	plan = alignCohortPlan(plan)
 	k, err := s.knownAt(ctx, plan)
 	if err != nil {
@@ -169,7 +186,7 @@ func cloneRows(rows [][]any) [][]any {
 }
 
 func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
-	if !usesEventStore(plan) && needsMRRLog(plan) && s.db != nil && s.db.ReadPool() != nil {
+	if !plan.ReadsUsage() && needsMRRLog(plan) && s.db != nil && s.db.ReadPool() != nil {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
@@ -544,7 +561,7 @@ func (s *Service) runCutInSession(ctx context.Context, sess *mrrSession, plan *P
 	if err != nil {
 		return nil, false, err
 	}
-	if !sess.matches(mid.UUID(), plan.AsOf) || usesEventStore(plan) {
+	if !sess.matches(mid.UUID(), plan.AsOf) || plan.ReadsUsage() {
 		return s.runCut(ctx, plan)
 	}
 	var del delinquentSet

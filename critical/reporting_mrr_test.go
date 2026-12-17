@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -339,6 +340,51 @@ func recurringMeasures(t *testing.T) {
 
 	usd := map[string][]string{"currency": {"USD"}}
 	months := &billing.MetricsRange{From: month(0).Format(time.DateOnly), To: month(4).AddDate(0, 0, -1).Format(time.DateOnly)}
+
+	// Adding EUR in M1 and losing USD in M2 leave Alice in the subscriber
+	// population. The daily report and the selected currency union agree.
+	for _, filters := range []map[string][]string{
+		nil,
+		{"currency": {"USD", "EUR"}},
+		{"currency": {"USD", "EUR"}, "product_id": {membership.ProductID.String(), productOf(t, a, year), productOf(t, a, large), productOf(t, a, euro)}},
+	} {
+		query := billing.QueryMetricsParams{
+			Measures: []string{"entries", "subscribers", "subscribers_gained", "subscribers_lost", "subscriber_net_change"},
+			By:       []string{"time"}, Grain: "month", Range: months, Filters: filters,
+		}
+		rows := metricTable(t, a.alpha, query)
+		require.Len(t, rows, 4)
+		for i, row := range rows[:3] {
+			assert.EqualValues(t, 2, whole(t, row["subscribers"]), "M%d level, filters %v", i, filters)
+			gains := int64(0)
+			if i == 0 {
+				gains = 2
+			}
+			assert.EqualValues(t, gains, whole(t, row["subscribers_gained"]), "M%d gained, filters %v", i, filters)
+			assert.EqualValues(t, gains, whole(t, row["entries"]), "M%d first-time subscribers, filters %v", i, filters)
+			assert.EqualValues(t, 0, whole(t, row["subscribers_lost"]), "M%d lost, filters %v", i, filters)
+			assert.EqualValues(t, gains, whole(t, row["subscriber_net_change"]), "M%d net, filters %v", i, filters)
+		}
+		churn := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"subscriber_churn_rate"}, Filters: filters,
+			Range: &billing.MetricsRange{From: month(2).Format(time.DateOnly), To: month(3).AddDate(0, 0, -1).Format(time.DateOnly)},
+		}))
+		assert.Zero(t, fraction(t, churn["subscriber_churn_rate"]), "Alice still pays, filters %v", filters)
+		want, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", query)
+		require.NoError(t, err)
+		var answers []billing.MetricsBatchAnswer
+		require.NoError(t, queryMetricsBatch(t.Context(), a.alpha, billing.QueryMetricsBatchParams{
+			Queries: []billing.MetricsBatchQuery{{ID: "subscribers", Query: query}},
+		}, func(answer billing.MetricsBatchAnswer) error {
+			if answer.ID != nil {
+				answers = append(answers, answer)
+			}
+			return nil
+		}))
+		require.Len(t, answers, 1)
+		require.Nil(t, answers[0].Error)
+		same(t, want, answers[0].Result, "the batch and single queries agree")
+	}
 
 	// Movements by month are the movements recorded, from the flows.
 	amounts, logos := map[string]int64{}, map[string]int64{}

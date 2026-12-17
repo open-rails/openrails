@@ -96,7 +96,12 @@ export function useDashboardPSP(): [
 // the page shows, kept in the URL; the same view while the URL holds.
 export function useDashboardView(): [
   DashboardView,
-  (change: { currency?: string; compare?: Compare; psp?: string }) => void,
+  (change: {
+    currency?: string
+    compare?: Compare
+    psp?: string
+    products?: string[]
+  }) => void,
 ] {
   const [params, setParams] = useSearchParams()
   const view = React.useMemo<DashboardView>(() => {
@@ -113,8 +118,10 @@ export function useDashboardView(): [
   }, [params])
   return [
     view,
-    (change) => {
-      const next = new URLSearchParams(params)
+    ({ products, ...change }) => {
+      const next = products
+        ? withProducts(params, products)
+        : new URLSearchParams(params)
       for (const [key, value] of Object.entries(change))
         if (value) next.set(key, value)
         else next.delete(key)

@@ -174,9 +174,6 @@ type Measure struct {
 	// ByLine is a FamMRR measure's Expr over the movement lines, read when a
 	// query groups or filters by product_id or psp: per subscription.
 	ByLine string
-	// ByCustomer is a FamMRR measure's Expr over the movements read when a
-	// query neither groups nor filters by currency: each customer once.
-	ByCustomer string
 	// PerMonth is a rate over a period read as a monthly rate: the period's
 	// rate p over m months (in the accounting timezone) is 1 - (1 - p)^(1/m).
 	// Its period is the bucket's, or with Trailing the three months ending
@@ -694,7 +691,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
-		BaseWhere: `NOT ` + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
+		BaseWhere: `p.deleted_at IS NULL AND NOT ` + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
@@ -1413,7 +1410,7 @@ var declared = []Measure{
 	{Name: "subscribers", Class: ClassSnapshot, Family: FamMRR, Unit: "count", Direction: UpIsGood,
 		Description: "Unique customers with active monthly recurring revenue at the end of the period. Split by product, a customer holding two products counts in each.",
 		Formula:     "SUM(customers gaining MRR from none - customers losing all of it, before t)",
-		Expr:        `m.logo_delta`, ByLine: `l.subscriber_delta`, ByCustomer: `m.customer_logo_delta`,
+		Expr:        `m.logo_delta`, ByLine: `l.subscriber_delta`,
 		Dims: []string{"currency", "product_id", "product_group"}, PerProduct: true},
 	{Name: "mrr_at_period_start", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Internal: true,
 		SnapshotAtPeriodStart: true, Expr: `m.delta`, Dims: []string{"currency", "product_id", "product_group"}},
