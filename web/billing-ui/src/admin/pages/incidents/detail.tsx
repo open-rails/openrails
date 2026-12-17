@@ -286,9 +286,10 @@ export function IncidentItemsOverflowBanner({
     >
       <p className="font-semibold">Item display cap reached</p>
       <p className="mt-0.5 text-xs">
-        {itemsDropped.toLocaleString()} additional{" "}
-        {itemsDropped === 1 ? "item" : "items"} exceeded the 10,000-item display
-        cap and {itemsDropped === 1 ? "was" : "were"} not stored.
+        {itemsDropped.toLocaleString()}{" "}
+        {itemsDropped === 1 ? "sighting" : "sightings"} past the 10,000-item
+        cap {itemsDropped === 1 ? "was" : "were"} not stored. Repeats of one
+        item count again, so this is not a count of distinct items.
       </p>
     </div>
   )

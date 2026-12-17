@@ -97,11 +97,11 @@ export function IncidentAffectedCount({
   if (itemsDropped <= 0) {
     return <>{openItems.toLocaleString()}</>
   }
-  const tooltip = `${itemsDropped.toLocaleString()} additional ${
-    itemsDropped === 1 ? "item" : "items"
-  } exceeded the 10,000-item display cap and ${
+  const tooltip = `${itemsDropped.toLocaleString()} ${
+    itemsDropped === 1 ? "sighting" : "sightings"
+  } past the 10,000-item cap ${
     itemsDropped === 1 ? "was" : "were"
-  } not stored`
+  } not stored. Repeats of one item count again`
   return (
     <span
       className="inline-flex flex-wrap items-center justify-end gap-1"
@@ -153,7 +153,7 @@ function Incidents() {
     deployment
   )
   const driftFilterActive = !group && (type === "drift.*" || isDriftType(type))
-  const needsPerson = params.get("needs_person") === "1"
+  const needsPerson = status === "open" && params.get("needs_person") === "1"
   const unacknowledged = params.get("acknowledged") === "0"
   const snoozed = status === "open" && params.get("snoozed") === "1"
   const filter: IncidentFilter = {
@@ -484,20 +484,22 @@ function Incidents() {
             )}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant={needsPerson ? "default" : "outline"}
-          aria-pressed={needsPerson}
-          data-testid="filter-needs-person"
-          onClick={() => set("needs_person", needsPerson ? "" : "1")}
-        >
-          Needs a person
-          {showOpenTriageCounts && triage && triage.needsPerson > 0 && (
-            <span className="ml-1.5 tabular-nums opacity-75">
-              {triage.needsPerson.toLocaleString()}
-            </span>
-          )}
-        </Button>
+        {status === "open" && (
+          <Button
+            size="sm"
+            variant={needsPerson ? "default" : "outline"}
+            aria-pressed={needsPerson}
+            data-testid="filter-needs-person"
+            onClick={() => set("needs_person", needsPerson ? "" : "1")}
+          >
+            Needs a person
+            {showOpenTriageCounts && triage && triage.needsPerson > 0 && (
+              <span className="ml-1.5 tabular-nums opacity-75">
+                {triage.needsPerson.toLocaleString()}
+              </span>
+            )}
+          </Button>
+        )}
         <Button
           size="sm"
           variant={unacknowledged ? "default" : "outline"}
