@@ -429,12 +429,10 @@ func applyDunningEvent(
 			return
 		}
 		switch {
-		case cfg.resumed != nil:
-			if rs.c.Wait == collection.WaitNone && !rs.c.Attempted() && !ci.now.Before(due.Add(NMIRebillDeadline)) {
+		case cfg.isNMISched:
+			if rs.out.TerminalOutcome == 0 && rs.c.Wait == collection.WaitNone && !ci.now.Before(due.Add(NMIRebillDeadline)) {
 				pauseCaseForCardAdvice(ci.policy, &rs.c, rs.out, reason)
 			}
-		case cfg.isNMISched && !rs.out.Open && !ci.now.Before(due.Add(NMIRebillDeadline)):
-			pauseCaseForCardAdvice(ci.policy, &rs.c, rs.out, reason)
 		case cfg.isEngine && rs.out.TerminalOutcome == 0:
 			pauseCaseForCardAdvice(ci.policy, &rs.c, rs.out, reason)
 		}
