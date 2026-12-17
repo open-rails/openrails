@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -44,6 +45,7 @@ var errUnsentRenewalRetryExpired = errors.New("the accepted renewal retry expire
 // and shared renewal writer for qualified engine card obligations.
 type SubscriptionCollectionHandler struct {
 	DB          *db.DB
+	Prices      *catalog.PriceService
 	Resolver    *MerchantCollectionAdapterBuilder
 	Config      *billing.Config
 	Clock       clockwork.Clock
@@ -1042,7 +1044,7 @@ func (h *SubscriptionCollectionHandler) prepareSubscriptionFailoverHop(
 	if err != nil {
 		return nil, err
 	}
-	ri := RoutingInput{Mode: models.PurchaseSubscription, Price: &models.Price{Currency: p.Renewal.Currency}}
+	ri := renewalFailoverRoutingInput(ctx, h.Prices, p.Renewal.PriceID, p.Renewal.Currency)
 	cands, skipped, err := resolveMITFailoverCandidates(ctx, d, configuration, h.Breaker, h.PSPDisarmed, fc, method, p.Instrument.Mandate, charge.AgreementRecurring, ri, tried)
 	if err != nil || len(cands) == 0 {
 		return nil, err

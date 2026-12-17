@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -336,7 +337,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 						if len(primaryRes.Healthy) == 1 && primaryRes.Healthy[0].ProbeToken != 0 && s.deps.breaker != nil {
 							s.deps.breaker.ReleaseProbe(mid.UUID(), primaryRes.Healthy[0].PSPID, primaryRes.Healthy[0].ProbeToken)
 						}
-						ri := RoutingInput{Mode: models.PurchaseSubscription, Price: &models.Price{Currency: terms.Currency}}
+						ri := renewalFailoverRoutingInput(ctx, s.deps.prices, terms.PriceID, terms.Currency)
 						backups, mitSkipped, berr := resolveMITFailoverCandidates(ctx, d, configuration, s.deps.breaker, s.deps.pspDisarmed, fc, method, instrument.Mandate, charge.AgreementRecurring, ri, map[uuid.UUID]bool{instrument.PSPID: true})
 						if berr == nil && len(backups) > 0 {
 							for i := 1; i < len(backups); i++ {
@@ -483,6 +484,34 @@ func (s *Collector) OpenDueRenewalInvoice(ctx context.Context, subscriptionID uu
 
 func sameEngineMethodRequest(a, b *uuid.UUID) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func renewalFailoverRoutingInput(ctx context.Context, prices *catalog.PriceService, priceID uuid.UUID, currency string) RoutingInput {
+	fallback := RoutingInput{
+		Mode:  models.PurchaseSubscription,
+		Price: &models.Price{Currency: currency},
+	}
+	if prices == nil || priceID == uuid.Nil {
+		return fallback
+	}
+	loaded, err := prices.GetWithProductByIDs(ctx, []uuid.UUID{priceID})
+	if err != nil {
+		return fallback
+	}
+	price := loaded[priceID]
+	if price == nil {
+		return fallback
+	}
+	if price.Currency != currency {
+		cp := *price
+		cp.Currency = currency
+		price = &cp
+	}
+	return RoutingInput{
+		Mode:    models.PurchaseSubscription,
+		Price:   price,
+		Product: price.Product,
+	}
 }
 
 // RenewalInvoiceOf is the renewal invoice of terms' period.

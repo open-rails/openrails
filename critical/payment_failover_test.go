@@ -738,11 +738,13 @@ func TestPaymentFailover(t *testing.T) {
 
 	t.Run("OR-J12-S265/mit-renewal-failover-and-mandate-gate", func(t *testing.T) {
 		h := newFailoverHarness(t)
+		// A product rule beats the default backup: the renewal must route by the product it charges.
 		h.configureFailover(t, []string{"nmi-primary", "stripe-bt", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
 			AllowMIT:        true,
-			FailoverPSPKeys: []string{"stripe-bt"},
+			FailoverPSPKeys: []string{"nmi-backup"},
+			Rules:           []billing.PaymentFailoverRule{{Match: billing.PSPRoutingMatch{Product: "mit-sub-stripe"}, FailoverPSPKeys: []string{"stripe-bt"}}},
 		})
 
 		productA, err := invoke[*billing.Product](t.Context(), h.a.alpha, "CreateProduct", billing.CreateProductParams{
@@ -796,6 +798,7 @@ func TestPaymentFailover(t *testing.T) {
 
 		pis := h.stripe.Submitted("/v1/payment_intents")
 		require.Len(t, pis, 1)
+		require.Equal(t, 0, saleAttemptCount(h.nmiBackup), "the product rule, not the default backup, takes the renewal")
 		require.Equal(t, "true", pis[0].Form.Get("off_session"))
 		require.Equal(t, cardNTID, pis[0].Form.Get("payment_method_options[card][mit_exemption][network_transaction_id]"))
 
