@@ -287,7 +287,9 @@ func TestBillingPass(t *testing.T) {
 		require.False(t, grace.EndsAt.Before(due.Add(2*time.Hour)), "grace reaches two passes past the due instant")
 		require.True(t, grace.EndsAt.After(renewing), "grace %s outlasts the renewing pass %s", grace.EndsAt, renewing)
 		t.Logf("due %s, grace ends %s, renewing pass %s", due.Format(time.RFC3339), grace.EndsAt.Format(time.RFC3339), renewing.Format(time.RFC3339))
-		for _, at := range []time.Time{due, due.Add(time.Minute), renewing.Add(-time.Second)} {
+		// The midpoint, not due+1m: a due within a minute of the hour would
+		// step past the pass and the clock only moves forward.
+		for _, at := range []time.Time{due, due.Add(renewing.Sub(due) / 2), renewing.Add(-time.Second)} {
 			a.clock.advanceTo(at)
 			require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "access at %s, before the pass", at)
 		}
