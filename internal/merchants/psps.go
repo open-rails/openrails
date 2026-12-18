@@ -651,8 +651,20 @@ func (s *Service) runPSPUpdate(
 		if err != nil {
 			return billing.PSP{}, err
 		}
-		if saved.Status == billing.ConfigurationRefused && hasHeldDoc {
-			s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, saved.Revision)
+		if saved.Status == billing.ConfigurationRefused {
+			// Read why before the rollback: its re-sync clears the recorded reason.
+			why := s.cache.getPSPRejection(id, merchantdocs.PSPDoc(key))
+			if hasHeldDoc {
+				s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, saved.Revision)
+			}
+			switch why {
+			case pspRejectOwnership:
+				return billing.PSP{}, fmt.Errorf("PSP %s:%s: %w", outcome.next.Rail, outcome.next.AccountID, ErrPSPExists)
+			case pspRejectPlatformVaultMixedClass:
+				return billing.PSP{}, ErrPlatformVaultMixedClass
+			case pspRejectPlatformVaultUnavailable:
+				return billing.PSP{}, ErrPlatformVaultUnavailable
+			}
 		}
 		if outcome.treasuryChanged {
 			scope.ID = PspID(outcome.next.Rail, outcome.next.Environment, outcome.next.AccountID)
