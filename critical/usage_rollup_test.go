@@ -296,7 +296,10 @@ func TestUsageRollup(t *testing.T) {
 		require.Equal(t, usageSums{5, qty("5"), qty("5")}, all, "the quota's usage is its limit units in the store")
 		walletBalance(t, w.alpha, customer, 995, 5, 1000)
 	})
+}
 
+// Give the reads during rollup their own watchdog budget.
+func TestUsageRollupWhileReading(t *testing.T) {
 	t.Run("OR-J24-S114/the-rollups-and-the-raw-events-after-them-read-as-the-raw-events-while-the-job-runs-and-a-pass-run-again-changes-nothing", func(t *testing.T) {
 		w := newWorld(t)
 		walletMeter(t, w.alpha, 1)
