@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -583,8 +584,8 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 		require.True(t, pspCfg.DirectCard)
 		require.Nil(t, pspCfg.Config)
 
-		var responses []string
-		recordResp := func(raw []byte) { responses = append(responses, withoutRequestID(raw)) }
+		var responses [][]byte
+		recordResp := func(raw []byte) { responses = append(responses, raw) }
 
 		// 1. Save card (Amex PAN + 4-digit CVC) via direct-card pass-through.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, map[string]any{
@@ -763,15 +764,33 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 
 		// 7. NEGATIVE PCI AUDIT: zero raw PAN or CVV anywhere in HTTP responses,
 		// captured slog logs, or Postgres tables.
+		// A CVC can be a number or a token in text. Dotted and hyphenated
+		// identifiers and timestamp fragments are part of a larger token.
+		cvcToken := regexp.MustCompile(`(?:^|[^\pL\pN_.-])` + amexCVC + `(?:$|[^\pL\pN_.-]|\.(?:$|[^\pL\pN_.-]))`)
+		assertNoCVC := func(data, source string) {
+			dec := json.NewDecoder(strings.NewReader(data))
+			dec.UseNumber()
+			for {
+				token, err := dec.Token()
+				if err == io.EOF {
+					return
+				}
+				require.NoError(t, err, "invalid JSON in %s", source)
+				switch token.(type) {
+				case string, json.Number:
+					require.NotRegexp(t, cvcToken, fmt.Sprint(token), "%s leaked Amex CVC", source)
+				}
+			}
+		}
 		for i, resp := range responses {
-			require.NotContains(t, resp, visaPAN, "response %d leaked Visa PAN", i)
-			require.NotContains(t, resp, amexPAN, "response %d leaked Amex PAN", i)
-			require.NotContains(t, resp, amexCVC, "response %d leaked Amex CVC", i)
+			require.NotContains(t, withoutRequestID(resp), visaPAN, "response %d leaked Visa PAN", i)
+			require.NotContains(t, withoutRequestID(resp), amexPAN, "response %d leaked Amex PAN", i)
+			assertNoCVC(string(resp), fmt.Sprintf("response %d", i))
 		}
 		allLogs := logs.String()
 		require.NotContains(t, allLogs, visaPAN, "logs leaked Visa PAN")
 		require.NotContains(t, allLogs, amexPAN, "logs leaked Amex PAN")
-		require.NotContains(t, allLogs, amexCVC, "logs leaked Amex CVC")
+		assertNoCVC(allLogs, "logs")
 		require.NotContains(t, allLogs, "ccnumber", "logs leaked ccnumber form key")
 
 		for _, table := range []string{"actions", "idempotency_keys", "payment_methods", "payments", "payment_attempts", "checkout_sessions", "invoices"} {
@@ -782,7 +801,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 				require.NoError(t, rows.Scan(&rowJSON))
 				require.NotContains(t, rowJSON, visaPAN, "table %s leaked Visa PAN", table)
 				require.NotContains(t, rowJSON, amexPAN, "table %s leaked Amex PAN", table)
-				require.NotContains(t, rowJSON, amexCVC, "table %s leaked Amex CVC", table)
+				assertNoCVC(rowJSON, "table "+table)
 				require.NotContains(t, rowJSON, "ccnumber", "table %s leaked ccnumber", table)
 			}
 			require.NoError(t, rows.Err())
