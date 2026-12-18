@@ -113,10 +113,14 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope, directCardEna
 	}
 
 	canDirectCard := directCardEnabled && rails.SupportsServerCardEntry(models.Rail(rail))
+	environment := billing.Environment(scope.Environment)
 	for _, want := range profile.Settings {
 		value := publicSettingValue(scope.Settings, want.Setting)
-		if value == "" || (want.Allowed != nil && !want.Allowed(value)) {
-			value = want.Default
+		if want.Allowed != nil && !want.Allowed(environment, value) {
+			value = ""
+		}
+		if value == "" && want.Default != nil {
+			value = want.Default(environment)
 		}
 		if value == "" {
 			if want.Required {

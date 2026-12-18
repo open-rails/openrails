@@ -166,28 +166,33 @@ func (q *Queries) GetInvoicePayURL(ctx context.Context, arg GetInvoicePayURLPara
 	return i, err
 }
 
-const resolveEmbeddedCheckoutPayURLMerchant = `-- name: ResolveEmbeddedCheckoutPayURLMerchant :many
-SELECT c.merchant_id
+const resolveCheckoutPayPage = `-- name: ResolveCheckoutPayPage :many
+SELECT c.merchant_id, c.embedded
 FROM billing.checkout_sessions c
 JOIN billing.merchants m ON m.id = c.merchant_id
-WHERE c.id = $1::uuid AND c.embedded
+WHERE c.id = $1::uuid AND c.pay_url_secret_hash IS NOT NULL
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2
 `
 
-func (q *Queries) ResolveEmbeddedCheckoutPayURLMerchant(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveEmbeddedCheckoutPayURLMerchant, id)
+type ResolveCheckoutPayPageRow struct {
+	MerchantID uuid.UUID
+	Embedded   *bool
+}
+
+func (q *Queries) ResolveCheckoutPayPage(ctx context.Context, id uuid.UUID) ([]ResolveCheckoutPayPageRow, error) {
+	rows, err := q.db.Query(ctx, resolveCheckoutPayPage, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ResolveCheckoutPayPageRow
 	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
+		var i ResolveCheckoutPayPageRow
+		if err := rows.Scan(&i.MerchantID, &i.Embedded); err != nil {
 			return nil, err
 		}
-		items = append(items, merchant_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -195,31 +200,35 @@ func (q *Queries) ResolveEmbeddedCheckoutPayURLMerchant(ctx context.Context, id 
 	return items, nil
 }
 
-const resolveEmbeddedPayURLMerchant = `-- name: ResolveEmbeddedPayURLMerchant :many
-SELECT o.merchant_id
+const resolveInvoicePayPage = `-- name: ResolveInvoicePayPage :many
+SELECT o.merchant_id, o.embedded
 FROM billing.invoices o
 JOIN billing.merchants m ON m.id = o.merchant_id
-WHERE o.id = $1::uuid AND o.embedded
+WHERE o.id = $1::uuid AND o.pay_url_secret_hash IS NOT NULL
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2
 `
 
-// Credential directory: the merchant whose embedded pay URL an invoice
-// id names, to frame it by that merchant's origins. The id is not a
-// credential; two rows reveal ambiguity, never a choice.
-func (q *Queries) ResolveEmbeddedPayURLMerchant(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveEmbeddedPayURLMerchant, id)
+type ResolveInvoicePayPageRow struct {
+	MerchantID uuid.UUID
+	Embedded   *bool
+}
+
+// Resolve the merchant and framing mode for the pay page's security headers.
+// Two rows reveal ambiguity, never a choice.
+func (q *Queries) ResolveInvoicePayPage(ctx context.Context, id uuid.UUID) ([]ResolveInvoicePayPageRow, error) {
+	rows, err := q.db.Query(ctx, resolveInvoicePayPage, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ResolveInvoicePayPageRow
 	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
+		var i ResolveInvoicePayPageRow
+		if err := rows.Scan(&i.MerchantID, &i.Embedded); err != nil {
 			return nil, err
 		}
-		items = append(items, merchant_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

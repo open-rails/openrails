@@ -112,13 +112,11 @@ type BrowserPublicSetting struct {
 	// the whole PSP is omitted rather than advertised half-configured: never
 	// invent a value, never advertise a broken one.
 	Required bool
-	// Default is a DECLARED constant used when the merchant did not override
-	// it. Only legitimate where the value is a property of the rail, not of the
-	// merchant (NMI's Collect.js URL). "" = no default.
-	Default string
+	// Default, when set, supplies the rail's default value for the PSP's environment.
+	Default func(billing.Environment) string
 	// Allowed, when set, accepts a configured value; anything else is served
 	// as Default. Script URLs a browser loads are never merchant-arbitrary.
-	Allowed func(string) bool
+	Allowed func(billing.Environment, string) bool
 }
 
 // BrowserProfile is a rail's browser-facing purchase contract. Its Settings

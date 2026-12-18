@@ -5,8 +5,36 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 )
+
+func TestNMICollectJSURLAllowed(t *testing.T) {
+	for _, environment := range []billing.Environment{billing.EnvironmentLive, billing.EnvironmentTest, billing.EnvironmentSandbox} {
+		t.Run(string(environment), func(t *testing.T) {
+			sandbox := environment == billing.EnvironmentSandbox
+			require.Equal(t, !sandbox, NMICollectJSURLAllowed(environment, "https://secure.networkmerchants.com/token/Collect.js"))
+			require.Equal(t, !sandbox, NMICollectJSURLAllowed(environment, "https://secure.nmi.com/token/Collect.js"))
+			require.Equal(t, sandbox, NMICollectJSURLAllowed(environment, "https://sandbox.nmi.com/token/Collect.js"))
+			for _, host := range []string{"secure.nmi.com", "sandbox.nmi.com"} {
+				for _, raw := range []string{
+					"http://" + host + "/token/Collect.js",
+					"https://" + host + "/token/Other.js",
+					"https://" + host + "/token/Collect.js?version=1",
+					"https://" + host + "/token/Collect.js#fragment",
+					"https://user@" + host + "/token/Collect.js",
+					"https://" + host + ".example.org/token/Collect.js",
+					"https://" + host + ":443/token/Collect.js",
+				} {
+					require.False(t, NMICollectJSURLAllowed(environment, raw), raw)
+				}
+			}
+			for _, suffix := range []string{"?", "#"} {
+				require.False(t, NMICollectJSURLAllowed(environment, "https://sandbox.nmi.com/token/Collect.js"+suffix))
+			}
+		})
+	}
+}
 
 type customCap interface {
 	Tag() string

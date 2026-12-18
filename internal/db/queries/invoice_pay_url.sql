@@ -27,14 +27,13 @@ SELECT (
        AND collection_bound_at IS NOT NULL AND status = 'failed_terminal')
 )::bigint;
 
--- Credential directory: the merchant whose embedded pay URL an invoice
--- id names, to frame it by that merchant's origins. The id is not a
--- credential; two rows reveal ambiguity, never a choice.
--- name: ResolveEmbeddedPayURLMerchant :many
-SELECT o.merchant_id
+-- Resolve the merchant and framing mode for the pay page's security headers.
+-- Two rows reveal ambiguity, never a choice.
+-- name: ResolveInvoicePayPage :many
+SELECT o.merchant_id, o.embedded
 FROM billing.invoices o
 JOIN billing.merchants m ON m.id = o.merchant_id
-WHERE o.id = sqlc.arg(id)::uuid AND o.embedded
+WHERE o.id = sqlc.arg(id)::uuid AND o.pay_url_secret_hash IS NOT NULL
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2;
 
@@ -95,11 +94,11 @@ SELECT id, customer_id, expires_at, success_url, cancel_url, saved_payment_metho
 FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pay_url_secret_hash = sqlc.arg(secret_hash)::bytea;
 
--- name: ResolveEmbeddedCheckoutPayURLMerchant :many
-SELECT c.merchant_id
+-- name: ResolveCheckoutPayPage :many
+SELECT c.merchant_id, c.embedded
 FROM billing.checkout_sessions c
 JOIN billing.merchants m ON m.id = c.merchant_id
-WHERE c.id = sqlc.arg(id)::uuid AND c.embedded
+WHERE c.id = sqlc.arg(id)::uuid AND c.pay_url_secret_hash IS NOT NULL
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2;
 

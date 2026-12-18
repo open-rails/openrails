@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
@@ -97,8 +98,9 @@ func As[T any](r *Registry, rail models.Rail) (T, bool) {
 }
 
 // BrowserCSP merges the Content-Security-Policy origins of every registered
-// rail in declaration order.
-func (r *Registry) BrowserCSP() CSPSources {
+// rail in declaration order. The sandbox origin is needed when a page offers
+// an NMI sandbox PSP alongside any other payment options.
+func (r *Registry) BrowserCSP(nmiEnvironment billing.Environment) CSPSources {
 	if r == nil {
 		return CSPSources{}
 	}
@@ -110,6 +112,13 @@ func (r *Registry) BrowserCSP() CSPSources {
 		out.ConnectSrc = append(out.ConnectSrc, csp.ConnectSrc...)
 		out.StyleSrc = append(out.StyleSrc, csp.StyleSrc...)
 		out.FontSrc = append(out.FontSrc, csp.FontSrc...)
+		if rail.ID() == models.RailNMI && nmiEnvironment == billing.EnvironmentSandbox {
+			out.ScriptSrc = append(out.ScriptSrc, nmiSandboxOrigin)
+			out.FrameSrc = append(out.FrameSrc, nmiSandboxOrigin)
+			out.ConnectSrc = append(out.ConnectSrc, nmiSandboxOrigin)
+			out.StyleSrc = append(out.StyleSrc, nmiSandboxOrigin)
+			out.FontSrc = append(out.FontSrc, nmiSandboxOrigin)
+		}
 	}
 	return out
 }

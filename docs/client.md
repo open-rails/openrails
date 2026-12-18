@@ -393,11 +393,13 @@ A page of yours that renders billing-ui runs the same PSP scripts in your origin
 
 | Directive | Sources |
 |---|---|
-| `script-src` | Stripe `https://js.stripe.com https://*.js.stripe.com`; NMI Collect.js `https://secure.nmi.com https://secure.networkmerchants.com`; the Basis Theory card vault `https://*.basistheory.com` |
+| `script-src` | Stripe `https://js.stripe.com https://*.js.stripe.com`; NMI Collect.js `https://secure.nmi.com https://secure.networkmerchants.com` for live and test, `https://sandbox.nmi.com` for sandbox; the Basis Theory card vault `https://*.basistheory.com` |
 | `frame-src` | the same, Stripe's `https://hooks.stripe.com` (a bank's challenge), and the checkout origin when the page frames a pay URL (`<EmbeddedPayment>`) |
 | `connect-src` | the billing client's `baseUrl` origin, `https://api.stripe.com`, the NMI origins, `https://*.basistheory.com` |
-| `style-src`, `font-src` | the NMI origins: Collect.js styles its fields |
+| `style-src`, `font-src` | `https://secure.nmi.com https://secure.networkmerchants.com` for live and test, `https://sandbox.nmi.com` for sandbox, for Collect.js field styles |
 | `frame-ancestors` | `'self'`: no other site frames a page that takes cards |
+
+For `environment: sandbox`, the NMI Collect.js script is `https://sandbox.nmi.com/token/Collect.js`. For `live` and `test`, it defaults to `https://secure.networkmerchants.com/token/Collect.js` and also accepts `https://secure.nmi.com/token/Collect.js`. Sandbox pages add `https://sandbox.nmi.com` to the same directives as the live NMI origins (`script-src`, `frame-src`, `connect-src`, `style-src`, `font-src`).
 
 A page that frames a pay URL and sends `Permissions-Policy` lists the checkout origin under `payment`, so Apple Pay and Google Pay work in the frame.
 

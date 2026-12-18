@@ -48,18 +48,9 @@ func (p Policy) Framed(origins []string) string {
 	return string(p) + "; frame-ancestors " + frameAncestors(origins)
 }
 
-// ContentSecurityPolicy is the page's: its own scripts, registered custodians'
-// and rails' field origins, the captcha provider's when the deployment
-// challenges (captcha, "" for none), the issuers it signs shoppers in at
-// (their token endpoints) and any https logo; Framed adds the framing decision.
-func ContentSecurityPolicy(captcha string, issuers ...string) Policy {
-	return ContentSecurityPolicyWith(nil, captcha, issuers...)
-}
-
-// ContentSecurityPolicyWith builds the payment page CSP using the custodian
-// descriptors registered in reg (falling back to custodians.DefaultStatic()
-// when reg is nil).
-func ContentSecurityPolicyWith(reg *custodians.Registry, captcha string, issuers ...string) Policy {
+// ContentSecurityPolicy builds the payment page CSP from the registered
+// custodians, rail field origins, captcha provider and issuer origins.
+func ContentSecurityPolicy(reg *custodians.Registry, nmiEnvironment billing.Environment, captcha string, issuers ...string) Policy {
 	if reg == nil {
 		reg = custodians.DefaultStatic()
 	}
@@ -73,7 +64,7 @@ func ContentSecurityPolicyWith(reg *custodians.Registry, captcha string, issuers
 			font:    csp.FontSrc,
 		})
 	}
-	if csp := rails.DefaultStatic().BrowserCSP(); !csp.Empty() {
+	if csp := rails.DefaultStatic().BrowserCSP(nmiEnvironment); !csp.Empty() {
 		all = append(all, origins{
 			script:  csp.ScriptSrc,
 			frame:   csp.FrameSrc,
@@ -114,31 +105,12 @@ func ContentSecurityPolicyWith(reg *custodians.Registry, captcha string, issuers
 	}, "; "))
 }
 
-// Framing answers the origins that may frame a request's page; none frames
-// it unless it is an embedded payment page's.
-type Framing func(*http.Request) []string
-
-// HeadersHTTP sets the checkout origin's security headers on every answer,
-// with policy as its Content-Security-Policy, framed as framing says.
-// X-Frame-Options cannot list origins, so a framed page sends none.
-func HeadersHTTP(policy Policy, framing Framing) func(http.Handler) http.Handler {
-	return HeadersHTTPDynamic(func() Policy { return policy }, framing)
-}
-
-// HeadersHTTPDynamic sets the checkout origin's security headers on every
-// answer, resolving the Content-Security-Policy from policyFn per request so
-// live deployment captcha changes take effect immediately.
-func HeadersHTTPDynamic(policyFn func() Policy, framing Framing) func(http.Handler) http.Handler {
+// HeadersHTTPDynamic sets the checkout origin's security headers using the
+// policy and allowed framing origins resolved for the request.
+func HeadersHTTPDynamic(policyFn func(*http.Request) (Policy, []string)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var origins []string
-			if framing != nil {
-				origins = framing(r)
-			}
-			var policy Policy
-			if policyFn != nil {
-				policy = policyFn()
-			}
+			policy, origins := policyFn(r)
 			h := w.Header()
 			h.Set("Content-Security-Policy", policy.Framed(origins))
 			if len(origins) == 0 {
