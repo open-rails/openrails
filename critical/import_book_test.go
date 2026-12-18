@@ -1847,7 +1847,10 @@ func TestReturningCustomer(t *testing.T) {
 		ann, cal, bea := subscriber("ann", "approved"), subscriber("cal", "declined"), subscriber("bea", "")
 		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		c.readAll(t, settled...)
+		fleet := c.readAll(t, settled...)
+		settleBookReadJobs(t, fleet)
+		require.Equal(t, 1, c.count(t, "psp_sync_state", "history_watermark_at <= $2", earlier),
+			"NMI account history covers the earlier subscriptions")
 
 		movedAt := func(m claimed, kind string) int {
 			return c.derivedCount(t, "mrr_mv", "customer_id = $2 AND kind = $3 AND occurred_at BETWEEN $4::timestamptz - interval '1 second' AND $4::timestamptz + interval '1 second'",
@@ -1856,7 +1859,8 @@ func TestReturningCustomer(t *testing.T) {
 		eventually(t, func() bool { return movedAt(ann, "reactivation") == 1 }, time.Minute, 100*time.Millisecond,
 			"Ann paid for her earlier subscription: her return is a reactivation")
 		require.Zero(t, movedAt(ann, "new"))
-		require.Equal(t, 1, movedAt(cal, "new"), "Cal's earlier subscription never paid: his MRR is new")
+		require.Equal(t, 1, movedAt(cal, "new"), "Cal's earlier subscription never paid: his MRR is new (reactivations: %d)", movedAt(cal, "reactivation"))
+		require.Zero(t, movedAt(cal, "reactivation"))
 		require.Equal(t, 1, movedAt(bea, "new"), "Bea never subscribed before")
 	})
 }

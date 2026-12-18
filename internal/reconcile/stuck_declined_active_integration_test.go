@@ -163,6 +163,29 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		return out
 	}
 
+	t.Run("expired_cycle_waits_for_a_current_schedule_read", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "stuck_expired_cycle", now)
+		due := now.Add(-31 * 24 * time.Hour).Truncate(24 * time.Hour)
+		_, subID, invID := seedImportedStuckActive(t, env, "nmi_expired_cycle",
+			now.AddDate(0, -3, 0), due, due.Add(30*24*time.Hour), due.Add(9*time.Hour),
+			"202", "Insufficient funds", true)
+
+		settled, _, err := newVerifier(env).settleHotWindowSubscriptions(env.mctx, env.mid, env.pspID, now)
+		require.NoError(t, err)
+		require.Zero(t, settled)
+		var resumed bool
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT EXISTS (SELECT 1 FROM `+env.schema+`.subscription_facts
+			 WHERE merchant_id = $1 AND subscription_id = $2 AND fact_type = 'collection_resumed')`,
+			env.mid.UUID(), subID).Scan(&resumed))
+		require.False(t, resumed, "history alone cannot resume an expired cycle")
+		var next *time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT next_collection_attempt_at FROM `+env.schema+`.invoices WHERE merchant_id = $1 AND id = $2`,
+			env.mid.UUID(), invID).Scan(&next))
+		require.Nil(t, next)
+	})
+
 	t.Run("soft_retryable_decline_within_6mo_enters_past_due_retrying_with_dunning_schedule", func(t *testing.T) {
 		env := setupOrderTestEnv(t, "stuck_soft", now)
 		// Recent decline (2d ago, within 12d window) and backlogged hot-window decline (20d ago, past 12d window).
