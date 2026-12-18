@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,17 +23,31 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/custodians/basistheory"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/subscriptionderive"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
+
+// seedInvoiceAuthorization puts earlier provider-action evidence on a payable
+// so a critical scenario can exercise a rolling boundary with a real next send.
+func seedInvoiceAuthorization(t *testing.T, w *world, invoice billing.InvoiceID, method billing.PaymentMethodID, psp billing.PSPID, rail billing.Rail, at time.Time, evidence map[string]any) {
+	t.Helper()
+	evidence["submitted_at"] = at.UTC().Format(time.RFC3339Nano)
+	_, err := w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "actions"}.Sanitize()+`
+		(merchant_id, invoice_id, payment_method_id, psp_id, rail, intent_type, idempotency_key, status, origin, next_attempt_at, result_evidence)
+		VALUES ($1, $2, $3, $4, $5, 'invoice_collection', $6, 'failed_terminal', 'system', $7, $8)`,
+		w.alpha.MerchantID().UUID(), invoice.UUID(), method.UUID(), psp.UUID(), rail, uuid.NewString(), at, evidence)
+	require.NoError(t, err)
+}
 
 const (
 	failoverNMIPrimaryKey = "nmi-primary-sec-key"
@@ -738,11 +754,13 @@ func TestPaymentFailover(t *testing.T) {
 
 	t.Run("OR-J12-S265/mit-renewal-failover-and-mandate-gate", func(t *testing.T) {
 		h := newFailoverHarness(t)
+		// A product rule beats the default backup: the renewal must route by the product it charges.
 		h.configureFailover(t, []string{"nmi-primary", "stripe-bt", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
 			AllowMIT:        true,
-			FailoverPSPKeys: []string{"stripe-bt"},
+			FailoverPSPKeys: []string{"nmi-backup"},
+			Rules:           []billing.PaymentFailoverRule{{Match: billing.PSPRoutingMatch{Product: "mit-sub-stripe"}, FailoverPSPKeys: []string{"stripe-bt"}}},
 		})
 
 		productA, err := invoke[*billing.Product](t.Context(), h.a.alpha, "CreateProduct", billing.CreateProductParams{
@@ -796,6 +814,7 @@ func TestPaymentFailover(t *testing.T) {
 
 		pis := h.stripe.Submitted("/v1/payment_intents")
 		require.Len(t, pis, 1)
+		require.Equal(t, 0, saleAttemptCount(h.nmiBackup), "the product rule, not the default backup, takes the renewal")
 		require.Equal(t, "true", pis[0].Form.Get("off_session"))
 		require.Equal(t, cardNTID, pis[0].Form.Get("payment_method_options[card][mit_exemption][network_transaction_id]"))
 
@@ -1079,9 +1098,222 @@ func TestPaymentFailover(t *testing.T) {
 		t.Run("renewal-waits-for-new-card", func(t *testing.T) { checkRenewalAdvice(t, "generic_decline", "40") })
 		t.Run("renewal-keeps-the-network-wait", func(t *testing.T) { checkRenewalAdvice(t, "insufficient_funds", "25") })
 
+		checkRenewalBudgetHold := func(t *testing.T, cardAdvice bool) {
+			profile := newStatementProfile()
+			a, p, _ := usageBillingWorld(t, false, profile.traced(t))
+			enableLifecycleMaintenance(t, a)
+			sub := nmiEngineMembershipOn(t, a, p, 7*24)
+			method := chargedCard(t, a, sub)
+			due := *sub.CurrentPeriodEndsAt
+			a.clock.advanceTo(due)
+			p.core.SetDecline("4242", "201")
+			fleet := quietFleet(t, a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			dunned := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, dunned.Dunning)
+			require.NotNil(t, dunned.Dunning.InvoiceID)
+			require.NotNil(t, dunned.Dunning.NextRetryAt)
+			bill := *dunned.Dunning.InvoiceID
+			at := due.Add(49 * time.Hour)
+			if dunned.Dunning.NextRetryAt.After(at) {
+				at = *dunned.Dunning.NextRetryAt
+			}
+			a.clock.advanceTo(at)
+			prior := 14
+			if cardAdvice {
+				prior++
+				var advised atomic.Bool
+				t.Cleanup(failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+					if site.Point != failpoint.BeforeComplete || site.Kind != "subscription_collection" || site.Subscription != sub.ID.UUID() || !advised.CompareAndSwap(false, true) {
+						return nil
+					}
+					// Simulate advice arriving after the send fence rejects the retry,
+					// just before the handler locks and updates the dunning case.
+					_, err := a.pool.Exec(ctx, "UPDATE "+booksTable(a.world, "invoices")+
+						" SET dunning_wait='payment_method', dunning_ends_at=$2, next_collection_attempt_at=NULL WHERE id=$1",
+						bill.UUID(), at.Add(24*time.Hour))
+					return err
+				}))
+			}
+			seededAt := due.Add(time.Hour)
+			for range prior {
+				seedInvoiceAuthorization(t, a.world, bill, method, sub.PSPID, billing.RailNMI, seededAt, map[string]any{"released_unconfirmed": true})
+			}
+			p.core.SetDecline("4242", "410")
+			// Keep the mock's sale record and put the refusal in NMI's 3xx/4xx response family.
+			p.core.Intercept(nmiSaleRequest, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+				response := serve()
+				if err := response.Body.Close(); err != nil {
+					return nil, err
+				}
+				response.Body = io.NopCloser(strings.NewReader("response=3&response_code=410&transactionid=" + p.core.LastDecline().TransactionID + "&responsetext=Merchant+request+refused"))
+				return response, nil
+			})
+			before := saleAttemptCount(p.core)
+			stats, _ := profile.measure(func() {
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				eventually(t, func() bool {
+					var count int
+					err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "actions")+
+						" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND status='failed_terminal'", bill.UUID()).Scan(&count)
+					return err == nil && count == 2
+				}, 20*time.Second, 20*time.Millisecond, "the capped renewal attempt must finish")
+			})
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionPastDue, current.Status)
+			c := mustInvoiceCase(t, a.world, bill.UUID())
+			require.NotNil(t, c.declines)
+			require.Equal(t, 1, *c.declines)
+			if cardAdvice {
+				require.Equal(t, 1, stats["RecordActionProgressIfAbsent"].n, "the capped renewal must win the fence before rolling it back")
+				var submitted bool
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result_evidence ? 'submitted_at' FROM "+booksTable(a.world, "actions")+
+					" WHERE invoice_id=$1 AND intent_type='subscription_collection' AND result_evidence->>'not_executed_code'='not_executed'", bill.UUID()).Scan(&submitted))
+				require.False(t, submitted)
+				require.Equal(t, ptr("payment_method"), c.wait)
+				require.Nil(t, c.next)
+				require.Equal(t, before, saleAttemptCount(p.core))
+			} else {
+				require.NotNil(t, c.next)
+				// Visa exempts the first send, so the oldest reattempt sets the wait.
+				sameInstant(t, seededAt.Add(30*24*time.Hour), *c.next)
+				require.Equal(t, before+1, saleAttemptCount(p.core))
+			}
+		}
+		t.Run("a-merchant-refusal-at-the-network-cap-preserves-dunning", func(t *testing.T) {
+			checkRenewalBudgetHold(t, false)
+		})
+		t.Run("card-advice-wins-over-an-exhausted-budget-deferral", func(t *testing.T) {
+			checkRenewalBudgetHold(t, true)
+		})
+
+		t.Run("visa-window-exhaustion-stops-the-renewal-cascade", func(t *testing.T) {
+			h := newFailoverHarness(t)
+			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"},
+			})
+			openSubscription(t, h, "visa-budget-primary", 720, h.pspPrimary.ID)
+			openSubscription(t, h, "visa-budget-backup-mandate", 1440, h.pspBackup.ID)
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), h.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customerOf(h.a.alice)})
+			require.NoError(t, err)
+			var target *billing.Subscription
+			for i := range subs.Items {
+				if subs.Items[i].PSPID == h.pspPrimary.ID {
+					target = &subs.Items[i]
+				}
+			}
+			require.NotNil(t, target)
+			method := chargedCard(t, h.a, target)
+			due := *target.CurrentPeriodEndsAt
+			h.a.clock.advanceTo(due)
+			h.nmiPrimary.SetDecline("4242", "201")
+			fleet := quietFleet(t, h.a.world)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			dunned := subscriptionState(t, h.a, target.ID, "past_due")
+			require.NotNil(t, dunned.Dunning)
+			require.NotNil(t, dunned.Dunning.InvoiceID)
+			require.NotNil(t, dunned.Dunning.NextRetryAt)
+			bill := *dunned.Dunning.InvoiceID
+			for range 14 {
+				seedInvoiceAuthorization(t, h.a.world, bill, method, h.pspBackup.ID, billing.RailNMI, due.Add(time.Hour), map[string]any{"declined": true})
+			}
+			backupBefore := saleAttemptCount(h.nmiBackup)
+			primaryBefore := saleAttemptCount(h.nmiPrimary)
+			h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
+				Enabled: true, AllowMIT: true, MaxHops: ptr(1), FailoverPSPKeys: []string{"nmi-backup"},
+			})
+			at := due.Add(3 * 24 * time.Hour)
+			if dunned.Dunning.NextRetryAt.After(at) {
+				at = *dunned.Dunning.NextRetryAt
+			}
+			h.a.clock.advanceTo(at)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			subscriptionState(t, h.a, target.ID, "ended")
+			require.Equal(t, primaryBefore+1, saleAttemptCount(h.nmiPrimary), "Visa still permits the fifteenth reattempt")
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup), "the sixteenth reattempt is outside the remaining renewal window")
+		})
+
 	})
 
 	t.Run("OR-J12-S266/mit-usage-invoice-collection-failover", func(t *testing.T) {
+		t.Run("customer-retry-shares-the-usage-invoice-budget", func(t *testing.T) {
+			a, p, customer := usageBillingWorld(t, true)
+			mandate := unscheduledMandate(t, a)
+			require.NotNil(t, mandate.PaymentMethodID)
+			method := *mandate.PaymentMethodID
+			oneUsage(t, a.alpha, usageInput(customer, "customer-retry-budget", 3))
+			fleet := quietFleet(t, a.world)
+			postUsageMonth(t, a.world, fleet)
+			runUsageDue(t, fleet)
+			invoice := oneUsageInvoice(t, a, customer)
+			require.Equal(t, billing.InvoiceOpen, invoice.Status)
+			for range 9 {
+				seedInvoiceAuthorization(t, a.world, invoice.ID, method, mandate.PSPID, billing.RailNMI,
+					a.clock.Now().Add(-time.Minute), map[string]any{"declined": true})
+			}
+
+			before := saleAttemptCount(p.core)
+			p.core.SetDecline("4242", "201")
+			status, raw := payMyRenewal(t, a, invoice, method, "last-allowed-customer-payment")
+			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+			require.Equal(t, before+1, saleAttemptCount(p.core), "the tenth authorization reaches NMI")
+
+			status, raw = payMyRenewal(t, a, invoice, method, "over-budget-customer-payment")
+			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+			var failure struct {
+				Error billing.ErrorDetails `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &failure))
+			require.Equal(t, billing.CodePaymentFailed, failure.Error.Code)
+			var reason string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+booksTable(a.world, "actions")+
+				" WHERE merchant_id=$1 AND invoice_id=$2 AND origin='user' AND intent_type='invoice_collection' AND result_evidence->>'not_executed'='true'",
+				a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&reason))
+			require.Equal(t, "card authorization retry budget spent", reason)
+			require.Equal(t, before+1, saleAttemptCount(p.core), "the eleventh authorization is refused before dispatch")
+		})
+
+		t.Run("an-unsent-attempt-cannot-defer-usage-past-dunning", func(t *testing.T) {
+			a, p, customer := usageBillingWorld(t, false)
+			mandate := unscheduledMandate(t, a)
+			require.NotNil(t, mandate.PaymentMethodID)
+			arrived, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var first sync.Once
+			p.core.Intercept(func(r *http.Request) bool {
+				return strings.Contains(r.URL.Path, "transact.php")
+			}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				first.Do(func() { close(arrived); <-release })
+				return answer(r, http.StatusTooManyRequests, ""), nil
+			})
+
+			fleet := quietFleet(t, a.world)
+			oneUsage(t, a.alpha, usageInput(customer, "budget-after-unsent", 3))
+			a.clock.Advance(time.Second)
+			runUsageDue(t, fleet)
+			eventually(t, func() bool {
+				wakeJobs(t, fleet, "openrails.provider_operation")
+				select {
+				case <-arrived:
+					return true
+				default:
+					return false
+				}
+			}, 20*time.Second, 20*time.Millisecond, "the first collection has taken its fence")
+			invoice := oneUsageInvoice(t, a, customer)
+			for range 16 {
+				seedInvoiceAuthorization(t, a.world, invoice.ID, *mandate.PaymentMethodID, mandate.PSPID, billing.RailNMI,
+					a.clock.Now().Add(-time.Hour), map[string]any{"released_unconfirmed": true})
+			}
+			unblock()
+			eventually(t, func() bool {
+				c, err := readInvoiceCase(t.Context(), a.world, invoice.ID.UUID())
+				return err == nil && c.status == string(billing.InvoiceUncollectible) && c.next == nil && c.declines != nil && *c.declines == 0
+			}, 20*time.Second, 20*time.Millisecond, "the remaining budget wait overruns the dunning window")
+		})
+
 		h := newFailoverHarness(t, func(w *world) {
 			w.clock.advanceTo(dayOfMonth(w.clock.Now(), 24).Add(12 * time.Hour))
 		})
@@ -1097,12 +1329,12 @@ func TestPaymentFailover(t *testing.T) {
 						DelinquencyFloor:     ptr(catalog.Decimal("0")),
 					}},
 				},
-				PSPRouting: &[]billing.PSPRoutingRule{{Prefer: []string{"nmi-primary", "stripe-bt"}}},
+				PSPRouting: &[]billing.PSPRoutingRule{{Prefer: []string{"nmi-primary", "stripe-bt", "nmi-backup"}}},
 				PaymentFailover: &billing.PaymentFailoverSettings{
 					Enabled:         true,
-					MaxHops:         ptr(1),
+					MaxHops:         ptr(2),
 					AllowMIT:        true,
-					FailoverPSPKeys: []string{"stripe-bt"},
+					FailoverPSPKeys: []string{"stripe-bt", "nmi-backup"},
 				},
 			},
 		})
@@ -1123,6 +1355,14 @@ func TestPaymentFailover(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 
+		backupPrice := oneTimePrice(t, h.a, "usage-backup-card", amount("5 USD"))
+		status, raw = h.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", h.a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: backupPrice}}, ExpectedTotal: ptr(decUSD(5_000_000)),
+			Payment:  &billing.PaymentParams{Token: h.vendor.collect(merchantBTTenant), PSPID: &h.pspBackup.ID, BillingDetails: billedTo("US", "10001")},
+			Reusable: ptr(true),
+		}, map[string]string{"Idempotency-Key": "usage-backup-mandate"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 		status, raw = h.a.request(t, http.MethodGet, "/v1/me/payment-methods", h.a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var methods billing.ListPage[billing.PaymentMethod]
@@ -1130,13 +1370,33 @@ func TestPaymentFailover(t *testing.T) {
 		require.Len(t, methods.Items, 1)
 		setDefaultCard(t, h.a, h.a.aliceToken, methods.Items[0].ID)
 
-		// Record 3 units ($30) to trigger a due usage invoice, then fail nmi-primary with 201 (do_not_honor).
+		// Hold the first provider answer while we load prior submission evidence
+		// for the usage bill the worker has just bound.
+		arrived, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(unblock)
+		var once sync.Once
+		h.nmiPrimary.Intercept(func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, "transact.php")
+		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+			once.Do(func() { close(arrived); <-release })
+			return serve(), nil
+		})
+		h.nmiPrimary.SetDecline("4242", "200")
+		h.nmiPrimary.SetIssuerCode("4242", "19")
+		fleet := quietFleet(t, h.a.world)
 		oneUsage(t, h.a.alpha, usageInput(aliceID, "failover-usage-1", 3))
 		h.a.clock.Advance(time.Second)
-		h.nmiPrimary.SetDecline("4242", "201")
-
-		fleet := startFleet(t, h.a.world)
 		runUsageDue(t, fleet)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			select {
+			case <-arrived:
+				return true
+			default:
+				return false
+			}
+		}, 20*time.Second, 20*time.Millisecond, "primary has dispatched")
 
 		findUsageInvoice := func() (billing.Invoice, bool) {
 			page, lerr := invoke[*billing.ListPage[billing.Invoice]](t.Context(), h.a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: aliceID})
@@ -1149,10 +1409,58 @@ func TestPaymentFailover(t *testing.T) {
 			return billing.Invoice{}, false
 		}
 
+		usageBill, ok := findUsageInvoice()
+		require.True(t, ok)
+		sent := h.a.clock.Now().Add(-time.Minute).Truncate(time.Microsecond)
+		for n := range 8 {
+			seedInvoiceAuthorization(t, h.a.world, usageBill.ID, methods.Items[0].ID, h.pspStripe.ID, billing.RailStripe,
+				sent.Add(time.Duration(n)*time.Second), map[string]any{
+					"declined": true, "resent_1_at": sent.Add(10 * time.Second).Format(time.RFC3339Nano),
+				})
+		}
+		seedInvoiceAuthorization(t, h.a.world, usageBill.ID, methods.Items[0].ID, h.pspBackup.ID, billing.RailNMI,
+			sent.Add(15*time.Second), map[string]any{"not_dispatched": true})
+		seedInvoiceAuthorization(t, h.a.world, usageBill.ID, methods.Items[0].ID, h.pspBackup.ID, billing.RailNMI, sent, map[string]any{"released_unconfirmed": true})
+		unblock()
+		firstAllowed := sent.Add(24 * time.Hour)
 		eventually(t, func() bool {
+			c, err := readInvoiceCase(t.Context(), h.a.world, usageBill.ID.UUID())
+			return err == nil && c.next != nil && c.next.Equal(firstAllowed)
+		}, 20*time.Second, 20*time.Millisecond, "ten authorizations including the uncertain send stop this round and set the next slot")
+		require.Empty(t, h.stripe.Submitted("/v1/payment_intents"))
+		require.Equal(t, 1, saleAttemptCount(h.nmiBackup), "only the backup mandate setup reached the backup")
+
+		before := saleAttemptCount(h.nmiPrimary)
+
+		// The schedule may already be due when other uncertain sends are
+		// learned, with no decline to update it. The send fence must move it.
+		primarySent := h.a.clock.Now().Truncate(time.Microsecond)
+		h.a.clock.advanceTo(firstAllowed)
+		for range 2 {
+			seedInvoiceAuthorization(t, h.a.world, usageBill.ID, methods.Items[0].ID, h.pspBackup.ID, billing.RailNMI,
+				primarySent, map[string]any{"released_unconfirmed": true})
+		}
+		runUsageDue(t, fleet)
+		secondAllowed := firstAllowed.Add(time.Second)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			c, err := readInvoiceCase(t.Context(), h.a.world, usageBill.ID.UUID())
+			return err == nil && c.next != nil && c.next.Equal(secondAllowed)
+		}, 20*time.Second, 20*time.Millisecond, "a capped send fence defers the invoice without another decline")
+		require.Equal(t, before, saleAttemptCount(h.nmiPrimary))
+		require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
+		require.Empty(t, h.stripe.Submitted("/v1/payment_intents"))
+
+		h.a.clock.advanceTo(primarySent.Add(24 * time.Hour).Add(time.Millisecond))
+		runUsageDue(t, fleet)
+
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
 			inv, ok := findUsageInvoice()
 			return ok && inv.Status == billing.InvoicePaid
-		}, 20*time.Second, 20*time.Millisecond, "due usage invoice must cascade from nmi-primary to stripe-bt and settle")
+		}, 20*time.Second, 20*time.Millisecond, "due usage invoice cascades to Stripe in the next allowed slot")
+		require.Equal(t, before+1, saleAttemptCount(h.nmiPrimary))
+		require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
 
 		inv, ok := findUsageInvoice()
 		require.True(t, ok)
@@ -1170,17 +1478,22 @@ func TestPaymentFailover(t *testing.T) {
 		})
 		require.NoError(t, err)
 		sorted := sortedAttemptsByIndex(invAttempts.Items)
-		require.Len(t, sorted, 2)
-		require.Equal(t, h.pspPrimary.ID, sorted[0].PSPID)
-		require.Equal(t, billing.AttemptDeclined, sorted[0].Outcome)
-		require.Equal(t, h.pspStripe.ID, sorted[1].PSPID)
-		require.Equal(t, billing.AttemptApproved, sorted[1].Outcome)
-		require.NotNil(t, sorted[1].FailoverFromAttemptID)
-		require.Equal(t, sorted[0].ID, *sorted[1].FailoverFromAttemptID)
+		require.Len(t, sorted, 3)
+		for _, primary := range sorted[:2] {
+			require.Equal(t, h.pspPrimary.ID, primary.PSPID)
+			require.Equal(t, billing.AttemptDeclined, primary.Outcome)
+		}
+		require.Equal(t, h.pspStripe.ID, sorted[2].PSPID)
+		require.Equal(t, billing.AttemptApproved, sorted[2].Outcome)
+		require.NotNil(t, sorted[2].FailoverFromAttemptID)
+		require.Equal(t, sorted[1].ID, *sorted[2].FailoverFromAttemptID)
 	})
 
 	t.Run("OR-J12-S267/circuit-breaker-auto-skip-and-half-open-recovery", func(t *testing.T) {
-		h := newFailoverHarness(t)
+		h := newFailoverHarness(t, func(w *world) {
+			w.deps.Redis = criticalRedis(t)
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+		})
 		h.configureFailover(t, []string{"nmi-primary", "nmi-backup"}, &billing.PaymentFailoverSettings{
 			Enabled:         true,
 			MaxHops:         ptr(1),
@@ -1264,5 +1577,115 @@ func TestPaymentFailover(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionComplete, eighth.Status)
 		require.Equal(t, 7, primarySaleReqs, "closed breaker must route traffic back to nmi-primary")
 		require.Equal(t, 6, saleAttemptCount(h.nmiBackup))
+
+		t.Run("a-probe-taken-after-admission-cascades-to-the-healthy-backup", func(t *testing.T) {
+			breaker := internalengine.Graph(h.a.engine).Runtime.Collector.Breaker()
+			cfg := psphealth.DefaultBreakerConfig()
+			merchant, psp := h.a.alpha.MerchantID().UUID(), h.pspPrimary.ID.UUID()
+			breaker.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+			// The shared breaker deadline rounds up to a whole millisecond.
+			h.a.clock.advanceTo(breaker.Status(t.Context(), merchant, psp).OpenUntil)
+			var claimed atomic.Bool
+			var probe atomic.Uint64
+			defer func() { breaker.ReleaseProbe(merchant, psp, probe.Load()) }()
+			remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+				if site.Point == failpoint.BeforeInline && site.Kind == "card_sale" && claimed.CompareAndSwap(false, true) {
+					ok, _, token := breaker.AllowDispatch(ctx, merchant, psp, cfg, false)
+					if !ok || token == 0 {
+						return errors.New("could not take the competing half-open probe")
+					}
+					probe.Store(token)
+				}
+				return nil
+			})
+			defer remove()
+			primaryBefore, backupBefore := primarySaleReqs, saleAttemptCount(h.nmiBackup)
+			session := buyOne("breaker-lost-probe-race")
+			require.NotZero(t, probe.Load())
+			require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+			var code string
+			require.NoError(t, h.a.pool.QueryRow(t.Context(), "SELECT result_evidence->>'not_executed_code' FROM "+booksTable(h.a.world, "actions")+
+				" WHERE merchant_id=$1 AND checkout_session_id=$2 AND psp_id=$3 AND failover_hop=0", merchant, session.ID.UUID(), psp).Scan(&code))
+			require.Equal(t, intents.NonexecutionPSPUnavailable, code)
+			require.Equal(t, primaryBefore, primarySaleReqs)
+			require.Equal(t, backupBefore+1, saleAttemptCount(h.nmiBackup))
+		})
+
+		t.Run("all-open-shares-the-dispatch-probe", func(t *testing.T) {
+			set := newReplicaSet(t, h.a.world, 2, nil)
+			set.mount(t, embedded.Routes{Auth: h.a.auth.Authenticator()})
+			replica := *h.a
+			replica.server = &httptest.Server{URL: set.replicas[1].url}
+
+			breaker := internalengine.Graph(h.a.engine).Runtime.Collector.Breaker()
+			cfg := psphealth.DefaultBreakerConfig()
+			merchantID := h.a.alpha.MerchantID().UUID()
+			breaker.RecordFailure(t.Context(), merchantID, h.pspPrimary.ID.UUID(), cfg, 0, true)
+			breaker.RecordFailure(t.Context(), merchantID, h.pspBackup.ID.UUID(), cfg, 0, true)
+			h.nmiPrimary.ClearIntercepts()
+			arrived, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var count atomic.Int32
+			h.nmiPrimary.Intercept(func(r *http.Request) bool {
+				return strings.Contains(r.URL.Path, "transact.php")
+			}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+				if count.Add(1) == 1 {
+					close(arrived)
+					<-release
+				}
+				return serve(), nil
+			})
+
+			p1 := oneTimePrice(t, h.a, "all-open-first", amount("11 USD"))
+			p2 := oneTimePrice(t, h.a, "all-open-second", amount("11 USD"))
+			buy := func(a *authorityWorld, price billing.PriceID, key string, token string) (int, []byte, error) {
+				return a.doWith(t.Context(), http.DefaultClient, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+					Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(11_000_000)),
+					Payment:  &billing.PaymentParams{Token: token, PSPID: &h.pspPrimary.ID, BillingDetails: billedTo("US", "10001")},
+					Reusable: ptr(false),
+				}, map[string]string{"Idempotency-Key": key})
+			}
+			type reply struct {
+				status int
+				body   []byte
+				err    error
+			}
+			first := make(chan reply, 1)
+			token := h.vendor.collect(merchantBTTenant)
+			backupBefore := saleAttemptCount(h.nmiBackup)
+			go func() {
+				status, body, err := buy(h.a, p1, "all-open-first", token)
+				first <- reply{status, body, err}
+			}()
+			select {
+			case <-arrived:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the first checkout did not reach the recovery probe")
+			}
+
+			status, raw, err := buy(&replica, p2, "all-open-second", h.vendor.collect(merchantBTTenant))
+			require.NoError(t, err)
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			session := readCheckout(t, raw)
+			require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+			var parked string
+			require.NoError(t, h.a.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+pgx.Identifier{h.a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id=$1 AND payload->>'checkout_session_id'=$2 AND intent_type='card_sale'",
+				merchantID, session.ID.UUID().String()).Scan(&parked))
+			require.Equal(t, "PSP recovery probe unavailable", parked)
+			require.EqualValues(t, 1, count.Load(), "the second replica cannot send a second probe")
+			require.Equal(t, backupBefore, saleAttemptCount(h.nmiBackup))
+			unblock()
+			select {
+			case result := <-first:
+				require.NoError(t, result.err)
+				require.Equal(t, http.StatusCreated, result.status, string(result.body))
+				require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, result.body).Status)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the recovery probe did not finish")
+			}
+			require.Equal(t, psphealth.StateClosed, breaker.Status(t.Context(), merchantID, h.pspPrimary.ID.UUID()).State)
+		})
 	})
 }

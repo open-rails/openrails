@@ -68,6 +68,8 @@ func cycleBills(t *testing.T, w *world, id billing.SubscriptionID, due time.Time
 func TestInvoiceDunning(t *testing.T) {
 	t.Run("OR-J26-S80/a-usage-invoice-and-a-renewal-are-dunned-by-one-engine-and-collected-by-one-pass", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
+		nyLoc, err := time.LoadLocation("America/New_York")
+		require.NoError(t, err)
 		// alice also holds a weekly membership OpenRails renews on NMI.
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "engine-membership", DisplayName: "Engine membership", Entitlements: []string{"engine:member"}})
 		require.NoError(t, err)
@@ -137,7 +139,7 @@ func TestInvoiceDunning(t *testing.T) {
 		}
 
 		// The retry is declined outright: both charge one decline against the
-		// budget and schedule a smart payday retry.
+		// budget and schedule a smart retry.
 		later := *renewal.next
 		if usage.next.After(later) {
 			later = *usage.next
@@ -147,10 +149,21 @@ func TestInvoiceDunning(t *testing.T) {
 		p.core.SetIssuerCode("4242", "")
 		declined := a.clock.Now()
 		renewal, usage = pass(1, 1, "one pass retries both and both charge the decline")
-		for _, c := range []invoiceCase{renewal, usage} {
+		for _, c := range []*invoiceCase{&renewal, &usage} {
 			require.False(t, c.next.Before(declined.Add(24*time.Hour)), "smart retry must wait at least 24h")
-			require.NotNil(t, c.retryReason)
-			require.Equal(t, string(billing.DunningRetryReasonPaydayWindow), *c.retryReason)
+			require.NotNil(t, c.scheduledWindow)
+			switch {
+			case isPaydayMorning(c.next.In(nyLoc)):
+				require.Equal(t, ptr(string(billing.DunningRetryReasonPaydayWindow)), c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(payday)")
+			case c == &usage && c.next.Equal(answered.Add(48*time.Hour)):
+				// The weekly usage retry schedule reserves the last day for the second retry.
+				require.Nil(t, c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(deadline)")
+			default:
+				require.Equal(t, ptr(string(billing.DunningRetryReasonBusinessHoursShift)), c.retryReason)
+				require.Contains(t, *c.scheduledWindow, "(business_hours)")
+			}
 		}
 		subscriptionState(t, a, sub.ID, "past_due")
 
@@ -717,6 +730,7 @@ func TestInvoiceDunning(t *testing.T) {
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), *bought.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
+		method := chargedCard(t, a, sub)
 
 		a.clock.advanceTo(due)
 		// NMI 200 + ISO issuer code 19 ("re-enter transaction" / try_again_later -> Transient=true).
@@ -745,6 +759,12 @@ func TestInvoiceDunning(t *testing.T) {
 				return cerr == nil && c.transient != nil && *c.transient == stepIdx+1 && c.declines != nil && *c.declines == 0 && c.next != nil
 			}, 20*time.Second, 20*time.Millisecond, "smart issuer outage backoff step")
 
+			if stepIdx == 1 {
+				sameInstant(t, due.Add(24*time.Hour), *c.next)
+				require.Nil(t, c.retryReason)
+				a.clock.advanceTo(c.next.Add(time.Second))
+				continue
+			}
 			require.NotNil(t, c.retryReason)
 			require.Equal(t, string(billing.DunningRetryReasonIssuerOutageBackoff), *c.retryReason)
 			require.NotNil(t, c.scheduledWindow)
@@ -754,6 +774,15 @@ func TestInvoiceDunning(t *testing.T) {
 			require.GreaterOrEqual(t, gap, wantMin-time.Minute, "step %d gap %v below %v", stepIdx+1, gap, wantMin)
 			require.LessOrEqual(t, gap, wantMin+16*time.Minute, "step %d gap %v above %v+15m jitter", stepIdx+1, gap, wantMin)
 
+			if stepIdx == 0 {
+				var bill uuid.UUID
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
+					" WHERE merchant_id=$1 AND subscription_id=$2 AND period_starts_at=$3",
+					a.alpha.MerchantID().UUID(), sub.ID.UUID(), due).Scan(&bill))
+				for range 8 {
+					seedInvoiceAuthorization(t, a.world, billing.InvoiceID(bill), method, sub.PSPID, billing.RailNMI, due, map[string]any{"declined": true})
+				}
+			}
 			a.clock.advanceTo(c.next.Add(time.Second))
 		}
 

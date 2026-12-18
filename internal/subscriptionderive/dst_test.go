@@ -1152,6 +1152,7 @@ func attemptPtrEq(a, b *AttemptFact) bool {
 		reflect.DeepEqual(a.Classified, b.Classified) &&
 		a.ActionOverride == b.ActionOverride &&
 		a.RetryAfter == b.RetryAfter &&
+		a.AuthorizationRetryAt.Equal(b.AuthorizationRetryAt) &&
 		a.CustomerAttempt == b.CustomerAttempt &&
 		a.ProviderSchedule == b.ProviderSchedule &&
 		a.Terminal == b.Terminal &&

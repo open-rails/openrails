@@ -39,6 +39,7 @@ func InvoiceCollectionOperationID(merchantID, pspID, invoiceID uuid.UUID, idempo
 // payment_method_id also pins the method against custody remap while the
 // operation is unresolved.
 type InvoiceCollectionPayload struct {
+	RecoveryProbe bool `json:"recovery_probe,omitempty"`
 	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
 	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`

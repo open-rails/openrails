@@ -31,6 +31,8 @@ const (
 	EndAdviceDeferred
 	// EndHeldOutcome: a held terminal outcome is due for a fresh check.
 	EndHeldOutcome
+	// EndAuthorizationBudget: the next authorization falls outside the case.
+	EndAuthorizationBudget
 )
 
 // waitEnded reports locked's case waiting for wait with its end come.
@@ -42,7 +44,7 @@ func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait 
 // holds re-checks e's premise on the locked subscription row and returns the
 // optional cancel attribution reason (e.g. CancelIssuerDeferred).
 func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription, now time.Time) (bool, string, error) {
-	if locked.Status != models.StatusPastDue || locked.CancelAtPeriodEnd {
+	if (locked.Status != models.StatusPastDue && !(e == EndAuthorizationBudget && locked.Status == models.StatusActive)) || locked.CancelAtPeriodEnd {
 		return false, "", nil
 	}
 	switch e {
@@ -55,7 +57,7 @@ func (e DueEnd) holds(ctx context.Context, d *db.DB, locked *models.Subscription
 			return false, "", err
 		}
 		return true, CancelIssuerDeferred, nil
-	case EndHeldOutcome:
+	case EndHeldOutcome, EndAuthorizationBudget:
 		ok, err := waitEnded(ctx, d, locked, collection.WaitHeld, now)
 		return ok, "", err
 	}

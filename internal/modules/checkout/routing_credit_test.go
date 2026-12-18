@@ -1,12 +1,17 @@
 package checkout
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
@@ -101,4 +106,21 @@ func TestRailSkipReasonRecurringCreditGrant(t *testing.T) {
 	// Recurring non-credit access product: Solana and CCBill remain eligible.
 	require.Empty(t, svc.railSkipReason(recurringPrice, accessProduct, solanaTarget, solanaCfg, models.PurchaseSubscription))
 	require.Empty(t, svc.railSkipReason(ccbillRecurringPrice, accessProduct, ccbillTarget, ccbillCfg, models.PurchaseSubscription))
+}
+
+type unavailableRenewalCatalogTx struct {
+	pgx.Tx
+	err error
+}
+
+func (tx unavailableRenewalCatalogTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, tx.err
+}
+
+func TestRenewalFailoverRoutingPropagatesTransactionReadFailure(t *testing.T) {
+	ctx := merchant.WithID(t.Context(), billing.MerchantID(uuid.New()))
+	readErr := errors.New("catalog transaction read failed")
+	d := db.NewWithPgxTx(nil, unavailableRenewalCatalogTx{err: readErr})
+	_, err := renewalFailoverRoutingInput(ctx, d, uuid.New(), "USD")
+	require.ErrorIs(t, err, readErr)
 }

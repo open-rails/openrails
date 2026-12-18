@@ -109,13 +109,15 @@ func (c BreakerConfig) Normalized() BreakerConfig {
 	return c
 }
 
-// SharedStore persists open-breaker deadlines across cluster replicas.
-// *abusestate.Store implements SharedStore directly. Implementations must fail
-// open on transient backend errors.
+// SharedStore keeps breaker deadlines and exclusive recovery leases across
+// replicas. *abusestate.Store implements it directly.
 type SharedStore interface {
-	Opens(ctx context.Context, key string, now time.Time) (time.Time, bool)
-	Defer(ctx context.Context, key string, now, until time.Time)
-	Reopen(ctx context.Context, key string)
+	OpenProbeCircuit(ctx context.Context, key string, until time.Time) bool
+	CompleteProbe(ctx context.Context, key, token string, until time.Time) bool
+	AcquireProbe(ctx context.Context, key, token string, ttl time.Duration) bool
+	ReleaseProbe(ctx context.Context, key, token string)
+	ProbeBusy(ctx context.Context, key string) bool
+	ProbeDeadline(ctx context.Context, key string) (time.Time, error)
 }
 
 // BreakerSnapshot is a point-in-time view of one (merchant, PSP) circuit
@@ -190,7 +192,7 @@ type pspKey struct {
 }
 
 func (k pspKey) storeKey() string {
-	return fmt.Sprintf("psphealth:breaker:%s:%s", k.merchantID, k.pspID)
+	return fmt.Sprintf("psphealth:breaker:{%s:%s}", k.merchantID, k.pspID)
 }
 
 type windowBucket struct {
@@ -202,6 +204,7 @@ type windowBucket struct {
 type pspEntry struct {
 	state            BreakerState
 	openUntil        time.Time
+	sharedUntil      time.Time
 	consecutiveOpens int
 	probeInFlight    bool
 	probeToken       uint64
@@ -267,7 +270,7 @@ func (e *pspEntry) windowCounts(now time.Time) (successes, failures int) {
 }
 
 // Breaker manages per-(merchant, PSP) sliding-window circuit breakers with
-// single-probe half-open recovery and optional fail-open shared-store sync.
+// single-probe recovery and optional shared-store coordination.
 type Breaker struct {
 	clock        clockwork.Clock
 	shared       SharedStore
@@ -276,6 +279,7 @@ type Breaker struct {
 	probeTimeout time.Duration
 
 	nextToken atomic.Uint64
+	instance  string
 
 	mu      sync.Mutex
 	entries map[pspKey]*pspEntry
@@ -289,6 +293,7 @@ func NewBreaker(opts ...BreakerOption) *Breaker {
 		pollInterval: DefaultPollInterval,
 		opTimeout:    DefaultOpTimeout,
 		probeTimeout: DefaultProbeTimeout,
+		instance:     uuid.NewString(),
 		entries:      make(map[pspKey]*pspEntry),
 	}
 	for _, opt := range opts {
@@ -299,11 +304,9 @@ func NewBreaker(opts ...BreakerOption) *Breaker {
 	return b
 }
 
-// Allow reports whether a request may be dispatched to (merchantID, pspID).
-// When the breaker transitions from Open to HalfOpen after cooldown, exactly
-// one caller receives allowed=true with a non-zero probeToken; concurrent
-// callers while that probe is in flight receive allowed=false.
-func (b *Breaker) Allow(ctx context.Context, merchantID, pspID uuid.UUID, cfg BreakerConfig) (allowed bool, state BreakerState, probeToken uint64) {
+// AllowDispatch takes the recovery lease for the selected PSP immediately before
+// submission. An all-open selection may probe before the cooldown elapses.
+func (b *Breaker) AllowDispatch(ctx context.Context, merchantID, pspID uuid.UUID, cfg BreakerConfig, allOpen bool) (allowed bool, state BreakerState, probeToken uint64) {
 	if b == nil || !cfg.Enabled {
 		return true, StateClosed, 0
 	}
@@ -311,44 +314,64 @@ func (b *Breaker) Allow(ctx context.Context, merchantID, pspID uuid.UUID, cfg Br
 	now := b.clock.Now()
 	key := pspKey{merchantID: merchantID, pspID: pspID}
 
-	b.syncSharedIfDue(ctx, key, now, cfg.Window)
+	if !b.syncSharedIfDue(ctx, key, now, cfg.Window, true) {
+		return false, StateOpen, 0
+	}
 
 	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	e := b.getOrCreateLocked(key, now, cfg.Window)
 	e.lastTouchedAt = now
 
-	switch e.state {
-	case "", StateClosed:
+	if e.state == StateClosed || e.state == "" {
 		e.state = StateClosed
-		return true, StateClosed, 0
-
-	case StateOpen:
-		if now.Before(e.openUntil) {
-			return false, StateOpen, 0
-		}
-		tok := b.nextToken.Add(1)
-		e.state = StateHalfOpen
-		e.probeInFlight = true
-		e.probeToken = tok
-		e.probeStartedAt = now
-		e.lastTransitionAt = now
-		return true, StateHalfOpen, tok
-
-	case StateHalfOpen:
-		if e.probeInFlight && now.Sub(e.probeStartedAt) < b.probeTimeout {
+		b.mu.Unlock()
+		if b.sharedProbeBusy(ctx, key) {
 			return false, StateHalfOpen, 0
 		}
-		tok := b.nextToken.Add(1)
-		e.probeInFlight = true
-		e.probeToken = tok
-		e.probeStartedAt = now
-		return true, StateHalfOpen, tok
-
-	default:
 		return true, StateClosed, 0
 	}
+
+	if now.Before(e.openUntil) && !allOpen {
+		b.mu.Unlock()
+		return false, StateOpen, 0
+	}
+	if e.probeInFlight && now.Sub(e.probeStartedAt) < b.probeTimeout {
+		b.mu.Unlock()
+		return false, StateHalfOpen, 0
+	}
+	tok := b.nextToken.Add(1)
+	if e.state != StateHalfOpen {
+		e.lastTransitionAt = now
+	}
+	e.state, e.probeInFlight, e.probeToken, e.probeStartedAt = StateHalfOpen, true, tok, now
+	b.mu.Unlock()
+	if b.shared != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, b.opTimeout)
+		leased := b.shared.AcquireProbe(probeCtx, key.storeKey()+":probe", b.sharedProbeToken(tok), b.probeTimeout)
+		cancel()
+
+		b.mu.Lock()
+		active := e.probeToken == tok && b.clock.Now().Sub(now) < b.probeTimeout
+		b.mu.Unlock()
+		if !leased || !active {
+			b.ReleaseProbe(merchantID, pspID, tok)
+			return false, StateHalfOpen, 0
+		}
+	}
+	return true, StateHalfOpen, tok
+}
+
+func (b *Breaker) sharedProbeBusy(ctx context.Context, key pspKey) bool {
+	if b.shared == nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, b.opTimeout)
+	defer cancel()
+	return b.shared.ProbeBusy(probeCtx, key.storeKey()+":probe")
+}
+
+func (b *Breaker) sharedProbeToken(token uint64) string {
+	return fmt.Sprintf("%s:%d", b.instance, token)
 }
 
 // RecordSuccess records a healthy provider outcome. When probeToken matches the
@@ -364,9 +387,14 @@ func (b *Breaker) RecordSuccess(ctx context.Context, merchantID, pspID uuid.UUID
 	b.mu.Lock()
 	e := b.getOrCreateLocked(key, now, DefaultWindow)
 	e.lastTouchedAt = now
-	if e.state == StateHalfOpen && probeToken != 0 && probeToken == e.probeToken {
+	if probeToken != 0 && (probeToken != e.probeToken || now.Sub(e.probeStartedAt) >= b.probeTimeout) {
+		b.mu.Unlock()
+		return
+	}
+	if e.state == StateHalfOpen && probeToken != 0 {
 		e.state = StateClosed
 		e.openUntil = time.Time{}
+		e.sharedUntil = time.Time{}
 		e.consecutiveOpens = 0
 		e.probeInFlight = false
 		e.probeToken = 0
@@ -380,7 +408,7 @@ func (b *Breaker) RecordSuccess(ctx context.Context, merchantID, pspID uuid.UUID
 	b.mu.Unlock()
 
 	if reopenShared && b.shared != nil {
-		b.reopenShared(ctx, key.storeKey())
+		b.completeSharedProbe(ctx, key, probeToken, time.Time{})
 	}
 }
 
@@ -400,6 +428,10 @@ func (b *Breaker) RecordFailure(ctx context.Context, merchantID, pspID uuid.UUID
 	b.mu.Lock()
 	e := b.getOrCreateLocked(key, now, cfg.Window)
 	e.lastTouchedAt = now
+	if probeToken != 0 && (probeToken != e.probeToken || now.Sub(e.probeStartedAt) >= b.probeTimeout) {
+		b.mu.Unlock()
+		return
+	}
 	e.addSample(now, cfg.Window, true)
 
 	shouldOpen := false
@@ -417,9 +449,7 @@ func (b *Breaker) RecordFailure(ctx context.Context, merchantID, pspID uuid.UUID
 		}
 
 	case StateHalfOpen:
-		if probeToken != 0 && probeToken == e.probeToken {
-			shouldOpen = true
-		}
+		shouldOpen = probeToken != 0
 
 	case StateOpen:
 		if immediateOpen && !now.Before(e.openUntil) {
@@ -431,7 +461,17 @@ func (b *Breaker) RecordFailure(ctx context.Context, merchantID, pspID uuid.UUID
 		e.consecutiveOpens++
 		cooldown := computeCooldown(cfg.Cooldown, cfg.MaxCooldown, e.consecutiveOpens)
 		e.state = StateOpen
-		e.openUntil = now.Add(cooldown)
+		until := now.Add(cooldown)
+		if b.shared != nil {
+			ms := until.Truncate(time.Millisecond)
+			if ms.Before(until) {
+				ms = ms.Add(time.Millisecond)
+			}
+			until = ms
+		}
+		if until.After(e.openUntil) {
+			e.openUntil = until
+		}
 		e.probeInFlight = false
 		e.probeToken = 0
 		e.probeStartedAt = time.Time{}
@@ -442,8 +482,21 @@ func (b *Breaker) RecordFailure(ctx context.Context, merchantID, pspID uuid.UUID
 	}
 	b.mu.Unlock()
 
-	if !publishUntil.IsZero() && b.shared != nil {
-		b.deferShared(ctx, key.storeKey(), now, publishUntil)
+	if publishUntil.IsZero() || b.shared == nil {
+		return
+	}
+	var published bool
+	if probeToken != 0 {
+		published = b.completeSharedProbe(ctx, key, probeToken, publishUntil)
+	} else {
+		published = b.deferShared(ctx, key.storeKey(), publishUntil)
+	}
+	if published {
+		b.mu.Lock()
+		if e.openUntil.Equal(publishUntil) && e.sharedUntil.Before(publishUntil) {
+			e.sharedUntil = publishUntil
+		}
+		b.mu.Unlock()
 	}
 }
 
@@ -455,16 +508,22 @@ func (b *Breaker) ReleaseProbe(merchantID, pspID uuid.UUID, probeToken uint64) {
 	}
 	key := pspKey{merchantID: merchantID, pspID: pspID}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	e, ok := b.entries[key]
-	if !ok {
-		return
+	if e := b.entries[key]; e != nil && e.probeToken == probeToken {
+		e.probeInFlight, e.probeToken, e.probeStartedAt = false, 0, time.Time{}
+		if b.clock.Now().Before(e.openUntil) {
+			e.state = StateOpen
+		}
 	}
-	if e.state == StateHalfOpen && e.probeInFlight && e.probeToken == probeToken {
-		e.probeInFlight = false
-		e.probeToken = 0
-		e.probeStartedAt = time.Time{}
+	b.mu.Unlock()
+	if b.shared != nil {
+		b.releaseSharedProbe(key, probeToken)
 	}
+}
+
+func (b *Breaker) releaseSharedProbe(key pspKey, token uint64) {
+	ctx, cancel := context.WithTimeout(context.Background(), b.opTimeout)
+	defer cancel()
+	b.shared.ReleaseProbe(ctx, key.storeKey()+":probe", b.sharedProbeToken(token))
 }
 
 // Status returns an observability snapshot of (merchantID, pspID)'s breaker
@@ -487,15 +546,18 @@ func (b *Breaker) Status(ctx context.Context, merchantID, pspID uuid.UUID) Break
 
 	if !exists {
 		if b.shared != nil && (ctx == nil || ctx.Err() == nil) {
-			if remoteUntil, ok := b.readShared(ctx, key.storeKey(), now); ok && remoteUntil.After(now) {
+			if remoteUntil, err := b.readShared(ctx, key.storeKey()); err == nil && !remoteUntil.IsZero() {
 				snap.State = StateOpen
+				if !remoteUntil.After(now) {
+					snap.State = StateHalfOpen
+				}
 				snap.OpenUntil = remoteUntil
 			}
 		}
 		return snap
 	}
 
-	b.syncSharedIfDue(ctx, key, now, DefaultWindow)
+	b.syncSharedIfDue(ctx, key, now, DefaultWindow, false)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -509,9 +571,11 @@ func (b *Breaker) Status(ctx context.Context, merchantID, pspID uuid.UUID) Break
 		state = StateClosed
 	}
 	probeInFlight := e.probeInFlight && now.Sub(e.probeStartedAt) < b.probeTimeout
-	if state == StateOpen && !now.Before(e.openUntil) {
-		state = StateHalfOpen
-		probeInFlight = false
+	if state != StateClosed && !probeInFlight {
+		state = StateOpen
+		if !now.Before(e.openUntil) {
+			state = StateHalfOpen
+		}
 	}
 	succ, fail := e.windowCounts(now)
 	var errRate float64
@@ -532,78 +596,93 @@ func (b *Breaker) Status(ctx context.Context, merchantID, pspID uuid.UUID) Break
 	return snap
 }
 
-func (b *Breaker) syncSharedIfDue(ctx context.Context, key pspKey, now time.Time, window time.Duration) {
+func (b *Breaker) syncSharedIfDue(ctx context.Context, key pspKey, now time.Time, window time.Duration, dispatch bool) bool {
 	if b.shared == nil {
-		return
+		return true
 	}
 	if ctx != nil && ctx.Err() != nil {
-		return
+		return !dispatch
 	}
 
 	b.mu.Lock()
 	e := b.getOrCreateLocked(key, now, window)
 	cooldownJustElapsed := e.state == StateOpen && !now.Before(e.openUntil) && e.lastCheckedAt.Before(e.openUntil)
-	due := e.lastCheckedAt.IsZero() || now.Sub(e.lastCheckedAt) >= b.pollInterval || cooldownJustElapsed
+	due := dispatch || e.lastCheckedAt.IsZero() || now.Sub(e.lastCheckedAt) >= b.pollInterval || cooldownJustElapsed
 	if !due {
 		b.mu.Unlock()
-		return
+		return true
 	}
-	// Mark checked before unlocking so concurrent callers do not stampede.
 	e.lastCheckedAt = now
+	openUntil, sharedUntil := e.openUntil, e.sharedUntil
 	b.mu.Unlock()
 
-	remoteUntil, ok := b.readShared(ctx, key.storeKey(), now)
-	if !ok || !remoteUntil.After(now) {
-		return
+	remoteUntil, err := b.readShared(ctx, key.storeKey())
+	if err != nil {
+		return !dispatch
 	}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	e = b.getOrCreateLocked(key, now, window)
+	if !e.openUntil.Equal(openUntil) || !e.sharedUntil.Equal(sharedUntil) {
+		return true
+	}
+	probeInFlight := e.probeInFlight && now.Sub(e.probeStartedAt) < b.probeTimeout
+	if remoteUntil.IsZero() {
+		// A successful read without a deadline means another replica
+		// recovered a circuit we had previously observed as shared.
+		if !e.sharedUntil.IsZero() && e.openUntil.Equal(e.sharedUntil) && !probeInFlight {
+			e.state, e.openUntil, e.sharedUntil, e.consecutiveOpens = StateClosed, time.Time{}, time.Time{}, 0
+			e.lastClosedAt, e.lastTransitionAt = now, now
+			e.probeInFlight, e.probeToken, e.probeStartedAt = false, 0, time.Time{}
+			clear(e.buckets[:])
+		}
+		return true
+	}
 	if remoteUntil.After(e.openUntil) {
 		e.openUntil = remoteUntil
-		e.state = StateOpen
-		e.probeInFlight = false
-		e.probeToken = 0
-		e.probeStartedAt = time.Time{}
+		if !probeInFlight {
+			e.state = StateOpen
+		}
 		if e.consecutiveOpens == 0 {
 			e.consecutiveOpens = 1
 		}
 		e.lastOpenedAt = now
 		e.lastTransitionAt = now
 	}
-	b.mu.Unlock()
+	e.sharedUntil = remoteUntil
+	return true
 }
 
-func (b *Breaker) readShared(ctx context.Context, storeKey string, now time.Time) (time.Time, bool) {
+func (b *Breaker) readShared(ctx context.Context, storeKey string) (time.Time, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
-		return time.Time{}, false
-	}
 	rctx, cancel := context.WithTimeout(ctx, b.opTimeout)
 	defer cancel()
-	return b.shared.Opens(rctx, storeKey, now)
+	return b.shared.ProbeDeadline(rctx, storeKey)
 }
 
-func (b *Breaker) deferShared(ctx context.Context, storeKey string, now, until time.Time) {
+func (b *Breaker) deferShared(ctx context.Context, storeKey string, until time.Time) bool {
 	base := context.Background()
 	if ctx != nil {
 		base = context.WithoutCancel(ctx)
 	}
 	rctx, cancel := context.WithTimeout(base, b.opTimeout)
 	defer cancel()
-	b.shared.Defer(rctx, storeKey, now, until)
+	return b.shared.OpenProbeCircuit(rctx, storeKey, until)
 }
 
-func (b *Breaker) reopenShared(ctx context.Context, storeKey string) {
-	base := context.Background()
-	if ctx != nil {
-		base = context.WithoutCancel(ctx)
-	}
-	rctx, cancel := context.WithTimeout(base, b.opTimeout)
+func (b *Breaker) completeSharedProbe(ctx context.Context, key pspKey, token uint64, until time.Time) bool {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.opTimeout)
 	defer cancel()
-	b.shared.Reopen(rctx, storeKey)
+	return b.shared.CompleteProbe(rctx, key.storeKey(), b.sharedProbeToken(token), until)
+}
+
+// ProbeDispatchDeadline leaves time to publish the result before the lease expires.
+// Compute it before acquiring the lease so arming and fencing count against it.
+func (b *Breaker) ProbeDispatchDeadline() time.Time {
+	return time.Now().Add(b.probeTimeout - min(b.probeTimeout/2, time.Second))
 }
 
 func (b *Breaker) getOrCreateLocked(key pspKey, now time.Time, window time.Duration) *pspEntry {

@@ -83,7 +83,8 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous("read Stripe sale submission fence: " + err.Error())
 	}
-	if _, err := intents.LoadSubmissionHistory(current); err != nil {
+	history, err := intents.LoadSubmissionHistory(current)
+	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
@@ -112,22 +113,29 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 				networkTokenID = models.DerefStr(row.NetworkTokenID)
 			}
 		}
-		result, err = submitProxiedStripeEnginePayment(ctx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, p.Token, chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = submitProxiedStripeEnginePayment(providerCtx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, p.Token, chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+		cancel()
 	} else {
-		result, err = engine.CreateEnginePayment(ctx, target, params)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = engine.CreateEnginePayment(providerCtx, target, params)
+		cancel()
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
-		if psphealth.IsImmediateOpenError(err) {
-			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
+		if history.Resends != 0 {
+			return intents.Ambiguous("Stripe sale still requires readback after an unsent replay")
 		}
-		evidence := map[string]any{"request_refused": true}
+		if psphealth.IsImmediateOpenError(err) {
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), true)
+		}
+		evidence := map[string]any{"request_refused": true, "not_dispatched": true}
 		if err := store.RecordProgress(ctx, in.ID, evidence); err != nil {
 			return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("provider refused the sale request", evidence))
 	}
 	if err != nil || result.PaymentIntentID == "" {
-		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe sale outcome requires provider readback")
 	}
 	if err := store.RecordProgress(ctx, in.ID, map[string]any{stripeSaleIntentKey: result.PaymentIntentID}); err != nil {
@@ -231,6 +239,11 @@ func (h *CardSaleIntentHandler) resendLostStripeSale(ctx context.Context, in gen
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("instrument changed before resend", evidence))
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Collector.Breaker(), h.database(), in, p.RecoveryProbe)
+	if !allowed {
+		return intents.Ambiguous("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
 	first, err := intents.NewStore(h.database()).BeginLostSaleResend(ctx, in, attempt, h.Collector.now())
 	if err != nil {
 		return intents.Ambiguous("fence Stripe sale resend: " + err.Error())

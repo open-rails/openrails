@@ -45,8 +45,16 @@ func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context,
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
+	if !allowed {
+		return h.completeNotExecuted(ctx, in, p, intents.NonexecutionPSPUnavailable, probeUnavailable)
+	}
+	defer releaseProbe()
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
+		if spent, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
+			return h.budgetDeferred(ctx, in, p, spent)
+		}
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
 		}
@@ -67,13 +75,18 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	existing, found, err := engine.ReadEngineRenewal(ctx, target, params)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	existing, found, err := engine.ReadEngineRenewal(providerCtx, target, params)
+	cancel()
 	if existing.PaymentIntentID != "" {
 		if retainErr := intents.NewStore(h.DB).RetainCollectionCandidate(ctx, in, intents.CollectionCandidate{TransactionID: existing.PaymentIntentID}); retainErr != nil {
 			return intents.Ambiguous("retain existing Stripe renewal: " + retainErr.Error())
 		}
 	}
 	if err != nil {
+		if breakerProbe(ctx) != 0 {
+			recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
+		}
 		return h.unresolved(ctx, in, p, "Stripe renewal history cannot authorize a charge: "+err.Error())
 	}
 	if found {
@@ -86,7 +99,8 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if err != nil {
 		return intents.Ambiguous("read Stripe submission fence: " + err.Error())
 	}
-	if _, err := intents.LoadSubmissionHistory(current); err != nil {
+	history, err := intents.LoadSubmissionHistory(current)
+	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
@@ -111,21 +125,28 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 				networkTokenID = models.DerefStr(row.NetworkTokenID)
 			}
 		}
-		result, err = submitProxiedStripeEnginePayment(ctx, h.Resolver.Custodians, h.Resolver.Rails, h.Config, h.DB, h.Resolver.CustodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = submitProxiedStripeEnginePayment(providerCtx, h.Resolver.Custodians, h.Resolver.Rails, h.Config, h.DB, h.Resolver.CustodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+		cancel()
 	} else {
-		result, err = engine.CreateEnginePayment(ctx, target, params)
+		providerCtx, cancel := breakerProviderContext(ctx)
+		result, err = engine.CreateEnginePayment(providerCtx, target, params)
+		cancel()
 	}
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
 	}
 	if errors.Is(err, charge.ErrNotDispatched) {
+		if history.Resends != 0 {
+			return intents.Ambiguous("Stripe engine submission still requires readback after an unsent replay")
+		}
 		if psphealth.IsImmediateOpenError(err) {
-			recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), true)
+			recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), true)
 		}
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", charge.ErrNotDispatched.Error(), proof)
 	}
 	if err != nil {
-		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, consumeActionProbeToken(in.ID), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Breaker, h.DB, in.MerchantID, p.Instrument.PSPID, breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("Stripe engine submission requires receipt recovery")
 	}
 	if result.PaymentIntentID == "" {
@@ -276,6 +297,11 @@ func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.C
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Breaker, h.DB, in, p.RecoveryProbe)
+	if !allowed {
+		return intents.Ambiguous("PSP recovery probe unavailable")
+	}
+	defer releaseProbe()
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.resendSubmission(in, attempt))
 	if err != nil {
 		return h.closeChangedResend(ctx, in, p, attempt, err)

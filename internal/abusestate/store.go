@@ -50,6 +50,7 @@ type Store struct {
 
 	counts, holds, marks, values, slots *table
 
+	probeMu  sync.Mutex
 	addrMu   sync.Mutex
 	addrMAC  []byte
 	addrRead time.Time
@@ -168,6 +169,144 @@ func (s *Store) ClaimOnce(ctx context.Context, key string, ttl time.Duration) bo
 		s.fail(ctx, err)
 	}
 	return s.holds.claimOnce(key, now.Add(ttl), now)
+}
+
+// AcquireProbe takes an expiring lease. A configured Redis must grant it.
+func (s *Store) AcquireProbe(ctx context.Context, key, token string, ttl time.Duration) bool {
+	if s.rdb != nil {
+		ok, err := s.rdb.SetNX(ctx, redisKey(key), token, ttl).Result()
+		if err != nil {
+			s.fail(ctx, err)
+		}
+		return err == nil && ok
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	now := s.now()
+	return string(s.values.keep(key, []byte(token), now.Add(ttl), now)) == token
+}
+
+var releaseProbe = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+// ReleaseProbe releases only the lease the caller acquired.
+func (s *Store) ReleaseProbe(ctx context.Context, key, token string) {
+	if s.rdb != nil {
+		if err := releaseProbe.Run(ctx, s.rdb, []string{redisKey(key)}, token).Err(); err != nil {
+			s.fail(ctx, err)
+		}
+		return
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	s.values.deleteValue(key, token, s.now())
+}
+
+var openProbeCircuit = redis.NewScript(`
+local old = tonumber(redis.call('GET', KEYS[1]))
+if not old or old < tonumber(ARGV[1]) then
+  redis.call('SET', KEYS[1], ARGV[1])
+end
+return 1`)
+
+// OpenProbeCircuit keeps the deadline until a successful probe closes the
+// breaker. A replica arriving after cooldown still needs the recovery lease.
+func (s *Store) OpenProbeCircuit(ctx context.Context, key string, until time.Time) bool {
+	ms := ceilMilli(until)
+	if s.rdb != nil {
+		if err := openProbeCircuit.Run(ctx, s.rdb, []string{redisKey(key)}, ms).Err(); err != nil {
+			s.fail(ctx, err)
+			return false
+		}
+		return true
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	s.slots.extend(key, ms, breakerDeadlineExpiry, s.now())
+	return true
+}
+
+var breakerDeadlineExpiry = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+var completeProbe = redis.NewScript(`
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+local until_at = tonumber(ARGV[2])
+if until_at == 0 then
+  redis.call('DEL', KEYS[1])
+else
+  local old = tonumber(redis.call('GET', KEYS[1]))
+  if not old or old < until_at then
+    redis.call('SET', KEYS[1], ARGV[2])
+  end
+end
+redis.call('DEL', KEYS[2])
+return 1`)
+
+// CompleteProbe updates the deadline and releases the probe under the same
+// ownership check, so expired probes cannot change a newer probe's circuit.
+func (s *Store) CompleteProbe(ctx context.Context, key, token string, until time.Time) bool {
+	probe := key + ":probe"
+	var ms int64
+	if !until.IsZero() {
+		ms = ceilMilli(until)
+	}
+	if s.rdb != nil {
+		completed, err := completeProbe.Run(ctx, s.rdb, []string{redisKey(key), redisKey(probe)}, token, ms).Int()
+		if err != nil {
+			s.fail(ctx, err)
+			return false
+		}
+		return completed == 1
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if !s.values.deleteValue(probe, token, s.now()) {
+		return false
+	}
+	if until.IsZero() {
+		s.slots.remove([]string{key})
+	} else {
+		s.slots.extend(key, ms, breakerDeadlineExpiry, s.now())
+	}
+	return true
+}
+
+// ProbeDeadline reads a breaker deadline even after its cooldown. An
+// unavailable Redis cannot say whether the breaker is safe to dispatch.
+func (s *Store) ProbeDeadline(ctx context.Context, key string) (time.Time, error) {
+	if s.rdb != nil {
+		value, err := s.rdb.Get(ctx, redisKey(key)).Int64()
+		if errors.Is(err, redis.Nil) {
+			return time.Time{}, nil
+		}
+		if err != nil {
+			s.fail(ctx, err)
+			return time.Time{}, err
+		}
+		return time.UnixMilli(value).UTC(), nil
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if value, ok := s.slots.held(key, time.Time{}.UnixMilli(), s.now()); ok {
+		return time.UnixMilli(value).UTC(), nil
+	}
+	return time.Time{}, nil
+}
+
+func (s *Store) ProbeBusy(ctx context.Context, key string) bool {
+	if s.rdb != nil {
+		n, err := s.rdb.Exists(ctx, redisKey(key)).Result()
+		if err != nil {
+			s.fail(ctx, err)
+		}
+		return err != nil || n != 0
+	}
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	return s.values.left(key, s.now()) > 0
 }
 
 // Held is how long key is still held; zero when it is not.

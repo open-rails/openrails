@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,8 +36,7 @@ type failoverSkippedPSP struct {
 type saleFailoverCtxKey struct{}
 
 type saleFailoverCtx struct {
-	request     context.Context
-	probeTokens map[uuid.UUID]uint64
+	request context.Context
 }
 
 func withSaleFailoverCtx(ctx context.Context, fc saleFailoverCtx) context.Context {
@@ -53,34 +51,52 @@ func saleFailoverCtxFrom(ctx context.Context) (saleFailoverCtx, bool) {
 	return v, ok
 }
 
-// actionProbeTokens tracks in-process Half-Open breaker probe tokens acquired
-// at admission for async River actions so completion closes or re-opens the
-// exact probe without leaking the single probe slot.
-var actionProbeTokens sync.Map // map[uuid.UUID]uint64
+const probeUnavailable = "PSP recovery probe unavailable"
 
-func rememberActionProbeToken(actionID uuid.UUID, tok uint64) {
-	if actionID == uuid.Nil || tok == 0 {
-		return
-	}
-	actionProbeTokens.Store(actionID, tok)
+var errNoPSPFailover = errors.New(probeUnavailable)
+
+type breakerProbeKey struct{}
+
+type dispatchProbe struct {
+	token    uint64
+	deadline time.Time
+	config   psphealth.BreakerConfig
 }
 
-func consumeActionProbeToken(actionID uuid.UUID) uint64 {
-	if actionID == uuid.Nil {
-		return 0
+func breakerProbe(ctx context.Context) uint64 {
+	probe, _ := ctx.Value(breakerProbeKey{}).(dispatchProbe)
+	return probe.token
+}
+
+func breakerProviderContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if probe, ok := ctx.Value(breakerProbeKey{}).(dispatchProbe); ok {
+		return context.WithDeadline(ctx, probe.deadline)
 	}
-	v, ok := actionProbeTokens.LoadAndDelete(actionID)
-	if !ok {
-		return 0
+	return ctx, func() {}
+}
+
+func beginBreakerDispatch(ctx context.Context, b *psphealth.Breaker, d *db.DB, in gen.BillingAction, recovery bool) (context.Context, func(), bool) {
+	if b == nil || in.FailoverGroupID == nil || breakerProbe(ctx) != 0 {
+		return ctx, func() {}, true
 	}
-	tok, _ := v.(uint64)
-	return tok
+	psp := *in.PspID
+	cfg, err := failoverBreakerConfig(ctx, d)
+	if err != nil {
+		return ctx, func() {}, false
+	}
+	deadline := b.ProbeDispatchDeadline()
+	allowed, _, token := b.AllowDispatch(ctx, in.MerchantID, psp, cfg, recovery)
+	if token == 0 {
+		return ctx, func() {}, allowed
+	}
+	return context.WithValue(ctx, breakerProbeKey{}, dispatchProbe{token, deadline, cfg}), func() {
+		b.ReleaseProbe(in.MerchantID, psp, token)
+	}, true
 }
 
 type citFailoverCandidate struct {
-	Option     InvoiceOption
-	ProbeToken uint64
-	FailSafe   bool
+	Option   InvoiceOption
+	FailSafe bool
 }
 
 type citFailoverPlan struct {
@@ -89,27 +105,12 @@ type citFailoverPlan struct {
 	skipped    []failoverSkippedPSP
 }
 
-func (p *citFailoverPlan) releaseUnusedProbes(breaker *psphealth.Breaker, merchantID uuid.UUID, startIdx int) {
-	if p == nil || breaker == nil {
-		return
-	}
-	for i := startIdx; i < len(p.candidates); i++ {
-		if tok := p.candidates[i].ProbeToken; tok != 0 {
-			breaker.ReleaseProbe(merchantID, p.candidates[i].Option.PSPID, tok)
-			p.candidates[i].ProbeToken = 0
-		}
-	}
-}
-
-func failoverBreakerConfig(ctx context.Context, d *db.DB) psphealth.BreakerConfig {
-	if d == nil {
-		return psphealth.BreakerConfig{}
-	}
+func failoverBreakerConfig(ctx context.Context, d *db.DB) (psphealth.BreakerConfig, error) {
 	conf, _, err := merchantconfig.NewStore(d).Get(ctx)
 	if err != nil {
-		return psphealth.BreakerConfig{}
+		return psphealth.BreakerConfig{}, err
 	}
-	return merchantconfig.BreakerConfigOf(conf.PaymentFailover)
+	return merchantconfig.BreakerConfigOf(conf.PaymentFailover), nil
 }
 
 func loadPaymentFailoverConfig(ctx context.Context, d *db.DB) *models.PaymentFailoverConfiguration {
@@ -134,8 +135,12 @@ func recordBreakerFailure(ctx context.Context, breaker *psphealth.Breaker, d *db
 	if breaker == nil || merchantID == uuid.Nil || pspID == uuid.Nil {
 		return
 	}
-	cfg := failoverBreakerConfig(ctx, d)
-	if !cfg.Enabled {
+	if probe, ok := ctx.Value(breakerProbeKey{}).(dispatchProbe); ok {
+		breaker.RecordFailure(ctx, merchantID, pspID, probe.config, probeToken, immediateOpen)
+		return
+	}
+	cfg, err := failoverBreakerConfig(ctx, d)
+	if err != nil || !cfg.Enabled {
 		return
 	}
 	breaker.RecordFailure(ctx, merchantID, pspID, cfg, probeToken, immediateOpen)
@@ -231,7 +236,7 @@ func canCascadeSaleEvidence(rail string, evidence map[string]any, policy decline
 	}
 	if evidence["not_executed"] == true {
 		code := evidenceText(evidence, "not_executed_code")
-		if code == "not_dispatched" {
+		if code == "not_dispatched" || code == intents.NonexecutionPSPUnavailable {
 			return true, billing.AttemptCertaintyPreDispatchRefused
 		}
 		return false, billing.AttemptCertaintyUnknown
@@ -267,8 +272,15 @@ func (h *CardSaleIntentHandler) admitSaleFailover(ctx context.Context, d *db.DB,
 	if cascade, _ := canCascadeSaleEvidence(prev.Rail, evidence, merchantconfig.FailoverPolicyOf(fc)); !cascade {
 		return false, nil
 	}
+	if !p.NewCard && !p.ZeroVerify() {
+		retryAt, err := authorizationRetryAt(ctx, d.Gen(ctx), prev.MerchantID, p.InvoiceID, p.PaymentMethodID, uuid.Nil, now)
+		if err != nil || !retryAt.IsZero() {
+			return false, err
+		}
+	}
 	route := p.FailoverRoutes[0]
 	p.FailoverRoutes = p.FailoverRoutes[1:]
+	p.RecoveryProbe = false
 	p.Provider, p.PSP = route.Rail, route.PSP
 	p.PaymentID = uuidutil.NewV7()
 	p.AcceptedAt = now.UTC().Truncate(time.Microsecond)
@@ -463,15 +475,11 @@ func (s *Collector) resolveCITFailoverPlan(
 	outCands := make([]citFailoverCandidate, 0, min(len(filtered.Healthy), maxCands))
 	for i, hc := range filtered.Healthy {
 		if i >= maxCands {
-			if hc.ProbeToken != 0 && s.deps.breaker != nil {
-				s.deps.breaker.ReleaseProbe(mid.UUID(), hc.PSPID, hc.ProbeToken)
-			}
 			continue
 		}
 		outCands = append(outCands, citFailoverCandidate{
-			Option:     optLookup[hc.PSPID],
-			ProbeToken: hc.ProbeToken,
-			FailSafe:   hc.FailSafe,
+			Option:   optLookup[hc.PSPID],
+			FailSafe: hc.FailSafe,
 		})
 	}
 	return citFailoverPlan{
@@ -548,8 +556,8 @@ type mitFailoverCandidate struct {
 	Rail                 string
 	Mandate              *charge.Mandate
 	NetworkTransactionID string
-	ProbeToken           uint64
-	FailSafe             bool
+
+	FailSafe bool
 }
 
 // resolveMITFailoverCandidates resolves ordered healthy MIT-eligible backup
@@ -686,7 +694,6 @@ func resolveMITFailoverCandidates(
 			Rail:                 hc.Rail,
 			Mandate:              dec.Mandate,
 			NetworkTransactionID: dec.NetworkTransactionID,
-			ProbeToken:           hc.ProbeToken,
 			FailSafe:             hc.FailSafe,
 		})
 	}
@@ -767,11 +774,10 @@ func resolveCITInvoiceFailoverCandidates(
 	out := make([]mitFailoverCandidate, 0, len(filtered.Healthy))
 	for _, hc := range filtered.Healthy {
 		out = append(out, mitFailoverCandidate{
-			PSPID:      hc.PSPID,
-			Key:        hc.Key,
-			Rail:       hc.Rail,
-			ProbeToken: hc.ProbeToken,
-			FailSafe:   hc.FailSafe,
+			PSPID:    hc.PSPID,
+			Key:      hc.Key,
+			Rail:     hc.Rail,
+			FailSafe: hc.FailSafe,
 		})
 	}
 	return out, skipped, nil
@@ -828,16 +834,6 @@ func advanceActionPayable(ctx context.Context, q *gen.Queries, merchantID uuid.U
 		return invoices.ErrNotPayable
 	}
 	return err
-}
-
-func probeTokenForSale(ctx context.Context, pspID uuid.UUID) uint64 {
-	fc, ok := saleFailoverCtxFrom(ctx)
-	if !ok {
-		return 0
-	}
-	token := fc.probeTokens[pspID]
-	delete(fc.probeTokens, pspID)
-	return token
 }
 
 // recordSaleSkippedEvidence attaches pre-dispatch skipped PSP metadata onto

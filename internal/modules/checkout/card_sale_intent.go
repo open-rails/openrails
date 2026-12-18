@@ -125,7 +125,6 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	var directCard *cardguard.Card
 	if p.DirectCard {
 		directCard = cardguard.CardFrom(ctx)
-		defer directCard.Zero()
 		if !config.DirectCardEnabled(h.Collector.deps.effectiveConfig()) {
 			return h.complete(ctx, in, nil, intents.TerminalWithEvidence(payments.ErrDirectCardNotEnabled.Error(), map[string]any{"not_executed": true}))
 		}
@@ -212,6 +211,11 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			return intents.Parked("custodian custody cannot be armed: " + err.Error())
 		}
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Collector.Breaker(), h.database(), in, p.RecoveryProbe)
+	if !allowed {
+		return h.skipUnavailableSalePSP(ctx, in, p)
+	}
+	defer releaseProbe()
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
 		return outcome
 	}
@@ -253,23 +257,29 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			saleParams.Billing = newCardVault(p.Billing)
 		}
 	}
-	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
+	providerCtx, cancel := breakerProviderContext(ctx)
+	response, callErr := checkoutRail.SubmitCardSale(providerCtx, target, saleParams)
+	cancel()
 	if callErr != nil {
 		if errors.Is(callErr, rails.ErrCredentialsRejected) && !rails.RequiresVerification(callErr) {
-			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), true)
 			return h.saleCredentialsRefused(ctx, in, p)
 		}
 		duplicate := errors.Is(callErr, rails.ErrDuplicateTransaction)
 		if !duplicate && !errors.Is(callErr, rails.ErrSaleRefused) && rails.RequiresVerification(callErr) {
-			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(callErr))
+			recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(callErr))
 			return intents.Ambiguous("sale outcome requires provider verification")
 		}
 		var refusal *rails.CardRefusal
 		evidence := map[string]any{"request_refused": true}
+		if errors.Is(callErr, charge.ErrNotDispatched) {
+			evidence["not_dispatched"] = true
+		}
 		reason := "provider refused the sale request"
 		if duplicate {
 			// NMI's duplicate check refused this unique order unprocessed.
 			evidence["duplicate_refused"] = true
+			evidence["not_dispatched"] = true
 			evidence["failure_code"] = string(billing.CodePaymentDuplicateRefused)
 			reason = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged"
 		} else if errors.As(callErr, &refusal) {
@@ -277,7 +287,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			attachCardRefusalAdvice(evidence, refusal)
 			reason = "sale declined"
 			if errors.Is(callErr, rails.ErrSaleRefused) {
-				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
+				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "not_dispatched": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
 				attachCardRefusalAdvice(evidence, refusal)
 				reason = "provider refused the sale request"
 				if !p.NewCard && checkoutRail.VaultGone(ctx, target, refusal, p.Instrument.RailCustomerRef) {
@@ -354,6 +364,15 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	return h.collect(ctx, in, response.TransactionID)
 }
 
+func (h *CardSaleIntentHandler) skipUnavailableSalePSP(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) intents.Outcome {
+	if len(p.FailoverRoutes) == 0 {
+		return intents.Parked(probeUnavailable)
+	}
+	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(probeUnavailable, map[string]any{
+		"not_executed": true, "not_executed_code": intents.NonexecutionPSPUnavailable,
+	}))
+}
+
 func (h *CardSaleIntentHandler) saleCredentialsRefused(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) intents.Outcome {
 	const reason = "NMI sale refused credentials"
 	if !p.NewCard {
@@ -369,8 +388,10 @@ func (h *CardSaleIntentHandler) saleCredentialsRefused(ctx context.Context, in g
 // through the custodian's NMI proxy: the customer-present storing charge of the
 // subscription the invoice opens.
 func (h *CardSaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, proxy *proxyChargeBridge, minor moneyutil.Cents) intents.Outcome {
-	result, refusal, err := proxy.ChargeInitialRecurring(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
+	providerCtx, cancel := breakerProviderContext(ctx)
+	result, refusal, err := proxy.ChargeInitialRecurring(providerCtx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
+	cancel()
 	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
@@ -381,8 +402,10 @@ func (h *CardSaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen
 	if p.Token == "" {
 		source.MethodRef = p.Instrument.RailMethodRef
 	}
-	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
+	providerCtx, cancel := breakerProviderContext(ctx)
+	result, refusal, err := proxy.WithSource(source).Sale(providerCtx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
+	cancel()
 	return h.proxyOutcome(ctx, in, p, result, refusal, err)
 }
 
@@ -390,17 +413,17 @@ func (h *CardSaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen
 // reached the gateway, declined there, or charged.
 func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, result charge.Result, refusal *rails.CardRefusal, err error) intents.Outcome {
 	if errors.Is(err, charge.ErrNotDispatched) && errors.Is(err, rails.ErrCredentialsRejected) {
-		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), true)
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), true)
 		return h.saleCredentialsRefused(ctx, in, p)
 	}
 	var evidence map[string]any
 	reason := "sale declined"
 	switch {
 	case errors.Is(err, charge.ErrNotDispatched):
-		evidence, reason = map[string]any{"request_refused": true}, "the custodian refused the sale before sending it"
+		evidence, reason = map[string]any{"request_refused": true, "not_dispatched": true}, "the custodian refused the sale before sending it"
 	case errors.Is(err, rails.ErrDuplicateTransaction):
 		// The gateway refused this unique order without processing it.
-		evidence = map[string]any{"request_refused": true, "duplicate_refused": true, "failure_code": string(billing.CodePaymentDuplicateRefused)}
+		evidence = map[string]any{"request_refused": true, "duplicate_refused": true, "not_dispatched": true, "failure_code": string(billing.CodePaymentDuplicateRefused)}
 		reason = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged"
 	case errors.Is(err, rails.ErrSaleRefused):
 		errors.As(err, &refusal)
@@ -409,7 +432,7 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 		evidence = map[string]any{"declined": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code, "avs_response": refusal.AVS, "cvv_response": refusal.CVV, "decline_transaction_id": refusal.TransactionID}
 		attachCardRefusalAdvice(evidence, refusal)
 		if errors.Is(err, rails.ErrSaleRefused) {
-			evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
+			evidence = map[string]any{"request_refused": true, "gateway_refused": true, "not_dispatched": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
 			attachCardRefusalAdvice(evidence, refusal)
 			reason = "provider refused the sale request"
 		}
@@ -423,7 +446,7 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 			}
 		}
 	case err != nil:
-		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)), psphealth.IsImmediateOpenError(err))
+		recordBreakerFailure(ctx, h.Collector.Breaker(), h.database(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx), psphealth.IsImmediateOpenError(err))
 		return intents.Ambiguous("sale outcome requires provider verification")
 	case result.TransactionID == "" || result.Declined:
 		return intents.Ambiguous("sale response has no transaction candidate")
@@ -473,14 +496,37 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 	}
 	// The submission time starts receipt observation and Stripe idempotency
 	// retention tracking. Written before the fence, so a fenced sale carries it.
-	store := intents.NewStore(h.database())
-	if err := store.RequireClaim(ctx, in.ID); err != nil {
-		return intents.Ambiguous(err.Error()), false
+	var submitted bool
+	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := h.database().NewWithPgxTx(tx)
+		budgeted := p.InvoiceID != uuid.Nil && !p.NewCard && !p.ZeroVerify()
+		q := d.Gen(ctx)
+		if budgeted {
+			customer, err := uuid.Parse(p.UserID)
+			if err != nil {
+				return err
+			}
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: customer}); err != nil {
+				return err
+			}
+			if _, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID}); err != nil {
+				return err
+			}
+		}
+		store := intents.NewStore(d)
+		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		var err error
+		submitted, err = store.RecordProgressIfAbsent(ctx, in.ID, "sale_submitted", true)
+		if err != nil || !submitted || !budgeted {
+			return err
+		}
+		return checkAuthorizationBudget(ctx, q, in, p.InvoiceID, p.PaymentMethodID, h.Collector.now())
+	})
+	if _, ok := errors.AsType[*authorizationBudgetSpent](err); ok {
+		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true})), false
 	}
-	if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
-	}
-	submitted, err := store.RecordProgressIfAbsent(ctx, in.ID, "sale_submitted", true)
 	if err != nil {
 		return intents.Ambiguous("cannot retain sale submission fence: " + err.Error()), false
 	}
@@ -527,6 +573,11 @@ func (h *CardSaleIntentHandler) executeStripeSale(ctx context.Context, in gen.Bi
 			}
 		}
 	}
+	ctx, releaseProbe, allowed := beginBreakerDispatch(ctx, h.Collector.Breaker(), h.database(), in, p.RecoveryProbe)
+	if !allowed {
+		return h.skipUnavailableSalePSP(ctx, in, p)
+	}
+	defer releaseProbe()
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
 		return outcome
 	}
@@ -1056,6 +1107,9 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil
 	})
+	if errors.Is(err, errNoPSPFailover) {
+		return intents.Parked(probeUnavailable)
+	}
 	if err != nil {
 		return intents.Ambiguous("sale receipt retained; local completion pending: " + err.Error())
 	}
@@ -1068,7 +1122,7 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		}
 	}
 	if answerPending {
-		recordBreakerSuccess(ctx, h.Collector.Breaker(), in.MerchantID, uuidOf(in.PspID), probeTokenForSale(ctx, uuidOf(in.PspID)))
+		recordBreakerSuccess(ctx, h.Collector.Breaker(), in.MerchantID, uuidOf(in.PspID), breakerProbe(ctx))
 		return intents.Ambiguous("sale booked from NMI's approval; its read-back is pending")
 	}
 	h.recordSaleBreakerOutcome(ctx, in, outcome)
@@ -1077,7 +1131,7 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 
 func (h *CardSaleIntentHandler) recordSaleBreakerOutcome(ctx context.Context, in gen.BillingAction, outcome intents.Outcome) {
 	pspID := uuidOf(in.PspID)
-	tok := probeTokenForSale(ctx, pspID)
+	tok := breakerProbe(ctx)
 	switch outcome.Class {
 	case intents.OutcomeSucceeded:
 		recordBreakerSuccess(ctx, h.Collector.Breaker(), in.MerchantID, pspID, tok)
@@ -1123,7 +1177,7 @@ func newCardVault(b *payments.NewCardBilling) *rails.CardVaultBilling {
 // nmiSaleDeclineEvidence is a sale's refusal as NMI's order search shows it.
 func nmiSaleDeclineEvidence(order rails.OrderAttempts) map[string]any {
 	if order.DeclineIsSaleRefusal {
-		return map[string]any{"request_refused": true, "gateway_refused": true, "response_code": order.DeclineCode, "localization_id": decline.NMILocalizationID(order.DeclineCode)}
+		return map[string]any{"request_refused": true, "gateway_refused": true, "not_dispatched": true, "response_code": order.DeclineCode, "localization_id": decline.NMILocalizationID(order.DeclineCode)}
 	}
 	return map[string]any{"declined": true, "response_code": order.DeclineCode, "localization_id": decline.NMILocalizationID(order.DeclineCode), "decline_transaction_id": order.DeclineTransactionID, "card_brand": order.DeclineCardBrand, "card_last4": order.DeclineCardLast4}
 }

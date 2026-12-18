@@ -129,3 +129,37 @@ func TestDeferAndOpensFailOpenOnRedisErrorAndIgnorePast(t *testing.T) {
 		t.Fatalf("Opens after monotonic fallback Defer = %v, %v; want %v, true", got, ok, longUntil)
 	}
 }
+
+func TestExpiredProbeCannotCompleteNewOwnersCircuit(t *testing.T) {
+	s := New(slog.New(slog.DiscardHandler), nil)
+	ctx := t.Context()
+	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return now })
+	const circuit = "psphealth:breaker:{merchant:psp}"
+
+	s.OpenProbeCircuit(ctx, circuit, now.Add(time.Minute))
+	if !s.AcquireProbe(ctx, circuit+":probe", "old", time.Minute) {
+		t.Fatal("initial probe was refused")
+	}
+	now = now.Add(time.Hour)
+	deadline, err := s.ProbeDeadline(ctx, circuit)
+	if err != nil || !deadline.Equal(now.Add(-59*time.Minute)) {
+		t.Fatalf("cold replica lost the half-open circuit: %v, %v", deadline, err)
+	}
+	if !s.AcquireProbe(ctx, circuit+":probe", "new", time.Minute) {
+		t.Fatal("expired probe prevented recovery")
+	}
+	s.CompleteProbe(ctx, circuit, "old", time.Time{})
+	if !s.ProbeBusy(ctx, circuit+":probe") {
+		t.Fatal("expired probe released the current owner's lease")
+	}
+	deadline, err = s.ProbeDeadline(ctx, circuit)
+	if err != nil || deadline.IsZero() {
+		t.Fatalf("expired probe closed the circuit: %v, %v", deadline, err)
+	}
+	s.CompleteProbe(ctx, circuit, "new", time.Time{})
+	deadline, err = s.ProbeDeadline(ctx, circuit)
+	if err != nil || !deadline.IsZero() || s.ProbeBusy(ctx, circuit+":probe") {
+		t.Fatalf("current owner did not complete recovery: %v, %v", deadline, err)
+	}
+}

@@ -3,6 +3,7 @@ package subscriptionderive
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -652,4 +653,18 @@ func TestShadowSynthesizeMissingFacts_ReasonOnlyCancelDoesNotReviveEndedSub(t *t
 	require.True(t, d2.CanceledAt.UTC().Equal(chargebackAt), "expected chargeback canceled_at %s, got %s", chargebackAt, d2.CanceledAt.UTC())
 	require.NotNil(t, d2.EndedAt)
 	require.True(t, d2.EndedAt.UTC().Equal(endedAt), "expected ended_at preserved at %s, got %s", endedAt, d2.EndedAt.UTC())
+}
+
+func TestShadowDecodeActionsNormalizesAuthorizationInstants(t *testing.T) {
+	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	local := time.FixedZone("UTC+01", 3600)
+	row := gen.ListSubscriptionActionsForDerivationRow{
+		AuthorizationDueAt: at, AuthorizationDeferredAt: at.Add(time.Hour), AuthorizationRetryAt: at.Add(24 * time.Hour),
+	}
+	utc := shadowDecodeActions([]gen.ListSubscriptionActionsForDerivationRow{row})
+	row.AuthorizationDueAt = row.AuthorizationDueAt.In(local)
+	row.AuthorizationDeferredAt = row.AuthorizationDeferredAt.In(local)
+	row.AuthorizationRetryAt = row.AuthorizationRetryAt.In(local)
+	localActions := shadowDecodeActions([]gen.ListSubscriptionActionsForDerivationRow{row})
+	require.True(t, reflect.DeepEqual(utc, localActions))
 }

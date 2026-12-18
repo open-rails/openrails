@@ -53,7 +53,7 @@ func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d
 	}
 	// The re-send is its renewal invoice's next attempt; no dunning case opens.
 	c, ok, err := LockCase(ctx, d, sub)
-	if err != nil || !ok {
+	if err != nil || !ok || c.Wait == collection.WaitPaymentMethod {
 		return err
 	}
 	at := retryAt.UTC()

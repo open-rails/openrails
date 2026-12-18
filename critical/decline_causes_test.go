@@ -234,7 +234,7 @@ func TestDeclineCauses(t *testing.T) {
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
 			require.Equal(t, "retry", rebill.Action)
 			// Four days is past the weekly case's window (two days and a day's
-			// slack): the retry runs at the advised time all the same.
+			// slack): the retry still runs once the advice allows it.
 			dunned := subscriptionState(t, a, sub.ID, "past_due")
 			require.NotNil(t, dunned.Dunning)
 			require.NotNil(t, dunned.Dunning.NextRetryAt)

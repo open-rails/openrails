@@ -671,7 +671,6 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		return InvoiceCharge{}, err
 	}
 	plan := s.resolveCITFailoverPlan(ctx, document, in, src.options, *src.chosen, src.card, src.savedMethod)
-	defer plan.releaseUnusedProbes(s.deps.breaker, mid.UUID(), 0)
 
 	hop0Opt := plan.candidates[0].Option
 	target, err := s.resolveRailTargetForPSP(ctx, hop0Opt.Rail, hop0Opt.PSPID)
@@ -692,19 +691,7 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 	if in.Card != nil && in.Card.Card != nil {
 		execBaseCtx = cardguard.WithCard(ctx, in.Card.Card)
 	}
-	probes := make(map[uuid.UUID]uint64)
-	useProbe := func(pspID uuid.UUID) {
-		for i := range plan.candidates {
-			candidate := &plan.candidates[i]
-			if candidate.Option.PSPID == pspID && candidate.ProbeToken != 0 {
-				probes[pspID] = candidate.ProbeToken
-				candidate.ProbeToken = 0
-				break
-			}
-		}
-	}
-	execCtx := withSaleFailoverCtx(execBaseCtx, saleFailoverCtx{request: ctx, probeTokens: probes})
-	useProbe(hop0Opt.PSPID)
+	execCtx := withSaleFailoverCtx(execBaseCtx, saleFailoverCtx{request: ctx})
 	intent, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(intent), owns)
 	if err != nil {
 		return InvoiceCharge{}, err
@@ -717,7 +704,6 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		if next.ID == intent.ID {
 			break
 		}
-		useProbe(*next.PspID)
 		intent, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(next), ownsHop(next.ID))
 		if err != nil {
 			return InvoiceCharge{}, err
@@ -952,6 +938,7 @@ func (s *Collector) enqueueCardSale(
 		if err != nil {
 			return err
 		}
+		payload.RecoveryProbe = plan.candidates[0].FailSafe
 		for _, candidate := range plan.candidates[1:] {
 			payload.FailoverRoutes = append(payload.FailoverRoutes, payments.SaleFailoverRoute{
 				PSPID: candidate.Option.PSPID, PSP: candidate.Option.PSPKey, Rail: candidate.Option.Rail,
@@ -1614,6 +1601,9 @@ func (h *CardSaleIntentHandler) completeSaleRefusal(ctx context.Context, d *db.D
 	}
 	if intermediate {
 		return nil
+	}
+	if evidenceText(evidence, "not_executed_code") == intents.NonexecutionPSPUnavailable {
+		return errNoPSPFailover
 	}
 	failure := invoiceFailure(in.Rail, evidence)
 	if p.CheckoutSessionID != uuid.Nil {

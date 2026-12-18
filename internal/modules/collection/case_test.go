@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 )
@@ -47,8 +49,8 @@ func TestSubHourUsageInvoiceCycleHoursAndDecline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("10m usage invoice Decline: unexpected error %v", err)
 	}
-	if d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || d.Case.NextAttemptAt.Before(end.Add(24*time.Hour)) || d.Case.RetryReason != "payday_window" {
-		t.Fatalf("10m usage invoice Decline = %+v, want smart payday Retry >= +24h", d)
+	if d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || d.Case.NextAttemptAt.Before(end.Add(24*time.Hour)) || d.Case.RetryReason != "business_hours_shift" {
+		t.Fatalf("10m usage invoice Decline = %+v, want smart business_hours_shift Retry >= +24h", d)
 	}
 
 	// Absent period (merchant invoice) still defaults to MonthlyCycleHours.
@@ -149,4 +151,41 @@ func TestDeriveDunningState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthorizationRetryAt(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var sends []time.Time
+	for i := range 10 {
+		sends = append(sends, at.Add(time.Duration(i)*time.Minute))
+	}
+	require.True(t, AuthorizationRetryAt(sends[:9], at.Add(time.Hour)).IsZero())
+	require.True(t, AuthorizationRetryAt(sends, at.Add(time.Hour)).Equal(at.Add(24*time.Hour)))
+	require.True(t, AuthorizationRetryAt(sends, at.Add(24*time.Hour)).IsZero())
+
+	sends = nil
+	for i := range 16 {
+		sends = append(sends, at.Add(time.Duration(i)*24*time.Hour))
+	}
+	require.True(t, AuthorizationRetryAt(sends[:15], sends[15]).IsZero(), "Visa exempts the first authorization")
+	firstAllowed := sends[1].Add(30 * 24 * time.Hour)
+	require.True(t, AuthorizationRetryAt(sends, sends[15]).Equal(firstAllowed))
+	require.True(t, AuthorizationRetryAt(sends, firstAllowed).IsZero())
+}
+
+func TestAuthorizationLimitExhaustsOnlyOutsideCase(t *testing.T) {
+	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	next := due.Add(time.Hour)
+	c := Case{Due: due, PeriodStart: due, PeriodEnd: due.Add(30 * 24 * time.Hour), Renewal: true, NextAttemptAt: &next, TransientDeclines: 1}
+	until := due.Add(24 * time.Hour)
+	exhausted, err := c.LimitAuthorizationRetry(DefaultPolicy, until)
+	require.NoError(t, err)
+	require.False(t, exhausted)
+	require.True(t, c.NextAttemptAt.Equal(until))
+	exhausted, err = c.LimitAuthorizationRetry(DefaultPolicy, c.PeriodEnd)
+	require.NoError(t, err)
+	require.True(t, exhausted)
+	require.Nil(t, c.NextAttemptAt)
+	require.Equal(t, 1, c.TransientDeclines)
+	require.Zero(t, c.Declines)
 }

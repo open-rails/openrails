@@ -39,6 +39,9 @@ func BaseFailoverIdempotencyKey(key string, hop int16) (string, bool) {
 	return strings.TrimSuffix(key, suffix), true
 }
 
+// NonexecutionPSPUnavailable identifies an action skipped before its send fence.
+const NonexecutionPSPUnavailable = "psp_unavailable"
+
 // ActionFailureCertainty determines how certain a failed action is to have NOT
 // moved money. Only AttemptCertaintyDefinitive and
 // AttemptCertaintyPreDispatchRefused may ever authorize a failover hop.
@@ -67,7 +70,7 @@ func ActionFailureCertainty(in gen.BillingAction) billing.AttemptCertainty {
 		if code == "not_dispatched" {
 			return billing.AttemptCertaintyPreDispatchRefused
 		}
-		if code == "not_executed" && EvidenceString(in, "submitted_at") == "" {
+		if (code == "not_executed" || code == NonexecutionPSPUnavailable) && EvidenceString(in, "submitted_at") == "" {
 			return billing.AttemptCertaintyPreDispatchRefused
 		}
 		if _, proved, err := LoadCollectionNonexecution(in); err == nil && proved && code == "not_dispatched" {

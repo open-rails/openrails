@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -135,6 +136,9 @@ func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, param
 		saleParams.SaveCard = &vault
 	}
 	sale, err := client.RunSale(ctx, saleParams)
+	if errors.Is(err, nmiint.ErrNotDispatched) {
+		return rails.CardSaleResult{}, errors.Join(charge.ErrNotDispatched, err)
+	}
 	if err != nil {
 		return rails.CardSaleResult{}, err
 	}

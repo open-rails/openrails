@@ -147,11 +147,12 @@ func preservedCollectionEvidenceKeys(intentType string) []string {
 		return []string{
 			rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey,
 			"submitted_at", SubmittedDBAtKey, "cancel_revoked_access_at",
+			"authorization_retry_at", "authorization_deferred_at", resentKey(1),
 			qualifiedCollectionNonexecutionKey, collectionCandidateKey,
 		}
 	case TypeInvoiceCollection:
 		return []string{
-			"submitted_at", SubmittedDBAtKey, stripeRecurringDeclineKey,
+			"submitted_at", SubmittedDBAtKey, stripeRecurringDeclineKey, resentKey(1),
 			qualifiedCollectionNonexecutionKey, collectionCandidateKey,
 		}
 	default:

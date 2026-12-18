@@ -287,7 +287,10 @@ SELECT
     currency,
     renewal_due_at,
     attempted_at,
-    provider_listed_at
+    provider_listed_at,
+    COALESCE((SELECT (o.result_evidence ->> 'authorization_retry_at')::timestamptz
+              FROM billing.actions o WHERE o.merchant_id = a.merchant_id AND o.id = a.action_id),
+             '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS authorization_retry_at
 FROM billing.payment_attempts a
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
   AND a.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
@@ -353,7 +356,11 @@ SELECT
             WHEN 'subscription_collection' THEN payload->>'previous_period_end'
             WHEN 'manual_rebill' THEN payload->'renewal'->>'period_start'
         END
-    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_due_at
+    END)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS renewal_handoff_due_at,
+    COALESCE((result_evidence->>'authorization_deferred_at')::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS authorization_deferred_at,
+    COALESCE((result_evidence->>'authorization_retry_at')::timestamptz, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS authorization_retry_at,
+    COALESCE((CASE WHEN result_evidence ? 'authorization_deferred_at' THEN payload->>'previous_period_end' END)::timestamptz,
+             '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS authorization_due_at
 FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])

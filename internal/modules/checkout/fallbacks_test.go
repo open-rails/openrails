@@ -1,10 +1,14 @@
 package checkout
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/psphealth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -148,4 +152,29 @@ func TestFilterFallbackOptions(t *testing.T) {
 		require.Equal(t, billing.PSPID(ccbillID), gotAt[2].PSPID)
 		require.True(t, gotAt[2].Fallback)
 	})
+}
+
+func TestRecoveryProbeTimeoutLeavesTimeToRecordFailure(t *testing.T) {
+	const lease = 100 * time.Millisecond
+	clock := clockwork.NewFakeClock()
+	b := psphealth.NewBreaker(psphealth.WithClock(clock), psphealth.WithProbeTimeout(lease))
+	cfg := psphealth.DefaultBreakerConfig()
+	merchant, psp := uuid.New(), uuid.New()
+	b.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+
+	deadline := b.ProbeDispatchDeadline()
+	ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+	require.True(t, ok)
+	ctx := context.WithValue(t.Context(), breakerProbeKey{}, dispatchProbe{token, deadline, cfg})
+	providerCtx, cancel := breakerProviderContext(ctx)
+	defer cancel()
+	<-providerCtx.Done()
+	require.ErrorIs(t, providerCtx.Err(), context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	clock.Advance(lease / 2)
+
+	recordBreakerFailure(ctx, b, nil, merchant, psp, token, false)
+	got := b.Status(ctx, merchant, psp)
+	require.Equal(t, psphealth.StateOpen, got.State)
+	require.Equal(t, 2, got.ConsecutiveOpens)
 }

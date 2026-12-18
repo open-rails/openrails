@@ -31,11 +31,10 @@ type Candidate struct {
 	BackoffKey string
 }
 
-// HealthyCandidate is a candidate cleared for dispatch.
+// HealthyCandidate is a candidate selected for dispatch.
 type HealthyCandidate struct {
 	Candidate
 	BreakerState BreakerState
-	ProbeToken   uint64
 	FailSafe     bool
 }
 
@@ -72,9 +71,7 @@ type HealthDeps struct {
 //
 // All-open fail-safe: when no candidate is healthy and at least one candidate
 // was excluded solely for SkipReasonCircuitOpen, the first circuit-open
-// candidate is promoted into Healthy with FailSafe=true rather than stranding
-// 100% of traffic. SkipReasonDisarmed, SkipReasonCredentialsMissing, and
-// SkipReasonRateLimited are never bypassed.
+// candidate is selected for a leased recovery probe at dispatch.
 func FilterHealthyCandidates(
 	ctx context.Context,
 	merchantID uuid.UUID,
@@ -131,27 +128,25 @@ func FilterHealthyCandidates(
 		}
 
 		state := StateClosed
-		var probeToken uint64
-		if deps.Breaker != nil {
-			allowed, st, tok := deps.Breaker.Allow(ctx, merchantID, c.PSPID, deps.BreakerConfig)
-			if !allowed {
+		if deps.Breaker != nil && deps.BreakerConfig.Enabled {
+			snapshot := deps.Breaker.Status(ctx, merchantID, c.PSPID)
+			state = snapshot.State
+			if state == StateOpen || (state == StateHalfOpen && (snapshot.ProbeInFlight || deps.Breaker.sharedProbeBusy(ctx, pspKey{merchantID, c.PSPID}))) {
 				if firstCircuitOpenIdx < 0 {
 					firstCircuitOpenIdx = len(res.Skipped)
 				}
 				res.Skipped = append(res.Skipped, SkippedCandidate{
 					Candidate:    c,
 					Reason:       SkipReasonCircuitOpen,
-					BreakerState: st,
+					BreakerState: state,
 				})
 				continue
 			}
-			state, probeToken = st, tok
 		}
 
 		res.Healthy = append(res.Healthy, HealthyCandidate{
 			Candidate:    c,
 			BreakerState: state,
-			ProbeToken:   probeToken,
 		})
 	}
 

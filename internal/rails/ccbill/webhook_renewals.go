@@ -238,6 +238,12 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 	if err != nil {
 		return fmt.Errorf("failed to parse nextRenewalDate '%s': %w", data.NextRenewalDate, err)
 	}
+	at := ccbillEventPurchasedAt(data.Timestamp)
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	repairKey := "ccbill:renewal:" + psp.String() + ":" + transactionID
 
 	var blocked error
 	var sub *models.Subscription
@@ -247,7 +253,6 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if sub, err = subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID); err != nil {
 			return fmt.Errorf("failed to get subscription for renewal: %w", err)
 		}
-		at := ccbillEventPurchasedAt(data.Timestamp)
 		if at == nil || announced == nil {
 			return errors.New("CCBill renewal requires its actual receipt time and next billing boundary")
 		}
@@ -338,6 +343,10 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 			// its bill and payment without erasing the cancellation or reviving
 			// the subscription past it.
 			_, err = observed.Record(ctx, d, bill, s.now())
+			if err != nil {
+				return err
+			}
+			_, err = incidents.Clear(ctx, q, sub.MerchantID, incidents.LedgerUnbooked, repairKey)
 			return err
 		}
 		rs := reconcile.RemoteSubscription{
@@ -353,14 +362,18 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 			rs.IntervalDays = terms.CycleDays
 		}
 		s.mirrorSchedule(ctx, d, sub, rs, s.now())
-		return s.lifecycleIn(d).RenewMembership(ctx, params)
+		if err := s.lifecycleIn(d).RenewMembership(ctx, params); err != nil {
+			return err
+		}
+		_, err = incidents.Clear(ctx, q, sub.MerchantID, incidents.LedgerUnbooked, repairKey)
+		return err
 
 	})
 	if err != nil {
 		if holdErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{Provider: string(models.RailCCBill),
-			Operation: "provider_bill_unresolved", TransactionID: transactionID, Err: err,
+			Operation: "provider_bill_unresolved", TransactionID: transactionID, IdempotencyKey: repairKey, Err: err,
 			Action:   fmt.Sprintf("CCBill renewal %s on subscription %s could not be booked: %v. CCBill redelivers the notice, which books it once the cause is fixed. `openrails provider-refresh --merchant NAME` books it only while the PSP's refresh watermark (psp_sync_state) is still before the rebill: a refresh reads forward from its watermark and never reads an earlier rebill again. Otherwise, or if this incident stays open, escalate it to engineering.", transactionID, railSubID, err),
-			Metadata: map[string]any{"rail_subscription_id": railSubID, "next_renewal_date": data.NextRenewalDate}}); holdErr != nil {
+			Metadata: map[string]any{"psp_id": psp.String(), "rail_subscription_id": railSubID, "next_renewal_date": data.NextRenewalDate}}); holdErr != nil {
 			return holdErr
 		}
 		return err

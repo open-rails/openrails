@@ -31,7 +31,7 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 	cfg := DefaultBreakerConfig() // Window=60s, MinSamples=5, ErrorRate=50%, Cooldown=60s, MaxCooldown=5m
 
 	// Initially closed.
-	allowed, state, tok := b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, tok := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, allowed)
 	require.Equal(t, StateClosed, state)
 	require.Zero(t, tok)
@@ -40,7 +40,7 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 	for range 4 {
 		b.RecordFailure(t.Context(), merchantID, pspID, cfg, 0, false)
 	}
-	allowed, state, _ = b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, _ = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, allowed)
 	require.Equal(t, StateClosed, state)
 
@@ -51,7 +51,7 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 
 	// 5th failure hits MinSamples=5 and 100% >= 50% -> opens for 60s.
 	b.RecordFailure(t.Context(), merchantID, pspID, cfg, 0, false)
-	allowed, state, tok = b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, tok = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.False(t, allowed)
 	require.Equal(t, StateOpen, state)
 	require.Zero(t, tok)
@@ -63,7 +63,7 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 
 	// Still open at 59s.
 	clk.Advance(59 * time.Second)
-	allowed, state, _ = b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, _ = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.False(t, allowed)
 	require.Equal(t, StateOpen, state)
 
@@ -72,14 +72,14 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 	require.Equal(t, StateHalfOpen, b.Status(t.Context(), merchantID, pspID).State)
 	require.False(t, b.Status(t.Context(), merchantID, pspID).ProbeInFlight)
 
-	allowed, state, tok = b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, tok = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, allowed)
 	require.Equal(t, StateHalfOpen, state)
 	require.NotZero(t, tok)
 	require.True(t, b.Status(t.Context(), merchantID, pspID).ProbeInFlight)
 
 	// Second caller while probe is in flight is rejected.
-	allowed2, state2, tok2 := b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed2, state2, tok2 := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.False(t, allowed2)
 	require.Equal(t, StateHalfOpen, state2)
 	require.Zero(t, tok2)
@@ -95,7 +95,7 @@ func TestBreakerClosedOpenHalfOpenClosedLifecycle(t *testing.T) {
 	require.Equal(t, 0, snap.ConsecutiveOpens)
 	require.False(t, snap.ProbeInFlight)
 
-	allowed, state, tok = b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, tok = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, allowed)
 	require.Equal(t, StateClosed, state)
 	require.Zero(t, tok)
@@ -135,7 +135,7 @@ func TestBreakerExponentialCooldownCapAndResetAfterRecovery(t *testing.T) {
 
 		// Advance past cooldown and fail the half-open probe.
 		clk.Advance(wantCooldown)
-		allowed, state, tok := b.Allow(t.Context(), merchantID, pspID, cfg)
+		allowed, state, tok := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		require.True(t, allowed)
 		require.Equal(t, StateHalfOpen, state)
 		require.NotZero(t, tok)
@@ -211,7 +211,7 @@ func TestBreakerConcurrentHalfOpenSingleProbe(t *testing.T) {
 	for range callers {
 		wg.Go(func() {
 			<-startCh
-			ok, state, tok := b.Allow(t.Context(), merchantID, pspID, cfg)
+			ok, state, tok := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 			if ok {
 				granted.Add(1)
 				require.Equal(t, StateHalfOpen, state)
@@ -246,7 +246,7 @@ func TestBreakerImmediateOpenOnCredentialsError(t *testing.T) {
 
 	// Single credentials failure opens immediately without waiting for MinSamples.
 	b.RecordFailure(t.Context(), merchantID, pspID, cfg, 0, IsImmediateOpenError(rails.ErrCredentialsRejected))
-	allowed, state, _ := b.Allow(t.Context(), merchantID, pspID, cfg)
+	allowed, state, _ := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.False(t, allowed)
 	require.Equal(t, StateOpen, state)
 
@@ -262,7 +262,7 @@ func TestBreakerDisabledAllowsAllAndDoesNotTrip(t *testing.T) {
 	disabled := BreakerConfig{Enabled: false}
 
 	b.RecordFailure(t.Context(), merchantID, pspID, disabled, 0, true)
-	allowed, state, tok := b.Allow(t.Context(), merchantID, pspID, disabled)
+	allowed, state, tok := b.AllowDispatch(t.Context(), merchantID, pspID, disabled, false)
 	require.True(t, allowed)
 	require.Equal(t, StateClosed, state)
 	require.Zero(t, tok)
@@ -281,23 +281,23 @@ func TestBreakerReleaseProbeAndProbeTimeout(t *testing.T) {
 	clk.Advance(cfg.Cooldown)
 
 	// Acquire probe and explicitly release it: next caller immediately acquires a new token.
-	ok, state, tok1 := b.Allow(t.Context(), merchantID, pspID, cfg)
+	ok, state, tok1 := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, ok)
 	require.Equal(t, StateHalfOpen, state)
 	b.ReleaseProbe(merchantID, pspID, tok1)
 
-	ok, state, tok2 := b.Allow(t.Context(), merchantID, pspID, cfg)
+	ok, state, tok2 := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, ok)
 	require.Equal(t, StateHalfOpen, state)
 	require.NotEqual(t, tok1, tok2)
 
 	// If caller never reports or releases, probe times out after probeTimeout.
 	clk.Advance(14 * time.Second)
-	ok, _, _ = b.Allow(t.Context(), merchantID, pspID, cfg)
+	ok, _, _ = b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.False(t, ok)
 
 	clk.Advance(time.Second)
-	ok, state, tok3 := b.Allow(t.Context(), merchantID, pspID, cfg)
+	ok, state, tok3 := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 	require.True(t, ok)
 	require.Equal(t, StateHalfOpen, state)
 	require.NotEqual(t, tok2, tok3)
@@ -308,20 +308,65 @@ type blockingSharedStore struct {
 	opens atomic.Int64
 }
 
-func (s *blockingSharedStore) Opens(ctx context.Context, _ string, _ time.Time) (time.Time, bool) {
+func (s *blockingSharedStore) ProbeDeadline(ctx context.Context, _ string) (time.Time, error) {
 	s.opens.Add(1)
 	select {
 	case <-s.block:
-		return time.Time{}, false
+		return time.Time{}, errors.New("shared breaker state unavailable")
 	case <-ctx.Done():
-		return time.Time{}, false
+		return time.Time{}, ctx.Err()
 	}
 }
+func (*blockingSharedStore) OpenProbeCircuit(context.Context, string, time.Time) bool { return false }
+func (*blockingSharedStore) CompleteProbe(context.Context, string, string, time.Time) bool {
+	return false
+}
+func (*blockingSharedStore) AcquireProbe(context.Context, string, string, time.Duration) bool {
+	return false
+}
+func (*blockingSharedStore) ReleaseProbe(context.Context, string, string) {}
+func (*blockingSharedStore) ProbeBusy(context.Context, string) bool       { return true }
 
-func (s *blockingSharedStore) Defer(_ context.Context, _ string, _, _ time.Time) {}
-func (s *blockingSharedStore) Reopen(_ context.Context, _ string)                {}
+func TestAllOpenAndHalfOpenShareOneProbe(t *testing.T) {
+	clock := clockwork.NewFakeClock()
+	shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+	shared.SetClock(clock.Now)
+	first := NewBreaker(WithClock(clock), WithSharedStore(shared), WithProbeTimeout(2*time.Minute))
+	second := NewBreaker(WithClock(clock), WithSharedStore(shared))
+	cfg := DefaultBreakerConfig()
+	merchant, psp := uuid.New(), uuid.New()
+	first.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
 
-func TestBreakerSharedStoreConvergenceAndFailOpen(t *testing.T) {
+	ok, _, token := first.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+	require.True(t, ok)
+	require.NotZero(t, token)
+	ok, _, _ = second.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+	require.False(t, ok, "another replica cannot probe an open provider")
+	clock.Advance(cfg.Cooldown + time.Millisecond)
+	ok, _, _ = second.AllowDispatch(t.Context(), merchant, psp, cfg, false)
+	require.False(t, ok, "cooldown ending does not grant a second probe")
+	first.ReleaseProbe(merchant, psp, token)
+	ok, _, next := second.AllowDispatch(t.Context(), merchant, psp, cfg, false)
+	require.True(t, ok)
+	require.NotZero(t, next)
+	first.ReleaseProbe(merchant, psp, token)
+	ok, _, _ = first.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+	require.False(t, ok, "a stale release cannot erase the current lease")
+}
+
+func TestRecoveryProbeRequiresBackend(t *testing.T) {
+	store := &blockingSharedStore{block: make(chan struct{})}
+	close(store.block)
+	b := NewBreaker(WithSharedStore(store))
+	cfg := DefaultBreakerConfig()
+	merchant, psp := uuid.New(), uuid.New()
+	b.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+	ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+	require.False(t, ok)
+	require.Zero(t, token)
+}
+
+func TestBreakerSharedStoreConvergence(t *testing.T) {
 	t.Run("converges open and extended cooldown across pods via abusestate.Store", func(t *testing.T) {
 		start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 		clk := clockwork.NewFakeClockAt(start)
@@ -337,7 +382,7 @@ func TestBreakerSharedStoreConvergenceAndFailOpen(t *testing.T) {
 		cfg := DefaultBreakerConfig()
 
 		// Pod B warms its local cache while healthy.
-		ok, state, _ := podB.Allow(t.Context(), merchantID, pspID, cfg)
+		ok, state, _ := podB.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		require.True(t, ok)
 		require.Equal(t, StateClosed, state)
 
@@ -345,31 +390,110 @@ func TestBreakerSharedStoreConvergenceAndFailOpen(t *testing.T) {
 		clk.Advance(100 * time.Millisecond)
 		podA.RecordFailure(t.Context(), merchantID, pspID, cfg, 0, true)
 
-		// Within pollInterval, Pod B still uses local cache.
-		ok, _, _ = podB.Allow(t.Context(), merchantID, pspID, cfg)
-		require.True(t, ok)
+		// Status can still use its local cache. Dispatch verifies the
+		// shared deadline even within the poll interval.
+		require.Equal(t, StateClosed, podB.Status(t.Context(), merchantID, pspID).State)
+		ok, _, _ = podB.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
+		require.False(t, ok)
 
 		// After pollInterval elapses, Pod B converges to Open.
 		clk.Advance(400 * time.Millisecond)
-		ok, state, _ = podB.Allow(t.Context(), merchantID, pspID, cfg)
+		ok, state, _ = podB.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		require.False(t, ok)
 		require.Equal(t, StateOpen, state)
 
 		// At cooldown expiry, Pod A probes and fails -> extends cooldown to 120s.
 		clk.Advance(60 * time.Second)
-		ok, state, tok := podA.Allow(t.Context(), merchantID, pspID, cfg)
+		ok, state, tok := podA.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		require.True(t, ok)
 		require.Equal(t, StateHalfOpen, state)
 		podA.RecordFailure(t.Context(), merchantID, pspID, cfg, tok, false)
 
 		// Pod B refreshes shared store before transitioning to HalfOpen and sees the extended 120s cooldown.
-		ok, state, _ = podB.Allow(t.Context(), merchantID, pspID, cfg)
+		ok, state, _ = podB.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		require.False(t, ok)
 		require.Equal(t, StateOpen, state)
 		require.True(t, podB.Status(t.Context(), merchantID, pspID).OpenUntil.Equal(podA.Status(t.Context(), merchantID, pspID).OpenUntil))
 	})
 
-	t.Run("hung shared store fails open within opTimeout", func(t *testing.T) {
+	t.Run("a replica observes recovery without polling after its own open", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 1234, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		a := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+
+		a.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+		ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.True(t, ok)
+		b.RecordSuccess(t.Context(), merchant, psp, token)
+
+		ok, state, token := a.AllowDispatch(t.Context(), merchant, psp, cfg, false)
+		require.True(t, ok)
+		require.Equal(t, StateClosed, state)
+		require.Zero(t, token)
+	})
+
+	t.Run("remote recovery closes a shorter open cycle after local recovery", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		a := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+		ctx := t.Context()
+
+		a.RecordFailure(ctx, merchant, psp, cfg, 0, true)
+		ok, _, token := a.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		a.RecordFailure(ctx, merchant, psp, cfg, token, false)
+
+		clock.Advance(5 * time.Second)
+		ok, _, token = a.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		a.RecordSuccess(ctx, merchant, psp, token)
+
+		clock.Advance(5 * time.Second)
+		a.RecordFailure(ctx, merchant, psp, cfg, 0, true)
+		clock.Advance(5 * time.Second)
+		ok, _, token = b.AllowDispatch(ctx, merchant, psp, cfg, true)
+		require.True(t, ok)
+		b.RecordSuccess(ctx, merchant, psp, token)
+
+		ok, state, token := a.AllowDispatch(ctx, merchant, psp, cfg, false)
+		require.Equal(t, StateClosed, state)
+		require.True(t, ok)
+		require.Zero(t, token)
+	})
+
+	t.Run("a longer shared deadline preserves an in-flight probe", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 16, 12, 0, 0, 1234, time.UTC))
+		shared := abusestate.New(slog.New(slog.DiscardHandler), nil)
+		shared.SetClock(clock.Now)
+		b := NewBreaker(WithClock(clock), WithSharedStore(shared))
+		cfg := DefaultBreakerConfig()
+		merchant, psp := uuid.New(), uuid.New()
+		key := (pspKey{merchant, psp}).storeKey()
+
+		b.RecordFailure(t.Context(), merchant, psp, cfg, 0, true)
+		ok, _, token := b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.True(t, ok)
+		shared.OpenProbeCircuit(t.Context(), key, clock.Now().Add(cfg.Cooldown+time.Second))
+		ok, _, _ = b.AllowDispatch(t.Context(), merchant, psp, cfg, true)
+		require.False(t, ok)
+		require.True(t, b.Status(t.Context(), merchant, psp).ProbeInFlight)
+
+		b.RecordSuccess(t.Context(), merchant, psp, token)
+		deadline, err := shared.ProbeDeadline(t.Context(), key)
+		require.NoError(t, err)
+		require.True(t, deadline.IsZero())
+		require.Equal(t, StateClosed, b.Status(t.Context(), merchant, psp).State)
+	})
+
+	t.Run("hung shared store refuses dispatch within opTimeout", func(t *testing.T) {
 		blocker := make(chan struct{})
 		defer close(blocker)
 
@@ -381,11 +505,11 @@ func TestBreakerSharedStoreConvergenceAndFailOpen(t *testing.T) {
 		cfg := DefaultBreakerConfig()
 
 		t0 := time.Now()
-		ok, state, _ := b.Allow(t.Context(), merchantID, pspID, cfg)
+		ok, state, _ := b.AllowDispatch(t.Context(), merchantID, pspID, cfg, false)
 		elapsed := time.Since(t0)
 
-		require.True(t, ok, "hung shared store must fail open")
-		require.Equal(t, StateClosed, state)
+		require.False(t, ok, "an unavailable shared breaker cannot clear a dispatch")
+		require.Equal(t, StateOpen, state)
 		require.Less(t, elapsed, 250*time.Millisecond)
 		require.Equal(t, int64(1), store.opens.Load())
 	})
