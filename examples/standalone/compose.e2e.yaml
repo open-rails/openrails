@@ -12,6 +12,8 @@ services:
     build: { args: { MAIN: ./ci/standalone } }
     image: openrails-example-e2e-server
     command: [--config, /etc/openrails/config.e2e.yaml, --merchant-manifest, /etc/openrails/merchant.yaml, --max-lifetime, 1h]
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://localhost:3053/health/ready"]
     ports: !reset []
 
   mailpit:

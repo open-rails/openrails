@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/open-rails/authkit"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
@@ -134,8 +137,43 @@ func newRootCmd() *cobra.Command {
 	// Drop cobra's auto-generated `completion` subcommand.
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newDeploymentConfigCmd(), newCatalogCmd(), newSolanaCmd(), newPruneCmd(), newIntentsCmd(), newDisputesCmd(), newAuditCmd(), newBalanceAuditCmd(), newBillingCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newSubscriptionsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newHoldsCmd(), newUsageCmd(), newCardRetentionCmd())
-	rootCmd.AddCommand(versionCmd)
+	rootCmd.AddCommand(versionCmd, &cobra.Command{
+		Use:   "healthcheck",
+		Short: "Check readiness on the configured HTTP listener",
+		Args:  cobra.NoArgs,
+		RunE:  checkHealth,
+	})
 	return rootCmd
+}
+
+func checkHealth(cmd *cobra.Command, _ []string) error {
+	cfg := hostconfig.FromContext(cmd.Context()).Server
+	if ip := net.ParseIP(cfg.Host); ip.IsUnspecified() {
+		cfg.Host = "::1"
+		if ip.To4() != nil {
+			cfg.Host = "127.0.0.1"
+		}
+	}
+	req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, "http://"+cfg.Addr()+"/health/ready", nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{
+		Transport: &http.Transport{},
+		Timeout:   2500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("readiness returned %s", resp.Status)
+	}
+	return nil
 }
 
 // servingCommand also bounds startup interrupted by a signal and cleanup of
