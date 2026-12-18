@@ -1056,6 +1056,53 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		return nil, nil, err
 	}
 	placeDay0StandaloneSales(byID, order, preStartCharges)
+
+	// Only a filtered report can tie an unnamed recurring sale to a parked schedule.
+	chargesOnVault := map[string][]string{}
+	var unmatchedVaults []string
+	for _, id := range order {
+		c := byID[id]
+		if c == nil || c.sub != uuid.Nil || c.customer == uuid.Nil || c.raw.RecurringScheduleID() != "" {
+			continue
+		}
+		vault := c.raw.Vault()
+		action, _ := c.raw.Authorization()
+		if vault == "" || !strings.EqualFold(strings.TrimSpace(action.Source), "recurring") {
+			continue
+		}
+		if _, seen := chargesOnVault[vault]; !seen {
+			unmatchedVaults = append(unmatchedVaults, vault)
+		}
+		chargesOnVault[vault] = append(chargesOnVault[vault], id)
+	}
+	if len(unmatchedVaults) == 0 {
+		return unknown, unknownCustomer, nil
+	}
+	schedules, err := q.ListUnlandedNMISchedulesByVault(ctx, gen.ListUnlandedNMISchedulesByVaultParams{
+		MerchantID: merchantID, PspID: psp, Vaults: unmatchedVaults,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	candidates := map[string][]string{}
+	for _, schedule := range schedules {
+		for _, id := range chargesOnVault[schedule.Vault] {
+			candidates[id] = append(candidates[id], schedule.ScheduleID)
+		}
+	}
+	ties, err := tieCharges(ctx, client, candidates)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range order {
+		schedule := ties[id]
+		if schedule == "" {
+			continue
+		}
+		c := byID[id]
+		c.raw.SubscriptionID = schedule
+		unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
+	}
 	return unknown, unknownCustomer, nil
 }
 

@@ -106,7 +106,9 @@ func TestOrphans(t *testing.T) {
 		// one incident, two items.
 		aliceVault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
 		tw.ownVault(t, customerOf(tw.alice), aliceVault)
-		live := tw.nmiSchedule(t, aliceVault, "silver", "10.00")
+		aliceStart := tw.clock.Now().Add(-24 * time.Hour).Truncate(24 * time.Hour)
+		live := tw.nmi.AddSchedule(nmimock.Schedule{Vault: aliceVault, Plan: "silver", Amount: "10.00", Days: 30, Created: aliceStart, NextBilling: aliceStart.AddDate(0, 0, 30), Order: "legacy-" + aliceVault})
+		sale := tw.nmi.AddScheduleSale(live, aliceStart)
 		nmiNotice(t, tw.server.URL, "evt_live", "recurring.subscription.add", map[string]any{"subscription_id": live})
 		completedOnce(t, tw.fleet, kindConverge)
 		cause := "price.unmapped:" + tw.psp(t, "nmi").UUID().String() + ":silver"
@@ -118,6 +120,18 @@ func TestOrphans(t *testing.T) {
 		require.EqualValues(t, 2, incident.OpenItems)
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)))
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.alice)))
+
+		// A transaction read can see Alice's recurring sale before the plan is mapped.
+		now := tw.clock.Now()
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), tw.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{
+			PSP: tw.psp(t, "nmi"), From: &aliceStart, To: &now,
+		})
+		require.NoError(t, err)
+		completedOnce(t, tw.fleet, "openrails.psp_transactions")
+		require.Empty(t, paidAmounts(t, tw, customerOf(tw.alice)), "the unmapped schedule's sale waits with the schedule")
+		kept := tw.orphan(t, sale.TransactionID)
+		require.Equal(t, "transaction:"+sale.TransactionID, kept.Subject)
+		require.Equal(t, cause, kept.Cause)
 
 		// Mapping the plan places both and returns the import's record to
 		// its review queue.
@@ -131,6 +145,8 @@ func TestOrphans(t *testing.T) {
 			subs := tw.subscriptions(t, who)
 			require.Len(t, subs, 1)
 			require.Equal(t, price.ID, *subs[0].PriceID)
+			require.NotNil(t, subs[0].CurrentPeriodEndsAt)
+			require.Equal(t, []int64{10_000_000}, paidAmounts(t, tw, who))
 			require.True(t, tw.entitled(t, who, "member:silver"))
 		}
 		require.Empty(t, tw.orphans(t), "each landed and its record cleared")
