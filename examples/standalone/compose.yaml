@@ -41,7 +41,9 @@ services:
   openrails:
     build: &server { context: ../.., dockerfile: Dockerfile }
     image: openrails-example-server
-    command: [run-server, --config, /etc/openrails/config.yaml, --merchant-manifest, /etc/openrails/merchant.yaml]
+    command: [run-server, --merchant-manifest, /etc/openrails/merchant.yaml]
+    environment:
+      OPENRAILS_CONFIG: /etc/openrails/config.yaml
     volumes:
       - ./openrails:/etc/openrails:ro
       - openrails-keys:/vault/auth # the server's AuthKit keys

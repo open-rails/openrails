@@ -89,7 +89,7 @@ FROM ${BASE_REGISTRY}/alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50b
 
 LABEL org.opencontainers.image.source="https://github.com/open-rails/openrails"
 
-# Install runtime dependencies (include wget for healthcheck)
+# Install runtime dependencies (the standalone browser fixture probes with wget).
 RUN apk --no-cache add ca-certificates tzdata wget
 
 # Alpine v3.24 publishes security updates ahead of this pinned base.
@@ -131,12 +131,13 @@ ENV HOST=0.0.0.0
 # API keys on this same port; there is no separate private/mTLS service port (#222).
 EXPOSE 3053
 
-# Health check, for compose's service_healthy (Kubernetes uses the chart's
-# probes). It follows the PORT variable only: `port:` in config.yaml does not
-# move it. It is run-server's: a run-worker container has no listener and
-# disables it (docker run --no-healthcheck, or Compose healthcheck: {disable: true}).
+# Health check, for Compose's service_healthy (Kubernetes uses the chart's
+# probes). It uses the server's configured listener (PORT, then YAML, then
+# default). Set OPENRAILS_CONFIG to share a custom config path. A run-worker
+# container has no listener and disables the probe (docker run --no-healthcheck,
+# or Compose healthcheck: {disable: true}).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:${PORT:-3053}/health/ready || exit 1
+    CMD ["openrails", "healthcheck"]
 
 # Default entrypoint runs the CLI; override CMD to choose server vs worker.
 ENTRYPOINT ["openrails"]
