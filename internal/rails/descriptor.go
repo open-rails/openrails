@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -42,10 +43,14 @@ const (
 // DefaultNMICollectJSURL is the standard NMI Collect.js script URL.
 const DefaultNMICollectJSURL = "https://secure.networkmerchants.com/token/Collect.js"
 
-// NMICollectJSURLAllowed accepts only NMI's own Collect.js script. The URL is
-// loaded into the payment page, so a configured value can never name another
-// origin.
-func NMICollectJSURLAllowed(raw string) bool {
+const nmiSandboxOrigin = "https://sandbox.nmi.com"
+const nmiSandboxCollectJSURL = nmiSandboxOrigin + "/token/Collect.js"
+
+// NMICollectJSURLAllowed accepts only NMI's own Collect.js script for the PSP's environment.
+func NMICollectJSURLAllowed(environment billing.Environment, raw string) bool {
+	if environment == billing.EnvironmentSandbox {
+		return raw == nmiSandboxCollectJSURL
+	}
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/token/Collect.js" {
 		return false
@@ -423,7 +428,17 @@ var descriptors = []Descriptor{
 				// single-use tokens; charging needs the security_key, a secret
 				// that lives in the secret store, not here.
 				{Setting: "tokenization_key", Field: "tokenization_key", Required: true},
-				{Setting: "tokenization_url", Field: "tokenization_url", Default: DefaultNMICollectJSURL, Allowed: NMICollectJSURLAllowed},
+				{
+					Setting: "tokenization_url",
+					Field:   "tokenization_url",
+					Default: func(environment billing.Environment) string {
+						if environment == billing.EnvironmentSandbox {
+							return nmiSandboxCollectJSURL
+						}
+						return DefaultNMICollectJSURL
+					},
+					Allowed: NMICollectJSURLAllowed,
+				},
 			},
 		},
 		catalog.SellViaCard, // SellVia

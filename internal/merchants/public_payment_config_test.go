@@ -7,6 +7,35 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
+func TestPublicPSPConfigForNMICollectJS(t *testing.T) {
+	const live = "https://secure.networkmerchants.com/token/Collect.js"
+	const liveAlias = "https://secure.nmi.com/token/Collect.js"
+	const sandbox = "https://sandbox.nmi.com/token/Collect.js"
+	for _, tc := range []struct {
+		environment, override, want string
+	}{
+		{"live", "", live},
+		{"test", "", live},
+		{"sandbox", "", sandbox},
+		{"live", liveAlias, liveAlias},
+		{"test", liveAlias, liveAlias},
+		{"sandbox", sandbox, sandbox},
+		{"live", sandbox, live},
+		{"test", sandbox, live},
+		{"sandbox", liveAlias, sandbox},
+		{"sandbox", "https://example.org/token/Collect.js", sandbox},
+	} {
+		scope := PSPScope{Rail: string(models.RailNMI), Environment: tc.environment, Settings: map[string]any{"tokenization_key": "collect-key"}}
+		if tc.override != "" {
+			scope.Settings["tokenization_url"] = tc.override
+		}
+		cfg, reason, ok := PublicPSPConfigFor(scope, nil, false)
+		if !ok || cfg.Config["tokenization_url"] != tc.want {
+			t.Errorf("environment %q, override %q: got %q (%s), want %q", tc.environment, tc.override, cfg.Config["tokenization_url"], reason, tc.want)
+		}
+	}
+}
+
 func TestPublicPSPConfigForDirectCard(t *testing.T) {
 	pspID := uuid.New()
 	custodianID := uuid.New()

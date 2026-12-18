@@ -12,10 +12,12 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/paymentpage"
 )
 
@@ -65,16 +67,12 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 		httproutes.RegisterNetworkRoutes(router.NewMux(mux, "/v1/network", rt), rt)
 	}
 	store := paymentpage.NewStore(rt.DB)
-	var settings db.MerchantConfig
-	if rt.Merchants != nil {
-		settings = rt.Merchants
-	}
 	mux.Handle("GET /pay/{invoice_id}", page)
 	mux.Handle("GET /assets/{file...}", page)
 	mux.Handle("GET "+paymentpage.ApplePayDomainAssociationPath, paymentpage.ApplePayDomainAssociation())
 	handler := middleware.ChainHTTP(mux.Handler(),
 		middleware.RecoverHTTP(rt.Log), middleware.RequestLogHTTP(rt.Log, rt.TrustedProxies),
-		paymentpage.HeadersHTTPDynamic(dynamicPaymentPagePolicy(rt, issuers), store.Framing(settings)),
+		paymentpage.HeadersHTTPDynamic(dynamicPaymentPagePolicy(rt, store, issuers)),
 		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes), billingauth.ExplicitCredentials,
 		paymentpage.ResolveHTTP(rt.Log, store, rt.Clock.Now), limiter,
 	)
@@ -82,27 +80,53 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 	return origin, handler, nil
 }
 
-func dynamicPaymentPagePolicy(rt *app.Runtime, issuers []string) func() paymentpage.Policy {
+func dynamicPaymentPagePolicy(rt *app.Runtime, store *paymentpage.Store, issuers []string) func(*http.Request) (paymentpage.Policy, []string) {
+	type policyKey struct {
+		captcha        string
+		nmiEnvironment billing.Environment
+	}
 	var (
 		mu    sync.RWMutex
-		cache = map[string]paymentpage.Policy{}
+		cache = map[policyKey]paymentpage.Policy{}
 	)
-	return func() paymentpage.Policy {
-		captcha := ""
+	return func(r *http.Request) (paymentpage.Policy, []string) {
+		var key policyKey
 		if eff := rt.EffectiveConfig(); eff != nil && config.CaptchaEnabled(eff.Captcha) {
-			captcha = config.CaptchaProvider(eff.Captcha)
+			key.captcha = config.CaptchaProvider(eff.Captcha)
+		}
+		var origins []string
+		if rt.Merchants != nil {
+			mid, embedded := store.PageMerchant(r)
+			if !mid.IsZero() {
+				ctx := merchant.WithID(r.Context(), mid)
+				psps, err := rt.Merchants.ActivePSPScopesForRail(ctx, mid, string(models.RailNMI))
+				if err != nil {
+					rt.Log.WarnContext(ctx, "payment page: cannot read the merchant's NMI PSPs", logx.Err(err), "merchant_id", mid.String())
+				}
+				for _, psp := range psps {
+					if psp.Environment == string(billing.EnvironmentSandbox) {
+						key.nmiEnvironment = billing.EnvironmentSandbox
+						break
+					}
+				}
+				if embedded {
+					if origins, err = rt.EmbedOrigins(ctx, mid); err != nil {
+						rt.Log.WarnContext(ctx, "payment page: cannot read the merchant's embed origins", logx.Err(err), "merchant_id", mid.String())
+					}
+				}
+			}
 		}
 		mu.RLock()
-		policy, ok := cache[captcha]
+		policy, ok := cache[key]
 		mu.RUnlock()
 		if ok {
-			return policy
+			return policy, origins
 		}
-		policy = paymentpage.ContentSecurityPolicyWith(rt.Custodians, captcha, issuers...)
+		policy = paymentpage.ContentSecurityPolicy(rt.Custodians, key.nmiEnvironment, key.captcha, issuers...)
 		mu.Lock()
-		cache[captcha] = policy
+		cache[key] = policy
 		mu.Unlock()
-		return policy
+		return policy, origins
 	}
 }
 

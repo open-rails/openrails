@@ -130,11 +130,18 @@ func TestHostedCheckout(t *testing.T) {
 		require.Empty(t, money.Items)
 	})
 	t.Run("OR-J03-S03/checkout-and-api-authority-stay-separate", func(t *testing.T) {
+		const betaSite = "https://merchant.beta.critical.invalid"
 		var page *httptest.Server
-		a, _ := newPaymentWorld(t, func(w *world) {
+		a, _ := newNMIWorld(t, func(w *world) {
 			declaration := cfgMerchant(w.cfg, "alpha")
+			nmi := declaration.PSPs["nmi"]
+			nmi.Environment = billing.EnvironmentSandbox
+			declaration.PSPs["nmi"] = nmi
 			declaration.Checkout = &billing.MerchantCheckoutSettings{EmbedOrigins: []string{"https://merchant.critical.invalid"}}
 			setCfgMerchant(&w.cfg, "alpha", declaration)
+			beta := cfgMerchant(w.cfg, "beta")
+			beta.Checkout = &billing.MerchantCheckoutSettings{EmbedOrigins: []string{betaSite}}
+			setCfgMerchant(&w.cfg, "beta", beta)
 			page = declareCheckoutPage(t, &w.cfg, &w.deps)
 		})
 		serveCheckoutPage(t, page, a.engine)
@@ -151,6 +158,42 @@ func TestHostedCheckout(t *testing.T) {
 		require.Contains(t, csp, "frame-ancestors https://merchant.critical.invalid")
 		require.NotContains(t, csp, "evil.critical.invalid")
 		require.Empty(t, headers.Get("Access-Control-Allow-Origin"))
+
+		status, _, raw = hostPageRequest(t, page, http.MethodGet, "/v1/me/config", secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var config billing.CustomerConfig
+		require.NoError(t, json.Unmarshal(raw, &config))
+		require.Len(t, config.Payment.PSPs, 1)
+		require.Equal(t, "https://sandbox.nmi.com/token/Collect.js", config.Payment.PSPs[0].Config["tokenization_url"])
+
+		price := hostProduct(t, a.alpha, "sandbox-checkout")
+		checkout, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{
+			CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
+			PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done"},
+		}, openrails.WithIdempotencyKey("sandbox-checkout"))
+		require.NoError(t, err)
+		require.NotNil(t, checkout.PayURL)
+		status, headers, raw = hostPageRequest(t, page, http.MethodGet, "/pay/"+checkout.ID.String(), "", nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		checkoutCSP := headers.Get("Content-Security-Policy")
+		require.Contains(t, checkoutCSP, "frame-ancestors 'none'")
+		for _, name := range []string{"script-src", "frame-src", "connect-src"} {
+			for _, policy := range []string{csp, checkoutCSP} {
+				require.Regexp(t, `(?:^|; )`+name+` (?:[^;]* )?https://sandbox\.nmi\.com(?: |;|$)`, policy)
+			}
+		}
+
+		betaPrice := hostProduct(t, a.beta, "no-sandbox")
+		require.NoError(t, a.beta.Customers().Ensure(t.Context(), []billing.CustomerID{customerOf(a.bob)}))
+		betaInvoice, err := a.beta.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: customerOf(a.bob), Lines: []billing.LineParams{{PriceID: betaPrice.ID}},
+			PayURL: &billing.InvoicePayURLParams{SuccessURL: betaSite + "/done"},
+		}, openrails.WithIdempotencyKey("no-sandbox"))
+		require.NoError(t, err)
+		require.NotNil(t, betaInvoice.PayURL)
+		status, headers, raw = hostPageRequest(t, page, http.MethodGet, "/pay/"+betaInvoice.ID.String(), "", nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NotContains(t, headers.Get("Content-Security-Policy"), "https://sandbox.nmi.com")
 	})
 	t.Run("OR-J03-S08/checkout-session-link-is-bound-to-its-purchase", func(t *testing.T) {
 		var page *httptest.Server
