@@ -13,7 +13,6 @@ import (
 )
 
 const acquireMRRCustomerLock = `-- name: AcquireMRRCustomerLock :exec
-
 SELECT pg_advisory_xact_lock(
     hashtextextended('mrr_cust:' || $1::text || ':' || $2::text, 0)
 )
@@ -24,8 +23,6 @@ type AcquireMRRCustomerLockParams struct {
 	CustomerID string
 }
 
-// MRR projection: billing.mrr_movements and billing.mrr_movement_lines, derived
-// deterministically from primary truth by internal/modules/mrrhistory.
 // Serializes MRR projection rebuilds per (merchant_id, customer_id) within the
 // caller's transaction. Callers acquire in sorted customer_id order.
 func (q *Queries) AcquireMRRCustomerLock(ctx context.Context, arg AcquireMRRCustomerLockParams) error {
@@ -475,6 +472,8 @@ type ListPSPHistoryMarksRow struct {
 	WatermarkAt time.Time
 }
 
+// The account scan cursor covers empty windows too. The last window with
+// rows is tracked separately and does not measure coverage.
 func (q *Queries) ListPSPHistoryMarks(ctx context.Context, arg ListPSPHistoryMarksParams) ([]ListPSPHistoryMarksRow, error) {
 	rows, err := q.db.Query(ctx, listPSPHistoryMarks, arg.MerchantID, arg.PspIds)
 	if err != nil {
@@ -699,6 +698,73 @@ func (q *Queries) ListSubscriptionChangesForMRR(ctx context.Context, arg ListSub
 	return items, nil
 }
 
+const listSubscriptionsWithNewlyCoveredMRRHistory = `-- name: ListSubscriptionsWithNewlyCoveredMRRHistory :many
+SELECT s.customer_id, s.started_at::timestamptz AS started_at, s.id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.status = 'ended' AND s.deleted_at IS NULL AND s.provider_read_at IS NOT NULL
+  AND s.started_at >= $3::timestamptz
+  AND (s.started_at, s.id) < (COALESCE($4::timestamptz, 'infinity'), $5::uuid)
+  AND EXISTS (
+      SELECT 1 FROM billing.mrr_movement_lines l
+      WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices inv
+      JOIN billing.invoice_lines l
+        ON l.merchant_id = inv.merchant_id AND l.invoice_id = inv.id AND l.price_id IS NOT NULL
+      WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id
+        AND inv.origin = 'subscription' AND inv.status = 'paid'
+        AND inv.period_starts_at IS NOT NULL
+        AND inv.subscription_bill_kind IS DISTINCT FROM 'adjustment'
+  )
+ORDER BY s.started_at DESC, s.id DESC
+LIMIT $6::int
+`
+
+type ListSubscriptionsWithNewlyCoveredMRRHistoryParams struct {
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	CoveredFrom     time.Time
+	BeforeStartedAt *time.Time
+	BeforeID        uuid.UUID
+	PageLimit       int32
+}
+
+type ListSubscriptionsWithNewlyCoveredMRRHistoryRow struct {
+	CustomerID uuid.UUID
+	StartedAt  time.Time
+	ID         uuid.UUID
+}
+
+func (q *Queries) ListSubscriptionsWithNewlyCoveredMRRHistory(ctx context.Context, arg ListSubscriptionsWithNewlyCoveredMRRHistoryParams) ([]ListSubscriptionsWithNewlyCoveredMRRHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionsWithNewlyCoveredMRRHistory,
+		arg.MerchantID,
+		arg.PspID,
+		arg.CoveredFrom,
+		arg.BeforeStartedAt,
+		arg.BeforeID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSubscriptionsWithNewlyCoveredMRRHistoryRow
+	for rows.Next() {
+		var i ListSubscriptionsWithNewlyCoveredMRRHistoryRow
+		if err := rows.Scan(&i.CustomerID, &i.StartedAt, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTestPSPCustomerIDs = `-- name: ListTestPSPCustomerIDs :many
 SELECT DISTINCT x.customer_id::uuid AS customer_id
 FROM (
@@ -737,6 +803,24 @@ func (q *Queries) ListTestPSPCustomerIDs(ctx context.Context, merchantID uuid.UU
 	return items, nil
 }
 
+const lockMRRHistoryCoverage = `-- name: LockMRRHistoryCoverage :exec
+SELECT pg_advisory_xact_lock(hashtextextended('mrr_coverage:' || $1::uuid::text, 0))
+`
+
+func (q *Queries) LockMRRHistoryCoverage(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMRRHistoryCoverage, merchantID)
+	return err
+}
+
+const lockMRRHistoryCoverageShared = `-- name: LockMRRHistoryCoverageShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('mrr_coverage:' || $1::uuid::text, 0))
+`
+
+func (q *Queries) LockMRRHistoryCoverageShared(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMRRHistoryCoverageShared, merchantID)
+	return err
+}
+
 const merchantHasLivePSP = `-- name: MerchantHasLivePSP :one
 SELECT EXISTS (
     SELECT 1 FROM billing.psps
@@ -749,4 +833,19 @@ func (q *Queries) MerchantHasLivePSP(ctx context.Context, merchantID uuid.UUID) 
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const tryLockMRRHistoryCoverage = `-- name: TryLockMRRHistoryCoverage :one
+
+SELECT pg_try_advisory_xact_lock(hashtextextended('mrr_coverage:' || $1::uuid::text, 0)) AS acquired
+`
+
+// MRR projection: billing.mrr_movements and billing.mrr_movement_lines, derived
+// deterministically from primary truth by internal/modules/mrrhistory.
+// Both modes precede customer locks. One rebuild can use several PSPs' marks.
+func (q *Queries) TryLockMRRHistoryCoverage(ctx context.Context, merchantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockMRRHistoryCoverage, merchantID)
+	var acquired bool
+	err := row.Scan(&acquired)
+	return acquired, err
 }
