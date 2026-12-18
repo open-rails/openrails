@@ -629,7 +629,8 @@ RETURNING id, customer_id, total, credited_amount, currency, number, voided_at;
 -- (renewals.VoidEnded tells the host of each).
 UPDATE billing.invoices o
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
-    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at;

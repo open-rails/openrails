@@ -164,6 +164,16 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		}
 		labels := oneLabelPerAccount(rows, candidates, rejectTyped)
 		accepted := slices.Sorted(maps.Values(labels))
+		// Live registration can rebuild test-PSP MRR after an earlier PSP's sync state changes.
+		if slices.ContainsFunc(rows, func(row gen.BillingPsp) bool { return !row.Live }) &&
+			slices.ContainsFunc(accepted, func(key string) bool {
+				p := set.PSPs[key].Value
+				return docIdentity(p).class == config.ClassLive
+			}) {
+			if err := q.LockMRRHistoryCoverageShared(ctx, id.UUID()); err != nil {
+				return err
+			}
+		}
 		if err := moveLabels(ctx, s.Log, q, id, rows, labels, set.PSPs); err != nil {
 			return err
 		}

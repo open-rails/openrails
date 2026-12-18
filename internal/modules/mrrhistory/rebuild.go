@@ -92,6 +92,10 @@ func RebuildCustomersMRR(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		return ErrNoTransaction
 	}
 
+	if err := q.LockMRRHistoryCoverageShared(ctx, merchantID); err != nil {
+		return fmt.Errorf("mrr: lock history coverage: %w", err)
+	}
+
 	// Acquire per-customer advisory transaction locks in sorted UUID order
 	// (deadlock-free) so concurrent writes to subscriptions of the same
 	// customer serialize cleanly.

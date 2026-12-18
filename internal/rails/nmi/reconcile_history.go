@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"strconv"
@@ -32,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retention"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -62,6 +64,10 @@ const (
 	nmiHistorySparseTxns = nmiint.QueryPageLimit / 4
 	// nmiHistoryRunWindows bounds the completed windows one run reads.
 	nmiHistoryRunWindows = 12
+	// nmiHistoryMRRBatchSize bounds customer locks held by a coverage update.
+	nmiHistoryMRRBatchSize = 50
+	// nmiHistoryAdvanceGrace lets a completed stream commit after the run budget expires.
+	nmiHistoryAdvanceGrace = 5 * time.Second
 	// nmiHistoryRunBudget bounds wall-clock time spent in one StepHistory run
 	// so slow sweeps yield cleanly to a fresh River job well before
 	// KindPSPHistory's 1h timeout expires.
@@ -100,6 +106,7 @@ type historySegment struct {
 var nmiHistoryWallClock = func() time.Time { return time.Now() } //openrails:clock wall-clock yield budget before River job timeout
 
 var errHistoryBudgetExceeded = errors.New("nmi history run budget exceeded")
+var errHistoryCoverageBusy = errors.New("nmi history coverage lock busy")
 
 type historyBudgetKey struct{}
 
@@ -272,23 +279,35 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 	window := nmiHistoryWindow
 	var pending []historySegment
 	runStarted := nmiHistoryWallClock()
+	remainingBudget := func() time.Duration {
+		return nmiHistoryRunBudget - nmiHistoryWallClock().Sub(runStarted)
+	}
 	budgetExpired := func() bool {
-		return nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget
+		return remainingBudget() <= 0
+	}
+	advance := func(seg historySegment, hasRows bool) (time.Duration, error) {
+		timeout := max(nmiHistoryAdvanceGrace, min(nmiHistoryWindowTimeout, remainingBudget()))
+		advanceCtx, cancel := context.WithTimeout(withHistoryBudget(ctx, budgetExpired), timeout)
+		defer cancel()
+		err := advanceNMIHistoryCoverage(advanceCtx, d, merchantID, psp, seg, hasRows, started)
+		if err == nil {
+			return 0, nil
+		}
+		if ctx.Err() == nil && (errors.Is(err, errHistoryCoverageBusy) || errors.Is(err, errHistoryBudgetExceeded) || advanceCtx.Err() == context.DeadlineExceeded) {
+			return time.Second, nil
+		}
+		return 0, fmt.Errorf("advance NMI history coverage: %w", err)
+	}
+	if started {
+		// Drain a batch split at the persisted second before reading older transactions.
+		if wait, err := advance(historySegment{from: cursor, to: cursor}, false); wait != 0 || err != nil {
+			return wait, err
+		}
 	}
 	completed, splits := 0, 0
 	for completed < nmiHistoryRunWindows {
 		if err := ctx.Err(); err != nil {
 			return 0, err
-		}
-		windowTimeout := nmiHistoryWindowTimeout
-		if completed > 0 {
-			elapsed := nmiHistoryWallClock().Sub(runStarted)
-			if elapsed >= nmiHistoryRunBudget {
-				return time.Second, nil
-			}
-			if rem := nmiHistoryRunBudget - elapsed; rem < windowTimeout {
-				windowTimeout = rem
-			}
 		}
 		var seg historySegment
 		if len(pending) > 0 {
@@ -301,16 +320,20 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 			}
 			answered = answered.UTC().Truncate(time.Second)
 			floor := maxTime(reconcile.HistoryFloor, answered.Add(-reconcile.HistoryQuiet))
-			if !cursor.After(floor) {
-				return 0, nil
-			}
-			from := maxTime(cursor.Add(-window), floor)
+			from := minTime(cursor, maxTime(cursor.Add(-window), floor))
 			if cursor.After(hotCutoff) && from.Before(hotCutoff) {
 				// Land cleanly on the hot-window boundary so Phase 2a
 				// settles live subscriptions without pulling extra cold days.
 				from = hotCutoff
 			}
 			seg = historySegment{from: from, to: cursor}
+		}
+		if seg.from.Equal(seg.to) {
+			return 0, nil
+		}
+		windowTimeout := min(nmiHistoryWindowTimeout, remainingBudget())
+		if windowTimeout <= 0 {
+			return time.Second, nil
 		}
 		winCtx, cancel := context.WithTimeout(withHistoryBudget(ctx, budgetExpired), windowTimeout)
 		stats, recordErr, err := streamNMITransactions(winCtx, d, lc, client, merchantID, psp, seg.from, seg.to, true, now)
@@ -345,19 +368,15 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 			}
 			return 0, fmt.Errorf("nmi history [%s, %s): %w", seg.from.Format(time.RFC3339), seg.to.Format(time.RFC3339), err)
 		}
+		if wait, err := advance(seg, stats.txns > 0); wait != 0 || err != nil {
+			return wait, err
+		}
+		started = true
 		completed++
-		if stats.txns > 0 {
-			if err := setMark(reconcile.HistoryRows, seg.from); err != nil {
-				return 0, err
-			}
-		}
-		if err := setMark(reconcile.HistoryCursor, seg.from); err != nil {
-			return 0, err
-		}
 		crossedHotWindow := seg.to.After(hotCutoff) && !seg.from.After(hotCutoff)
 		window = adaptHistoryWindow(window, seg.to.Sub(seg.from), stats, !seg.from.After(hotCutoff), seg.wasSplit)
 		cursor = seg.from
-		if crossedHotWindow || nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget {
+		if crossedHotWindow || budgetExpired() {
 			// Yield right after crossing the hot window (so Phase 2a settles
 			// live periods and completes initial catch-up immediately while
 			// Phase 2b resumes deeper backfill on the next run) or once the
@@ -367,6 +386,115 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		}
 	}
 	return time.Second, nil
+}
+
+func advanceNMIHistoryCoverage(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, seg historySegment, hasRows, started bool) error {
+	page := gen.ListSubscriptionsWithNewlyCoveredMRRHistoryParams{
+		MerchantID: merchantID, PspID: psp, CoveredFrom: seg.from, PageLimit: nmiHistoryMRRBatchSize + 1,
+	}
+	// The first mark covers later starts beyond the streamed window too.
+	if started {
+		// Include the cursor second so a retry can finish a batch split there.
+		before := seg.to.Add(time.Second)
+		page.BeforeStartedAt = &before
+	}
+	draining := seg.from.Equal(seg.to)
+	if draining {
+		// The committed mark already prevents new provisional MRR in this second.
+		probe := page
+		probe.PageLimit = 1
+		subs, err := d.Gen(ctx).ListSubscriptionsWithNewlyCoveredMRRHistory(ctx, probe)
+		if err != nil || len(subs) == 0 {
+			return err
+		}
+	}
+	errTryLockBusy := errors.New("nmi history coverage try-lock busy")
+	for {
+		var subs []gen.ListSubscriptionsWithNewlyCoveredMRRHistoryRow
+		tryUntil := time.Now().Add(2 * time.Second) //openrails:clock wall-clock lock retry budget
+		advanceBatch := func(ctx context.Context, tx pgx.Tx) error {
+			q := d.NewWithPgxTx(tx).Gen(ctx)
+			locked, err := q.TryLockMRRHistoryCoverage(ctx, merchantID)
+			if err != nil {
+				return err
+			}
+			if !locked {
+				if time.Until(tryUntil) > 0 {
+					return errTryLockBusy
+				}
+				// Queue once so existing shared holders can drain. The timeout
+				// bounds how long arriving writers wait for this acquisition.
+				const setting = "lock_timeout"
+				previous, err := q.CurrentSetting(ctx, setting)
+				if err != nil {
+					return err
+				}
+				if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: setting, Value: "500ms", IsLocal: true}); err != nil {
+					return err
+				}
+				if err := q.LockMRRHistoryCoverage(ctx, merchantID); err != nil {
+					var pgErr *pgconn.PgError
+					if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+						return errHistoryCoverageBusy
+					}
+					return err
+				}
+				if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: setting, Value: previous, IsLocal: true}); err != nil {
+					return err
+				}
+			}
+			subs, err = q.ListSubscriptionsWithNewlyCoveredMRRHistory(ctx, page)
+			if err != nil || (draining && len(subs) == 0) {
+				return err
+			}
+			next := seg.from
+			batch := subs
+			if len(subs) > nmiHistoryMRRBatchSize {
+				batch = subs[:nmiHistoryMRRBatchSize]
+				next = batch[len(batch)-1].StartedAt.Truncate(time.Second)
+			}
+			mark := gen.UpsertPSPHistoryMarkParams{
+				MerchantID: merchantID, PspID: psp, EventDomain: reconcile.HistoryCursor, WatermarkAt: next,
+			}
+			if err := q.UpsertPSPHistoryMark(ctx, mark); err != nil {
+				return err
+			}
+			if hasRows {
+				mark.EventDomain, mark.WatermarkAt = reconcile.HistoryRows, seg.from
+				if err := q.UpsertPSPHistoryMark(ctx, mark); err != nil {
+					return err
+				}
+			}
+			ids := make([]uuid.UUID, 0, len(batch))
+			for _, sub := range batch {
+				ids = append(ids, sub.CustomerID)
+			}
+			return mrrhistory.RebuildCustomersMRR(ctx, q, merchantID, ids)
+		}
+		if err := reconcile.RetryOnDeadlock(ctx, d, func() error {
+			for {
+				err := d.MerchantTx(ctx, advanceBatch)
+				if err != errTryLockBusy {
+					return err
+				}
+				wait := 25*time.Millisecond + rand.N(75*time.Millisecond) // #nosec G404 -- lock retry jitter
+				if !retry.Sleep(ctx, min(wait, time.Until(tryUntil))) {
+					return ctx.Err()
+				}
+			}
+		}); err != nil {
+			return err
+		}
+		if len(subs) <= nmiHistoryMRRBatchSize {
+			return nil
+		}
+		if historyBudgetExpired(ctx) {
+			return errHistoryBudgetExceeded
+		}
+		last := subs[nmiHistoryMRRBatchSize-1]
+		page.BeforeStartedAt, page.BeforeID = &last.StartedAt, last.ID
+		hasRows = false
+	}
 }
 
 // nmiCharge is one transaction of the history and where it belongs.
