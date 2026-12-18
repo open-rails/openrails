@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -772,7 +773,9 @@ func (s *Store) usageBeforeChunk(ctx context.Context, mid string, customers []bi
 	periodsFrom time.Time, out map[billing.CustomerID][][]PeriodUsage) error {
 	// History's quarter hours before each instant's, up to each customer's
 	// last; the raw events of an instant's quarter hour before it.
-	last, tails := map[time.Time][]billing.CustomerID{}, map[[2]time.Time][]billing.CustomerID{}
+	tails := map[[2]time.Time][]billing.CustomerID{}
+	customerIDs := make([]string, 0, len(customers))
+	lastBuckets := make([]string, 0, len(customers))
 	var buckets, edges []time.Time
 	for _, c := range customers {
 		var latest time.Time
@@ -788,15 +791,17 @@ func (s *Store) usageBeforeChunk(ctx context.Context, mid string, customers []bi
 				edges = append(edges, bucket, at)
 			}
 		}
-		last[latest] = append(last[latest], c)
+		customerIDs = append(customerIDs, stringLiteral(c.String()))
+		lastBuckets = append(lastBuckets, strconv.FormatInt(latest.Unix(), 10))
 	}
 	buckets, edges = sortedInstants(buckets), sortedInstants(edges)
-	var before []string
-	for _, bucket := range slices.SortedFunc(maps.Keys(last), time.Time.Compare) {
-		before = append(before, fmt.Sprintf("customer_id IN (%s) AND bucket_at < %s", customerList(last[bucket]), timeLiteral(bucket)))
-	}
+	// One time bound for the history index, then each customer's bound
+	// by lookup. The query planner need not expand a disjunction of
+	// customer sets and time bounds for every distinct cutoff.
+	before := fmt.Sprintf("bucket_at < %s AND toUnixTimestamp(bucket_at) < transform(toString(customer_id), [%s], [%s], toUInt32(0))",
+		timeLiteral(buckets[len(buckets)-1]), strings.Join(customerIDs, ", "), strings.Join(lastBuckets, ", "))
 	who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(customers))
-	history, err := s.historySpans(ctx, who, currency, periodsFrom, anyOf(before), buckets)
+	history, err := s.historySpans(ctx, who, currency, periodsFrom, before, buckets)
 	if err != nil {
 		return err
 	}

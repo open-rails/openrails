@@ -382,6 +382,7 @@ func TestHistoricalDunningAccess(t *testing.T) {
 				return false
 			}
 			scheduled = *current.Dunning.NextRetryAt
+			require.True(t, scheduled.After(a.clock.Now()), "the second decline and its next retry must be visible together")
 			return true
 		}, 20*time.Second, 20*time.Millisecond, "the final retry is scheduled")
 		actual := scheduled.Add(time.Hour)

@@ -68,7 +68,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "pnpm critical:build && cd ../../critical && GOWORK=off go test -tags=integration -count=1 -p 2 -timeout 6m -run '^TestPublicSDK$' .",
-    "test:unit": "node --test critical/admin-unit.test.mjs critical/billing-language.test.mjs critical/buyer-regressions.test.mjs critical/client-unit.test.mjs critical/price-adjustments.test.mjs",
+    "test:unit": "node --test critical/admin-unit.test.mjs critical/admin-pass4-eng2.test.mjs critical/admin-pass4-eng3.test.mjs critical/admin-pass5-engC.test.mjs critical/admin-pass5-engD.test.mjs critical/admin-pass5-ops.test.mjs critical/billing-language.test.mjs critical/buyer-regressions.test.mjs critical/client-unit.test.mjs critical/dashboard-1713.test.mjs critical/pass6-1750-1751.test.mjs critical/pending-offer.test.mjs critical/price-adjustments.test.mjs",
     "test:admin-browser": "node --test critical/admin-audit-regressions.test.mjs",
     "test:e2e": "pnpm test",
     "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && vite build --config critical/admin/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",

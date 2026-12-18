@@ -340,29 +340,22 @@ describe("Pass-4 Engineer 3 regressions (Incidents, Ops, Imports, Settings)", ()
 
     const html = renderWithServices(React.createElement(IncidentsPage), {
       seed: (qc, services) => {
-        qc.setQueryData(services.adminQueries.incidentGauges().queryKey, {
-          total_open: 1151,
-          orphaned_members: 344,
-          freeloaders: 28,
-          duplicate_coverage: 720,
+        qc.setQueryData(services.adminQueries.incidentTriage().queryKey, {
+          columns: [
+            { name: "incident_group", kind: "dimension" },
+            { name: "incident_type", kind: "dimension" },
+            { name: "needs_person", kind: "dimension" },
+            { name: "severity", kind: "dimension" },
+            { name: "open_incidents", kind: "measure" },
+          ],
+          rows: [
+            ["duplicate_coverage", "drift.duplicate_billing", "true", "critical", 720],
+            ["", "drift.still_billing_canceled", "true", "medium", 353],
+            ["", "orphan.unplaced", "false", "low", 50],
+            ["orphaned", "access.missing", "true", "critical", 28],
+          ["freeloader", "access.unjustified", "true", "critical", 6],
+          ],
         })
-        qc.setQueryData(
-          services.adminQueries.widgetMetrics(model.INCIDENT_TRIAGE_QUERY).queryKey,
-          {
-            columns: [
-              { name: "incident_type", kind: "dimension" },
-              { name: "needs_person", kind: "dimension" },
-              { name: "severity", kind: "dimension" },
-              { name: "open_incidents", kind: "measure" },
-            ],
-            rows: [
-              ["drift.duplicate_billing", "true", "critical", 720],
-              ["drift.still_billing_canceled", "true", "medium", 353],
-              ["orphan.unplaced", "false", "low", 50],
-              ["access.missing", "true", "critical", 28],
-            ],
-          }
-        )
         qc.setQueryData(
           services.adminQueries.incidents({ status: "open" }, { limit: 25, cursor: "" })
             .queryKey,

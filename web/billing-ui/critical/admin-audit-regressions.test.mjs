@@ -1208,7 +1208,8 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       )
 
       // Navigating triggers background bell refresh while keeping cached badge visible.
-      await page.getByRole("link", { name: "Settings", exact: true }).click()
+      // Settings is a sidebar group; its General entry opens /settings.
+      await page.getByRole("link", { name: "General", exact: true }).click()
       await page.waitForURL(/\/admin\/billing\/settings$/)
       assert.equal((await bell.textContent())?.trim(), "1")
       await page.waitForTimeout(300)
@@ -1312,10 +1313,13 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
   })
 
   it("exposes Payment providers in Settings sidebar and redirects /settings?tab=psps to /settings/psps", async () => {
-    let configFetches = 0
+    // Each /configuration read with the page URL it was made from: the
+    // redirect must land before Settings reads it, and a caller without
+    // merchant configuration access never reads it.
+    let configReads = []
     const handlers = {
       "GET /configuration": async (route) => {
-        configFetches += 1
+        configReads.push(route.request().frame().url())
         await route.fulfill({ json: baseMerchantConfiguration })
       },
       "GET /psps": async (route) => {
@@ -1326,8 +1330,8 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       },
     }
 
-    // 1. Legacy bookmark /settings?tab=psps redirects cleanly to /settings/psps
-    // without fetching General merchant configuration first.
+    // 1. Legacy bookmark /settings?tab=psps redirects to /settings/psps before
+    // any read; the PSPs tab then reads the configuration itself (outbound IPs).
     const redirected = await openHarness("/admin/billing/settings?tab=psps", {
       handlers,
     })
@@ -1339,10 +1343,10 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       await redirected.page
         .getByRole("heading", { name: "Card vaults", exact: true })
         .waitFor()
-      assert.equal(
-        configFetches,
-        0,
-        "Legacy /settings?tab=psps redirect must short-circuit before fetching /configuration"
+      assert.deepEqual(
+        configReads.filter((url) => !/\/admin\/billing\/settings\/psps$/.test(url)),
+        [],
+        "Legacy /settings?tab=psps must redirect before /configuration is read"
       )
       assert.equal(
         await redirected.page
@@ -1353,10 +1357,10 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
         "Breadcrumb must show Payment providers on /settings/psps"
       )
       const pspSubLink = redirected.page.locator(
-        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/psps"]'
+        'a[data-sidebar="menu-button"][href="/admin/billing/settings/psps"]'
       )
       const generalSubLink = redirected.page.locator(
-        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings"]'
+        'a[data-sidebar="menu-button"][href="/admin/billing/settings"]'
       )
       await pspSubLink.waitFor()
       assert.notEqual(
@@ -1385,17 +1389,17 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
         "Settings > General must not render a PSPs tab"
       )
       const generalSubLink = general.page.locator(
-        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings"]'
+        'a[data-sidebar="menu-button"][href="/admin/billing/settings"]'
       )
       const pspLink = general.page.locator(
-        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/psps"]'
+        'a[data-sidebar="menu-button"][href="/admin/billing/settings/psps"]'
       )
       await generalSubLink.waitFor()
       await pspLink.waitFor()
       assert.equal((await pspLink.textContent())?.trim(), "Payment providers")
       await general.page
         .locator(
-          'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/tax"]'
+          'a[data-sidebar="menu-button"][href="/admin/billing/settings/tax"]'
         )
         .waitFor()
 
@@ -1419,6 +1423,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
     }
 
     // 3. Denied-access caller visiting legacy /settings?tab=psps lands on NoAccess.
+    configReads = []
     const denied = await openHarness("/admin/billing/settings?tab=psps", {
       access: { ...emptyAccess, admin: "read", merchant_config: "none" },
       handlers,
@@ -1430,6 +1435,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
           name: "You don't have access to merchant configuration",
         })
         .waitFor()
+      assert.deepEqual(configReads, [], "a caller without access never reads /configuration")
     } finally {
       await denied.context.close()
     }

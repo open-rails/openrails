@@ -27,6 +27,7 @@ import (
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -1058,22 +1059,32 @@ func TestRecordedRenewals(t *testing.T) {
 
 	t.Run("OR-J15-S122/a-payment-recorded-since-the-period-end-is-no-renewal-the-due-pass-asks-nmi", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
+		fleet := quietFleet(t, a.world)
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
 		schedule, started, due := *sub.RailSubscriptionID, sub.CurrentPeriodStartsAt.UTC(), sub.CurrentPeriodEndsAt.UTC()
 		next := due.Add(7 * 24 * time.Hour)
+		const adjustmentAmount = 1_000_000
+		adjustmentVault := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		adjustment := p.core.AddSale(nmimock.Sale{Vault: adjustmentVault, Amount: "1.00", At: due.Add(time.Hour)})
+		a.clock.advanceTo(adjustment.At)
+
+		// A late payment for the old period gives reprojection no paid renewal to apply.
+		id, psp, customer := sub.ID.UUID(), sub.PSPID.UUID(), sub.CustomerID.UUID()
+		recorded := recordBill(t, a.world, observed.Bill{
+			PSPID: psp, CustomerID: customer, SubscriptionID: &id, Owner: observed.OwnerNMISchedule, Kind: "adjustment",
+			SourceKind: "provider_adjustment", SourceKey: adjustment.TransactionID, Currency: "USD", Total: adjustmentAmount,
+			PeriodStart: started, PeriodEnd: due,
+			Lines: []observed.Line{{Source: "provider_adjustment", Description: "Prior period adjustment", UnitAmount: adjustmentAmount, Amount: adjustmentAmount}},
+			Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &id, Rail: ptr("nmi"), Currency: "USD",
+				TransactionID: adjustment.TransactionID, Amount: adjustmentAmount, OccurredAt: adjustment.At},
+			Settled: true, SettlementSource: "cash",
+		}, a.clock.Now())
+		require.True(t, recorded.PaymentCreated)
+		settle(t, fleet, "openrails.customer_converge")
 		renewal := p.core.AddScheduleSale(schedule, due)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.advanceTo(due.Add(25 * time.Hour))
-
-		// A pull's backfill records NMI's renewal as a payment and leaves the
-		// period to the renewal path, which has not run.
-		rt := internalengine.Graph(a.engine).Runtime
-		id, psp := sub.ID.UUID(), sub.PSPID.UUID()
-		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-			_, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: a.clock.Now}).BackfillPayment(ctx, reconcile.BackfillPaymentAction{PspID: &psp, Rail: "nmi",
-				TransactionID: renewal.TransactionID, AmountCents: 1000, Currency: "USD", PurchasedAt: due, SubscriptionID: &id, CustomerID: sub.CustomerID.UUID()})
-			return err
-		}))
 		paid := readStateOf(t, a, sub.ID)
 		same(t, readState{status: billing.SubscriptionActive, start: started, end: due, payments: 2, changes: paid.changes}, paid,
 			"the payment is recorded and the period has not advanced")
@@ -1082,12 +1093,13 @@ func TestRecordedRenewals(t *testing.T) {
 		var readBefore *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provider_read_at FROM "+booksTable(a.world, "subscriptions")+
 			" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id).Scan(&readBefore))
-		fleet := quietFleet(t, a.world)
+		lastReadJob := lastJob(t, fleet, "openrails.psp_reads")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next)
 		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")
+		require.Greater(t, lastJob(t, fleet, "openrails.psp_reads"), lastReadJob, "the due pass queued a provider read")
 		var readAfter *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provider_read_at FROM "+booksTable(a.world, "subscriptions")+
 			" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id).Scan(&readAfter))
@@ -1095,7 +1107,17 @@ func TestRecordedRenewals(t *testing.T) {
 		if readBefore != nil {
 			require.True(t, readAfter.After(*readBefore), "the due pass asked NMI: a payment is no renewal")
 		}
-		require.Equal(t, 2, readStateOf(t, a, sub.ID).payments, "the renewal is recorded once")
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 3, "the signup, adjustment and renewal are each recorded once")
+		require.True(t, slices.ContainsFunc(payments.Items, func(payment billing.Payment) bool {
+			return payment.TransactionID == renewal.TransactionID && payment.Status == billing.PaymentSucceeded
+		}), "the read recorded NMI's renewal sale")
+		var chargeQueued bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(a.world, "actions")+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('manual_rebill', 'subscription_collection'))",
+			a.alpha.MerchantID().UUID(), id).Scan(&chargeQueued))
+		require.False(t, chargeQueued, "no charge action was admitted")
 		require.Empty(t, p.charges(), "nothing is charged")
 	})
 }

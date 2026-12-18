@@ -144,9 +144,14 @@ type billedUsage struct {
 // readUsage reads a merchant's usage through the event store's reads.
 func readUsage(t *testing.T, w *world, mid billing.MerchantID) billedUsage {
 	t.Helper()
+	return readUsageIn(t, t.Context(), w, mid)
+}
+
+func readUsageIn(t *testing.T, ctx context.Context, w *world, mid billing.MerchantID) billedUsage {
+	t.Helper()
 	store := engine.Graph(w.engine).Runtime.DB.EventStore()
 	require.NotNil(t, store)
-	ctx := merchant.WithID(t.Context(), mid)
+	ctx = merchant.WithID(ctx, mid)
 	var out billedUsage
 	history, err := store.UsageHistory(ctx, allTime)
 	require.NoError(t, err)
@@ -157,11 +162,12 @@ func readUsage(t *testing.T, w *world, mid billing.MerchantID) billedUsage {
 			out.Quantity += b.Quantity
 		}
 	}
-	rows, err := w.deps.ClickHouse.Query(t.Context(), storeSQL(w, mid, `SELECT DISTINCT toString(customer_id) FROM (
+	rows, err := w.deps.ClickHouse.Query(ctx, storeSQL(w, mid, `SELECT DISTINCT toString(customer_id) FROM (
 SELECT customer_id FROM {db}.usage_events WHERE merchant_id = {m}
 UNION ALL SELECT customer_id FROM {db}.usage_periods WHERE ingest_window = 0 AND merchant_id = {m}
 UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND merchant_id = {m})`))
 	require.NoError(t, err)
+	defer rows.Close()
 	var customers []billing.CustomerID
 	for rows.Next() {
 		var id string
@@ -169,7 +175,6 @@ UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND m
 		customers = append(customers, billing.CustomerID(uuid.MustParse(id)))
 	}
 	require.NoError(t, rows.Err())
-	rows.Close()
 	for _, currency := range []string{"USD", walletUnit} {
 		periods, err := store.UsagePeriods(ctx, customers, currency, time.Unix(0, 0).UTC())
 		require.NoError(t, err)

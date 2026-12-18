@@ -71,10 +71,8 @@ func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUI
 	if stream != uuid.Nil && mayBeForgotten(stream, s.Now()) {
 		return b, nil
 	}
-	if err := s.openAccounts(ctx, merchant, b); lockTimedOut(err) {
-		return nil, errLockBudget
-	} else if err != nil {
-		return nil, err
+	if err := s.openAccounts(ctx, merchant, b); err != nil {
+		return nil, intakeTxError(ctx, err)
 	}
 	return b, nil
 }

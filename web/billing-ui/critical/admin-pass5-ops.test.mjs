@@ -153,32 +153,21 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
     const { IncidentsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/incidents/index.tsx"
     )
-    const { INCIDENT_TRIAGE_QUERY } = await ssr.ssrLoadModule(
-      "/src/admin/pages/incidents/model.ts"
-    )
     const seed = (qc, services) => {
-      qc.setQueryData(services.adminQueries.incidentGauges().queryKey, {
-        total_open: 1456,
-        orphaned_members: 120,
-        freeloaders: 34,
-        duplicate_coverage: 18,
+      qc.setQueryData(services.adminQueries.incidentTriage().queryKey, {
+        columns: [
+          { name: "incident_group", kind: "dimension" },
+          { name: "incident_type", kind: "dimension" },
+          { name: "needs_person", kind: "dimension" },
+          { name: "severity", kind: "dimension" },
+          { name: "open_incidents", kind: "measure" },
+        ],
+        rows: [
+          ["duplicate_coverage", "drift.duplicate_billing", "true", "critical", 1075],
+          ["orphaned", "access.missing", "true", "critical", 312],
+          ["", "orphan.unplaced", "false", "low", 69],
+        ],
       })
-      qc.setQueryData(
-        services.adminQueries.widgetMetrics(INCIDENT_TRIAGE_QUERY).queryKey,
-        {
-          columns: [
-            { name: "incident_type", kind: "dimension" },
-            { name: "needs_person", kind: "dimension" },
-            { name: "severity", kind: "dimension" },
-            { name: "open_incidents", kind: "measure" },
-          ],
-          rows: [
-            ["drift.duplicate_billing", "true", "critical", 1075],
-            ["access.missing", "true", "critical", 312],
-            ["orphan.unplaced", "false", "low", 69],
-          ],
-        }
-      )
       qc.setQueryData(
         services.adminQueries.incidents({ status: "open" }, { limit: 25, cursor: "" }).queryKey,
         { data: [], next_cursor: null }

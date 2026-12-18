@@ -492,7 +492,7 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
     )
     assert.deepEqual(
       paymentsMod.paymentStatus({ kind: "chargeback", status: "succeeded" }),
-      { label: "Disputed", tone: "failed" }
+      { label: "Chargeback", tone: "failed" }
     )
   })
 

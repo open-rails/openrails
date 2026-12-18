@@ -40,21 +40,44 @@ func (q *Queries) GetAttemptInvoice(ctx context.Context, arg GetAttemptInvoicePa
 
 const listRenewalDeclines = `-- name: ListRenewalDeclines :many
 SELECT k.subscription_id::uuid AS subscription_id,
+       COALESCE(i.id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS invoice_id,
+       i.due_at, i.period_starts_at, i.period_ends_at,
+       COALESCE(i.collection_method, '')::text AS collection_method,
+       i.next_collection_attempt_at, i.dunning_declines, i.dunning_transient_declines,
+       i.dunning_declined_at, i.dunning_advised_at,
+       i.dunning_wait, i.dunning_ends_at, i.dunning_resumed_at,
+       i.dunning_retry_reason, i.dunning_scheduled_window,
        d.declines::int AS declines,
        COALESCE(cycle_last.reason, sub_last.reason, '')::text AS reason,
        COALESCE(cycle_last.action, '')::text AS last_action
-FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS k(subscription_id, due_at, case_start)
+FROM unnest($1::uuid[], $2::timestamptz[]) AS k(subscription_id, due_at)
+LEFT JOIN LATERAL (
+    SELECT i.id, i.due_at, i.period_starts_at, i.period_ends_at, i.collection_method,
+           i.next_collection_attempt_at, i.dunning_declines, i.dunning_transient_declines,
+           i.dunning_declined_at, i.dunning_advised_at, i.dunning_wait, i.dunning_ends_at,
+           i.dunning_resumed_at, i.dunning_retry_reason, i.dunning_scheduled_window
+    FROM billing.invoices i
+    JOIN billing.subscriptions s ON s.merchant_id = i.merchant_id AND s.id = i.subscription_id
+    WHERE i.merchant_id = $3::uuid AND i.subscription_id = k.subscription_id
+      AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+      AND i.collection_owner IN ('engine', 'nmi_schedule') AND i.status = 'open'
+      AND i.period_starts_at = k.due_at AND s.current_period_ends_at = k.due_at
+    ORDER BY i.created_at, i.id
+    LIMIT 1
+) i ON true
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines
     FROM billing.payment_attempts pa
-    WHERE pa.merchant_id = $4::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
-      AND pa.attempted_at >= k.case_start AND pa.outcome <> 'approved'
+    WHERE pa.merchant_id = $3::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
+      AND pa.attempted_at >= CASE WHEN i.dunning_declines IS NOT NULL AND i.dunning_resumed_at IS NOT NULL
+                                 THEN GREATEST(i.due_at, i.dunning_resumed_at) ELSE '-infinity'::timestamptz END
+      AND pa.outcome <> 'approved'
       AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 LEFT JOIN LATERAL (
     SELECT pa.reason, pa.action
     FROM billing.payment_attempts pa
-    WHERE pa.merchant_id = $4::uuid
+    WHERE pa.merchant_id = $3::uuid
       AND pa.subscription_id = k.subscription_id
       AND pa.renewal_due_at = k.due_at
       AND pa.outcome <> 'approved'
@@ -66,48 +89,50 @@ LEFT JOIN LATERAL (
     SELECT pa.reason
     FROM billing.payment_attempts pa
     WHERE cycle_last.reason IS NULL
-      AND pa.merchant_id = $4::uuid
+      AND pa.merchant_id = $3::uuid
       AND pa.subscription_id = k.subscription_id
       AND pa.outcome <> 'approved'
       AND pa.reason IS NOT NULL
     ORDER BY pa.attempted_at DESC, pa.id DESC
     LIMIT 1
 ) sub_last ON true
-WHERE d.declines > 0
-   OR cycle_last.reason IS NOT NULL
-   OR cycle_last.action IS NOT NULL
-   OR sub_last.reason IS NOT NULL
-LIMIT $5::int
 `
 
 type ListRenewalDeclinesParams struct {
 	SubscriptionIds []uuid.UUID
 	DueAts          []time.Time
-	CaseStarts      []time.Time
 	MerchantID      uuid.UUID
-	RowLimit        int32
 }
 
 type ListRenewalDeclinesRow struct {
-	SubscriptionID uuid.UUID
-	Declines       int32
-	Reason         string
-	LastAction     string
+	SubscriptionID           uuid.UUID
+	InvoiceID                uuid.UUID
+	DueAt                    *time.Time
+	PeriodStartsAt           *time.Time
+	PeriodEndsAt             *time.Time
+	CollectionMethod         string
+	NextCollectionAttemptAt  *time.Time
+	DunningDeclines          *int32
+	DunningTransientDeclines *int32
+	DunningDeclinedAt        *time.Time
+	DunningAdvisedAt         *time.Time
+	DunningWait              *string
+	DunningEndsAt            *time.Time
+	DunningResumedAt         *time.Time
+	DunningRetryReason       *string
+	DunningScheduledWindow   *string
+	Declines                 int32
+	Reason                   string
+	LastAction               string
 }
 
-// Each named subscription's declines of its renewal due then: declines counts
+// Read the renewal invoice's case with its attempt history in one snapshot. Declines counts
 // attempts from its case's start on (excluding engine NMI merchant refusals),
 // while reason and last_action reflect the latest declined attempt for that
 // renewal cycle (even before dunning_resumed_at), falling back to the latest
 // declined attempt on the subscription when the cycle has none.
 func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclinesParams) ([]ListRenewalDeclinesRow, error) {
-	rows, err := q.db.Query(ctx, listRenewalDeclines,
-		arg.SubscriptionIds,
-		arg.DueAts,
-		arg.CaseStarts,
-		arg.MerchantID,
-		arg.RowLimit,
-	)
+	rows, err := q.db.Query(ctx, listRenewalDeclines, arg.SubscriptionIds, arg.DueAts, arg.MerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +142,21 @@ func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclin
 		var i ListRenewalDeclinesRow
 		if err := rows.Scan(
 			&i.SubscriptionID,
+			&i.InvoiceID,
+			&i.DueAt,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.CollectionMethod,
+			&i.NextCollectionAttemptAt,
+			&i.DunningDeclines,
+			&i.DunningTransientDeclines,
+			&i.DunningDeclinedAt,
+			&i.DunningAdvisedAt,
+			&i.DunningWait,
+			&i.DunningEndsAt,
+			&i.DunningResumedAt,
+			&i.DunningRetryReason,
+			&i.DunningScheduledWindow,
 			&i.Declines,
 			&i.Reason,
 			&i.LastAction,

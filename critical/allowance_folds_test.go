@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -429,47 +430,46 @@ allowances:
   weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
   seats: {meter: seats, amount: "1000000"}
 `)
-		// Four thousand customers hold a window that never ends, four
-		// granules of limit_usage; one a week that ends at its own reset.
-		seats := make([]billing.UsageEvent, 4000)
+		// The lifetime windows, one weekly window and the rollup mark fill
+		// four granules exactly. The ledger's own marks start in the next
+		// granule, outside the running totals the fold reads.
+		const granule = 1024
+		seats := make([]billing.UsageEvent, 4*granule-2)
 		for i := range seats {
 			c := billing.CustomerID(uuid.New())
 			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: "seat",
 				Properties: billing.UsageProperties{"n": 1}, Source: "critical", ID: "seat-" + strconv.Itoa(i)}
 		}
-		for first := 0; first < len(seats); first += 1000 {
-			settleUsage(t, w.alpha, newStream(), seats[first:first+1000]...)
+		for batch := range slices.Chunk(seats, 1000) {
+			settleUsage(t, w.alpha, newStream(), batch...)
 		}
 		customer := billing.CustomerID(uuid.New())
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
 		ageUsage(t, w, "1", 5*time.Minute)
 		rollUp(t, w)
-		require.EqualValues(t, 4001, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
-		// One part, so its granules are known: each rollup pass's part
-		// holds the mark row every read takes, in its first granule.
+		require.EqualValues(t, len(seats)+1, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
+		// Merge the passes so the running totals share one mark row.
 		storeExec(t, w, "OPTIMIZE TABLE {db}.limit_usage FINAL")
 
 		reset := nextReset(t, w, customer, "1 week")
 		w.clock.advanceTo(reset.Add(ledger.AllowanceFoldDelay + time.Minute))
-		// Only the fold below reads the store while the query log is read.
 		fleet := quietFleet(t, w)
-		from := storeNow(t, w)
 		runRegistered(t, fleet, "openrails.allowance_folds", 1)
-		to := storeNow(t, w)
 		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: qty("100"), WindowStartsAt: reset}}, storedBalances(t, w, customer))
 
 		// The read of the windows that ended skips the granules holding none
 		// (by_window_end): it reads the mark's granule and the ended
 		// window's, at most two of limit_usage's 1024 rows, of the
 		// merchant's four.
+		// The world's database isolates this read even if the wall clock steps back.
 		storeExec(t, w, "SYSTEM FLUSH LOGS")
 		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows)
-FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limit_usage') AND match(query, 'window_ends_at > ')
-  AND event_time_microseconds BETWEEN toDateTime64('%[2]s', 6, 'UTC') AND toDateTime64('%[3]s', 6, 'UTC')`, w.schema, from.Format(clickHouseTime), to.Format(clickHouseTime)))
+FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%s.limit_usage')
+  AND match(query, 'window_ends_at > ')`, w.schema))
 		require.Len(t, rows, 1, "one read of the windows that ended")
 		read, err := strconv.Atoi(rows[0][0])
 		require.NoError(t, err)
-		require.LessOrEqual(t, read, 2*1024, "the mark's granule and the ended window's, not the merchant's four")
+		require.LessOrEqual(t, read, 2*granule, "the mark's granule and the ended window's, not the merchant's four")
 	})
 
 	t.Run("OR-J24-S196/an-allowance-whose-synced-usage-is-not-folded-keeps-its-meter-and-usage-period", func(t *testing.T) {
