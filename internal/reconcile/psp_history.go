@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -586,7 +587,7 @@ func anchorHotWindowDunningWindow(
 		switch {
 		case dc.Wait == collection.WaitPaymentMethod && dc.EndsAt != nil && !dc.EndsAt.After(nowUTC):
 			needsAnchor = true
-		case dc.Wait == collection.WaitNone && dc.NextAttemptAt != nil:
+		case dc.Wait == collection.WaitNone && dc.NextAttemptAt != nil && dc.PeriodEnd.After(nowUTC):
 			c := collection.Case{
 				Due:         dc.Due,
 				PeriodStart: dc.PeriodStart,
@@ -600,23 +601,16 @@ func anchorHotWindowDunningWindow(
 			}
 		}
 	case hasDecline && out.After.Status == models.StatusActive && !out.After.CancelAtPeriodEnd &&
-		out.Derived.Dunning == nil && out.Derived.UnpaidCycleDue != nil:
-		// ReprojectAndSync defers provider-only soft declines whose unpaid due
-		// is already past its policy window (waiting for a live observation or
-		// explicit FactCollectionResumed). When settleHotWindowSubscriptions is
-		// settling a verified hot-window declined NMI schedule within the 6m
-		// ResumeCutoff, anchor FactCollectionResumed onto now so the case enters
-		// past_due with a live dunning schedule instead of staying stuck active.
+		out.Derived.Dunning == nil && out.Derived.UnpaidCycleDue != nil && out.Derived.ProviderTerms != nil:
+		// History can renew the dunning window within this cycle. Once the
+		// cycle elapses, a live schedule read must establish the current due.
 		due := out.Derived.UnpaidCycleDue.UTC()
-		cycleHours := 720
-		if pt := out.Derived.ProviderTerms; pt != nil {
-			if pt.Hours > 0 {
-				cycleHours = pt.Hours
-			} else if pt.Months > 0 {
-				cycleHours = int(due.AddDate(0, pt.Months, 0).Sub(due).Hours())
-			}
+		terms := out.Derived.ProviderTerms
+		periodEnd := due.Add(time.Duration(terms.Hours) * time.Hour)
+		if terms.Months > 0 {
+			periodEnd = calendarutil.AddMonths(due, terms.Months)
 		}
-		if w, werr := policy.Window(cycleHours); werr == nil && nowUTC.Sub(due) > w {
+		if w, err := policy.Window(collection.CycleHoursBetween(due, periodEnd)); err == nil && nowUTC.Sub(due) > w && periodEnd.After(nowUTC) {
 			needsAnchor = true
 			anchorDue = due
 		}

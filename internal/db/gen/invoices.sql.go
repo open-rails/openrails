@@ -2721,7 +2721,8 @@ func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoice
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
 UPDATE billing.invoices o
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1::timestamptz, updated_at = $1::timestamptz,
-    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
+    dunning_retry_reason = NULL, dunning_scheduled_window = NULL
 WHERE o.merchant_id = $2::uuid AND o.subscription_id = $3::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at
