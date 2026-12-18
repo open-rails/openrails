@@ -82,6 +82,23 @@ SELECT EXISTS (
       AND state = 'open'
 );
 
+-- name: ListUnlandedNMISchedulesByVault :many
+-- Parked orphan subscriptions on the named vaults that no local subscription holds.
+SELECT DISTINCT (r.body->>'customer')::text AS vault, (r.body->>'subscription')::text AS schedule_id
+FROM billing.incidents f
+JOIN billing.incident_items r ON r.incident_id = f.id AND r.merchant_id = f.merchant_id
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
+  AND f.type = 'orphan.unplaced' AND f.state = 'open'
+  AND r.cleared_at IS NULL AND NOT r.body ? 'placement_error'
+  AND r.body->>'orphan' = 'subscription' AND r.body->>'rail' = 'nmi'
+  AND r.body->>'customer' = ANY(sqlc.arg(vaults)::text[])
+  AND r.body->>'subscription' <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      WHERE s.merchant_id = f.merchant_id AND s.psp_id = f.psp_id
+        AND s.rail_subscription_key = r.body->>'subscription' AND s.deleted_at IS NULL
+  );
+
 -- name: ListOpenCauseIncidents :many
 -- CROSS-MERCHANT: the open incidents of orphan causes, one per cause, a page
 -- after the cursor.

@@ -363,6 +363,55 @@ func (q *Queries) ListOrphanRecords(ctx context.Context, arg ListOrphanRecordsPa
 	return items, nil
 }
 
+const listUnlandedNMISchedulesByVault = `-- name: ListUnlandedNMISchedulesByVault :many
+SELECT DISTINCT (r.body->>'customer')::text AS vault, (r.body->>'subscription')::text AS schedule_id
+FROM billing.incidents f
+JOIN billing.incident_items r ON r.incident_id = f.id AND r.merchant_id = f.merchant_id
+WHERE f.merchant_id = $1::uuid AND f.psp_id = $2::uuid
+  AND f.type = 'orphan.unplaced' AND f.state = 'open'
+  AND r.cleared_at IS NULL AND NOT r.body ? 'placement_error'
+  AND r.body->>'orphan' = 'subscription' AND r.body->>'rail' = 'nmi'
+  AND r.body->>'customer' = ANY($3::text[])
+  AND r.body->>'subscription' <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      WHERE s.merchant_id = f.merchant_id AND s.psp_id = f.psp_id
+        AND s.rail_subscription_key = r.body->>'subscription' AND s.deleted_at IS NULL
+  )
+`
+
+type ListUnlandedNMISchedulesByVaultParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Vaults     []string
+}
+
+type ListUnlandedNMISchedulesByVaultRow struct {
+	Vault      string
+	ScheduleID string
+}
+
+// Parked orphan subscriptions on the named vaults that no local subscription holds.
+func (q *Queries) ListUnlandedNMISchedulesByVault(ctx context.Context, arg ListUnlandedNMISchedulesByVaultParams) ([]ListUnlandedNMISchedulesByVaultRow, error) {
+	rows, err := q.db.Query(ctx, listUnlandedNMISchedulesByVault, arg.MerchantID, arg.PspID, arg.Vaults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnlandedNMISchedulesByVaultRow
+	for rows.Next() {
+		var i ListUnlandedNMISchedulesByVaultRow
+		if err := rows.Scan(&i.Vault, &i.ScheduleID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnlinkedNoMoneyTransactionOrphans = `-- name: ListUnlinkedNoMoneyTransactionOrphans :many
 SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_ids, r.created_at, r.updated_at
 FROM billing.incident_items r
