@@ -245,7 +245,9 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, streamCount(), "a stream is kept through the replay horizon")
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
+		// Past the authentication window a verifier pass may already have run
+		// and left the abandoned sale failed_retryable: still open.
+		require.Contains(t, []string{"in_flight", "unknown_needs_verify", "failed_retryable"}, attempt(), "only the checkout expiry closes a collection")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The expired session's challenged sale is canceled at Stripe and
 		// closes unpaid: it no longer holds the session or the customer.
