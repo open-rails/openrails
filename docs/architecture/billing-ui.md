@@ -157,7 +157,7 @@ Checks:
   `TestHostedCheckout` (OR-J03-S01 to OR-J03-S03, OR-J03-S05, OR-J03-S06, OR-J03-S08) serves the
   built `web/pay/dist`. OR-J01-S09 calls the built client from the
   repository's `critical/customer_binding_sdk.mjs`.
-- `TestConsoleFirstRun` (OR-J01-S41 to OR-J01-S43, OR-J01-S61) runs `web/console`'s own
+- `TestConsoleFirstRun` (OR-J01-S41 to OR-J01-S43, OR-J01-S61, OR-J01-S72) runs `web/console`'s own
   browser suite against the built console.
 - Static: `pnpm critical:static` in `web/billing-ui` (typecheck, lint, `check-package.mjs`, and `admin-unit.test.mjs`), and `pnpm contract:check`.
 - Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own. No browser scenario opens the catalog beyond a price's Verify, edits a dashboard, or checks the locale bundles.

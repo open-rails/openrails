@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,7 +22,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
@@ -1451,8 +1454,8 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, incident.ID.String(), data["incident_id"])
 		require.Equal(t, incidents.RenewalStalled, data["type"])
 		require.Equal(t, incidents.RenewalRefused, data["subject"])
-		require.Equal(t, "/ops/incidents/"+incident.ID.String()+"#merchant="+a.alpha.MerchantID().String(), data["link"],
-			"it links the incident's page in its merchant, a path where no console URL is set")
+		require.Equal(t, "/billing/ops/incidents/"+incident.ID.String()+"#merchant="+a.alpha.MerchantID().String(), data["link"],
+			"it links the merchant page relative to the console mount")
 		require.NotEmpty(t, data["actions"], "and names what a person may do")
 		require.Empty(t, accountNotices(t, box.store, a.alice.ID), "no customer is told")
 
@@ -1473,7 +1476,7 @@ func TestIncidentNotices(t *testing.T) {
 			incidents.Item{Key: "subscription:" + uuid.NewString()})
 		eventually(t, func() bool { return len(box.notices(t)) == 1 }, 20*time.Second, 20*time.Millisecond, "the orphans are told")
 		require.NoError(t, json.Unmarshal(box.notices(t)[0].Data, &data))
-		require.Equal(t, "/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+a.alpha.MerchantID().String(), data["link"])
+		require.Equal(t, "/billing/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+a.alpha.MerchantID().String(), data["link"])
 	})
 
 	t.Run("OR-J06-S186/an-incident-only-the-deployment-can-fix-is-told-to-it-and-hidden-from-the-merchant", func(t *testing.T) {
@@ -1533,6 +1536,26 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, billing.IncidentResolved, resolved.Status)
 		eventually(t, func() bool { return len(told(box.operator)) == 0 }, 20*time.Second, 20*time.Millisecond, "resolved, its notice is withdrawn")
 		require.Contains(t, told(deployment), incidents.SolanaCranker, "the cranker's stays with the deployment")
+
+		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Subject: "deployment"})
+		require.NoError(t, err)
+		incidentNoticesDelivered(t, a.world)
+		id := billing.IncidentID(row.ID).String()
+		var data struct {
+			Link    string
+			Actions []struct{ Name, Path string }
+		}
+		for _, item := range accountNotices(t, box.store, deployment) {
+			if item.Origin.ID == incidents.NoticeID(row.ID, row.Episode) {
+				require.NoError(t, json.Unmarshal(item.Data, &data))
+				break
+			}
+		}
+		require.Equal(t, "/deployment/incidents/"+id, data.Link, "the deployment page is relative to the console mount")
+		require.NotEmpty(t, data.Actions)
+		for _, action := range data.Actions {
+			require.Equal(t, "/v1/deployment/incidents/"+id+"/"+action.Name, action.Path)
+		}
 	})
 
 	t.Run("OR-J06-S175/a-standalone-servers-incident-notice-links-its-consoles-incident-page", func(t *testing.T) {
@@ -1550,11 +1573,11 @@ func TestIncidentNotices(t *testing.T) {
 		}
 		// linkOf is the link of the incident notice the operator's inbox got
 		// whose data matches.
-		linkOf := func(match func(map[string]any) bool) string {
+		linkOf := func(t *testing.T, path string, match func(map[string]any) bool) string {
 			t.Helper()
 			var link string
 			eventually(t, func() bool {
-				raw, err := os.ReadFile(notices)
+				raw, err := os.ReadFile(path)
 				if err != nil {
 					return false
 				}
@@ -1575,7 +1598,7 @@ func TestIncidentNotices(t *testing.T) {
 
 		raiseIn(incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}, incidents.Item{Key: uuid.NewString()})
 		var stalled string
-		link := linkOf(func(d map[string]any) bool {
+		link := linkOf(t, notices, func(d map[string]any) bool {
 			stalled, _ = d["incident_id"].(string)
 			return d["type"] == incidents.RenewalStalled
 		})
@@ -1584,7 +1607,107 @@ func TestIncidentNotices(t *testing.T) {
 		raiseIn(incidents.Incident{Type: incidents.OrphanUnplaced, Subject: "price.unmapped:psp:price_gold"},
 			incidents.Item{Key: "subscription:" + uuid.NewString()})
 		require.Equal(t, w.URL+"/admin/billing/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+alpha.String(),
-			linkOf(func(d map[string]any) bool { return d["type"] == incidents.OrphanUnplaced }))
+			linkOf(t, notices, func(d map[string]any) bool { return d["type"] == incidents.OrphanUnplaced }))
+
+		t.Run("deployment notice with zero merchants", func(t *testing.T) {
+			inboxDir := filepath.Join(t.TempDir(), "route")
+			notices := filepath.Join(inboxDir, "notices.jsonl")
+			w := newStandaloneWorld(t, func(c map[string]any) {
+				c["Console"], c["ConsoleShell"], c["Notices"], c["ZeroMerchants"] = true, true, notices, true
+			})
+			require.Empty(t, w.Merchants)
+			database, err := producerDB(w.pool, w.schema)
+			require.NoError(t, err)
+			fleet, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river"})
+			require.NoError(t, err)
+			jobs := pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()
+			open := func(subject string, attempted, maxAttempts int) (string, int64) {
+				t.Helper()
+				ctx := t.Context()
+				tx, err := w.pool.Begin(ctx)
+				require.NoError(t, err)
+				defer tx.Rollback(ctx)
+				q := database.NewWithPgxTx(tx).Gen(ctx)
+				row, err := incidents.Raise(ctx, q, incidents.Incident{Type: incidents.ReplicasDisagree, Subject: subject, Severity: incidents.Critical},
+					incidents.Item{Key: subject})
+				require.NoError(t, err)
+				var jobID int64
+				// River uses the failure history to calculate backoff.
+				require.NoError(t, tx.QueryRow(ctx, "UPDATE "+jobs+` SET attempt = $1::int, max_attempts = $2,
+					errors = ARRAY(SELECT jsonb_build_object('attempt', n, 'at', now(), 'error', 'publication failed', 'trace', '')
+					               FROM generate_series(1, $1::int) AS n)
+					WHERE kind = $3 AND args->>'incident_id' = $4 RETURNING id`,
+					attempted, maxAttempts, incidents.NoticeKind, row.ID.String()).Scan(&jobID))
+				require.NoError(t, tx.Commit(ctx))
+				return billing.IncidentID(row.ID).String(), jobID
+			}
+			waitFor := func(id int64, state rivertype.JobState) *rivertype.JobRow {
+				t.Helper()
+				var job *rivertype.JobRow
+				eventually(t, func() bool {
+					var err error
+					job, err = fleet.JobGet(t.Context(), id)
+					require.NoError(t, err)
+					return job.State == state
+				}, 20*time.Second, 20*time.Millisecond, "deployment notice %d reaches %s", id, state)
+				return job
+			}
+			const base = "/v1/deployment/incidents"
+			retry := func(id string, jobID int64) {
+				t.Helper()
+				path := base + "/" + id + "/notices/" + strconv.FormatInt(jobID, 10) + "/retry"
+				status, raw := w.request(t, http.MethodPost, path, w.AliceToken, nil)
+				require.Equal(t, http.StatusNoContent, status, string(raw))
+			}
+
+			id, jobID := open("missing route", 0, 3)
+			snoozed := waitFor(jobID, rivertype.JobStateScheduled)
+			require.WithinDuration(t, riverNow(fleet).Add(time.Hour), snoozed.ScheduledAt, 10*time.Second)
+			require.NoError(t, os.Mkdir(inboxDir, 0700))
+			retry(id, jobID)
+			delivered := waitFor(jobID, rivertype.JobStateCompleted)
+			retry(id, jobID)
+			require.Equal(t, delivered.Attempt, waitFor(jobID, rivertype.JobStateCompleted).Attempt)
+			link := linkOf(t, notices, func(d map[string]any) bool { return d["incident_id"] == id })
+			require.Equal(t, w.URL+"/admin/deployment/incidents/"+id, link)
+			page, err := url.Parse(link)
+			require.NoError(t, err)
+			status, headers, raw := w.send(t, http.MethodGet, page.Path, w.AliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Contains(t, headers.Get("Content-Type"), "text/html")
+			for _, path := range []string{base, base + "?scope=deployment", base + "/" + id} {
+				status, raw := w.request(t, http.MethodGet, path, w.AliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), id)
+			}
+			for _, filter := range []struct{ name, value string }{{"scope", "merchant"}, {"psp_id", billing.PSPID(uuid.New()).String()}} {
+				status, raw := w.request(t, http.MethodGet, base+"?"+filter.name+"="+filter.value, w.AliceToken, nil)
+				require.Equal(t, http.StatusBadRequest, status, string(raw))
+				require.Contains(t, string(raw), `"code":"invalid_param"`)
+				require.Contains(t, string(raw), `"param":"`+filter.name+`"`)
+			}
+
+			for _, failure := range []struct {
+				state                  rivertype.JobState
+				attempted, maxAttempts int
+			}{
+				{rivertype.JobStateRetryable, 3, 5}, // Start late enough that River's backoff outlasts the test.
+				{rivertype.JobStateDiscarded, 0, 1},
+			} {
+				// A directory at the inbox file's path fails publication until repaired.
+				backup := notices + ".saved"
+				require.NoError(t, os.Rename(notices, backup))
+				require.NoError(t, os.Mkdir(notices, 0700))
+				id, jobID := open(string(failure.state), failure.attempted, failure.maxAttempts)
+				failed := waitFor(jobID, failure.state)
+				require.NoError(t, os.Remove(notices))
+				require.NoError(t, os.Rename(backup, notices))
+				retry(id, jobID)
+				require.Equal(t, failed.Attempt+1, waitFor(jobID, rivertype.JobStateCompleted).Attempt)
+				require.Equal(t, w.URL+"/admin/deployment/incidents/"+id,
+					linkOf(t, notices, func(d map[string]any) bool { return d["incident_id"] == id }))
+			}
+		})
 	})
 
 	t.Run("OR-J06-S192/critical-incident-delivery-retries-missing-routes-and-exports-failures", func(t *testing.T) {
@@ -1592,7 +1715,11 @@ func TestIncidentNotices(t *testing.T) {
 		var route changingOperatorChannel
 		var logs capturedLogs
 		reader := sdkmetric.NewManualReader()
-		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) {
+		var rootReader, rootManager iam.Role
+		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
+			rootReader = c.Roles.Root.Role("notice-reader", mustPermission(t, string(billing.RootConfigRead)))
+			rootManager = c.Roles.Root.Role("notice-manager", mustPermission(t, string(billing.RootConfigManage)))
+		}, withOperatorInbox(t, &box), func(w *world) {
 			w.deps.Notifications = &route
 			w.deps.Meter = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 			w.deps.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
@@ -1692,13 +1819,13 @@ func TestIncidentNotices(t *testing.T) {
 		require.Len(t, box.notices(t), 1)
 
 		route.Store(&embedded.NotificationChannel{Merchant: ready.Merchant, Publisher: ready.Publisher, Operators: []string{"invalid-recipient"}})
-		_, refusedJob := open("refused")
+		refusedIncident, refusedJob := open("refused")
 		refused := waitFor(refusedJob, rivertype.JobStateCancelled)
 		require.Contains(t, refused.Errors[0].Error, incidents.ErrRefused.Error())
 		counts(map[string]int64{"missing": 3, "refused": 1})
 
 		route.Store(nil)
-		_, exhaustedJob := open("route-still-missing")
+		exhaustedIncident, exhaustedJob := open("route-still-missing")
 		waitFor(exhaustedJob, rivertype.JobStateScheduled)
 		jobs := pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+jobs+" SET created_at = now() - interval '24 hours' WHERE id = $1", exhaustedJob)
@@ -1707,5 +1834,74 @@ func TestIncidentNotices(t *testing.T) {
 		exhausted := waitFor(exhaustedJob, rivertype.JobStateCancelled)
 		require.Contains(t, exhausted.Errors[0].Error, "routing retry window exhausted")
 		counts(map[string]int64{"missing": 4, "refused": 1, "exhausted": 1})
+
+		operator := consoleStaff(t, a, "incident-notice-operator", billing.MerchantConfigManage)
+		readerToken := consoleStaff(t, a, "incident-notice-reader", billing.MerchantConfigRead)
+		retry := func(incident billing.Incident, jobID int64, token string, want int, code billing.ErrorCode) {
+			t.Helper()
+			path := "/v1/incidents/" + incident.ID.String() + "/notices/" + strconv.FormatInt(jobID, 10) + "/retry"
+			status, raw := a.request(t, http.MethodPost, path, token, nil)
+			require.Equal(t, want, status, string(raw))
+			if code != "" {
+				require.Contains(t, string(raw), `"code":"`+string(code)+`"`)
+			}
+		}
+		route.Store(ready)
+		retry(refusedIncident, refusedJob, readerToken, http.StatusForbidden, billing.CodePermissionRequired)
+		retry(refusedIncident, refusedJob, a.alphaKey.Secret, http.StatusForbidden, billing.CodePersonRequired)
+		retry(refusedIncident, exhaustedJob, operator, http.StatusNotFound, billing.CodeResourceNotFound)
+		retry(refusedIncident, refusedJob, operator, http.StatusNoContent, "")
+		retry(refusedIncident, refusedJob, operator, http.StatusNoContent, "")
+		replayed := waitFor(refusedJob, rivertype.JobStateCompleted)
+		require.Equal(t, refused.Attempt+1, replayed.Attempt)
+		retry(refusedIncident, refusedJob, operator, http.StatusNoContent, "")
+		require.Equal(t, replayed.Attempt, waitFor(refusedJob, rivertype.JobStateCompleted).Attempt)
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, refusedIncident.ID))
+		got := box.notices(t)
+		require.Len(t, got, 2)
+		wantID := incidents.NoticeID(refusedIncident.ID.UUID(), refusedIncident.Episode)
+		require.True(t, slices.ContainsFunc(got, func(n uinotify.Item) bool { return n.Origin.ID == wantID }))
+
+		clearItem(t, a.world, database, typ, "route-still-missing")
+		retry(exhaustedIncident, exhaustedJob, operator, http.StatusConflict, billing.CodeResourceConflict)
+		raise(t, a.world, database, incidents.Incident{Type: typ, Subject: "route-still-missing", Severity: incidents.Critical},
+			incidents.Item{Key: "route-still-missing"})
+		retry(exhaustedIncident, exhaustedJob, operator, http.StatusConflict, billing.CodeResourceConflict)
+		require.Equal(t, exhausted.Attempt, waitFor(exhaustedJob, rivertype.JobStateCancelled).Attempt)
+
+		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), rootManager)
+		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.bob.ID), rootReader)
+		rootKey, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), iam.RootGroup(), iam.NewAPIKey{Name: "notice backend", Role: rootManager})
+		require.NoError(t, err)
+		deploymentRow, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Subject: "retry authorization", Severity: incidents.Critical})
+		require.NoError(t, err)
+		deploymentID := billing.IncidentID(deploymentRow.ID)
+		queued, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(incidents.NoticeKind).
+			Where("args->>'incident_id' = @incident_id", river.NamedArgs{"incident_id": deploymentRow.ID.String()}))
+		require.NoError(t, err)
+		require.Len(t, queued.Jobs, 1)
+		deploymentJob := queued.Jobs[0].ID
+		waitFor(deploymentJob, rivertype.JobStateScheduled)
+		path := "/v1/deployment/incidents/" + deploymentID.String() + "/notices/" + strconv.FormatInt(deploymentJob, 10) + "/retry"
+		status, raw := a.request(t, http.MethodPost, path, signIn(t, a.auth, a.bob).AccessToken, nil)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		status, raw = a.request(t, http.MethodPost, path, rootKey.Secret, nil)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"person_required"`)
+		waitFor(deploymentJob, rivertype.JobStateScheduled)
+
+		// An ops-audience incident is scoped to alpha and visible only to root.
+		raise(t, a.world, database, incidents.Incident{Type: incidents.SolanaCranker, Subject: incidents.CrankerLowGas, Severity: incidents.Critical},
+			incidents.Item{Key: "psp:cranker"})
+		opsIncident := onlyIncident(t, a.world, incidents.SolanaCranker)
+		queued, err = fleet.JobList(t.Context(), river.NewJobListParams().Kinds(incidents.NoticeKind).
+			Where("args->>'incident_id' = @incident_id", river.NamedArgs{"incident_id": opsIncident.ID.UUID().String()}))
+		require.NoError(t, err)
+		require.Len(t, queued.Jobs, 1)
+		opsJob := queued.Jobs[0].ID
+		waitFor(opsJob, rivertype.JobStateScheduled)
+		retry(opsIncident, opsJob, operator, http.StatusNotFound, billing.CodeResourceNotFound)
+		retry(opsIncident, opsJob, signIn(t, a.auth, a.alice).AccessToken, http.StatusNoContent, "")
 	})
 }

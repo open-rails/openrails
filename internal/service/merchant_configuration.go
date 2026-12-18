@@ -153,13 +153,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	if !cache.Writable() {
 		return nil, merchants.ErrConfigReadOnly
 	}
-	if params.ExpectedRevision == nil {
-		unlock, err := s.rt.DB.LockMerchantConfiguration(ctx, mid)
-		if err != nil {
-			return nil, err
-		}
-		defer unlock()
+	unlock, err := s.rt.DB.LockMerchantConfiguration(ctx, mid, params.ExpectedRevision != nil)
+	if err != nil {
+		return nil, err
 	}
+	defer unlock()
 	if params.MerchantSettings != nil && params.MerchantSettings.UsageBilling != nil {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {

@@ -29,9 +29,9 @@ function totp(secret: string, at = Date.now()) {
   ).padStart(6, "0")
 }
 
-// The first run: the setup link's owner names the first merchant and lands
-// on its overview.
-async function firstRun(page: Page, info: TestInfo) {
+// The first run's owner: the setup link creates them and they enroll a second
+// factor, reaching the step that names the first merchant.
+async function ownerSetup(page: Page) {
   const link = process.env.OPENRAILS_SETUP_LINK
   expect(link, "the Go test passes the setup link").toBeTruthy()
 
@@ -62,6 +62,14 @@ async function firstRun(page: Page, info: TestInfo) {
   })
   await expect(merchantStep.or(backupCodes)).toBeVisible()
   if (await backupCodes.isVisible()) await backupCodes.click()
+  await expect(merchantStep).toBeVisible()
+  return { merchantStep, configuration }
+}
+
+// The first run: the setup link's owner names the first merchant and lands
+// on its overview.
+async function firstRun(page: Page, info: TestInfo) {
+  const { merchantStep, configuration } = await ownerSetup(page)
 
   // 2. The same flow names the first merchant. A file holds this server's
   // merchant configuration, so it asks for no display name.
@@ -283,4 +291,45 @@ test("the-team-is-the-merchants-and-server-operators-are-apart", async ({
   await expect(page.locator(".console-section")).toContainText(
     "People who run this OpenRails deployment. They can open every merchant and manage deployment settings. A merchant's own team is under that merchant's Team › People."
   )
+})
+
+test("the-owner-opens-the-deployments-incidents", async ({ page }, info) => {
+  // 1. With no merchant yet, the owner skips naming one and lands in the
+  // Deployment area, which lists the deployment's own incidents.
+  const { configuration } = await ownerSetup(page)
+  await configuration
+  await page.getByRole("button", { name: "Skip for now" }).click()
+  await expect(page).toHaveURL(/\/admin\/deployment\//)
+  const heading = page.getByRole("heading", { level: 1 })
+  await page.getByRole("link", { name: "Incidents", exact: true }).click()
+  await expect(page).toHaveURL(/\/admin\/deployment\/ops\/incidents$/)
+  await expect(page.getByRole("group", { name: "Scope" })).toHaveCount(0)
+  const row = page.locator("tr[data-incident]", {
+    hasText: "Usage rollup blocked by missing data",
+  })
+  await expect(row).toHaveCount(1)
+  const id = await row.getAttribute("data-incident")
+  await page.screenshot({ path: info.outputPath("deployment-incidents.png") })
+
+  // 2. Its page acknowledges it through the deployment's incident API.
+  await row.click()
+  await expect(heading).toHaveText("Usage rollup blocked by missing data")
+  const acknowledged = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname ===
+        `/v1/deployment/incidents/${id}/acknowledge` &&
+      r.request().method() === "POST"
+  )
+  await page
+    .getByTestId("incident-controls")
+    .getByRole("button", { name: "Acknowledge" })
+    .click()
+  expect((await acknowledged).status()).toBe(200)
+
+  // 3. A notice's link opens the same page.
+  await page.goto(`/admin/deployment/incidents/${id}`)
+  await expect(page).toHaveURL(
+    new RegExp(`/admin/deployment/ops/incidents/${id}$`)
+  )
+  await expect(heading).toHaveText("Usage rollup blocked by missing data")
 })

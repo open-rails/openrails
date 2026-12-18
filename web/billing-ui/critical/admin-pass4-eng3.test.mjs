@@ -840,6 +840,31 @@ describe("Pass-4 Engineer 3 regressions (Incidents, Ops, Imports, Settings)", ()
       },
     })
     assert.ok(settingsHtml.includes("<h1") && settingsHtml.includes(">General<"))
+    assert.equal(settingsHtml.includes("was refused"), false)
+
+    // A refused newest revision stays named with its CLI repair.
+    const refusedHtml = renderWithServices(React.createElement(SettingsPage), {
+      pathname: "/admin/billing/settings",
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.merchantConfiguration().queryKey, {
+          display_name: "Acme",
+          revision: 2,
+          refused_revision: 3,
+        })
+        qc.setQueryData(services.adminQueries.config().queryKey, {
+          usage: false,
+          capabilities: { features: { merchant_config_edits: true } },
+        })
+      },
+    })
+    assert.ok(refusedHtml.includes("Revision 3 of this configuration was refused"))
+    assert.ok(refusedHtml.includes("revision 2 still is"))
+    assert.ok(refusedHtml.includes("expected_revision: 3"))
+    assert.ok(
+      refusedHtml.includes(
+        "openrails apply-merchant-config --merchant &lt;merchant&gt; -f"
+      )
+    )
 
     const pspsHtml = renderWithServices(React.createElement(PSPSettingsPage), {
       pathname: "/admin/billing/settings/psps",

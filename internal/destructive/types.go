@@ -56,6 +56,8 @@ func ActorFromContext(ctx context.Context) (Actor, error) {
 	var who billingauth.Identity
 	if staff, ok := billingauth.StaffFromContext(ctx); ok {
 		who = staff.Identity
+	} else if root, ok := billingauth.RootFromContext(ctx); ok {
+		who = root.Identity
 	} else if identity, ok := billingauth.IdentityFromContext(ctx); ok {
 		who = identity
 	} else {

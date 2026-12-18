@@ -132,6 +132,10 @@ func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standa
 		}
 	}
 ready:
+	if settings["ZeroMerchants"] == true {
+		require.Empty(t, out.Merchants)
+		return out
+	}
 	remote, err := openrails.NewRemote(out.URL, openrails.RemoteOptions{Timeout: 10 * time.Second, Credentials: map[billing.MerchantID]openrails.RemoteCredential{out.Merchants["alpha"].ID: {APIKey: out.Merchants["alpha"].Key}, out.Merchants["beta"].ID: {APIKey: out.Merchants["beta"].Key}}})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, remote.Close(context.Background())) })

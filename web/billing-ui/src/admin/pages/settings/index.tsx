@@ -8,6 +8,7 @@ import {
 } from "#orba/components/ui/tabs"
 import { settingsTab, useMerchantConfig } from "#orba/lib/capabilities"
 import { MerchantSettingsTab } from "./merchant-settings"
+import { RefusedRevisionNotice } from "./setting-fields"
 import { PSPsTab } from "./psps-tab"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 
@@ -46,6 +47,7 @@ function SettingsPageView() {
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">General</h1>
+      {config && <RefusedRevisionNotice />}
       <Tabs
         value={tab}
         onValueChange={(next) => {

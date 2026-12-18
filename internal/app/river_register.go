@@ -274,7 +274,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add customer notice worker: %w", err)
 	}
 	// A merchant's host told that its event log moved, queued with the facts.
-	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
+	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient(), Log: r.Log}); err != nil {
 		return fmt.Errorf("add event notice worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.TaxCommitWorker{

@@ -21,6 +21,8 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
     merchants: BillingAdminMerchant[]
     root: boolean
     deploymentConfig: DeploymentConfigAccess
+    deploymentIncidents: DeploymentConfigAccess
+    deploymentBreakerReset: boolean
     error?: Error
   }>()
   useEffect(() => {
@@ -31,6 +33,8 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
       let cursor: string | null = null
       let root: boolean
       let deploymentConfig: DeploymentConfigAccess
+      let deploymentIncidents: DeploymentConfigAccess
+      let deploymentBreakerReset: boolean
       do {
         const url = new URL(consoleURL("/merchants"))
         if (cursor) url.searchParams.set("cursor", cursor)
@@ -46,6 +50,10 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
         merchants.push(...page.data)
         root = page.root
         deploymentConfig = normalizeDeploymentAccess(page.deployment_config)
+        deploymentIncidents = normalizeDeploymentAccess(
+          page.deployment_incidents
+        )
+        deploymentBreakerReset = page.deployment_breaker_reset === true
         cursor = page.next_cursor
         if (cursor && cursors.has(cursor))
           throw new Error("Merchant directory repeated a page.")
@@ -59,6 +67,8 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
           merchants,
           root,
           deploymentConfig,
+          deploymentIncidents,
+          deploymentBreakerReset,
         })
     }
     void read().catch((error: unknown) => {
@@ -71,6 +81,8 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
           merchants: [],
           root: false,
           deploymentConfig: "none",
+          deploymentIncidents: "none",
+          deploymentBreakerReset: false,
           error: transport
             ? new Error(transport)
             : error instanceof Error

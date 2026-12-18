@@ -34,7 +34,7 @@ import { PageSkeleton } from "./components/page-skeleton"
 import { StandaloneNavBar } from "./components/standalone-nav-bar"
 import { Toaster } from "./components/ui/sonner"
 import { RouteError } from "./components/route-error"
-import { hasAnyArea } from "./lib/capabilities"
+import { hasAnyArea, isDeploymentOnly } from "./lib/capabilities"
 import { evictMerchantQueries } from "./lib/environment"
 import { createAdminQueryClient } from "./lib/query-client"
 import { errorText } from "./lib/error-text"
@@ -274,9 +274,22 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   const hostSettings =
     (host.settingsTabs?.length ?? 0) > 0 &&
     (pathname === "/settings" || pathname === "/")
+  // Without a merchant, a root operator opens only the deployment's own
+  // incidents.
+  const deploymentOnly = isDeploymentOnly(access, activeMerchant.id)
   // A page that does not exist says so, whatever the caller may open.
-  const area = matchAdminRoute(pathname) ? areaOf(pathname, access) : null
-  if ((!hasAnyArea(access) && !hostSettings) || area?.allowed === false)
+  const area = !matchAdminRoute(pathname)
+    ? null
+    : deploymentOnly
+      ? {
+          name: areaOf(pathname, access)?.name,
+          allowed: /^\/ops\/incidents(\/|$)/.test(pathname),
+        }
+      : areaOf(pathname, access)
+  if (
+    (!deploymentOnly && !hasAnyArea(access) && !hostSettings) ||
+    area?.allowed === false
+  )
     return <NoAccess area={area?.name} />
   // A switch remounts the merchant's pages: nothing of the previous
   // merchant's survives it.

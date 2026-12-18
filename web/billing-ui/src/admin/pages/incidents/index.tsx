@@ -30,12 +30,14 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { Textarea } from "#orba/components/ui/textarea"
-import { useAdminServices } from "#orba/context"
+import { useAdminContext, useAdminServices } from "#orba/context"
 import type { IncidentFilter } from "#orba/lib/api/endpoints"
 import {
+  useAccess,
   useAdminUpdates,
   useDeploymentIncidents,
-  useMerchantConfig,
+  isDeploymentOnly,
+  useIncidentPages,
   useMerchantConfigUpdates,
   useMetrics,
   usePendingActionsUpdates,
@@ -84,7 +86,7 @@ import {
 } from "./summary"
 
 export function IncidentsPage() {
-  return useMerchantConfig() ? <Incidents /> : null
+  return useIncidentPages() ? <Incidents /> : null
 }
 
 export function IncidentAffectedCount({
@@ -142,7 +144,14 @@ function Incidents() {
     () => new Set()
   )
   const [bulkAction, setBulkAction] = React.useState<string | null>(null)
-  const deployment = root && params.get("scope") === "deployment"
+  // Without a merchant (a host's Deployment area) only the deployment's own
+  // incidents exist; a connection bound to one merchant still has it.
+  const { activeMerchant } = useAdminContext()
+  const access = useAccess()
+  const merchantless =
+    access !== undefined && isDeploymentOnly(access, activeMerchant.id)
+  const deployment =
+    root && (merchantless || params.get("scope") === "deployment")
   const status = (STATES.find(([s]) => s === params.get("status"))?.[0] ??
     "open") as Incident["status"]
   const severity = params.get("severity") ?? ""
@@ -167,7 +176,10 @@ function Incidents() {
   }
   const pages = useUrlCursor(25)
   const listQuery = useQuery({
-    ...adminQueries.incidents(filter, { limit: pages.size, cursor: pages.cursor }),
+    ...adminQueries.incidents(filter, {
+      limit: pages.size,
+      cursor: pages.cursor,
+    }),
     enabled: !group,
   })
   const groupOffset =
@@ -322,7 +334,8 @@ function Incidents() {
     return qs ? `/ops/incidents?${qs}` : "/ops/incidents"
   }
   const openGaugeActive = !filtered
-  const showOpenTriageCounts = !deployment && status === "open" && Boolean(triage)
+  const showOpenTriageCounts =
+    !deployment && status === "open" && Boolean(triage)
   const showTriageStrip =
     showOpenTriageCounts &&
     Boolean(triage && triage.total > 0 && triageCategories.length > 0)
@@ -408,7 +421,7 @@ function Incidents() {
         </div>
       )}
       <div className="flex flex-wrap items-end gap-3">
-        {root && (
+        {root && !merchantless && (
           <>
             <div className="flex gap-1" role="group" aria-label="Scope">
               {[
@@ -550,11 +563,7 @@ function Incidents() {
               {entry.label}
             </Button>
           ))}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => set("group", "")}
-          >
+          <Button size="sm" variant="ghost" onClick={() => set("group", "")}>
             Clear
           </Button>
         </div>

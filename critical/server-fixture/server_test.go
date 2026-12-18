@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -40,6 +43,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	merchantctx "github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -55,6 +59,8 @@ type config struct {
 	// hosted product whose staff sign in elsewhere: its AuthKit mounts
 	// sign-in alone and registers nobody.
 	Console, StaffMFA, StaffElsewhere bool
+	ConsoleShell                      bool
+	ZeroMerchants                     bool
 	// MerchantCreation declares a hosted product's creation policy with
 	// FreeAllowance owned merchants and no payment-method check.
 	MerchantCreation bool
@@ -131,6 +137,9 @@ func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	f, err := os.OpenFile(n.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		return incidents.ErrNoNoticeRoute
+	}
 	if err != nil {
 		return err
 	}
@@ -275,7 +284,13 @@ func TestServerFixture(t *testing.T) {
 	}
 	engineDeps := embedded.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}
 	if cfg.Notices != "" {
-		engineDeps.Notifications = &noticeFile{path: cfg.Notices}
+		publisher := &noticeFile{path: cfg.Notices}
+		engineDeps.Notifications = publisher
+		engineDeps.DeploymentNotifications = &embedded.DeploymentNotifications{Publisher: publisher, Operators: []string{"critical-operator"}}
+	}
+	var consoleAssets fs.FS
+	if cfg.ConsoleShell {
+		consoleAssets = fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(`<base href="/admin/">`)}}
 	}
 	srv, err := server.New(t.Context(), server.Config{
 		Engine: engineCfg,
@@ -296,7 +311,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, ConsoleAssets: consoleAssets, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	started := false
@@ -313,6 +328,9 @@ func TestServerFixture(t *testing.T) {
 	current.Store(&handler)
 	ak := srv.AuthKit()
 	users := map[string]authtest.User{"alice": authtest.NewUser(t, ak), "bob": authtest.NewUser(t, ak)}
+	if cfg.ZeroMerchants {
+		authtest.GrantRole(t, ak, iam.RootGroup(), iam.UserSubject(users["alice"].ID), iam.RootPersona().OwnerRole())
+	}
 	for _, user := range users {
 		require.NoError(t, ak.Agreements().Accept(t.Context(), user.ID, []iam.AgreementRef{{Key: "network-terms", Version: "critical-v1"}}))
 	}
@@ -328,7 +346,11 @@ func TestServerFixture(t *testing.T) {
 	if cfg.NMIURL != "" {
 		env = billing.MerchantEnvironmentTest
 	}
-	for _, slug := range []string{"alpha", "beta"} {
+	slugs := []string{"alpha", "beta"}
+	if cfg.ZeroMerchants {
+		slugs = nil
+	}
+	for _, slug := range slugs {
 		created, err := srv.ProvisionMerchant(t.Context(), billing.ProvisionMerchantParams{Slug: slug, Environment: env})
 		require.NoError(t, err)
 		// A hosted merchant's catalog is its dashboard's.

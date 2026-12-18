@@ -238,11 +238,12 @@ describe("console deployment scope switcher and navigation", () => {
       "merchant"
     )
 
-    // Root operator in Deployment scope sees Settings, Operators, Merchants (zero billing or telemetry nav, works with 0 merchants).
+    // Root operator in Deployment scope sees Settings, Operators, Incidents, Merchants (zero billing or telemetry nav, works with 0 merchants).
     const deploymentSections = scopeMod.buildDeploymentSections({
       root: true,
       operators: true,
       deploymentConfig: "update",
+      deploymentIncidents: "read",
     })
     assert.equal(deploymentSections.length, 1)
     assert.equal(deploymentSections[0].label, "Deployment")
@@ -250,8 +251,21 @@ describe("console deployment scope switcher and navigation", () => {
     assert.deepEqual(depHrefs, [
       "/admin/deployment/settings",
       "/admin/deployment/operators",
+      "/admin/deployment/ops/incidents",
       "/admin/deployment/merchants",
     ])
+    // The deployment's incidents need root configuration access, not deployment configuration access.
+    assert.equal(
+      scopeMod
+        .buildDeploymentSections({
+          root: true,
+          operators: true,
+          deploymentConfig: "update",
+          deploymentIncidents: "none",
+        })[0]
+        .items.some((item) => item.href.includes("/incidents")),
+      false
+    )
     assert.equal(
       depHrefs.some((href) => href.includes("/telemetry")),
       false,

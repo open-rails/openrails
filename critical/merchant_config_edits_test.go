@@ -748,6 +748,127 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
 
+		t.Run("a referenced failover PSP cannot be deleted", func(t *testing.T) {
+			var gate *vaultGate
+			a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+			psp := takingPSP(t, a.alphaRemote, pspInput())
+			pspPath := "/v1/psps/" + psp.ID.String()
+			setFailover := func(settings billing.PaymentFailoverSettings) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+					map[string]any{"expected_revision": merchantConfigState(t, a)["revision"], "payment_failover": settings})
+				require.Equal(t, http.StatusOK, status, string(raw))
+			}
+			refuseDelete := func(reference string) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodDelete, pspPath, a.alphaKey.Secret, nil)
+				require.Equal(t, http.StatusConflict, status, string(raw))
+				require.Contains(t, string(raw), `"code":"resource_conflict"`)
+				require.Contains(t, string(raw), reference)
+				require.Equal(t, psp.Revision, vaultVersion(t, a, "psps/"+psp.Key))
+				require.Contains(t, merchantConfigState(t, a), "payment_failover")
+			}
+			patch := map[string]any{"expected_revision": merchantConfigState(t, a)["revision"],
+				"payment_failover": billing.PaymentFailoverSettings{Enabled: true, FailoverPSPKeys: []string{psp.Key}}}
+			atVault := make(chan struct{})
+			gate.hold(func(r *http.Request) bool {
+				if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/merchant") {
+					return false
+				}
+				close(atVault)
+				return true
+			})
+			defer gate.release()
+			type reply struct {
+				status int
+				raw    []byte
+				err    error
+			}
+			call := func(method, path string, body any) <-chan reply {
+				done := make(chan reply, 1)
+				go func() {
+					status, raw, err := a.do(t.Context(), method, path, a.alphaKey.Secret, body)
+					done <- reply{status, raw, err}
+				}()
+				return done
+			}
+			edit := call(http.MethodPatch, "/v1/configuration", patch)
+			select {
+			case <-atVault:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the failover edit did not reach its Vault write")
+			}
+			deletion := call(http.MethodDelete, pspPath, nil)
+			lock := "openrails:merchant-configuration:" + a.schema + ":" + a.alpha.MerchantID().String()
+			eventually(t, func() bool {
+				select {
+				case result := <-deletion:
+					t.Fatalf("deletion answered before the failover edit committed: %d %s (%v)", result.status, result.raw, result.err)
+				default:
+				}
+				var waiting bool
+				require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_locks
+					WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2
+					AND classid::bigint = (hashtext(current_database())::bigint & 4294967295)
+					AND objid::bigint = (hashtext($1)::bigint & 4294967295))`, lock).Scan(&waiting))
+				return waiting
+			}, 3*time.Second, 20*time.Millisecond, "deletion waits for the explicit-revision failover edit")
+			gate.release()
+			saved, refused := <-edit, <-deletion
+			require.NoError(t, saved.err)
+			require.Equal(t, http.StatusOK, saved.status, string(saved.raw))
+			require.NoError(t, refused.err)
+			require.Equal(t, http.StatusConflict, refused.status, string(refused.raw))
+			require.Contains(t, string(refused.raw), `"code":"resource_conflict"`)
+			require.Contains(t, string(refused.raw), "payment_failover.failover_psp_keys")
+			refuseDelete("payment_failover.failover_psp_keys")
+			setFailover(billing.PaymentFailoverSettings{Enabled: true, Rules: []billing.PaymentFailoverRule{
+				{FailoverPSPKeys: []string{psp.Key}},
+			}})
+			refuseDelete("payment_failover.rules[0].failover_psp_keys")
+			a.restart(t)
+			refuseDelete("payment_failover.rules[0].failover_psp_keys")
+			setFailover(billing.PaymentFailoverSettings{})
+			status, raw := a.request(t, http.MethodDelete, pspPath, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Contains(t, string(raw), `"deleted":true`)
+		})
+
+		t.Run("a referenced checkout PSP cannot be deleted", func(t *testing.T) {
+			a, _ := vaultNMIWorld(t)
+			primary := takingPSP(t, a.alphaRemote, nmiAccount("primary", "critical-primary"))
+			fallback := takingPSP(t, a.alphaRemote, nmiAccount("fallback", "critical-fallback"))
+			setCheckout := func(checkout billing.MerchantCheckoutSettings) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+					map[string]any{"checkout": checkout})
+				require.Equal(t, http.StatusOK, status, string(raw))
+			}
+			setCheckout(billing.MerchantCheckoutSettings{Fallbacks: map[string]billing.CheckoutFallback{
+				fallback.Key: {For: []string{" " + strings.ToUpper(primary.Key) + " "}, AfterFailures: 2},
+			}})
+			path := "checkout.fallbacks." + fallback.Key
+			for _, tc := range []struct {
+				psp       *billing.PSP
+				reference string
+			}{
+				{fallback, path},
+				{primary, path + ".for"},
+			} {
+				status, raw := a.request(t, http.MethodDelete, "/v1/psps/"+tc.psp.ID.String(), a.alphaKey.Secret, nil)
+				require.Equal(t, http.StatusConflict, status, string(raw))
+				require.Contains(t, string(raw), `"code":"resource_conflict"`)
+				require.Contains(t, string(raw), "referenced by "+tc.reference+";")
+				require.Equal(t, tc.psp.Revision, vaultVersion(t, a, "psps/"+tc.psp.Key))
+			}
+			setCheckout(billing.MerchantCheckoutSettings{})
+			for _, psp := range []*billing.PSP{fallback, primary} {
+				status, raw := a.request(t, http.MethodDelete, "/v1/psps/"+psp.ID.String(), a.alphaKey.Secret, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Contains(t, string(raw), `"deleted":true`)
+			}
+		})
+
 		t.Run("PSP retries from the source after a stale revision", func(t *testing.T) {
 			var gate *vaultGate
 			a := newGatedNMIConfigWorld(t, &gate)
@@ -932,7 +1053,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 	t.Run("OR-J06-S191/an-edit-that-waits-out-the-edit-lock-answers-retry-not-internal-error", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		rt := internalengine.Graph(a.engine).Runtime
-		release, err := rt.DB.LockMerchantConfiguration(t.Context(), a.alpha.MerchantID())
+		release, err := rt.DB.LockMerchantConfiguration(t.Context(), a.alpha.MerchantID(), false)
 		require.NoError(t, err)
 		t.Cleanup(release)
 

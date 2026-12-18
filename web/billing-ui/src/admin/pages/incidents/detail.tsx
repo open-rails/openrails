@@ -6,7 +6,7 @@ import { MissingRecord } from "#orba/components/missing-record"
 import { Badge } from "#orba/components/ui/badge"
 import { TooltipProvider } from "#orba/components/ui/tooltip"
 import { useAdminServices } from "#orba/context"
-import { useMerchantConfig, usePendingActions } from "#orba/lib/capabilities"
+import { useIncidentPages, usePendingActions } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
 import { formatDate } from "#orba/lib/format"
 import { Link, useParams } from "#orba/router"
@@ -29,7 +29,7 @@ import {
 import { IncidentSummaryCard } from "./summary-card"
 
 export function IncidentDetailPage() {
-  return useMerchantConfig() ? <IncidentDetailLoader /> : null
+  return useIncidentPages() ? <IncidentDetailLoader /> : null
 }
 
 function IncidentDetailLoader() {

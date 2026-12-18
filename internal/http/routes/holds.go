@@ -29,8 +29,12 @@ func (e *Env) holdCan(r *httprequest.Request, row gen.BillingIncident) bool {
 		needs = append(needs, needMerchantConfig)
 	}
 	staff, ok := r.Staff()
+	who := staff.Identity
+	if root, admitted := billingauth.RootFromContext(r.Request.Context()); admitted {
+		who, ok = root.Identity, true
+	}
 	v, verified := billingauth.VerifiedFrom(r.Request.Context())
-	if !ok || !verified || !billingauth.Interactive(staff.Identity) && !hostNamedPerson(r, staff.Identity) {
+	if !ok || !verified || !billingauth.Interactive(who) && !hostNamedPerson(r, who) {
 		r.ErrorCode(billing.CodePersonRequired, "a hold is resolved only by a self-acting person")
 		return false
 	}

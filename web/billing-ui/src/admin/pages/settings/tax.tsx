@@ -22,7 +22,7 @@ import {
 import { errorText } from "#orba/lib/error-text"
 import type { TaxProviderConfig } from "#orck/wire"
 
-import { ReadOnlyNotice } from "./setting-fields"
+import { ReadOnlyNotice, RefusedRevisionNotice } from "./setting-fields"
 import { MerchantTaxConfigCard } from "./tax-config-card"
 import {
   providerConfiguration,
@@ -138,6 +138,7 @@ function TaxSettingsView() {
     <div className="grid gap-6">
       <h1 className="text-2xl font-semibold tracking-tight">Tax</h1>
       {!canEditConfig && <ReadOnlyNotice />}
+      <RefusedRevisionNotice />
 
       {configQuery.error ? (
         <Card>

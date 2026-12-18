@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +48,9 @@ func incidentScope(r *httprequest.Request, root RootCan, deployment bool) (uuid.
 	if r.State == nil || r.State.DB == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "incidents unavailable")
 		return uuid.Nil, false
+	}
+	if _, admitted := billingauth.RootFromContext(r.Request.Context()); admitted {
+		return uuid.Nil, true
 	}
 	if deployment {
 		if err := root(r); err != nil {
@@ -94,11 +98,11 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	}
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
-	row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID(), MerchantID: &mid})
+	row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID(), MerchantID: scopeOf(mid)})
 	missing := errors.Is(err, pgx.ErrNoRows)
 	// Root decides what the merchant's own incidents leave: the
 	// deployment's, and an ops-audience one.
-	if missing || err == nil && incidents.IsOps(row.Type) {
+	if mid != uuid.Nil && (missing || err == nil && incidents.IsOps(row.Type)) {
 		isRoot, ok := callerIsRoot(r, root)
 		switch {
 		case !ok:
@@ -158,6 +162,16 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		default:
 			r.APIError(api.Coded(billing.CodeInvalidParam, `scope must be "merchant" or "deployment"`).WithParam("scope"))
 			return
+		}
+		if _, isDeploymentRoute := billingauth.RootFromContext(r.Request.Context()); isDeploymentRoute {
+			if p.Scope == billing.IncidentScopeMerchant {
+				r.APIError(api.Coded(billing.CodeInvalidParam, `scope must be "deployment" for deployment incidents`).WithParam("scope"))
+				return
+			}
+			if !p.PSPID.IsZero() {
+				r.APIError(api.Coded(billing.CodeInvalidParam, "psp_id is only supported for merchant incidents").WithParam("psp_id"))
+				return
+			}
 		}
 		switch p.Status {
 		case "", billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed:
@@ -269,6 +283,26 @@ func GetIncident(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		r.SuccessJSON(out[0])
+	}
+}
+
+// RetryIncidentNotice requeues one failed publication for the current notice.
+func RetryIncidentNotice(root RootCan) func(r *httprequest.Request) {
+	return func(r *httprequest.Request) {
+		row, mid, ok := loadIncident(r, root)
+		if !ok {
+			return
+		}
+		jobID, err := strconv.ParseInt(r.Request.PathValue("job_id"), 10, 64)
+		if err != nil || jobID <= 0 {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "job_id must be a positive River job ID").WithParam("job_id"))
+			return
+		}
+		if err := incidents.RetryNotice(r.Request.Context(), r.State.DB, row.ID, scopeOf(mid), jobID); err != nil {
+			writeRefusal(r, err, "retry incident notice failed")
+			return
+		}
+		r.NoContent()
 	}
 }
 
@@ -511,6 +545,9 @@ func scopeOf(mid uuid.UUID) *uuid.UUID {
 // resolveActorIdentity is who acted: the admitted staff member's subject,
 // person or machine.
 func resolveActorIdentity(r *httprequest.Request) string {
+	if root, ok := billingauth.RootFromContext(r.Request.Context()); ok {
+		return root.Subject
+	}
 	if staff, ok := r.Staff(); ok {
 		return staff.Subject
 	}
@@ -539,11 +576,7 @@ func resolveHold(r *httprequest.Request, row gen.BillingIncident, req billing.Re
 		r.ErrorCode(billing.CodePermissionRequired, "")
 		return
 	}
-	bound, err := merchant.Require(ctx)
-	if err != nil {
-		r.ErrorCode(billing.CodePermissionRequired, "")
-		return
-	}
+	bound, _ := merchant.FromContext(ctx)
 	reset, err := r.State.DestructiveAdmissions.Reset(ctx, bound.UUID(), row, actor, reason)
 	switch {
 	case errors.Is(err, destructive.ErrSelfClear):

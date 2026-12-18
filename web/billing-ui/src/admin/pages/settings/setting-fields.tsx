@@ -21,6 +21,39 @@ export function ReadOnlyNotice() {
   )
 }
 
+// RefusedRevisionNotice stays on every page that edits the merchant
+// document while its newest revision is refused: the console edits the served
+// revision, so the repair is the CLI's update naming the refused one, or a
+// fix in Vault.
+export function RefusedRevisionNotice() {
+  const { adminQueries } = useAdminServices()
+
+  const { data } = useQuery(adminQueries.merchantConfiguration())
+  const refused = data?.refused_revision
+  if (!data || !refused) return null
+  return (
+    <div
+      role="status"
+      className="rounded-md border border-destructive/40 px-3 py-2 text-sm"
+    >
+      <p className="font-medium">
+        Revision {refused} of this configuration was refused and is not served;
+        revision {data.revision} still is.
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        Edits here are refused until it is replaced. Correct it in Vault, or
+        replace it with{" "}
+        <code className="font-mono text-xs">
+          openrails apply-merchant-config --merchant &lt;merchant&gt; -f
+          &lt;file&gt;
+        </code>{" "}
+        whose document sets{" "}
+        <code className="font-mono text-xs">expected_revision: {refused}</code>.
+      </p>
+    </div>
+  )
+}
+
 // EditActions is a section's Edit button, or Cancel and Save while editing.
 // Without edits it renders nothing. `form` must be the exact DOM id of the
 // target <form> (already wrapped with adminId(...) when the form uses adminId).

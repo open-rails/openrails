@@ -34,10 +34,14 @@ func (s *Server) directory() consoleDirectory {
 }
 
 type consoleMerchantPage struct {
-	Data             []adminconsole.Merchant `json:"data"`
-	Next             *string                 `json:"next_cursor"`
-	Root             bool                    `json:"root"`
-	DeploymentConfig billing.AccessLevel     `json:"deployment_config"`
+	Data                []adminconsole.Merchant `json:"data"`
+	Next                *string                 `json:"next_cursor"`
+	Root                bool                    `json:"root"`
+	DeploymentConfig    billing.AccessLevel     `json:"deployment_config"`
+	DeploymentIncidents billing.AccessLevel     `json:"deployment_incidents"`
+	// DeploymentBreakerReset reports a person who may reset the deployment
+	// breaker: deployment incident updates plus root:admin-rate-limits:unlock.
+	DeploymentBreakerReset bool `json:"deployment_breaker_reset"`
 }
 
 func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
@@ -64,19 +68,33 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 		consoleRefuse(w, r, err)
 		return
 	}
-	out := consoleMerchantPage{Data: []adminconsole.Merchant{}, DeploymentConfig: billing.AccessNone}
+	out := consoleMerchantPage{Data: []adminconsole.Merchant{}, DeploymentConfig: billing.AccessNone, DeploymentIncidents: billing.AccessNone}
 	out.Root, err = s.consoleStaff(r.Context(), checker, root, "root")
 	if err != nil {
 		consoleRefuse(w, r, err)
 		return
 	}
 	if bound, isBound := verified.(auth.Bound); !isBound || bound.BoundScope() == (auth.Scope{}) || bound.BoundScope() == root {
-		level, err := s.consoleDeploymentConfigAccess(r.Context(), checker, root)
+		level, err := s.consoleRootAccess(r.Context(), checker, root, billing.RootDeploymentConfigRead, billing.RootDeploymentConfigManage)
 		if err != nil {
 			consoleRefuse(w, r, err)
 			return
 		}
 		out.DeploymentConfig = level
+		incidents, err := s.consoleRootAccess(r.Context(), checker, root, billing.RootConfigRead, billing.RootConfigManage)
+		if err != nil {
+			consoleRefuse(w, r, err)
+			return
+		}
+		out.DeploymentIncidents = incidents
+		if incidents == billing.AccessUpdate && billingauth.Interactive(verified.Identity()) {
+			unlock, err := s.consoleRootAccess(r.Context(), checker, root, billing.RootAdminRateLimitsUnlock, billing.RootAdminRateLimitsUnlock)
+			if err != nil {
+				consoleRefuse(w, r, err)
+				return
+			}
+			out.DeploymentBreakerReset = unlock != billing.AccessNone
+		}
 	}
 	cursor := r.URL.Query().Get("cursor")
 	if _, _, err := pagination.After(cursor); err != nil {
@@ -211,7 +229,7 @@ func (s *Server) consoleStaff(ctx context.Context, checker auth.PermissionChecke
 	return false, nil
 }
 
-func (s *Server) consoleDeploymentConfigAccess(ctx context.Context, checker auth.PermissionChecker, root auth.Scope) (billing.AccessLevel, error) {
+func (s *Server) consoleRootAccess(ctx context.Context, checker auth.PermissionChecker, root auth.Scope, read, manage billing.Permission) (billing.AccessLevel, error) {
 	catalog, hasCatalog := s.auth.(auth.PermissionCatalog)
 	check := func(perm billing.Permission) (bool, error) {
 		name := string(perm)
@@ -220,11 +238,11 @@ func (s *Server) consoleDeploymentConfigAccess(ctx context.Context, checker auth
 		}
 		return checker.Can(ctx, root, name)
 	}
-	canManage, err := check(billing.RootDeploymentConfigManage)
+	canManage, err := check(manage)
 	if err != nil {
 		return billing.AccessNone, err
 	}
-	canRead, err := check(billing.RootDeploymentConfigRead)
+	canRead, err := check(read)
 	if err != nil {
 		return billing.AccessNone, err
 	}

@@ -79,6 +79,10 @@ type notice struct {
 	data      map[string]any
 }
 
+func (n notice) supersededGroup(args NoticeArgs) bool {
+	return n.group != nil && n.group.Cycle != args.GroupCycle
+}
+
 // Deliver tells an incident's audience of it as it now stands: its notice
 // published while it is open and needs a person, else withdrawn. A
 // merchant's AudienceOps incident is told to the deployment's operators,
@@ -121,7 +125,7 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		n, err = read(ctx, q, row, args.Episode, consoleURL)
 		return err
 	})
-	if err != nil || !found {
+	if err != nil || !found || n.supersededGroup(args) {
 		return err
 	}
 	if IsOps(typ) {
@@ -218,7 +222,7 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	n.data = map[string]any{"incident_id": billing.IncidentID(row.ID).String(), "type": row.Type, "label": t.Label, "fix": t.Fix,
 		"title": t.Label, "body": t.Fix,
 		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil,
-		"link": incidentLink(consoleURL, "/ops/incidents/"+billing.IncidentID(row.ID).String(), row.MerchantID), "actions": actions(row)}
+		"link": incidentLink(consoleURL, "/"+billing.IncidentID(row.ID).String(), row.MerchantID), "actions": actions(row)}
 	if row.PspID != nil {
 		n.data["psp_id"] = billing.PSPID(*row.PspID).String()
 	}
@@ -247,33 +251,39 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	n.severity = group.Severity
 	n.data["severity"] = group.Severity
 	n.data["open"] = group.Open
-	n.data["link"] = incidentLink(consoleURL, "/ops/incidents?"+url.Values{"type": {row.Type}}.Encode(), row.MerchantID)
+	n.data["link"] = incidentLink(consoleURL, "?"+url.Values{"type": {row.Type}}.Encode(), row.MerchantID)
 	return n, nil
 }
 
 // incidentLink is the console page at path, naming a merchant's incident's
 // merchant (#merchant=) so a console serving several opens it there.
 func incidentLink(consoleURL, path string, merchant *uuid.UUID) string {
-	link := strings.TrimRight(consoleURL, "/") + path
-	if merchant != nil {
-		link += "#merchant=" + billing.MerchantID(*merchant).String()
+	base := strings.TrimRight(consoleURL, "/")
+	if merchant == nil {
+		return base + "/deployment/incidents" + path
 	}
-	return link
+	return base + "/billing/ops/incidents" + path + "#merchant=" + billing.MerchantID(*merchant).String()
 }
 
 // actions are what a person may do now about row, each its route.
 func actions(row gen.BillingIncident) []map[string]string {
 	id := billing.IncidentID(row.ID).String()
+	base := "/v1/incidents/"
+	if row.MerchantID == nil {
+		base = "/v1/deployment/incidents/"
+	}
 	route := func(name, verb string) map[string]string {
-		return map[string]string{"name": name, "method": "POST", "path": "/v1/incidents/" + id + "/" + verb}
+		return map[string]string{"name": name, "method": "POST", "path": base + id + "/" + verb}
 	}
 	t, _ := Lookup(row.Type)
 	out := []map[string]string{route("acknowledge", "acknowledge"), route("snooze", "snooze"), route("dismiss", "dismiss")}
 	if !t.Kept {
 		out = append(out, route("resolve", "resolve"))
 	}
-	for _, a := range t.Actions {
-		out = append(out, route(string(a), "actions/"+string(a)))
+	if row.MerchantID != nil {
+		for _, a := range t.Actions {
+			out = append(out, route(string(a), "actions/"+string(a)))
+		}
 	}
 	return out
 }
