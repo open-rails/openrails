@@ -533,7 +533,8 @@ func TestNMIRecovery(t *testing.T) {
 		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason)
 		require.NoError(t, err)
 		require.Equal(t, "failed_retryable", intentStatus)
-		require.Contains(t, reason, "payment-source update not dispatched:")
+		require.Contains(t, reason, "payment-source update: nmi: financial request was not dispatched")
+		require.Equal(t, 1, strings.Count(reason, "not dispatched"))
 	})
 	t.Run("OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning", func(t *testing.T) {
 		a, p := newNMIWorld(t)

@@ -61,7 +61,11 @@ func DeleteCustomer(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	if err := svc.DeleteCustomer(r.Request.Context(), customer); err != nil {
+	var params billing.DeleteCustomerParams
+	if !r.BindOptionalJSON(&params) {
+		return
+	}
+	if err := svc.DeleteCustomer(r.Request.Context(), customer, params); err != nil {
 		writeRefusal(r, err, "customer deletion failed")
 		return
 	}

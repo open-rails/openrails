@@ -449,6 +449,26 @@ func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
 			{Amount: "23.00", ActionType: "sale", Date: at, Success: "1", Source: "api"},
 		},
 	})
+	// A standalone signup sale before the schedule starts, within one cadence.
+	day0PreStart := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_day0_pre_start",
+		Email:         "alice@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: started.AddDate(0, 0, -10).Format(nmiint.QueryTimeFormat), Success: "1", Source: "api"},
+		},
+	})
+	// The same amount and email are insufficient outside the cadence window.
+	tooEarly := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_too_early",
+		Email:         "alice@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: started.AddDate(0, 0, -60).Format(nmiint.QueryTimeFormat), Success: "1", Source: "api"},
+		},
+	})
 	// 2. Vaultless standalone purchase matching unique email with no subscription.
 	oneOff := makeRawCharge(nmiint.QueryTransaction{
 		TransactionID: "tx_oneoff",
@@ -502,6 +522,8 @@ func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
 	})
 
 	byID := map[string]*nmiCharge{
+		"tx_day0_pre_start": day0PreStart,
+		"tx_too_early":      tooEarly,
 		"tx_day0_span":      day0Span,
 		"tx_oneoff":         oneOff,
 		"tx_day0_decl":      day0Decline,
@@ -509,7 +531,7 @@ func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
 		"tx_unknown_email":  unknownEmail,
 		"tx_unlinked_vault": unlinkedVault,
 	}
-	order := []string{"tx_day0_span", "tx_oneoff", "tx_day0_decl", "tx_ambig", "tx_unknown_email", "tx_unlinked_vault"}
+	order := []string{"tx_day0_span", "tx_day0_pre_start", "tx_too_early", "tx_oneoff", "tx_day0_decl", "tx_ambig", "tx_unknown_email", "tx_unlinked_vault"}
 
 	client, tr := newZeroCallNMIClient(t)
 	_, _, err := placeNMICharges(t.Context(), gen.New(stub), client, merchantID, pspID, byID, order)
@@ -519,10 +541,18 @@ func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
 	require.Equal(t, custSpan, day0Span.customer)
 	require.Equal(t, subSpan, day0Span.sub)
 
+	require.Equal(t, custSpan, day0PreStart.customer)
+	require.Equal(t, subSpan, day0PreStart.sub)
+	require.Equal(t, nmiAttributionDay0Sale, day0PreStart.txns[0].PaymentMetadata[nmiAttributionMetaKey])
+
+	require.Equal(t, uuid.Nil, tooEarly.customer)
+	require.Equal(t, uuid.Nil, tooEarly.sub)
+	require.Equal(t, custSpan, tooEarly.emailMatch)
+
 	require.Equal(t, custSpan, day0Decline.customer)
 	require.Equal(t, subSpan, day0Decline.sub)
 
-	require.Equal(t, custNoSub, oneOff.customer)
+	require.Equal(t, uuid.Nil, oneOff.customer)
 	require.Equal(t, uuid.Nil, oneOff.sub)
 
 	require.Equal(t, uuid.Nil, ambig.customer)
@@ -534,7 +564,7 @@ func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
 	require.Equal(t, uuid.Nil, unlinkedVault.customer)
 	require.Equal(t, uuid.Nil, unlinkedVault.sub)
 	require.False(t, slices.Contains(stub.queriedEmails, "unlinked@example.com"))
-	// alice@example.com was deduplicated across tx_day0_span and tx_day0_decl.
+	// alice@example.com was queried once across all four receipts.
 	aliceQueries := 0
 	for _, e := range stub.queriedEmails {
 		if e == "alice@example.com" {

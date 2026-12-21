@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -78,14 +79,53 @@ func TestHostDeps(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		eventually(t, func() bool {
-			response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health/ready", port))
+		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		client := &http.Client{Timeout: 5 * time.Second}
+		readyStatus := func() int {
+			response, err := client.Get(serverURL + "/health/ready")
 			if err != nil {
-				return false
+				return 0
 			}
 			_ = response.Body.Close()
-			return response.StatusCode == http.StatusOK
+			return response.StatusCode
+		}
+		eventually(t, func() bool {
+			return readyStatus() == http.StatusOK
 		}, 90*time.Second, 200*time.Millisecond, "run-server --no-workers is ready: %s", log)
+
+		// Block pricing lookups until all 30 standalone engine connections are held.
+		merchants := pgx.Identifier{w.schema, "merchants"}.Sanitize()
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		var requests sync.WaitGroup
+		requestCtx, cancel := context.WithCancel(t.Context())
+		defer func() {
+			cancel()
+			_ = tx.Rollback(context.WithoutCancel(t.Context()))
+			requests.Wait()
+		}()
+		_, err = tx.Exec(t.Context(), "LOCK TABLE "+merchants+" IN ACCESS EXCLUSIVE MODE")
+		require.NoError(t, err)
+		pricing, err := http.NewRequestWithContext(requestCtx, http.MethodGet, serverURL+"/v1/merchants/alpha/pricing", nil)
+		require.NoError(t, err)
+		for range 30 {
+			requests.Go(func() {
+				if response, err := http.DefaultClient.Do(pricing.Clone(requestCtx)); err == nil {
+					_ = response.Body.Close()
+				}
+			})
+		}
+		eventually(t, func() bool {
+			var blocked int
+			err := w.pool.QueryRow(t.Context(), `
+				SELECT count(*) FROM pg_locks
+				JOIN pg_stat_activity USING (pid)
+				WHERE relation = $1::regclass AND NOT granted
+				  AND query LIKE '-- name: GetLiveMerchantBySlugAndEnvironment :one%'`, merchants).Scan(&blocked)
+			require.NoError(t, err)
+			return blocked == 30
+		}, 10*time.Second, 20*time.Millisecond, "pricing requests hold the whole engine pool")
+		require.Equal(t, http.StatusOK, readyStatus(), "PostgreSQL is reachable while the engine pool is full")
 	})
 	t.Run("OR-J04-S126/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
 		w := newWorld(t)

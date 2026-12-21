@@ -108,7 +108,13 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 				return result, err
 			}
 			if !samePayment(stored, &payment) {
-				return result, ErrConflict
+				if !bill.AttachCustomerPayment {
+					return result, ErrConflict
+				}
+				stored, err = attachCustomerPayment(ctx, q, stored, &payment, now)
+				if err != nil {
+					return result, err
+				}
 			}
 			payment = *stored
 		}
@@ -179,6 +185,56 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	}
 	result.Invoice, err = q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: result.Invoice.ID})
 	return result, err
+}
+
+// attachCustomerPayment moves the existing capture, retiring its purchase bill
+// in the same transaction as settlement of the proven subscription bill.
+func attachCustomerPayment(ctx context.Context, q *gen.Queries, stored, target *gen.BillingPayment, now time.Time) (*gen.BillingPayment, error) {
+	if stored.InvoiceID == nil || stored.SubscriptionID != nil || target.SubscriptionID == nil ||
+		stored.CustomerID != target.CustomerID || stored.Amount != target.Amount || stored.Currency != target.Currency ||
+		!payments.IsCharge(stored) || !stored.OccurredAt.Equal(target.OccurredAt.Truncate(time.Microsecond)) {
+		return nil, ErrConflict
+	}
+	old, err := q.VoidCustomerPaymentBill(ctx, gen.VoidCustomerPaymentBillParams{
+		MerchantID: stored.MerchantID, ID: *stored.InvoiceID, PaymentID: &stored.ID,
+		SourceKind: SourceCustomerPayment, SourceKey: stored.TransactionID, Now: now,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	moved, err := q.MoveCustomerPaymentBillPayments(ctx, gen.MoveCustomerPaymentBillPaymentsParams{
+		MerchantID: stored.MerchantID, OldInvoiceID: stored.InvoiceID, InvoiceID: target.InvoiceID, SubscriptionID: target.SubscriptionID, PaymentID: stored.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var capture *gen.BillingPayment
+	for _, p := range moved {
+		before := p
+		before.InvoiceID, before.SubscriptionID = stored.InvoiceID, nil
+		if err := payments.LogChanged(ctx, q, &before, &p); err != nil {
+			return nil, err
+		}
+		if p.ID == stored.ID {
+			capture = &p
+		}
+	}
+	if capture == nil {
+		return nil, ErrConflict
+	}
+	if err := q.MoveCustomerPaymentAttempt(ctx, gen.MoveCustomerPaymentAttemptParams{
+		MerchantID: stored.MerchantID, PaymentID: &stored.ID, OldInvoiceID: stored.InvoiceID,
+		InvoiceID: target.InvoiceID, SubscriptionID: target.SubscriptionID,
+	}); err != nil {
+		return nil, err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &old, "invoice.voided", now, hostevents.Invoice{}); err != nil {
+		return nil, err
+	}
+	return capture, nil
 }
 
 // Overpaid prefixes the charge.unexpected subject of a provider-run bill

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,25 +56,27 @@ type Eraser struct {
 }
 
 // Customer erases the customer's personal data and keeps its billing. A
-// customer the merchant has no record of has nothing to erase. Its email is
-// read when it is admitted, while the host still holds the person, and the
-// unmatched import records naming it are kept with the erasure; a directory
-// that does not answer refuses it (ErrDirectory). A retry by the same actor
-// answers its erasure still pending, so it spends the budget once.
-func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) error {
+// customer the merchant has no record of needs verified email evidence.
+// Admission keeps IDs of unmatched imports naming a supplied, directory or
+// kept email. A directory that does not answer refuses it (ErrDirectory).
+func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID, verifiedEmails []string) error {
 	ctx = merchant.WithID(ctx, mid)
 	q := e.DB.Gen(ctx)
+	supplied := mergeEmails(nil, verifiedEmails)
 	_, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil
+		if len(supplied) == 0 {
+			return nil
+		}
 	case err != nil:
 		return err
 	}
-	emails, err := e.emails(ctx, mid, customer)
+	directoryEmails, err := e.emails(ctx, mid, customer)
 	if err != nil {
 		return err
 	}
+	emails := mergeEmails(supplied, directoryEmails)
 	// Each call names a new erasure; a pending one answers it.
 	key, err := uuid.NewV7()
 	if err != nil {
@@ -83,13 +87,15 @@ func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer u
 	if err != nil {
 		return err
 	}
-	action, found, err := e.Admissions.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
-	if err == nil && !found {
-		command.ImportRecords, err = q.ListErasureImportRecords(ctx, gen.ListErasureImportRecordsParams{MerchantID: mid.UUID(), CustomerID: customer, Emails: emails})
-		if err == nil {
-			action, err = e.Admissions.AdmitErasure(ctx, command)
-		}
+	command.ImportRecords, err = q.ListErasureImportRecords(ctx, gen.ListErasureImportRecordsParams{MerchantID: mid.UUID(), CustomerID: customer, Emails: emails})
+	if err != nil {
+		return err
 	}
+	required := []uuid.UUID{}
+	if len(supplied) > 0 {
+		required = append(required, command.ImportRecords...)
+	}
+	action, err := e.Admissions.AdmitErasure(ctx, command, required)
 	if err != nil {
 		return err
 	}
@@ -210,6 +216,16 @@ func (e Eraser) emails(ctx context.Context, mid billing.MerchantID, customer uui
 		return []string{email}, nil
 	}
 	return nil, nil
+}
+
+func mergeEmails(emails, additional []string) []string {
+	for _, value := range additional {
+		email := strings.ToLower(strings.TrimSpace(value))
+		if email != "" && !slices.Contains(emails, email) {
+			emails = append(emails, email)
+		}
+	}
+	return emails
 }
 
 // Drain runs the merchant's waiting erasures as far as its erasure scope's

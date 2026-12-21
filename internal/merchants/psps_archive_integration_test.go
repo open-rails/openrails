@@ -820,6 +820,31 @@ func TestUpdatePSPUnarchiveMissingVaultDocument(t *testing.T) {
 	// Flip alpha back to test and unarchive at expected_revision=0.
 	_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'test' WHERE id = $1`, alpha.UUID())
 	require.NoError(t, err)
+	// Change the environment after the preflight but before the saved document is synced.
+	svc.config.SetSync(func(syncCtx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
+		if id == alpha && loaded.PSPs["nmi-wiped"].Revision > 0 {
+			if _, err := database.DataPool().Exec(syncCtx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, alpha.UUID()); err != nil {
+				return previous, err
+			}
+		}
+		return svc.SyncConfig(syncCtx, id, previous, loaded)
+	})
+	refused, err := svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.Equal(t, billing.ConfigurationRefused, refused.ApplicationStatus)
+	stored, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	require.NotContains(t, stored.PSPs, "nmi-wiped")
+	stillArchived, err := svc.GetPSP(ctx, alpha, missing.ID)
+	require.NoError(t, err)
+	require.True(t, stillArchived.Archived)
+
+	svc.config.SetSync(svc.SyncConfig)
+	_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'test' WHERE id = $1`, alpha.UUID())
+	require.NoError(t, err)
 	restored, err := svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
 		ExpectedRevision: &zeroRev,
 		Archived:         boolPtr(false),

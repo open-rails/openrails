@@ -16,13 +16,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -544,4 +548,73 @@ func TestStageTimeOpensAndBlocksOnMerchantControlsWithoutPreexistingIncident(t *
 	require.NoError(t, err)
 	require.Nil(t, custCancel.BlockedBy)
 	require.Len(t, providerOpJobs(), 3)
+}
+
+func TestApproveDisarmedRefundWhileReadOnly(t *testing.T) {
+	pg := newDiscardStagePG(t)
+	clk := clockwork.NewFakeClock()
+	require.NoError(t, controls.ArmBook(pg.ctx, pg.db, "operator", clk.Now()))
+	setWrites := func(mode controls.Mode) {
+		t.Helper()
+		require.NoError(t, pg.db.MerchantTx(pg.ctx, func(ctx context.Context, tx pgx.Tx) error {
+			disarmed := false
+			_, _, err := controls.Set(ctx, gen.New(tx), pg.mid, controls.Change{
+				Writes: &mode, DestructiveArmed: &disarmed,
+			}, "operator", "test write controls", clk.Now())
+			return err
+		}))
+	}
+	setWrites(controls.Full)
+	disarmedHold := pg.openHold(t, incidents.ControlDisarmed)
+	admissions := destructive.NewAdmissions(pg.db, clk, BreakerOperations())
+	admission, err := admissions.Admit(pg.ctx, destructive.Command{
+		MerchantID: pg.mid, Kind: destructive.Refund, Target: "refund-test",
+		Key: "refund-test", Digest: destructive.Digest("refund-test"), Units: 1,
+		Actor: destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: "operator"},
+	})
+	require.NoError(t, err)
+	row, err := pg.store.InsertAction(destructive.BindAction(pg.ctx, admission), EnqueueParams{
+		MerchantID: pg.mid, PspID: pg.pspNMI, Provider: "nmi", IntentType: TypeRefund,
+		IdempotencyKey: "refund-test", Origin: OriginAdmin, NextAttemptAt: clk.Now(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, row.BlockedBy)
+	require.Equal(t, disarmedHold, *row.BlockedBy)
+
+	setWrites(controls.ReadOnly)
+	pg.river.jobs = nil
+	result, err := pg.store.Approve(pg.ctx, ApproveRequest{
+		IDs: []uuid.UUID{row.ID}, By: "operator", Reason: "confirm held refund", At: clk.Now(),
+		DestructiveConfirmed: true, Admissions: admissions,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Approved, 1)
+	approved := result.Approved[0]
+	require.NotNil(t, approved.ApprovedAt)
+	require.Equal(t, &admission.ID, approved.DestructiveActionID)
+	require.NotNil(t, approved.BlockedBy)
+	hold, err := pg.db.Gen(pg.ctx).GetIncident(pg.ctx, gen.GetIncidentParams{
+		MerchantID: &pg.mid, ID: *approved.BlockedBy,
+	})
+	require.NoError(t, err)
+	require.Equal(t, incidents.ControlReadonly, hold.Subject)
+	for _, job := range pg.river.jobs {
+		require.NotEqual(t, jobargs.KindProviderOperation, job.Args.Kind())
+	}
+
+	setWrites(controls.Limited)
+	released, err := pg.db.Gen(pg.ctx).GetAction(pg.ctx, gen.GetActionParams{MerchantID: pg.mid, ID: row.ID})
+	require.NoError(t, err)
+	require.Nil(t, released.BlockedBy)
+	current, err := controls.Load(pg.ctx, pg.db.Gen(pg.ctx), pg.mid)
+	require.NoError(t, err)
+	require.False(t, current.DestructiveArmed)
+	require.Empty(t, MerchantHolds(pg.ctx, released, current))
+	var woke bool
+	for _, job := range pg.river.jobs {
+		if args, ok := job.Args.(jobargs.ProviderOperationArgs); ok && args.IntentID == row.ID && args.Released {
+			woke = true
+		}
+	}
+	require.True(t, woke)
 }

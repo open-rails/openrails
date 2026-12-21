@@ -67,6 +67,11 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		return nil, fmt.Errorf("pending actions: load controls: %w", err)
 	}
 
+	disarmedHoldID, err := intents.DisarmedHoldID(ctx, q, mid.UUID())
+	if err != nil {
+		return nil, fmt.Errorf("pending actions: load arming hold: %w", err)
+	}
+
 	rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
 		MerchantID:         mid.UUID(),
 		Category:           catFilter,
@@ -88,7 +93,7 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 	items := make([]billing.PendingActionItem, 0, len(cut.Items))
 	methods := map[uuid.UUID]*billing.PendingActionPaymentMethod{}
 	for _, r := range cut.Items {
-		item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, methods)
+		item, err := s.pendingActionFromRow(ctx, q, mid.UUID(), r.BillingAction, r.HasLiveCollection, current, disarmedHoldID, methods)
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +138,7 @@ func (s *Service) pendingActionFromRow(
 	row gen.BillingAction,
 	hasLiveCollection bool,
 	current controls.Controls,
+	disarmedHoldID *uuid.UUID,
 	methods map[uuid.UUID]*billing.PendingActionPaymentMethod,
 ) (billing.PendingActionItem, error) {
 	nextAt := row.NextAttemptAt.UTC()
@@ -143,23 +149,25 @@ func (s *Service) pendingActionFromRow(
 		reason = *row.LastFailureReason
 	}
 	blockers := pendingActionBlockers(ctx, row, current)
+	canApprove := intents.ApprovableFor(row, true, disarmedHoldID)
 	item := billing.PendingActionItem{
-		ID:                         billing.ProviderOperationID(row.ID).String(),
-		Source:                     billing.PendingActionSourceAction,
-		Category:                   billing.PendingActionCategory(row.Category),
-		Kind:                       row.IntentType,
-		Status:                     row.Status,
-		Origin:                     row.Origin,
-		Reason:                     reason,
-		At:                         nextAt,
-		NextAttemptAt:              &nextAt,
-		Approved:                   row.ApprovedAt != nil,
-		ApprovedAt:                 row.ApprovedAt,
-		ApprovedBy:                 row.ApprovedBy,
-		Blockers:                   blockers,
-		CanApprove:                 intents.ApprovableFor(row, !current.DestructiveArmed),
-		CanDiscard:                 intents.Discardable(row) && !hasLiveCollection,
-		RequiresDestructiveConfirm: intents.WaitsOnArming(row) && !current.DestructiveArmed,
+		ID:            billing.ProviderOperationID(row.ID).String(),
+		Source:        billing.PendingActionSourceAction,
+		Category:      billing.PendingActionCategory(row.Category),
+		Kind:          row.IntentType,
+		Status:        row.Status,
+		Origin:        row.Origin,
+		Reason:        reason,
+		At:            nextAt,
+		NextAttemptAt: &nextAt,
+		Approved:      row.ApprovedAt != nil,
+		ApprovedAt:    row.ApprovedAt,
+		ApprovedBy:    row.ApprovedBy,
+		Blockers:      blockers,
+		CanApprove:    canApprove,
+		CanDiscard:    intents.Discardable(row) && !hasLiveCollection,
+		RequiresDestructiveConfirm: canApprove && (!intents.Approvable(row) ||
+			intents.WaitsOnArming(row) && !current.DestructiveArmed),
 	}
 	if row.CustomerID != nil {
 		id := billing.CustomerID(*row.CustomerID)

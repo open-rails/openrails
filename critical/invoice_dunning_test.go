@@ -678,6 +678,36 @@ func TestInvoiceDunning(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "both bills settle on the smart payday retry")
 		subscriptionState(t, a, sub.ID, "active")
 
+		t.Run("weekend-morning-retry-is-labelled-on-the-invoice", func(t *testing.T) {
+			a, p, customer := usageBillingWorld(t, false)
+			local := a.clock.Now().In(nyLoc)
+			friday := time.Date(local.Year(), local.Month(), local.Day(), 12, 0, 0, 0, nyLoc)
+			for !friday.After(local) || friday.Weekday() != time.Friday {
+				friday = friday.AddDate(0, 0, 1)
+			}
+			a.clock.advanceTo(friday)
+			p.core.SetDecline("4242", "202")
+			oneUsage(t, a.alpha, usageInput(customer, "weekend-morning-usage", 3))
+			a.clock.Advance(time.Second)
+			fleet := quietFleet(t, a.world)
+			runUsageDue(t, fleet)
+			invoice := oneUsageInvoice(t, a, customer)
+			var c invoiceCase
+			eventually(t, func() bool {
+				var err error
+				c, err = readInvoiceCase(t.Context(), a.world, invoice.ID.UUID())
+				return err == nil && c.next != nil && c.declines != nil && *c.declines == 1
+			}, 20*time.Second, 20*time.Millisecond, "the decline schedules a retry")
+			retry := c.next.In(nyLoc)
+			require.Equal(t, time.Sunday, retry.Weekday())
+			require.GreaterOrEqual(t, retry.Hour(), 7)
+			require.Less(t, retry.Hour(), 10)
+			invoice = oneUsageInvoice(t, a, customer)
+			require.NotNil(t, invoice.Usage.ScheduledWindow)
+			require.Contains(t, *invoice.Usage.ScheduledWindow, "(weekend_morning)")
+			require.Nil(t, invoice.Usage.RetryReason)
+		})
+
 		t.Run("transient-stripe-refusal-honors-mac-25", func(t *testing.T) {
 			a, p, customer, _ := stripeUsageBillingWorld(t)
 			p.core.SetDecline("4242", "processing_error")

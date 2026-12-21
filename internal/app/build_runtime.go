@@ -336,6 +336,15 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 			_ = leaseDB.Close()
 		}
 	}()
+	readinessDB, err := database.SeparatePool(ctx, 1)
+	if err != nil {
+		return nil, fmt.Errorf("readiness pool: %w", err)
+	}
+	defer func() {
+		if buildErr != nil {
+			_ = readinessDB.Close()
+		}
+	}()
 	fxRates := fx.NewRates(logger, fx.NewSource(opts.FXTransport), clock.Now)
 	// Usage holds and rate allowances' counts: in Redis, shared by every
 	// replica, or in this process's memory on one node.
@@ -376,6 +385,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		NMIClients:  nmiClients,
 		DB:          database,
 		leaseDB:     leaseDB,
+		readinessDB: readinessDB,
 		RedisClient: redisClient,
 		Config:      cfg,
 		Clock:       clock,

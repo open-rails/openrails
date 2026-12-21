@@ -223,6 +223,11 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		} else if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
 			return err
 		}
+		// The capture's bill can change while the customer lock is pending.
+		original, err = NewPaymentService(transactionDB, s.clock).GetByID(ctx, originalPaymentID)
+		if err != nil {
+			return err
+		}
 		if _, err := transactionDB.Gen(ctx).LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
 			return err
 		}

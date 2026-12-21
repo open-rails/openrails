@@ -363,7 +363,7 @@ func (q *Queries) ListOrphanRecords(ctx context.Context, arg ListOrphanRecordsPa
 	return items, nil
 }
 
-const listUnlandedNMISchedulesByVault = `-- name: ListUnlandedNMISchedulesByVault :many
+const listParkedNMISchedulesByVault = `-- name: ListParkedNMISchedulesByVault :many
 SELECT DISTINCT (r.body->>'customer')::text AS vault, (r.body->>'subscription')::text AS schedule_id
 FROM billing.incidents f
 JOIN billing.incident_items r ON r.incident_id = f.id AND r.merchant_id = f.merchant_id
@@ -373,34 +373,29 @@ WHERE f.merchant_id = $1::uuid AND f.psp_id = $2::uuid
   AND r.body->>'orphan' = 'subscription' AND r.body->>'rail' = 'nmi'
   AND r.body->>'customer' = ANY($3::text[])
   AND r.body->>'subscription' <> ''
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.subscriptions s
-      WHERE s.merchant_id = f.merchant_id AND s.psp_id = f.psp_id
-        AND s.rail_subscription_key = r.body->>'subscription' AND s.deleted_at IS NULL
-  )
 `
 
-type ListUnlandedNMISchedulesByVaultParams struct {
+type ListParkedNMISchedulesByVaultParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Vaults     []string
 }
 
-type ListUnlandedNMISchedulesByVaultRow struct {
+type ListParkedNMISchedulesByVaultRow struct {
 	Vault      string
 	ScheduleID string
 }
 
-// Parked orphan subscriptions on the named vaults that no local subscription holds.
-func (q *Queries) ListUnlandedNMISchedulesByVault(ctx context.Context, arg ListUnlandedNMISchedulesByVaultParams) ([]ListUnlandedNMISchedulesByVaultRow, error) {
-	rows, err := q.db.Query(ctx, listUnlandedNMISchedulesByVault, arg.MerchantID, arg.PspID, arg.Vaults)
+// A landed row can coexist with its parked receipt while history reads the two sets.
+func (q *Queries) ListParkedNMISchedulesByVault(ctx context.Context, arg ListParkedNMISchedulesByVaultParams) ([]ListParkedNMISchedulesByVaultRow, error) {
+	rows, err := q.db.Query(ctx, listParkedNMISchedulesByVault, arg.MerchantID, arg.PspID, arg.Vaults)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListUnlandedNMISchedulesByVaultRow
+	var items []ListParkedNMISchedulesByVaultRow
 	for rows.Next() {
-		var i ListUnlandedNMISchedulesByVaultRow
+		var i ListParkedNMISchedulesByVaultRow
 		if err := rows.Scan(&i.Vault, &i.ScheduleID); err != nil {
 			return nil, err
 		}

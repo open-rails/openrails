@@ -122,7 +122,7 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		windowStart := cycleWindowStart(sub, now)
 		var held []nmiint.CycleTransaction
 		for _, t := range txns[sub.RailSubscriptionID] {
-			if c, ok := nmiint.CycleTransactionOf(t, windowStart); ok {
+			if c, ok := nmiint.CycleTransactionOf(t.QueryTransaction, windowStart); ok {
 				held = append(held, c)
 			}
 		}

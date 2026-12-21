@@ -3,6 +3,7 @@ package invariants
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,22 +55,51 @@ func syncTripwireIncidents(ctx context.Context, database *db.DB, merchantID uuid
 			openSubjects[h.Subject] = true
 		}
 
-		needsWrite := false
+		writes := 0
 		for _, res := range results {
 			if !res.TripHold {
 				continue
 			}
 			if res.ViolationCount > 0 || openSubjects[res.Name] {
-				needsWrite = true
-				break
+				writes++
 			}
 		}
-		if !needsWrite {
+		if writes == 0 {
 			return nil
 		}
 
 		return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := database.NewWithPgxTx(tx).Gen(ctx)
+			// A concurrent pass could otherwise create a check incident while
+			// the batch is collecting the IDs it needs to lock.
+			if err := q.LockIncidentKeys(ctx, gen.LockIncidentKeysParams{
+				Scope: "openrails.invariants:" + merchantID.String(), Keys: []string{activeItemKey},
+			}); err != nil {
+				return fmt.Errorf("invariants: lock tripwire pass: %w", err)
+			}
+			if writes > 1 {
+				// Raises share the active item key. Lock all existing check
+				// incidents in ID order before raising or resolving any.
+				var ids []uuid.UUID
+				for _, res := range results {
+					if !res.TripHold {
+						continue
+					}
+					row, err := q.GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{
+						MerchantID: &merchantID, Type: incidents.InvariantViolation, Subject: res.Name,
+					})
+					if errors.Is(err, pgx.ErrNoRows) {
+						continue
+					}
+					if err != nil {
+						return fmt.Errorf("invariants: find incident for %s: %w", res.Name, err)
+					}
+					ids = append(ids, row.ID)
+				}
+				if err := q.LockIncidents(ctx, gen.LockIncidentsParams{MerchantID: &merchantID, Ids: ids}); err != nil {
+					return fmt.Errorf("invariants: lock check incidents: %w", err)
+				}
+			}
 			for _, res := range results {
 				if !res.TripHold {
 					continue

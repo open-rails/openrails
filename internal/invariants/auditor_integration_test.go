@@ -628,6 +628,79 @@ func TestEvaluateAndTripLifecycleAndHold(t *testing.T) {
 	require.Equal(t, incidents.StateResolved, state)
 }
 
+func TestTripwireLocksBeforeResolving(t *testing.T) {
+	f := newTestFixture(t)
+	ctx, cancel := context.WithTimeout(merchant.WithID(t.Context(), billing.MerchantID(f.mid)), 30*time.Second)
+	defer cancel()
+	earlier := Result{Name: CheckSubscriptionPerpetualAccess, TripHold: true}
+	later := Result{Name: CheckEndedSubLiveAccess, TripHold: true, ViolationCount: 1}
+
+	raise := func(ctx context.Context, q *gen.Queries, name string) (gen.BillingIncident, error) {
+		return incidents.Raise(ctx, q, incidents.Incident{Merchant: f.mid, Type: incidents.InvariantViolation, Subject: name},
+			incidents.Item{Key: activeItemKey})
+	}
+	var low, high gen.BillingIncident
+	require.NoError(t, f.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := f.db.NewWithPgxTx(tx).Gen(ctx)
+		var err error
+		low, err = raise(ctx, q, later.Name)
+		if err != nil {
+			return err
+		}
+		high, err = raise(ctx, q, earlier.Name)
+		return err
+	}))
+	require.Less(t, low.ID.String(), high.ID.String())
+
+	passDone := make(chan error, 1)
+	competingErr := f.db.MerchantTx(ctx, func(txCtx context.Context, tx pgx.Tx) error {
+		q := f.db.NewWithPgxTx(tx).Gen(txCtx)
+		if err := q.LockIncidents(txCtx, gen.LockIncidentsParams{MerchantID: &f.mid, Ids: []uuid.UUID{low.ID}}); err != nil {
+			return err
+		}
+		go func() {
+			passDone <- syncTripwireIncidents(ctx, f.db, f.mid, f.now, []Result{earlier, later})
+		}()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var waiting bool
+			err := f.db.DataPool().QueryRow(ctx,
+				`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`,
+				int32(tx.Conn().PgConn().PID())).Scan(&waiting)
+			if err != nil {
+				return err
+			}
+			if waiting {
+				_, err := raise(txCtx, q, later.Name)
+				return err
+			}
+			select {
+			case err := <-passDone:
+				return fmt.Errorf("tripwire finished before waiting for the lock: %v", err)
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+	})
+	require.NoError(t, competingErr)
+	select {
+	case err := <-passDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	q := f.db.GenDirectory()
+	resolved, err := q.GetIncident(ctx, gen.GetIncidentParams{MerchantID: &f.mid, ID: high.ID})
+	require.NoError(t, err)
+	require.Equal(t, incidents.StateResolved, resolved.State)
+	open, err := q.GetIncident(ctx, gen.GetIncidentParams{MerchantID: &f.mid, ID: low.ID})
+	require.NoError(t, err)
+	require.Equal(t, incidents.StateOpen, open.State)
+}
+
 func TestAuditAllSkipsDeletedMerchants(t *testing.T) {
 	f := newTestFixture(t)
 	deletedMid := uuid.New()

@@ -53,7 +53,7 @@ func (a *Admissions) erasureTransaction(ctx context.Context, mid uuid.UUID, f fu
 // or uncertain. Either way the drain is queued with it: at once for one that
 // waits, past StuckErasure for one that started, to run it again should its
 // run not finish.
-func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error) {
+func (a *Admissions) AdmitErasure(ctx context.Context, c Command, requiredRecordIDs []uuid.UUID) (Action, error) {
 	if c.Kind != EraseContact {
 		return Action{}, errors.New("AdmitErasure admits erasures only")
 	}
@@ -72,6 +72,18 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 			out.Replayed = true
 			return nil
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		pending, err := q.FindPendingErasure(ctx, gen.FindPendingErasureParams{
+			MerchantID: c.MerchantID, Target: c.Target, ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID,
+			RequestDigest: c.Digest, RequiredRecordIds: requiredRecordIDs,
+		})
+		if err == nil {
+			out = actionOf(pending)
+			out.Replayed = true
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		id, err := uuid.NewV7()

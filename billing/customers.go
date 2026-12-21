@@ -88,3 +88,9 @@ type CustomerListParams struct {
 	Members bool         `form:"members"`
 	PageRequest
 }
+
+// DeleteCustomerParams supplies evidence for a customer's account erasure.
+type DeleteCustomerParams struct {
+	// Emails are addresses the caller has verified belong to this customer.
+	Emails []string `json:"emails,omitempty"`
+}

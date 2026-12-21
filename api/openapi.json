@@ -11709,7 +11709,7 @@
           "admin"
         ],
         "operationId": "DeleteCustomer",
-        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
+        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. An optional body supplies verified customer emails to match otherwise unmatched import records, even when the merchant has no customer row.",
         "parameters": [
           {
             "name": "customer_id",
@@ -11729,6 +11729,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCustomerParams"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -11766,7 +11775,8 @@
           "subscription_not_active"
         ],
         "x-openrails-error-sets": [
-          "tier:merchant"
+          "tier:merchant",
+          "request"
         ]
       }
     },
@@ -30853,6 +30863,17 @@
         "required": [
           "payment_method_id"
         ]
+      },
+      "DeleteCustomerParams": {
+        "type": "object",
+        "properties": {
+          "emails": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "DeleteResult": {
         "type": "object",

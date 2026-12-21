@@ -114,7 +114,11 @@ func smartNextAttempt(
 		// window whenever one exists in the remaining room.
 		if morning, ok := latestMorningInRange(minWait, latestAllowed, loc, startHour, seed, c.Declines); ok {
 			candidate = morning
-			if reason == billing.DunningRetryReasonPaydayWindow || reason == billing.DunningRetryReasonDailyLimitReset {
+			switch morning.In(loc).Weekday() {
+			case time.Saturday, time.Sunday:
+				reason = ""
+				label = "weekend_morning"
+			default:
 				reason = billing.DunningRetryReasonBusinessHoursShift
 				label = "business_hours"
 			}

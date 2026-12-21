@@ -1403,6 +1403,10 @@ export type DefaultPaymentMethod = {
   payment_method_id: string
 }
 
+export type DeleteCustomerParams = {
+  emails?: string[]
+}
+
 export type DeleteResult = {
   id?: string
   deleted: boolean

@@ -375,10 +375,13 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			require.NoError(t, handler.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return intents.NewStore(handler.DB.NewWithPgxTx(tx)).CompleteInvoiceCollection(ctx, claimed, terminal, h.a.clock.Now())
 			}))
-			replay := handler.Execute(ctx, claimed)
-			require.Equal(t, intents.OutcomeTerminal, replay.Class)
-			require.Equal(t, "frozen instrument changed", replay.Reason)
-			require.Equal(t, evidence, replay.Evidence)
+			for _, replay := range []intents.Outcome{handler.Verify(ctx, claimed), handler.Execute(ctx, claimed)} {
+				require.Equal(t, terminal.Class, replay.Class, replay.Reason)
+				require.Equal(t, terminal.Reason, replay.Reason)
+				require.Equal(t, evidence, replay.Evidence)
+			}
+			require.Equal(t, 1, saleAttemptCount(h.nmiPrimary))
+			require.Equal(t, 1, saleAttemptCount(h.nmiBackup))
 		})
 
 		t.Run("unavailable-psp-verifies-a-concurrent-submission", func(t *testing.T) {

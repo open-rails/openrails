@@ -43,10 +43,7 @@ func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerCon
 }
 
 const eraseCustomerImportRecordContacts = `-- name: EraseCustomerImportRecordContacts :exec
-WITH erased AS (
-  SELECT c.id FROM billing.customers c
-  WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
-), emails AS (
+WITH emails AS (
   SELECT lower(n.email) AS email FROM billing.customer_contacts n
   WHERE n.merchant_id = $1::uuid AND n.customer_id = $2::uuid AND n.email IS NOT NULL
   UNION
@@ -60,9 +57,9 @@ WITH erased AS (
         FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
       WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
       ELSE r.data - 'evidence' END AS data
-  FROM billing.import_records r, erased
+  FROM billing.import_records r
   WHERE r.merchant_id = $1::uuid
-    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id
+    AND (r.customer_id = $2::uuid OR r.manual_customer_id = $2::uuid
       OR r.customer_id IS NULL AND r.manual_customer_id IS NULL AND (r.id = ANY($4::uuid[])
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
           JOIN emails ON emails.email = lower(e.v))))
@@ -83,7 +80,7 @@ type EraseCustomerImportRecordContactsParams struct {
 // provider copies lose its contact and raw record, and their evidence goes:
 // the records linked to it, and the unmatched ones (they name no customer;
 // a conflicting one names none either) among record_ids, its admission's, or
-// naming, in any case, its kept email or one of emails, the host directory's
+// naming, in any case, its kept email or a supplied or directory email
 // (a fact holds a list of values). A record linked to another customer stays,
 // whatever address it shares. It runs before the contact goes.
 func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
@@ -302,7 +299,7 @@ type ListErasureImportRecordsParams struct {
 }
 
 // The unmatched import records naming, in any case, the customer's kept email
-// or one of emails, the host directory's: what its erasure, admitted now,
+// or one of the supplied or directory emails: what its erasure, admitted now,
 // scrubs when it runs, whatever the directory holds by then.
 func (q *Queries) ListErasureImportRecords(ctx context.Context, arg ListErasureImportRecordsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listErasureImportRecords, arg.MerchantID, arg.CustomerID, arg.Emails)

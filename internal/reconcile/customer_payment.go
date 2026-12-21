@@ -23,7 +23,7 @@ import (
 
 // customerPaymentSource is an approved charge a history read places on no
 // subscription: its customer's payment.
-const customerPaymentSource = "import_payment"
+const customerPaymentSource = observed.SourceCustomerPayment
 
 // recordCustomerPayment records an approved charge as its customer's
 // payment, with no subscription and no access, in one transaction. of is the
@@ -60,7 +60,7 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		var metadata map[string]any
+		metadata := sale.PaymentMetadata
 		if of != nil {
 			metadata = map[string]any{"subscription_id": billing.SubscriptionID(*of).String(), "unplaced": "no accepted schedule of the subscription holds it"}
 		}

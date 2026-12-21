@@ -745,7 +745,12 @@ func requireRefsOnly(t *testing.T, w *world, linked, unmatched uuid.UUID) {
 	require.Equal(t, map[string]any{"customer_ref": []any{"v1"}, "billing_id": []any{"b1"}}, facts, "no name, email or merchant field")
 	require.Equal(t, map[string]any{"cards": []any{map[string]any{"method_ref": "b1", "last4": "4242"}},
 		"remote": []any{map[string]any{"customer_vault_id": "v1", "billing_id": "b1"}}}, data, "the vault's copy keeps no contact or raw record")
-	facts, data = importedCopy(t, w, unmatched)
+	requireUnmatchedRefsOnly(t, w, unmatched)
+}
+
+func requireUnmatchedRefsOnly(t *testing.T, w *world, unmatched uuid.UUID) {
+	t.Helper()
+	facts, data := importedCopy(t, w, unmatched)
 	require.Equal(t, map[string]any{"subscription_ref": []any{"s1"}, "customer_ref": []any{"v9"}, "plan": []any{"gold"}}, facts)
 	require.Equal(t, map[string]any{"plan": "gold", "remote": map[string]any{"rail_subscription_id": "s1", "status": "active"}}, data,
 		"no evidence, and the schedule's copy keeps no contact or raw record")
