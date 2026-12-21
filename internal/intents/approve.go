@@ -24,11 +24,12 @@ import (
 )
 
 // ApproveRequest is one person's approval of the named waiting system
-// operations at At, the caller's clock. By names them when the context
+// operations (or, with DestructiveConfirmed, a person's own action held only
+// by disarmed) at At, the caller's clock. By names them when the context
 // carries no staff identity. When DestructiveConfirmed is true, each armed
-// action also records a single-action destructive_actions admission to clear
-// disarmed for that action alone; Readonly and BookArmed=false are NEVER
-// bypassed.
+// action without an admission also records a single-action destructive_actions
+// admission to clear disarmed for that action alone; Readonly and
+// BookArmed=false are NEVER bypassed.
 type ApproveRequest struct {
 	IDs                  []uuid.UUID
 	By                   string
@@ -100,6 +101,16 @@ func ApprovableFor(in gen.BillingAction, destructiveConfirmed bool) bool {
 			return !Submitted(in)
 		}
 	}
+	// A person's own held destructive write (an admin refund or cancel), already
+	// admitted when they asked, can be released alone by destructive confirmation.
+	if destructiveConfirmed && Origin(in.Origin) != OriginSystem && in.ApprovedAt == nil && in.DestructiveActionID != nil && WaitsOnArming(in) {
+		switch in.Status {
+		case StatusPending, StatusFailedRetryable:
+			return true
+		case StatusUnknownNeedsVerify:
+			return !Submitted(in)
+		}
+	}
 	return false
 }
 
@@ -117,7 +128,9 @@ func destructiveKindForAction(in gen.BillingAction) destructive.Kind {
 // Approve makes each named waiting system operation its approver's request,
 // recording who approved it and why on it: it runs under a limited write
 // posture, and one a posture or a hold parked is due again at once when
-// writes >= limited and book is armed.
+// writes >= limited and book is armed. With DestructiveConfirmed, it also
+// releases a person's own destructive action held only by disarmed without
+// taking a second admission.
 // INVIOLABLE RULE: Readonly and BookArmed=false are NEVER bypassed — under
 // ReadOnly or BookArmed=false, Approve records pre-approval only and wakes
 // nothing until Writes >= Limited and BookArmed = true.

@@ -22,9 +22,10 @@ ORDER BY i.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ApprovePendingAction :one
--- Approves one waiting system action, optionally binding a single-action
--- destructive_actions admission that clears a 'disarmed' control hold.
--- NEVER clears a 'readonly' control hold.
+-- Approves one waiting system action, or a person's own action held only by
+-- disarmed that already holds its destructive admission, optionally binding a
+-- single-action destructive_actions admission that clears a 'disarmed' control
+-- hold. NEVER clears a 'readonly' control hold.
 UPDATE billing.actions
 SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
     approved_by = COALESCE(approved_by, sqlc.arg(approved_by)::text),
@@ -45,7 +46,7 @@ SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
-  AND origin = 'system'
+  AND (origin = 'system' OR (sqlc.arg(clear_disarmed)::boolean AND destructive_action_id IS NOT NULL))
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
   AND (approved_at IS NULL OR (sqlc.arg(clear_disarmed)::boolean AND destructive_action_id IS NULL AND sqlc.narg(destructive_action_id)::uuid IS NOT NULL))
 RETURNING *;
