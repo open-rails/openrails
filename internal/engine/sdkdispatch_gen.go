@@ -804,7 +804,11 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		if err := s.DeleteCustomer(ctx, id); err != nil {
+		p, err := sdktransport.DecodeParams[billing.DeleteCustomerParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.DeleteCustomer(ctx, id, p); err != nil {
 			return nil, err
 		}
 		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
