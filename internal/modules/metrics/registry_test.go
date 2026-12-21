@@ -127,20 +127,13 @@ func TestRangeYears(t *testing.T) {
 		{"UTC end", QueryRange{From: "9999-12-30T00:00:00-01:00", To: "9999-12-31T23:59:59-01:00"}, "", true},
 		{"last days", QueryRange{Last: "30d"}, "", false},
 		{"explicit year", QueryRange{From: "2000-01-01", To: "2000-12-31"}, "", false},
-		{"long hours", QueryRange{Last: "3000000h"}, "", false},
-		{"next long hours", QueryRange{Next: "3000000h"}, "", false},
 		{"first year", QueryRange{From: "0001-01-01", To: "0001-01-02"}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			plan, verr := ValidateAt(&Query{Measures: []string{"cash"}, Range: &c.rangeIn, Compare: c.compare}, now)
+			_, verr := ValidateAt(&Query{Measures: []string{"cash"}, Range: &c.rangeIn, Compare: c.compare}, now)
 			if !c.invalid {
 				if verr != nil {
 					t.Fatal(verr)
-				}
-				if c.rangeIn.Last == "3000000h" || c.rangeIn.Next == "3000000h" {
-					if got := plan.To.Unix() - plan.From.Unix(); got != 3000000*3600 {
-						t.Fatalf("window = %d seconds, want %d", got, 3000000*3600)
-					}
 				}
 				return
 			}
@@ -153,6 +146,51 @@ func TestRangeYears(t *testing.T) {
 			fe := verr.Errors[0]
 			if fe.Code != "invalid_range" || (fe.Param != "range" && fe.Param != "range.last" && fe.Param != "range.next") || fe.Message != "range must fall within years 1 to 9999" {
 				t.Fatalf("field error = %+v", fe)
+			}
+		})
+	}
+}
+
+func TestRangeBucketLimits(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	days := strconv.Itoa(MaxBuckets) + "d"
+	extraDay := strconv.Itoa(MaxBuckets+1) + "d"
+	for _, c := range []struct {
+		name, measure, last, grain string
+		by                         []string
+		invalid                    bool
+	}{
+		{"ungrouped boundary", "cash", days, "", nil, false},
+		{"non-time grouping", "cash", extraDay, "year", []string{"currency"}, true},
+		{"ungrouped long hours", "cash", "3000000h", "", nil, true},
+		{"renewal recent history", "renewals_due", extraDay, "", nil, true},
+		{"grouped daily boundary", "cash", days, "day", []string{"time"}, false},
+		{"grouped daily overflow", "cash", extraDay, "day", []string{"time"}, true},
+		{"grouped yearly long hours", "cash", "3000000h", "year", []string{"time"}, false},
+		{"cohort boundary", "cohort_members", strconv.Itoa(MaxBuckets) + "m", "", nil, false},
+		{"cohort overflow", "cohort_members", strconv.Itoa(MaxBuckets+1) + "m", "", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			window := QueryRange{Last: c.last}
+			if c.measure == "cohort_members" {
+				window = QueryRange{Next: c.last}
+			}
+			plan, verr := ValidateAt(&Query{Measures: []string{c.measure}, By: c.by, Grain: c.grain,
+				Range: &window}, now)
+			if c.invalid {
+				if verr == nil || len(verr.Errors) != 1 || verr.Errors[0].Code != "range_too_many_buckets" || verr.Errors[0].Param != "range" {
+					t.Fatalf("want range_too_many_buckets on range, got %+v", verr)
+				}
+				return
+			}
+			if verr != nil {
+				t.Fatal(verr)
+			}
+			if len(c.by) == 0 && len(plan.Buckets) != 0 {
+				t.Fatal("ungrouped plan has output buckets")
+			}
+			if c.last == "3000000h" && plan.To.Unix()-plan.From.Unix() != 3000000*3600 {
+				t.Fatalf("wrong resolved hourly window: %v to %v", plan.From, plan.To)
 			}
 		})
 	}

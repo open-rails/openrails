@@ -154,7 +154,8 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 	require.Nil(t, verr)
 	planCash30d, verr := ValidateAt(&Query{Measures: []string{"cash", "payments"}, Range: &QueryRange{Last: "30d"}}, now)
 	require.Nil(t, verr)
-	planAllTime, verr := ValidateAt(&Query{Measures: []string{"mrr"}, Range: &QueryRange{From: "2020-01-01", To: "2026-12-06"}}, now)
+	planAllTime, verr := ValidateAt(&Query{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "month",
+		Range: &QueryRange{From: "2020-01-01", To: "2026-12-06"}}, now)
 	require.Nil(t, verr)
 	planCohort12m, verr := ValidateAt(&Query{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"}, Range: &QueryRange{Last: "12m"}}, now)
 	require.Nil(t, verr)
