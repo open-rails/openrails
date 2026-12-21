@@ -211,6 +211,62 @@ func TestCopyLineWriterScreensSplitAndMultiLineChunks(t *testing.T) {
 	if err != nil || info.Rows != 3 {
 		t.Fatalf("CopyVerified: info=%+v err=%v", info, err)
 	}
+
+	for _, tc := range []struct {
+		name, intentType, rail, column, value string
+	}{
+		{"sale resend", "card_sale", "stripe", "result_evidence", `{"resend_armed":2,"resent_1_at":"2026-06-01T12:00:00Z","resent_2_at":"2026-06-01T12:05:00Z"}`},
+		{"sale not executed", "card_sale", "nmi", "result_evidence", `{"not_executed_code":"psp_unavailable"}`},
+		{"sale invoice closed", "card_sale", "stripe", "result_evidence", `{"invoice_closed":"true"}`},
+		{"sale fenced outcome", "card_sale", "nmi", "result_evidence", `{"fenced_outcomes":[{"claim_token":1,"attempt":1,"status":"unknown_needs_verify","reason":"claim expired"}]}`},
+		{"sale fenced outcome with evidence", "card_sale", "nmi", "result_evidence", `{"fenced_outcomes":[{"claim_token":1,"attempt":1,"status":"unknown_needs_verify","reason":"claim expired","evidence":{"transaction_id":"123","response_code":"100"}}]}`},
+		{"vault verification", "card_sale", "nmi", "result_evidence", `{"vault_id":"411111111111111118"}`},
+		{"setup verification", "card_sale", "stripe", "result_evidence", `{"stripe_setup_intent_id":"seti_example","qualified_receipt":{"stripe_setup":{"setup_intent_id":"seti_example","customer_ref":"cus_example","method_ref":"pm_example","merchant_id":"11111111-1111-4111-8111-111111111111","psp_id":"22222222-2222-4222-8222-222222222222","customer_id":"33333333-3333-4333-8333-333333333333","operation_id":"44444444-4444-4444-8444-444444444444","proxied":false}}}`},
+		{"initial membership resend", "initial_membership", "stripe", "result_evidence", `{"resend_armed":2,"resent_1_at":"2026-06-01T12:00:00Z","resent_2_at":"2026-06-01T12:05:00Z"}`},
+		{"initial membership decline", "initial_membership", "stripe", "result_evidence", `{"decline_code":"do_not_honor","failure_code":"card_declined","advice_code":"try_again_later","network_advice_code":"02","network_decline_code":"05"}`},
+		{"initial membership refusal", "initial_membership", "nmi", "result_evidence", `{"qualified_initial_refusal":{"transaction_id":"123","avs":"N","cvv":"N","text":"Declined"}}`},
+		{"initial membership fenced outcome", "initial_membership", "stripe", "result_evidence", `{"fenced_outcomes":[{"claim_token":1,"attempt":1,"status":"unknown_needs_verify","reason":"requires authentication","evidence":{"authentication_required":true,"stripe_payment_intent_id":"pi_example"}}]}`},
+		{"initial membership fenced outcome with subscription", "initial_membership", "nmi", "result_evidence", `{"fenced_outcomes":[{"claim_token":1,"attempt":1,"status":"unknown_needs_verify","reason":"claim expired","evidence":{"subscription_id":"sub_example"}}]}`},
+		{"refund fenced outcome with evidence", "refund", "stripe", "result_evidence", `{"fenced_outcomes":[{"claim_token":1,"attempt":1,"status":"unknown_needs_verify","reason":"claim expired","evidence":{"provider_refund_id":"re_example"}}]}`},
+		{"sale reuse consent", "card_sale", "nmi", "payload", `{"reuse_consent":{"id":"11111111-1111-4111-8111-111111111111","kind":"card_on_file","initial_transaction_id":"123","network_transaction_id":"456","transaction_link_id":"789"}}`},
+		{"sale recovery probe", "card_sale", "nmi", "payload", `{"recovery_probe":true}`},
+		{"sale failover routes", "card_sale", "nmi", "payload", `{"failover_routes":[{"psp_id":"22222222-2222-4222-8222-222222222222","psp":"backup","rail":"nmi"}]}`},
+		{"initial membership prepaid credit", "initial_membership", "nmi", "payload", `{"terms":{"credited_amount":1000000}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := testPlan("actions", "intent_type text", "rail text", tc.column+" jsonb")
+			var out bytes.Buffer
+			w, err := archivewire.NewWriter(&out, testMerchant, "live", strings.Repeat("a", 64), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.TableWithColumns("actions", actions.ColumnNames()); err != nil {
+				t.Fatal(err)
+			}
+			lw := &copyLineWriter{w: w, table: actions}
+			prefix := testMerchant + "\t" + tc.intentType + "\t" + tc.rail + "\t"
+			if _, err := lw.Write([]byte(prefix + tc.value + "\n")); err != nil {
+				t.Fatalf("action %s refused: %v", tc.column, errors.Unwrap(err))
+			}
+			unknown := []string{strings.TrimSuffix(tc.value, "}") + `,"unknown_key":true}`}
+			if strings.Contains(tc.value, `"evidence":{`) {
+				unknown = append(unknown, strings.Replace(tc.value, `"evidence":{`, `"evidence":{"unknown_key":true,`, 1))
+			}
+			for _, value := range unknown {
+				var ae *Error
+				if _, err := lw.Write([]byte(prefix + value + "\n")); !errors.As(err, &ae) || ae.Code != "unsupported_state" || !strings.Contains(ae.Err.Error(), "unknown_key") {
+					t.Fatalf("unknown action key must refuse the export for %s: %v", value, err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			info, err := archivewire.CopyVerified(&bytes.Buffer{}, bytes.NewReader(out.Bytes()))
+			if err != nil || info.Rows != 1 {
+				t.Fatalf("CopyVerified: info=%+v err=%v", info, err)
+			}
+		})
+	}
 }
 
 func sampleArchive(t *testing.T, table string, columns []string, lines ...string) []byte {
