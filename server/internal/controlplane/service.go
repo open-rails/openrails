@@ -130,6 +130,7 @@ func AuthKit(cfg *billing.Config, opts Options) (authkit.Config, error) {
 	if opts.Console {
 		// AuthKit's emailed links land on the console's pages.
 		a.FrontendURL = origin(base) + adminconsole.Path
+		a.SetupLinkReissue = "`openrails setup-link`"
 	}
 
 	if opts.Configure != nil {

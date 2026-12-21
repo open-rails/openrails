@@ -129,7 +129,7 @@ openrails catalog apply catalog.yaml --config config.yaml --merchant onlydemo
 https://billing.example.com/admin/setup#token=…
 ```
 
-Open it, create the owner account (email, username and password) and enroll the second factor its first sign-in asks for. Signed in, the console asks for the first merchant's name (and, where Vault holds configuration, its display name; you can skip it) and creates it owned by you, then its overview asks you to connect a payment provider: no customer can pay until a PSP is armed. Where Vault holds configuration the step leads to its PSPs page; from a file, declare the PSP in the manifest ([below](#the-merchant-manifest)) and restart. A server whose manifest already declares merchants skips the merchant step. The link is valid 24 hours and only its hash is stored; a restart while it lives logs only its expiry, a start after it expires logs a new one, and once anyone holds a root role it creates nobody. The process that runs the workers logs it (`run-server`, or `run-worker` beside `run-server --no-workers`). From the server's shell, `openrails setup-link` issues a fresh one that replaces a live link and creates an owner even while operators exist: the break-glass. Both need the console, whose `/admin/setup` page opens them.
+Open it, create the owner account (email, username and password) and enroll the second factor its first sign-in asks for. Signed in, the console asks for the first merchant's name (and, where Vault holds configuration, its display name; you can skip it) and creates it owned by you, then its overview asks you to connect a payment provider: no customer can pay until a PSP is armed. Where Vault holds configuration the step leads to its PSPs page; from a file, declare the PSP in the manifest ([below](#the-merchant-manifest)) and restart. A server whose manifest already declares merchants skips the merchant step. The link is valid 24 hours and only its hash is stored; a restart while it lives logs only its expiry and names `openrails setup-link`, a start after it expires logs a new one, and once anyone holds a root role it creates nobody. The process that runs the workers logs it (`run-server`, or `run-worker` beside `run-server --no-workers`). From the server's shell, `openrails setup-link` issues a fresh one that replaces a live link and creates an owner even while operators exist: the break-glass. Both need the console, whose `/admin/setup` page opens them.
 
 An init job can seed operators instead, then no link is logged: a bootstrap manifest user holding a root role, with a password they reset through the console (which needs `email_smtp`), as a deployment with `admin_console.disabled` must:
 
@@ -367,7 +367,7 @@ mounted file or the environment, named like its key's variable.
 `keys.json` lists `signing_keys` and `verify_keys`, each entry a `kid`, a PEM key and an optional `alg`; the first signing key signs. Make it ML-DSA-65, AuthKit's default, with AuthKit's `keygen`. The file is watched: rotate by putting a new key first and moving the old one's public half (`keygen -verify`) into `verify_keys` until its tokens expire. AuthKit's [keys](https://github.com/open-rails/authkit/blob/master/docs/keys.md) has the rules. Never rotate `totp.key`: enrolled authenticators depend on it.
 
 ```sh
-go run github.com/open-rails/authkit/cmd/keygen@v1.65.0 -alg ML-DSA-65 -kid mldsa65-2026-12 \
+go run github.com/open-rails/authkit/cmd/keygen@v1.76.0 -alg ML-DSA-65 -kid mldsa65-2026-12 \
   | jq '{signing_keys: [.]}' > keys.json
 openssl rand -base64 32 > totp.key
 ```
