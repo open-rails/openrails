@@ -544,6 +544,40 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 	})
 }
 
+// PutNewPSP writes a new PSP and removes it if sync refuses its revision.
+// onRefused reads the refusal before the compensating reload.
+func (c *Cache) PutNewPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, onRefused func()) (WriteResult, error) {
+	name := PSPDoc(key)
+	return c.admittedWriteWithRollback(ctx, id, name, doc, 0, func(ctx context.Context) (int64, error) {
+		written, err := c.source.PutPSP(ctx, id, key, doc, 0)
+		return written.Revision, err
+	}, func(result WriteResult) bool {
+		onRefused()
+		before, err := waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.source.Load(ctx, id) })
+		if err == nil {
+			err = c.recorded(ctx, id, name, before, nil, func() (int64, error) {
+				_, err := waitOnSource(ctx, func(ctx context.Context) (struct{}, error) {
+					current, err := c.source.Load(ctx, id)
+					if err != nil {
+						return struct{}{}, err
+					}
+					if _, rev := documentValue(current, name); rev != result.Revision {
+						return struct{}{}, ErrRevisionMismatch
+					}
+					return struct{}{}, c.source.DeletePSP(ctx, id, key)
+				})
+				return 0, err
+			})
+		}
+		if err != nil {
+			c.Log.WarnContext(ctx, "merchant config: rolling back refused PSP creation failed", logx.Err(err), "merchant_id", id.String(), "document", name)
+			return false
+		}
+		c.readAfterWrite(ctx, id, name, 0)
+		return true
+	})
+}
+
 // DeletePSP removes one PSP document at revision cas.
 func (c *Cache) DeletePSP(ctx context.Context, id billing.MerchantID, key string, cas int64) (WriteResult, error) {
 	return c.admittedWrite(ctx, id, PSPDoc(key), nil, cas, func(ctx context.Context) (int64, error) {

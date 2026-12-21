@@ -392,6 +392,40 @@ func TestUpdatePSPSolanaTreasuryEndToEnd(t *testing.T) {
 		"out-of-band Vault edit must still raise config.psp_key_moved")
 }
 
+func TestCreatePSPRollsBackWhenSyncRefusesConcurrentClaim(t *testing.T) {
+	svc, database, src, alpha, beta := testSolanaPostgres(t)
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	var raced atomic.Bool
+	svc.config.SetSync(func(syncCtx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
+		if id == alpha && loaded.PSPs["wallet"].Value.AccountID == testSolanaTreasuryA && raced.CompareAndSwap(false, true) {
+			if _, err := database.DataPool().Exec(syncCtx,
+				`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id)
+				 VALUES ($1, $2, 'wallet', 'solana', 'devnet', $3)`,
+				PspID("solana", "devnet", testSolanaTreasuryA), beta.UUID(), testSolanaTreasuryA); err != nil {
+				return previous, err
+			}
+		}
+		return svc.SyncConfig(syncCtx, id, previous, loaded)
+	})
+	req := billing.CreatePSPParams{
+		Key: "wallet", Rail: billing.RailSolana, Environment: billing.EnvironmentDevnet,
+		PSPAccount: billing.PSPAccount{Treasury: testSolanaTreasuryA},
+	}
+	_, err := svc.CreatePSP(ctx, alpha, req)
+	require.True(t, raced.Load())
+	require.ErrorIs(t, err, ErrPSPExists)
+	stored, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	require.NotContains(t, stored.PSPs, req.Key)
+
+	req.Treasury = testSolanaTreasuryB
+	created, err := svc.CreatePSP(ctx, alpha, req)
+	require.NoError(t, err)
+	require.Equal(t, billing.ConfigurationApplied, created.ApplicationStatus)
+	require.Equal(t, testSolanaTreasuryB, created.Treasury)
+}
+
 func TestUpdatePSPSolanaTreasuryRollbackOnConcurrentClaim(t *testing.T) {
 	svc, database, src, alpha, beta := testSolanaPostgres(t)
 	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")

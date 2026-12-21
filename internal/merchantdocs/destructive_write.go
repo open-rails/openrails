@@ -125,6 +125,10 @@ func configurationRevision(key string) (int64, error) {
 // admittedWrite writes next as document name at revision cas: write is the
 // source write, given a context bounded by sourceWait.
 func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context) (int64, error)) (WriteResult, error) {
+	return c.admittedWriteWithRollback(ctx, id, name, next, cas, write, nil)
+}
+
+func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context) (int64, error), rollback func(WriteResult) bool) (WriteResult, error) {
 	if !c.Writable() {
 		return WriteResult{}, ErrReadOnly
 	}
@@ -146,7 +150,7 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 			return WriteResult{}, err
 		}
 		defer finish()
-		return c.admittedWrite(ctx, id, name, next, cas, write)
+		return c.admittedWriteWithRollback(ctx, id, name, next, cas, write, rollback)
 	}
 	// Read the durable source, never an old cached value, before deciding this is
 	// cosmetic, a replay, or a new admission.
@@ -309,7 +313,11 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	putErr := put()
 	if acknowledged {
 		result := c.readAfterWrite(ctx, id, name, writtenRevision)
-		finishWrite(destructive.OutcomeSucceeded, configurationResult(next, writtenRevision))
+		if rollback != nil && result.Status == billing.ConfigurationRefused && rollback(result) {
+			finishWrite(destructive.OutcomeNoEffect, "")
+		} else {
+			finishWrite(destructive.OutcomeSucceeded, configurationResult(next, writtenRevision))
+		}
 		return result, nil
 	}
 	if !attempted || errors.Is(putErr, ErrRevisionMismatch) {

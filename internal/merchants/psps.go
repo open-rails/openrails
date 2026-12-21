@@ -301,7 +301,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err := s.ensureCCBillWebhookToken(&doc); err != nil {
 		return billing.PSP{}, err
 	}
-	saved, err := s.config.PutPSP(ctx, id, key, doc, 0)
+	saved, err := s.putNewPSP(ctx, id, key, doc)
 	if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 		return billing.PSP{}, ErrPSPKeyTaken
 	}
@@ -641,7 +641,12 @@ func (s *Service) runPSPUpdate(
 			psp.ApplicationStatus = billing.ConfigurationApplied
 			return psp, err
 		}
-		saved, err := s.config.PutPSP(ctx, id, key, outcome.next, cas)
+		var saved merchantdocs.WriteResult
+		if hasHeldDoc {
+			saved, err = s.config.PutPSP(ctx, id, key, outcome.next, cas)
+		} else {
+			saved, err = s.putNewPSP(ctx, id, key, outcome.next)
+		}
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 			if req.ExpectedRevision != nil || attempt >= 2 {
 				return billing.PSP{}, ErrRevisionMismatch
@@ -651,19 +656,11 @@ func (s *Service) runPSPUpdate(
 		if err != nil {
 			return billing.PSP{}, err
 		}
-		if saved.Status == billing.ConfigurationRefused {
-			// Read why before the rollback: its re-sync clears the recorded reason.
-			why := s.cache.getPSPRejection(id, merchantdocs.PSPDoc(key))
-			if hasHeldDoc {
-				s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, saved.Revision)
-			}
-			switch why {
-			case pspRejectOwnership:
-				return billing.PSP{}, fmt.Errorf("PSP %s:%s: %w", outcome.next.Rail, outcome.next.AccountID, ErrPSPExists)
-			case pspRejectPlatformVaultMixedClass:
-				return billing.PSP{}, ErrPlatformVaultMixedClass
-			case pspRejectPlatformVaultUnavailable:
-				return billing.PSP{}, ErrPlatformVaultUnavailable
+		if hasHeldDoc && saved.Status == billing.ConfigurationRefused {
+			refusal := s.pspWriteRefusal(id, key, outcome.next)
+			s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, saved.Revision)
+			if refusal != nil {
+				return billing.PSP{}, refusal
 			}
 		}
 		if outcome.treasuryChanged {
@@ -1008,10 +1005,34 @@ func (s *Service) checkRestorePSP(ctx context.Context, id billing.MerchantID, j 
 	return nil
 }
 
-// rollbackRejectedPSP performs a best-effort compensating PutPSP restoring the
-// previously served document when SyncConfig refuses a freshly written Vault
-// revision, so Vault does not remain poisoned ahead of the served revision.
-func (s *Service) rollbackRejectedPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, key string, restore merchantdocs.PSP, refusedRev int64) {
+func (s *Service) putNewPSP(ctx context.Context, id billing.MerchantID, key string, doc merchantdocs.PSP) (merchantdocs.WriteResult, error) {
+	var refusal error
+	saved, err := s.config.PutNewPSP(ctx, id, key, doc, func() {
+		refusal = s.pspWriteRefusal(id, key, doc)
+	})
+	if err != nil {
+		return saved, err
+	}
+	return saved, refusal
+}
+
+func (s *Service) pspWriteRefusal(id billing.MerchantID, key string, next merchantdocs.PSP) error {
+	// The rollback reloads configuration and clears the recorded reason.
+	why := s.cache.getPSPRejection(id, merchantdocs.PSPDoc(key))
+	switch why {
+	case pspRejectOwnership:
+		return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+	case pspRejectPlatformVaultMixedClass:
+		return ErrPlatformVaultMixedClass
+	case pspRejectPlatformVaultUnavailable:
+		return ErrPlatformVaultUnavailable
+	default:
+		return nil
+	}
+}
+
+// rollbackRejectedPSP restores the previously served document.
+func (s *Service) rollbackRejectedPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, key string, previous merchantdocs.PSP, refusedRev int64) {
 	rbCtx, finish, err := s.config.BeginEdit(ctx, struct {
 		Rollback billing.PSPID
 		Revision int64
@@ -1023,7 +1044,7 @@ func (s *Service) rollbackRejectedPSP(ctx context.Context, id billing.MerchantID
 		return
 	}
 	defer finish()
-	if _, err := s.config.PutPSP(rbCtx, id, key, restore, refusedRev); err != nil && s.Log != nil {
+	if _, err := s.config.PutPSP(rbCtx, id, key, previous, refusedRev); err != nil && s.Log != nil {
 		s.Log.WarnContext(ctx, "merchants: failed to roll back rejected PSP document write", "merchant_id", id.String(), "psp", key, "refused_revision", refusedRev, "err", err)
 	}
 }

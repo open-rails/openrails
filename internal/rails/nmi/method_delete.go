@@ -478,7 +478,7 @@ func retiredDeleteWriteOutcome(intent gen.BillingAction, err error) intents.Outc
 			if out, ok := retiredUnsafe(werr); ok {
 				return out
 			}
-			return intents.Retryable("retired vault delete not dispatched: " + werr.Error())
+			return intents.Retryable("retired vault delete: " + werr.Error())
 		},
 		OnDefault: func(werr error) intents.Outcome {
 			if out, ok := retiredUnsafe(werr); ok {
