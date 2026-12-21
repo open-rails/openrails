@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@openrails/auth-ui':
-        specifier: 1.67.0
-        version: 1.67.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        specifier: 1.76.0
+        version: 1.76.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@openrails/billing-ui':
         specifier: file:../../../web/billing-ui
         version: file:../../../web/billing-ui(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react-is@16.13.1)(react@19.3.0)(redux@5.0.1)
@@ -121,8 +121,8 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
 
-  '@openrails/auth-ui@1.67.0':
-    resolution: {integrity: sha512-pMbGGYDASLhE8MpMmy/tc84iAEa6J5hJH6eNXEbcj01Y2ibY9775BDJrpl354ryoZUF9nLVV7OOq4db3G0hu2A==}
+  '@openrails/auth-ui@1.76.0':
+    resolution: {integrity: sha512-UB+cdjyP5tmTM6BkyEBgtA/jL1L8TMk0lnWVlLgEng19rQ/LzfzBAER2rKwTW/YYcy4f2YLjWmBUwYOMUtxasw==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
       react: '>=19 <20'
@@ -875,7 +875,7 @@ snapshots:
       '@tybys/wasm-util': 0.10.4
     optional: true
 
-  '@openrails/auth-ui@1.67.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+  '@openrails/auth-ui@1.76.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
       '@base-ui/react': 1.8.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@hugeicons/core-free-icons': 4.3.5
