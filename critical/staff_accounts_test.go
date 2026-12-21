@@ -36,9 +36,14 @@ const operatorRole = "root:merchant-directory-admin"
 // logs, and grow by invitation from the console's Team page.
 func TestStaffAccounts(t *testing.T) {
 	t.Run("OR-J01-S34/a-fresh-server-logs-one-setup-link-that-creates-the-owner-once", func(t *testing.T) {
-		s := startStaffServer(t, newWorld(t))
+		w := newWorld(t)
+		keys := staffKeys(t)
+		s := startStaffServerWithKeys(t, w, keys)
 		links := s.setupLinks()
 		require.Len(t, links, 1, "a fresh server logs one setup link: %s", s.log)
+		replica := startStaffServerWithKeys(t, w, keys)
+		require.Contains(t, replica.log.String(), "no administrator yet: the setup link logged earlier works until it expires; `openrails setup-link` issues a new one")
+		require.Empty(t, replica.setupLinks(), "the reminder does not log the live link again")
 		token := linkFragment(t, links[0], "/admin/setup", "token")
 		groups := s.routeGroups(t)
 		for _, group := range []string{"groups", "invitations", "registration", "setup"} {
