@@ -130,6 +130,22 @@ func (n *nmiEnds) paused(t *testing.T, want bool, why string) {
 	eventually(t, func() bool { return n.p.core.Schedule(n.schedule).Paused == want }, 20*time.Second, 20*time.Millisecond, why)
 }
 
+func (n *nmiEnds) finishDelete(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	// The pass can wake the delete before its cooling-off ends.
+	// Let River record that snooze before moving the business clock.
+	settleOperations(t, fleet)
+	var due time.Time
+	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT next_attempt_at FROM "+booksTable(n.a.world, "actions")+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'",
+		n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()).Scan(&due))
+	if due.After(n.a.clock.Now()) {
+		n.a.clock.advanceTo(due)
+	}
+	wakeOperations(t, fleet)
+	eventually(t, func() bool { return n.intents(t, "provider_cancel", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+}
+
 func TestNMIScheduleEnds(t *testing.T) {
 	t.Run("OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes", func(t *testing.T) {
 		n := newNMIEnds(t)
@@ -190,11 +206,12 @@ func TestNMIScheduleEnds(t *testing.T) {
 
 		t.Run("an-expired-wait-ends-it-and-deletes-the-schedule", func(t *testing.T) {
 			n := newNMIEnds(t)
-			fleet := startFleet(t, n.a.world)
+			fleet := quietFleet(t, n.a.world)
 			n.declineRenewal(t, fleet, "222")
 			subscriptionSubState(t, n.a, n.sub.ID, "past_due", "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
+			settleOperations(t, fleet)
 			sales := len(n.p.core.Sales())
 			n.a.clock.Advance(30 * 24 * time.Hour)
 			require.Empty(t, n.p.core.RunDue(), "a paused schedule charges nothing")
@@ -202,9 +219,8 @@ func TestNMIScheduleEnds(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, n.a, n.sub.ID, "ended")
 			require.Equal(t, 1, n.intents(t, "provider_cancel", ""))
-			n.a.clock.Advance(8 * 24 * time.Hour)
-			wakeOperations(t, fleet)
-			eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the ended wait deletes the schedule")
+			n.finishDelete(t, fleet)
+			require.False(t, n.p.core.ScheduleLive(n.schedule), "the ended wait deletes the schedule")
 		})
 	})
 
