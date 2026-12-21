@@ -670,6 +670,8 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | `DiscardBackfill` | explicitly discard a `pending_confirmation` closed-period backfill without modifying ClickHouse or invoices (`POST /v1/usage/backfills/{id}/discard`) |
 | `QueryMeter` | aggregate a meter's deduplicated raw usage events (`POST /v1/meters/{key}/query`) over `[From, To)` by declared dimensions (plus optional `customer_id`), filters, and calendar time buckets (`hour`, `day`, `week`, `month`) with keyset pagination |
 
+OpenRails rates a raw event sent with only `customer_key` to whichever customer holds the key when the event is rated. If you reuse or reassign keys, send `customer_id` with each event.
+
 ```go guide:usage-events
 events := make([]billing.UsageEvent, 0, len(calls))
 for _, c := range calls {
