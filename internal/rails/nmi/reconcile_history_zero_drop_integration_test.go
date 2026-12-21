@@ -230,6 +230,8 @@ func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T)
 	database, schema, mid, pspID, prodID, priceID, custID := seedNMIWebhookFixture(t, "nmi_high_sev", now)
 	mctx := merchant.WithID(t.Context(), mid)
 	subID := uuid.New()
+	currentEmailOwner := uuid.New()
+	const reusedEmail = "reused@example.com"
 
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
@@ -248,6 +250,40 @@ func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T)
 			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, payment_method_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, provider_access_default_snapshot)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi_schedule', true, 'sched_good_1', 'active', $8, $8, $9, $10, true)`,
 			mid.UUID(), subID, custID, prodID, priceID, pmID, pspID, at.Add(-30*24*time.Hour), at.Add(20*24*time.Hour), now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`,
+			mid.UUID(), currentEmailOwner); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customer_contacts (merchant_id, customer_id, email, reported_at) VALUES ($1, $2, $3, $4)`,
+			mid.UUID(), currentEmailOwner, reusedEmail, now); err != nil {
+			return err
+		}
+		// The current email owner's schedule starts well after the charge's Day-0 window.
+		laterSubID := uuid.New()
+		laterStart := at.AddDate(0, 0, 90)
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'sched_later', 'active', $7)`,
+			mid.UUID(), laterSubID, currentEmailOwner, prodID, priceID, pspID, laterStart); err != nil {
+			return err
+		}
+		if err := observed.AcceptTerms(ctx, txdb, "nmi_subscription:sched_later", observed.Terms{
+			SubscriptionID: laterSubID, PriceID: priceID, Amount: 19_990_000, Currency: "USD",
+			FromDue: laterStart, Hours: 720,
+		}, now); err != nil {
+			return err
+		}
+		if _, err := q.ClaimPSPCustomer(ctx, gen.ClaimPSPCustomerParams{
+			MerchantID: mid.UUID(), PspID: pspID, CustomerID: currentEmailOwner, RemoteCustomerRef: "vault_conflict", At: now,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+			ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: custID, Rail: "nmi",
+			RailCustomerRef: "vault_conflict", RailMethodRef: "1", PspID: &pspID, CreatedAt: at, UpdatedAt: at,
+		}); err != nil {
 			return err
 		}
 		return observed.AcceptTerms(ctx, txdb, "nmi_subscription:sched_good_1", observed.Terms{
@@ -281,9 +317,10 @@ func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T)
 				Amount: "10.00", ActionType: "sale", Date: at.Format(nmiint.QueryTimeFormat), Success: "1",
 			}},
 		},
-		// 3. No-vault charge with money movement -> High history_unplaced with PSP, charge_count, amount, currency.
+		// 3. Reused email without a contemporaneous subscription -> parked with a lead.
 		{
 			TransactionID: "txn_no_vault_1",
+			Email:         reusedEmail,
 			Currency:      "USD",
 			Condition:     "complete",
 			Actions: []nmiint.QueryAction{{
@@ -309,6 +346,15 @@ func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T)
 			Condition:       "complete",
 			Actions: []nmiint.QueryAction{{
 				Amount: "15.00", ActionType: "sale", Date: at.Add(time.Hour).Format(nmiint.QueryTimeFormat), Success: "1",
+			}},
+		},
+		{
+			TransactionID:   "txn_vault_conflict",
+			CustomerVaultID: "vault_conflict",
+			Currency:        "USD",
+			Condition:       "complete",
+			Actions: []nmiint.QueryAction{{
+				Amount: "12.00", ActionType: "sale", Date: at.Format(nmiint.QueryTimeFormat), Success: "1", Source: "recurring",
 			}},
 		},
 	}
@@ -339,18 +385,88 @@ func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T)
 	require.Equal(t, "txn_unreadable_amt", unreadableEv["transaction_id"])
 	require.Contains(t, unreadableEv["error"], "unreadable amount")
 
-	// No-vault charge raised High history_unplaced with PSP, charge_count=1, amount=19990000, currency=USD.
-	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT severity, psp_id, evidence FROM `+schema+`.incidents WHERE merchant_id = $1 AND type = $2 AND subject = $3 AND state = 'open'`,
-		mid.UUID(), incidents.ProviderUnapplied, reconcile.HistoryUnplaced).Scan(&sev, &gotPSP, &rawEv))
-	require.Equal(t, string(incidents.High), sev)
-	require.NotNil(t, gotPSP)
-	require.Equal(t, pspID, *gotPSP)
-	var noVaultEv map[string]any
-	require.NoError(t, json.Unmarshal(rawEv, &noVaultEv))
-	require.Equal(t, float64(1), noVaultEv["charge_count"])
-	require.Equal(t, "19990000", noVaultEv["amount"])
-	require.Equal(t, "USD", noVaultEv["currency"])
+	for _, tc := range []struct {
+		id      string
+		amount  string
+		vault   string
+		matchID string
+	}{
+		{id: "txn_no_vault_1", amount: "19990000", matchID: billing.CustomerID(currentEmailOwner).String()},
+		{id: "txn_vault_conflict", amount: "12000000", vault: "vault_conflict"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			var count int
+			require.NoError(t, database.DataPool().QueryRow(t.Context(),
+				`SELECT count(*) FROM `+schema+`.payments WHERE merchant_id = $1 AND psp_id = $2 AND transaction_id = $3`,
+				mid.UUID(), pspID, tc.id).Scan(&count))
+			require.Zero(t, count)
+
+			var severity string
+			var body []byte
+			require.NoError(t, database.DataPool().QueryRow(t.Context(),
+				`SELECT i.severity, it.body FROM `+schema+`.incidents i JOIN `+schema+`.incident_items it ON it.incident_id = i.id
+				 WHERE i.merchant_id = $1 AND i.psp_id = $2 AND i.type = $3 AND i.subject = $4 AND i.state = 'open'
+				   AND it.key = $5`,
+				mid.UUID(), pspID, incidents.ProviderUnapplied, reconcile.HistoryUnplaced, "transaction:"+tc.id).Scan(&severity, &body))
+			require.Equal(t, string(incidents.High), severity)
+			var evidence map[string]any
+			require.NoError(t, json.Unmarshal(body, &evidence))
+			require.Equal(t, tc.id, evidence["transaction_id"])
+			require.Equal(t, float64(1), evidence["charge_count"])
+			require.Equal(t, tc.amount, evidence["amount"])
+			require.Equal(t, "USD", evidence["currency"])
+			if tc.matchID != "" {
+				require.Equal(t, tc.matchID, evidence["email_match_customer_id"])
+				require.NoError(t, database.DataPool().QueryRow(t.Context(),
+					`SELECT count(*) FROM `+schema+`.invoices WHERE merchant_id = $1 AND customer_id = $2`,
+					mid.UUID(), currentEmailOwner).Scan(&count))
+				require.Zero(t, count)
+			} else {
+				require.Equal(t, tc.vault, evidence["vault"])
+			}
+
+			var parked []byte
+			require.NoError(t, database.DataPool().QueryRow(t.Context(),
+				`SELECT it.body->'transaction' FROM `+schema+`.incidents i JOIN `+schema+`.incident_items it ON it.incident_id = i.id
+				 WHERE i.merchant_id = $1 AND i.psp_id = $2 AND i.type = $3 AND i.subject = $4 AND i.state = 'open'
+				   AND it.key = $5 AND it.cleared_at IS NULL`,
+				mid.UUID(), pspID, incidents.OrphanUnplaced, string(blocks.ChargeUnknown(pspID, tc.id)), "transaction:"+tc.id).Scan(&parked))
+			require.NotContains(t, string(parked), reusedEmail)
+			var receipt nmiint.QueryTransaction
+			require.NoError(t, json.Unmarshal(parked, &receipt))
+			require.Equal(t, tc.id, receipt.TransactionID)
+			require.Equal(t, tc.vault, receipt.Vault())
+			require.Empty(t, receipt.Email)
+			require.NoError(t, qualifyNMITransaction(receipt))
+			require.True(t, hasMoneyMovement(normalizeNMITransaction(receipt)))
+
+			if tc.vault == "" {
+				return
+			}
+			// Remove the conflicting card link and replay the parked receipt twice.
+			require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `DELETE FROM `+schema+`.payment_methods
+				 WHERE merchant_id = $1 AND psp_id = $2 AND rail_customer_ref = $3`, mid.UUID(), pspID, tc.vault)
+				return err
+			}))
+			for range 2 {
+				require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+					return recordNMIHistory(ctx, database, lc, client, mid.UUID(), pspID, []nmiint.QueryTransaction{receipt}, true, nil, now)
+				}))
+			}
+			var owner uuid.UUID
+			var invoiceID *uuid.UUID
+			require.NoError(t, database.DataPool().QueryRow(t.Context(),
+				`SELECT customer_id, invoice_id FROM `+schema+`.payments WHERE merchant_id = $1 AND psp_id = $2 AND transaction_id = $3`,
+				mid.UUID(), pspID, tc.id).Scan(&owner, &invoiceID))
+			require.Equal(t, currentEmailOwner, owner)
+			require.NotNil(t, invoiceID)
+			require.NoError(t, database.DataPool().QueryRow(t.Context(),
+				`SELECT count(*) FROM `+schema+`.payments WHERE merchant_id = $1 AND psp_id = $2 AND transaction_id = $3`,
+				mid.UUID(), pspID, tc.id).Scan(&count))
+			require.Equal(t, 1, count)
+		})
+	}
 
 	// Unknown-schedule charges raised High history_unknown_schedule with PSP, charge_count=2, summed amount=25000000, currency=USD.
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),

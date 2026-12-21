@@ -499,10 +499,12 @@ func advanceNMIHistoryCoverage(ctx context.Context, d *db.DB, merchantID, psp uu
 
 // nmiCharge is one transaction of the history and where it belongs.
 type nmiCharge struct {
-	raw      nmiint.QueryTransaction
-	txns     []reconcile.RemoteTransaction
-	customer uuid.UUID
-	sub      uuid.UUID
+	raw           nmiint.QueryTransaction
+	txns          []reconcile.RemoteTransaction
+	customer      uuid.UUID
+	sub           uuid.UUID
+	vaultConflict bool
+	emailMatch    uuid.UUID
 	// candidates are the customer's subscriptions checked for placement.
 	candidates []gen.ListCustomerPSPSubscriptionsRow
 	// preStart are the customer's NMI schedules starting after the charge,
@@ -511,15 +513,9 @@ type nmiCharge struct {
 	preStart []gen.ListCustomerPSPSubscriptionsRow
 }
 
-// recordNMIHistory places each transaction NMI holds (skipRecorded leaves
-// out what OpenRails has recorded) by NMI's attachment rule: the schedule it
-// names, else the one subscription of its vault's customer whose life spans
-// it, else the one a
-// report filtered by each candidate's schedule ties it to, else its
-// customer's payment with a finding. A schedule it names that OpenRails does
-// not hold, on a known customer's vault, is a finding naming its charges;
-// one on a vault no customer holds is recorded nowhere. A renewal charge it
-// records reprojects its live subscription via ReprojectAndSync.
+// recordNMIHistory places transactions by schedule, vault, or email
+// corroborated by a subscription. It parks receipts it cannot place and
+// reprojects live subscriptions whose renewal charges it records.
 func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, raw []nmiint.QueryTransaction, skipRecorded bool, endedCollector map[uuid.UUID]struct{}, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
@@ -630,7 +626,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, id := range order {
 		c := byID[id]
-		if c == nil || unknown[c.raw.RecurringScheduleID()] != nil {
+		if c == nil || (c.customer != uuid.Nil && unknown[c.raw.RecurringScheduleID()] != nil) {
 			continue
 		}
 		switch {
@@ -640,7 +636,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			if err := recordUnplacedCharge(ctx, d, merchantID, psp, c, now); err != nil {
 				return err
 			}
-		case c.raw.Vault() != "":
+		case c.raw.Vault() != "" && !c.vaultConflict:
 			if !hasMoneyMovement(c.txns) {
 				// Declined/failed attempts and authorizations on an unlinked
 				// vault moved no money and have no subscription to record on.
@@ -652,12 +648,19 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			}
 		default:
 			if !hasMoneyMovement(c.txns) {
-				// Declined/failed attempts and authorizations with no vault or
-				// uniquely matched customer moved no money and have no customer
-				// or subscription to record on.
 				continue
 			}
 			ev := map[string]any{"transaction_id": id}
+			if c.vaultConflict {
+				ev["vault"] = c.raw.Vault()
+			} else if c.emailMatch != uuid.Nil {
+				ev["email_match_customer_id"] = billing.CustomerID(c.emailMatch).String()
+			}
+			// The orphan store retains every receipt, even when the finding
+			// reaches its item limit.
+			if err := keepCharge(ctx, d, merchantID, blocks.ChargeUnknown(psp, id), c.raw); err != nil {
+				return err
+			}
 			chargeCount, totalAmount, currency := summarizeNMICharges(c.txns)
 			ev["charge_count"] = chargeCount
 			if currency != "" {
@@ -665,7 +668,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				ev["amount"] = strconv.FormatInt(totalAmount, 10)
 			}
 			if err := noteHistory(ctx, q, merchantID, psp, incidents.High, reconcile.HistoryUnplaced, "transaction:"+id, ev,
-				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
+				"Verify the owner of each charge using NMI records and correct any conflicting vault links before applying it."); err != nil {
 				return err
 			}
 		}
@@ -898,9 +901,8 @@ func operationOrderRef(order string) (uuid.UUID, bool) {
 	return id, err == nil
 }
 
-// placeNMICharges identifies a charge by its stated schedule, the sole
-// subscription spanning it on its customer's vault, or a filtered report
-// that ties it to a candidate. Callers decide what to record.
+// placeNMICharges identifies a charge by schedule or vault, or by a unique
+// email match corroborated by subscription timing. Callers decide what to record.
 func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
 	var named, vaults []string
 	for _, c := range byID {
@@ -922,60 +924,54 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		}
 	}
 	customerOf := map[string]uuid.UUID{}
-	seenCustomer := map[uuid.UUID]struct{}{}
-	var customers []uuid.UUID
-	addCustomer := func(id uuid.UUID) {
-		if id == uuid.Nil {
-			return
-		}
-		if _, ok := seenCustomer[id]; ok {
-			return
-		}
-		seenCustomer[id] = struct{}{}
-		customers = append(customers, id)
-	}
 	if len(vaults) > 0 {
 		rows, err := q.ListPSPVaultCustomers(ctx, gen.ListPSPVaultCustomersParams{MerchantID: merchantID, PspID: psp, Vaults: vaults})
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, r := range rows {
-			if _, held := customerOf[r.Vault]; !held {
+			owner, seen := customerOf[r.Vault]
+			if seen && owner != r.CustomerID {
+				// Keep the vault in the map so later rows cannot restore an owner.
+				customerOf[r.Vault] = uuid.Nil
+			} else if !seen {
 				customerOf[r.Vault] = r.CustomerID
-				addCustomer(r.CustomerID)
 			}
 		}
 	}
-	// Vaultless standalone charges (e.g. Day-0 signup sales before vaulting)
-	// attribute deterministically only when their email uniquely matches one
-	// customer in billing.customer_contacts; 0 or 2+ matches never guess.
+	owners := map[uuid.UUID]struct{}{}
+	for _, owner := range customerOf {
+		if owner != uuid.Nil {
+			owners[owner] = struct{}{}
+		}
+	}
 	emailCustomerOf := map[string]uuid.UUID{}
-	seenEmail := map[string]struct{}{}
 	for _, id := range order {
 		c := byID[id]
-		if c == nil || c.raw.Vault() != "" {
-			continue
-		}
-		if s := c.raw.RecurringScheduleID(); s != "" && subOf[s] != uuid.Nil {
+		if c == nil || c.raw.Vault() != "" || subOf[c.raw.RecurringScheduleID()] != uuid.Nil {
 			continue
 		}
 		email := strings.ToLower(strings.TrimSpace(c.raw.Email))
 		if email == "" {
 			continue
 		}
-		if _, checked := seenEmail[email]; checked {
-			continue
+		owner, checked := emailCustomerOf[email]
+		if !checked {
+			matched, err := q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{MerchantID: merchantID, Email: email})
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(matched) == 1 {
+				owner = matched[0]
+			}
+			emailCustomerOf[email] = owner
 		}
-		seenEmail[email] = struct{}{}
-		matched, err := q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{MerchantID: merchantID, Email: email})
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(matched) == 1 {
-			emailCustomerOf[email] = matched[0]
-			addCustomer(matched[0])
+		c.emailMatch = owner
+		if owner != uuid.Nil && c.raw.RecurringScheduleID() == "" {
+			owners[owner] = struct{}{}
 		}
 	}
+	customers := slices.Collect(maps.Keys(owners))
 	subsOf := map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow{}
 	if len(customers) > 0 {
 		rows, err := q.ListCustomerPSPSubscriptions(ctx, gen.ListCustomerPSPSubscriptionsParams{MerchantID: merchantID, PspID: psp, CustomerIds: customers})
@@ -995,19 +991,20 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		if c == nil {
 			continue
 		}
-		c.customer = customerOf[c.raw.Vault()]
-		if c.customer == uuid.Nil && c.raw.Vault() == "" {
-			if email := strings.ToLower(strings.TrimSpace(c.raw.Email)); email != "" {
-				c.customer = emailCustomerOf[email]
-			}
-		}
+		owner, found := customerOf[c.raw.Vault()]
+		c.customer = owner
+		c.vaultConflict = found && owner == uuid.Nil
 		schedule := c.raw.RecurringScheduleID()
 		switch {
 		case schedule != "" && subOf[schedule] != uuid.Nil:
 			c.sub = subOf[schedule]
 		case schedule != "" && c.customer != uuid.Nil:
 			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
-		case c.customer != uuid.Nil:
+		case c.customer != uuid.Nil || (schedule == "" && c.emailMatch != uuid.Nil):
+			candidateCustomer := c.customer
+			if candidateCustomer == uuid.Nil {
+				candidateCustomer = c.emailMatch
+			}
 			action, _ := c.raw.Authorization()
 			chargedAt, hasChargedAt := action.At()
 			if !hasChargedAt && len(c.txns) > 0 && !c.txns[0].OccurredAt.IsZero() {
@@ -1015,10 +1012,10 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 			}
 			var postEndNonTerminal []gen.ListCustomerPSPSubscriptionsRow
 			var preStart []gen.ListCustomerPSPSubscriptionsRow
-			for _, s := range subsOf[c.customer] {
-				if spans(s, chargedAt) {
+			for _, s := range subsOf[candidateCustomer] {
+				if (c.customer != uuid.Nil || hasChargedAt) && spans(s, chargedAt) {
 					c.candidates = append(c.candidates, s)
-				} else if mayStillBillAfterEnd(s, chargedAt) {
+				} else if c.customer != uuid.Nil && mayStillBillAfterEnd(s, chargedAt) {
 					postEndNonTerminal = append(postEndNonTerminal, s)
 				} else if hasChargedAt && isPreStart(s, chargedAt) {
 					preStart = append(preStart, s)
@@ -1044,7 +1041,9 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 				if len(preStart) > 0 {
 					c.candidates = append(c.candidates, preStart...)
 					c.preStart = preStart
-					ambiguous = append(ambiguous, c)
+					if c.customer != uuid.Nil {
+						ambiguous = append(ambiguous, c)
+					}
 					preStartCharges = append(preStartCharges, c)
 				}
 			default:
@@ -1056,6 +1055,12 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		return nil, nil, err
 	}
 	placeDay0StandaloneSales(byID, order, preStartCharges)
+	for _, id := range order {
+		c := byID[id]
+		if c != nil && c.sub != uuid.Nil && c.customer == uuid.Nil {
+			c.customer = c.emailMatch
+		}
+	}
 
 	// Only a filtered report can tie an unnamed recurring sale to a parked schedule.
 	chargesOnVault := map[string][]string{}
@@ -1206,10 +1211,9 @@ func keepChargeStrict(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause
 		Rail:  string(models.RailNMI),
 		Facts: map[string]any{"transaction": raw, "vault": raw.Vault()},
 	}
-	if cause.Kind() == blocks.KindCustomerUnlinked {
-		// Historical transactions on an unlinked vault stay parked at low
-		// severity without paging operators; a live recurring schedule on the
-		// same vault escalates the incident to high/needs_person automatically.
+	if cause.Kind() == blocks.KindCustomerUnlinked || cause.Kind() == blocks.KindChargeUnknown {
+		// A live schedule escalates an unlinked vault. Unproven ownership
+		// is raised separately by the history recorder.
 		o.Passive = true
 		o.Severity = string(incidents.Low)
 	}
