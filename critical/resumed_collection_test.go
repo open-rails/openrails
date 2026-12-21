@@ -354,8 +354,13 @@ func TestResumedCollection(t *testing.T) {
 			a.clock.advanceTo(next)
 		}
 		subscriptionState(t, a, bob.ID, "ended")
+		subscriptionState(t, a, n.sub.ID, "ended")
+		n.finishDelete(t, fleet)
 		ended := subscriptionState(t, a, n.sub.ID, "ended")
-		require.False(t, ended.EndedAt.Before(aliceFirst.Add(48*time.Hour)), "Alice's two retries were spaced from her first attempt")
+		require.NotNil(t, ended.EndedAt)
+		require.False(t, ended.EndedAt.Before(aliceFirst.Add(48*time.Hour)), "Alice's two retries were spaced from her first attempt (first %s, ended %s)", aliceFirst, ended.EndedAt)
+		require.NotNil(t, ended.EndReason)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Len(t, p.charges(), 6, "six attempts on separate UTC days")
 	})
 
