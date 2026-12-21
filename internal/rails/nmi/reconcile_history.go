@@ -499,12 +499,13 @@ func advanceNMIHistoryCoverage(ctx context.Context, d *db.DB, merchantID, psp uu
 
 // nmiCharge is one transaction of the history and where it belongs.
 type nmiCharge struct {
-	raw           nmiint.QueryTransaction
-	txns          []reconcile.RemoteTransaction
-	customer      uuid.UUID
-	sub           uuid.UUID
-	vaultConflict bool
-	emailMatch    uuid.UUID
+	raw                  nmiint.QueryTransaction
+	txns                 []reconcile.RemoteTransaction
+	customer             uuid.UUID
+	sub                  uuid.UUID
+	vaultConflict        bool
+	attachmentUnresolved bool
+	emailMatch           uuid.UUID
 	// candidates are the customer's subscriptions checked for placement.
 	candidates []gen.ListCustomerPSPSubscriptionsRow
 	// preStart are the customer's NMI schedules starting after the charge,
@@ -633,6 +634,16 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		case c.sub != uuid.Nil:
 			addSubCharge(c.sub, c.txns, c.raw)
 		case c.customer != uuid.Nil:
+			if c.attachmentUnresolved && hasMoneyMovement(c.txns) {
+				receipt := c.raw
+				receipt.Email, receipt.OrderDescription = "", ""
+				receipt.MerchantDefinedFields = nil
+				if err := noteHistory(ctx, q, merchantID, psp, incidents.High, reconcile.HistoryUnplaced, "attachment:"+id,
+					map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "transaction": receipt},
+					"Verify which NMI schedule charged this transaction and replay the receipt."); err != nil {
+					return err
+				}
+			}
 			if err := recordUnplacedCharge(ctx, d, merchantID, psp, c, now); err != nil {
 				return err
 			}
@@ -917,12 +928,24 @@ func operationOrderRef(order string) (uuid.UUID, bool) {
 // email match corroborated by subscription timing. Callers decide what to record.
 func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
 	var named, vaults []string
+	var hasUnnamedRecurring bool
 	for _, c := range byID {
 		if s := c.raw.RecurringScheduleID(); s != "" {
 			named = append(named, s)
 		}
 		if v := c.raw.Vault(); v != "" {
 			vaults = append(vaults, v)
+			hasUnnamedRecurring = hasUnnamedRecurring || isUnnamedRecurring(c.raw)
+		}
+	}
+	// Capture parked schedules first. If one lands before the held read,
+	// its parked reference still participates in this page's decision.
+	var parked []gen.ListParkedNMISchedulesByVaultRow
+	if hasUnnamedRecurring {
+		var err error
+		parked, err = q.ListParkedNMISchedulesByVault(ctx, gen.ListParkedNMISchedulesByVaultParams{MerchantID: merchantID, PspID: psp, Vaults: vaults})
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 	subOf := map[string]uuid.UUID{}
@@ -996,6 +1019,26 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 	}
 	unknown := map[string][]string{} // schedule -> its charges, on a known customer's vault
 	unknownCustomer := map[string]uuid.UUID{}
+	extra := map[uuid.UUID][]string{}
+	for _, candidate := range parked {
+		if owner := customerOf[candidate.Vault]; owner != uuid.Nil {
+			extra[owner] = append(extra[owner], candidate.ScheduleID)
+		}
+	}
+	for _, id := range order {
+		if c := byID[id]; c != nil {
+			if schedule, owner := c.raw.RecurringScheduleID(), customerOf[c.raw.Vault()]; schedule != "" && owner != uuid.Nil && subOf[schedule] == uuid.Nil {
+				extra[owner] = append(extra[owner], schedule)
+			}
+		}
+	}
+	for _, subs := range subsOf {
+		for _, sub := range subs {
+			if sub.RailSubscriptionID != nil {
+				subOf[*sub.RailSubscriptionID] = sub.ID
+			}
+		}
+	}
 	var ambiguous []*nmiCharge
 	var preStartCharges []*nmiCharge
 	for _, id := range order {
@@ -1048,7 +1091,13 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 				}
 				ambiguous = append(ambiguous, c)
 			case len(c.candidates) == 1:
-				c.sub = c.candidates[0].ID
+				if isUnnamedRecurring(c.raw) && slices.ContainsFunc(extra[c.customer], func(schedule string) bool {
+					return subOf[schedule] != c.candidates[0].ID
+				}) {
+					ambiguous = append(ambiguous, c)
+				} else {
+					c.sub = c.candidates[0].ID
+				}
 			case len(c.candidates) == 0:
 				if len(preStart) > 0 {
 					c.candidates = append(c.candidates, preStart...)
@@ -1063,8 +1112,36 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 			}
 		}
 	}
-	if err := tieByFilteredReport(ctx, client, ambiguous); err != nil {
+	candidates := map[string][]string{}
+	for _, c := range ambiguous {
+		id := strings.TrimSpace(c.raw.TransactionID)
+		for _, sub := range c.candidates {
+			if sub.RailSubscriptionID != nil && *sub.RailSubscriptionID != "" {
+				candidates[id] = append(candidates[id], *sub.RailSubscriptionID)
+			}
+		}
+	}
+	for _, id := range order {
+		c := byID[id]
+		if c == nil || c.customer == uuid.Nil || c.sub != uuid.Nil || !isUnnamedRecurring(c.raw) {
+			continue
+		}
+		candidates[id] = append(candidates[id], extra[c.customer]...)
+		c.attachmentUnresolved = len(extra[c.customer]) > 0 || len(c.candidates) > 1
+	}
+	ties, err := tieCharges(ctx, client, candidates)
+	if err != nil {
 		return nil, nil, err
+	}
+	for id, schedule := range ties {
+		c := byID[id]
+		c.raw.SubscriptionID = schedule
+		for i := range c.txns {
+			c.txns[i].SubscriptionID = schedule
+		}
+		if c.sub = subOf[schedule]; c.sub == uuid.Nil {
+			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
+		}
 	}
 	placeDay0StandaloneSales(byID, order, preStartCharges)
 	for _, id := range order {
@@ -1074,52 +1151,6 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		}
 	}
 
-	// Only a filtered report can tie an unnamed recurring sale to a parked schedule.
-	chargesOnVault := map[string][]string{}
-	var unmatchedVaults []string
-	for _, id := range order {
-		c := byID[id]
-		if c == nil || c.sub != uuid.Nil || c.customer == uuid.Nil || c.raw.RecurringScheduleID() != "" {
-			continue
-		}
-		vault := c.raw.Vault()
-		action, _ := c.raw.Authorization()
-		if vault == "" || !strings.EqualFold(strings.TrimSpace(action.Source), "recurring") {
-			continue
-		}
-		if _, seen := chargesOnVault[vault]; !seen {
-			unmatchedVaults = append(unmatchedVaults, vault)
-		}
-		chargesOnVault[vault] = append(chargesOnVault[vault], id)
-	}
-	if len(unmatchedVaults) == 0 {
-		return unknown, unknownCustomer, nil
-	}
-	schedules, err := q.ListUnlandedNMISchedulesByVault(ctx, gen.ListUnlandedNMISchedulesByVaultParams{
-		MerchantID: merchantID, PspID: psp, Vaults: unmatchedVaults,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	candidates := map[string][]string{}
-	for _, schedule := range schedules {
-		for _, id := range chargesOnVault[schedule.Vault] {
-			candidates[id] = append(candidates[id], schedule.ScheduleID)
-		}
-	}
-	ties, err := tieCharges(ctx, client, candidates)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, id := range order {
-		schedule := ties[id]
-		if schedule == "" {
-			continue
-		}
-		c := byID[id]
-		c.raw.SubscriptionID = schedule
-		unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
-	}
 	return unknown, unknownCustomer, nil
 }
 
@@ -1787,7 +1818,7 @@ func placeDay0StandaloneSales(byID map[string]*nmiCharge, order []string, preSta
 	}
 	day0Claim := map[uuid.UUID][]*nmiCharge{}
 	for _, c := range preStartCharges {
-		if c.sub != uuid.Nil {
+		if c.sub != uuid.Nil || c.attachmentUnresolved || c.raw.RecurringScheduleID() != "" {
 			continue
 		}
 		amount, currency, saleAt, ok := approvedSaleOf(c.txns)
@@ -2036,27 +2067,9 @@ func attachStandaloneDay0Sale(ctx context.Context, txdb *db.DB, locked *models.S
 	return nil
 }
 
-// tieByFilteredReport places each ambiguous charge on the candidate whose
-// schedule ties it (tieCharges).
-func tieByFilteredReport(ctx context.Context, client *nmiint.NMIClient, charges []*nmiCharge) error {
-	candidates := map[string][]string{}
-	byTxn := map[string]*nmiCharge{}
-	subOf := map[string]uuid.UUID{}
-	for _, c := range charges {
-		id := strings.TrimSpace(c.raw.TransactionID)
-		byTxn[id] = c
-		for _, s := range c.candidates {
-			if s.RailSubscriptionID != nil && *s.RailSubscriptionID != "" {
-				candidates[id] = append(candidates[id], *s.RailSubscriptionID)
-				subOf[*s.RailSubscriptionID] = s.ID
-			}
-		}
-	}
-	ties, err := tieCharges(ctx, client, candidates)
-	for id, schedule := range ties {
-		byTxn[id].sub = subOf[schedule]
-	}
-	return err
+func isUnnamedRecurring(t nmiint.QueryTransaction) bool {
+	action, _ := t.Authorization()
+	return t.RecurringScheduleID() == "" && strings.EqualFold(strings.TrimSpace(action.Source), "recurring")
 }
 
 // tieCharges is NMI's attachment rule for a charge that names no schedule
@@ -2066,11 +2079,12 @@ func tieByFilteredReport(ctx context.Context, client *nmiint.NMIClient, charges 
 func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[string][]string) (map[string]string, error) {
 	bySchedule := map[string][]string{}
 	for charge, schedules := range candidates {
-		for _, s := range schedules {
+		for _, s := range slices.Compact(slices.Sorted(slices.Values(schedules))) {
 			bySchedule[s] = append(bySchedule[s], charge)
 		}
 	}
 	ties := map[string]string{}
+	conflicts := map[string]bool{}
 	for schedule, charges := range bySchedule {
 		for len(charges) > 0 {
 			if historyBudgetExpired(ctx) {
@@ -2083,12 +2097,19 @@ func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[st
 			}
 			for _, t := range report.Transactions {
 				id := strings.TrimSpace(t.TransactionID)
-				if _, asked := candidates[id]; asked && ties[id] == "" {
-					ties[id] = schedule
+				if !slices.Contains(charges[:n], id) || (t.RecurringScheduleID() != "" && t.RecurringScheduleID() != schedule) {
+					continue
 				}
+				if previous := ties[id]; previous != "" && previous != schedule {
+					conflicts[id] = true
+				}
+				ties[id] = schedule
 			}
 			charges = charges[n:]
 		}
+	}
+	for id := range conflicts {
+		delete(ties, id)
 	}
 	return ties, nil
 }
