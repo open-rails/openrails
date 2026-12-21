@@ -223,6 +223,45 @@ func TestRecordUnplacedChargeNoFloodAndHandlesReversals(t *testing.T) {
 	}
 }
 
+func TestRecordUnplacedChargeOrdersRefundAndVoidIncidents(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	database, _, mid, psp, _, _, customer := seedNMIWebhookFixture(t, "nmi_unplaced_order", now)
+	ctx, release, err := database.WithMerchantConn(merchant.WithID(t.Context(), mid))
+	require.NoError(t, err)
+	defer release()
+	midUUID := mid.UUID()
+	merchantID := &midUUID
+
+	sale := nmiint.QueryAction{ActionType: "sale", Amount: "20.00", Success: "1", Date: now.Add(-2 * time.Hour).Format(nmiint.QueryTimeFormat)}
+	refund := nmiint.QueryAction{ActionType: "refund", Amount: "5.00", Success: "1", Date: now.Add(-time.Hour).Format(nmiint.QueryTimeFormat)}
+	for _, tc := range []struct {
+		id      string
+		actions []nmiint.QueryAction
+	}{
+		{"refund_first", []nmiint.QueryAction{refund, sale}},
+		{"void_first", []nmiint.QueryAction{sale, refund}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			raw := nmiint.QueryTransaction{TransactionID: tc.id, Condition: "canceled", Currency: "USD", Actions: tc.actions}
+			require.NoError(t, qualifyNMITransaction(raw))
+			charge := nmiCharge{raw: raw, customer: customer, txns: normalizeNMITransaction(raw)}
+			require.NoError(t, recordUnplacedCharge(ctx, database, mid.UUID(), psp, &charge, now))
+			cause := blocks.ChargeUnknown(psp, tc.id)
+			_, err := database.Gen(ctx).GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{
+				MerchantID: merchantID, PspID: &psp, Type: cause.IncidentType(), Subject: string(cause),
+			})
+			require.NoError(t, err)
+			row, err := database.Gen(ctx).GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{
+				MerchantID: merchantID, PspID: &psp, Type: incidents.PullReversalUnlinked, Subject: "nmi:" + tc.id,
+			})
+			require.NoError(t, err)
+			var evidence map[string]any
+			require.NoError(t, json.Unmarshal(row.Evidence, &evidence))
+			require.Equal(t, "voided_unplaced_charge", evidence["reason"])
+		})
+	}
+}
+
 func TestNMIHistoryHighSeverityNoVaultUnknownScheduleAndUnreadable(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	at := now.Add(-10 * 24 * time.Hour)
