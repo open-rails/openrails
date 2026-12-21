@@ -23,8 +23,8 @@ type ReadinessDependency struct {
 	Err error
 }
 
-// Ready is the readiness shared by the standalone /readyz and embedded
-// Runtime.Ready. Postgres, the merchants service and, in a process that
+// Ready is the readiness shared by standalone /health/ready and embedded
+// Engine.Ready. Postgres, the merchants service and, in a process that
 // started its workers, OpenRails' River running are required. Redis, ClickHouse,
 // Vault, PSP posture and what the configuration does not serve (Refusals) are
 // reported from cached state as optional (degraded) entries; Ready never
@@ -41,10 +41,10 @@ func (r *Runtime) Ready(ctx context.Context) ([]ReadinessDependency, error) {
 	}
 
 	var pgErr error
-	if r.DB == nil || r.DB.Pool() == nil {
+	if r.readinessDB == nil {
 		pgErr = fmt.Errorf("not configured")
 	} else {
-		pgErr = r.DB.Pool().Ping(ctx)
+		pgErr = r.readinessDB.Pool().Ping(ctx)
 	}
 	add("postgres", false, pgErr)
 

@@ -76,7 +76,7 @@ if err := bill.Start(ctx); err != nil {
 | Call | Does |
 |---|---|
 | `Engine.Start(ctx)` | runs OpenRails' own River workers in its queue ([below](#river)). A second `Start` is refused. |
-| `Engine.Ready(ctx)` | nil once PostgreSQL and the merchant directory serve and, in a process that called `Start`, OpenRails' River runs. Register it as your readiness check. |
+| `Engine.Ready(ctx)` | nil once PostgreSQL and the merchant directory serve and, in a process that called `Start`, OpenRails' River runs. Register it as your readiness check. Budget one connection for its dedicated pool, which uses the connection settings from `Deps.Postgres`. |
 | `Engine.Probes()` | named checks of the optional parts, for your supervisor: `openrails_psp_posture`, `openrails_configuration`, `openrails_solana_crankers`, `openrails_job_progress`, `openrails_replicas` |
 | `Engine.Close(ctx)` | stops what `Start` started and adds the signals counted so far. Drain your HTTP server first, then close the engine, then your pool; OpenRails never closes `Deps.Postgres`. |
 
