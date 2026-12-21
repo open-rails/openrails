@@ -207,6 +207,10 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Customers().Delete(ctx, customer)
 			return err
 		}},
+		{"DELETE /v1/customers/{customer_id}", "/v1/customers/" + customer.String(), "", billing.DeleteCustomerParams{Emails: []string{"verified@example.invalid"}}, func(c *Client) error {
+			_, err := c.Customers().Delete(ctx, customer, billing.DeleteCustomerParams{Emails: []string{"verified@example.invalid"}})
+			return err
+		}},
 		{"POST /v1/customer-sessions", "/v1/customer-sessions", "", billing.CreateCustomerSessionParams{CustomerID: customer, Scopes: []billing.CustomerSessionScope{billing.CustomerSessionScopePortal}}, func(c *Client) error {
 			_, err := c.Customers().CreateSession(ctx, billing.CreateCustomerSessionParams{CustomerID: customer, Scopes: []billing.CustomerSessionScope{billing.CustomerSessionScopePortal}})
 			return err
@@ -545,7 +549,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 				if req.URL.RawQuery != "" || w.bodies[0] != "" {
 					t.Errorf("sent query %q, body %q", req.URL.RawQuery, w.bodies[0])
 				}
-			case method == http.MethodGet || method == http.MethodDelete:
+			case method == http.MethodGet || (method == http.MethodDelete && c.route != "DELETE /v1/customers/{customer_id}"):
 				q, err := wireform.Encode(c.in)
 				if err != nil {
 					t.Fatal(err)
@@ -555,8 +559,8 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 				}
 			default:
 				want, _ := json.Marshal(c.in)
-				if w.bodies[0] != string(want) {
-					t.Errorf("body %s, want %s", w.bodies[0], want)
+				if req.URL.RawQuery != "" || w.bodies[0] != string(want) {
+					t.Errorf("query %q, body %s, want no query and body %s", req.URL.RawQuery, w.bodies[0], want)
 				}
 			}
 		})

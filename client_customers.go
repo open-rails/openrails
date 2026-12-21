@@ -95,9 +95,18 @@ func (g Customers) Update(ctx context.Context, id billing.CustomerID, params bil
 
 // Delete is the customer's account deletion: its live subscriptions are
 // canceled as an account deletion, then its personal data is erased. Its
-// billing records stay.
-func (g Customers) Delete(ctx context.Context, id billing.CustomerID) (*billing.DeleteResult, error) {
-	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customers/{customer_id}", []string{id.String()}, "", nil)
+// billing records stay. Optional params supply verified emails for matching
+// import records.
+func (g Customers) Delete(ctx context.Context, id billing.CustomerID, params ...billing.DeleteCustomerParams) (*billing.DeleteResult, error) {
+	var body any
+	var evidence billing.DeleteCustomerParams
+	for _, p := range params {
+		evidence.Emails = append(evidence.Emails, p.Emails...)
+	}
+	if len(evidence.Emails) > 0 {
+		body = evidence
+	}
+	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customers/{customer_id}", []string{id.String()}, "", body)
 }
 
 // CreateSession mints a short-lived opaque browser session (csess_) scoped

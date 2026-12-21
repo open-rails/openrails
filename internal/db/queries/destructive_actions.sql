@@ -97,6 +97,17 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
  AND request_digest=sqlc.arg(request_digest)::text AND state IN ('reserved','started','uncertain')
 ORDER BY admission_sequence LIMIT 1;
 
+-- name: FindPendingErasure :one
+-- Admitted evidence is immutable. A retry can reuse a pending erasure
+-- when that erasure already covers the records it asks to scrub.
+SELECT * FROM billing.destructive_actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'erase_contact'
+  AND target = sqlc.arg(target)::text
+  AND actor_issuer = sqlc.arg(actor_issuer)::text AND actor_id = sqlc.arg(actor_id)::text
+  AND request_digest = sqlc.arg(request_digest)::text AND state IN ('reserved', 'started', 'uncertain')
+  AND coalesce(import_record_ids, '{}'::uuid[]) @> sqlc.arg(required_record_ids)::uuid[]
+ORDER BY admission_sequence LIMIT 1 FOR UPDATE;
+
 -- A merchant's contact erasures, apart from every other budget: those
 -- running, and those done since the day began after a person last resolved
 -- its erasure hold (reset_at).

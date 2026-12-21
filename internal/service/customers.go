@@ -495,8 +495,9 @@ func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID)
 // erased. Its billing records stay. Every cancel is checked and admitted
 // together before any runs; a refusal changes nothing, and one a race lets
 // through leaves the rest for a retry, which converges: retry until it
-// succeeds. A customer the merchant has no record of is a no-op.
-func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) error {
+// succeeds. With verified emails, erasure also covers unmatched imports for
+// a customer the merchant has no record of.
+func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, params billing.DeleteCustomerParams) error {
 	if id.IsZero() {
 		return apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "").WithParam("customer_id")
 	}
@@ -560,7 +561,7 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		Admissions: s.rt.DestructiveAdmissions,
 		Contacts:   s.rt.Contacts,
 		Clock:      s.rt.Clock,
-	}.Customer(ctx, mid, id.UUID())
+	}.Customer(ctx, mid, id.UUID(), params.Emails)
 	switch {
 	case errors.Is(err, destructive.ErrDrainsBusy):
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")

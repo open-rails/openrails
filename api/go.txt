@@ -83,7 +83,7 @@ pkg openrails, method (Customers) CreatePriceOverride(context.Context, billing.C
 pkg openrails, method (Customers) CreateSession(context.Context, billing.CreateCustomerSessionParams) (*billing.CustomerSession, error)
 pkg openrails, method (Customers) CreateToken(context.Context, billing.CustomerTokenParams) (*billing.CustomerToken, error)
 pkg openrails, method (Customers) Credit(context.Context, []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error)
-pkg openrails, method (Customers) Delete(context.Context, billing.CustomerID) (*billing.DeleteResult, error)
+pkg openrails, method (Customers) Delete(context.Context, billing.CustomerID, ...billing.DeleteCustomerParams) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) DeleteAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Ensure(context.Context, []billing.CustomerID) error
 pkg openrails, method (Customers) Get(context.Context, billing.CustomerID) (*billing.Customer, error)
@@ -2801,6 +2801,8 @@ pkg openrails/billing, type DeclineCause string
 pkg openrails/billing, type DeclineReason string
 pkg openrails/billing, type DefaultPaymentMethod struct
 pkg openrails/billing, type DefaultPaymentMethod struct, PaymentMethodID PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type DeleteCustomerParams struct
+pkg openrails/billing, type DeleteCustomerParams struct, Emails []string `json:"emails,omitempty"`
 pkg openrails/billing, type DeleteProductParams struct
 pkg openrails/billing, type DeleteProductParams struct, ExpectedRevision *int64 `form:"expected_revision"`
 pkg openrails/billing, type DeleteResult struct

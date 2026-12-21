@@ -265,17 +265,21 @@ func TestCustomerErasure(t *testing.T) {
 			_, err := support.Customers().Delete(t.Context(), spent)
 			require.NoError(t, err)
 		}
-		{
-			_, err := support.Customers().Delete(t.Context(), alice)
-			require.NoError(t, err)
-		}
-		_, state := erasureState(t, a, alice)
+		// The directory hides her soft-deleted account before the purge hook.
+		directory.set(a.alice.ID, true, false)
+		params := billing.DeleteCustomerParams{Emails: []string{" " + strings.ToUpper(a.alice.Email) + " ", a.alice.Email}}
+		_, err = support.Customers().Delete(t.Context(), alice, params)
+		require.NoError(t, err)
+		id, state := erasureState(t, a, alice)
+		require.Equal(t, "reserved", state)
+		_, err = support.Customers().Delete(t.Context(), alice, params)
+		require.NoError(t, err)
+		replayed, state := erasureState(t, a, alice)
+		require.Equal(t, id, replayed)
 		require.Equal(t, "reserved", state)
 		facts, _ := importedCopy(t, a.world, unmatched)
-		require.Contains(t, facts, "name", "a waiting erasure erases nothing")
+		require.Contains(t, facts, "email", "a waiting erasure erases nothing")
 
-		// The host then deletes her account: its directory holds her no more.
-		directory.set(a.alice.ID, true, false)
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		status, raw := a.request(t, http.MethodPost, resolveHoldPath(onlyErasureHold(t, a.alpha).ID), reviewer, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -435,6 +439,23 @@ func TestCustomerErasure(t *testing.T) {
 		require.Contains(t, facts, "email", "a record linked to another customer keeps its facts")
 		require.Contains(t, facts, "name")
 		require.Contains(t, data["remote"].([]any)[0], "email")
+
+		const verified = "unprovisioned@directory.invalid"
+		absent := billing.CustomerID(uuid.New())
+		theirs, emailOnly, _ := importedCopies(t, a.world, sharer.UUID(), verified)
+		_, err := a.alpha.Customers().Delete(t.Context(), absent)
+		require.NoError(t, err)
+		facts, _ = importedCopy(t, a.world, emailOnly)
+		require.Contains(t, facts, "email", "without evidence an unknown customer is a no-op")
+		_, err = a.alpha.Customers().Delete(t.Context(), absent, billing.DeleteCustomerParams{Emails: []string{verified}})
+		require.NoError(t, err)
+		requireUnmatchedRefsOnly(t, a.world, emailOnly)
+		_, state := erasureState(t, a, absent)
+		require.Equal(t, "succeeded", state)
+		_, err = a.alpha.Customers().Get(t.Context(), absent)
+		require.Error(t, err)
+		facts, _ = importedCopy(t, a.world, theirs)
+		require.Contains(t, facts, "email", "verified email evidence cannot erase another customer's record")
 	})
 
 	t.Run("OR-J39-S91/an-erasure-queues-no-withdrawal-for-a-customer-only-the-built-in-notifier-tells", func(t *testing.T) {
