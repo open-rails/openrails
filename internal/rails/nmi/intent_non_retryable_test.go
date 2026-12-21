@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -132,7 +133,7 @@ func TestNMIWriteErrorOutcomes(t *testing.T) {
 		{"credentials rejected", nmiint.ErrCredentialsRejected, outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
 		{"credentials rejected before dispatch", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrCredentialsRejected), outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
 		{"v5 credentials rejected", errors.Join(nmiint.ErrCredentialsRejected, &nmiint.V5Error{Status: http.StatusUnauthorized, Code: "E_UNAUTHORIZED"}), outcomes{held, held, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect, heldBeforeEffect}},
-		{"not dispatched", nmiint.ErrNotDispatched, preflight},
+		{"not dispatched", fmt.Errorf("request failed: %w", nmiint.ErrNotDispatched), preflight},
 		{"rate limited", nmiint.ErrRateLimited, fallback},
 		{"rate limited before dispatch", errors.Join(nmiint.ErrNotDispatched, nmiint.ErrRateLimited), preflight},
 		{"direct post refused", nmiint.ErrDirectPostRefused, outcomes{retry, ambiguous, ambiguous, ambiguous, ambiguous, terminal, terminal}},
@@ -163,6 +164,11 @@ func TestNMIWriteErrorOutcomes(t *testing.T) {
 				want := tc.want[i]
 				actual := expectedOutcome{out.Class, out.Evidence["destructive_before_effect"] == true, out.Hold.Held()}
 				require.Equal(t, want, actual, "%s: %s", handler.name, out.Reason)
+				if tc.name == "not dispatched" || tc.name == "rate limited before dispatch" {
+					require.ErrorIs(t, tc.err, nmiint.ErrNotDispatched)
+					require.Contains(t, out.Reason, tc.err.Error(), handler.name)
+					require.Equal(t, 1, strings.Count(out.Reason, "not dispatched"), handler.name)
+				}
 				if want.pspHold {
 					require.Equal(t, &pspID, out.Hold.PSP, handler.name)
 				}

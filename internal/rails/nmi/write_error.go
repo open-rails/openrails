@@ -187,7 +187,7 @@ func ClassifyWriteOutcome(intent gen.BillingAction, err error, cfg nmiWriteOutco
 		if cfg.OnNotDispatched != nil {
 			return cfg.OnNotDispatched(err)
 		}
-		return intents.Retryable(cfg.Action + " not dispatched: " + err.Error())
+		return intents.Retryable(cfg.Action + ": " + err.Error())
 	case nmiWriteNotFound:
 		if cfg.OnNotFound != nil {
 			return cfg.OnNotFound(err)

@@ -118,7 +118,9 @@ type Runtime struct {
 	EventStore *eventstore.Store
 	// leaseDB is the small pool claim renewals use: idempotency and webhook
 	// claims.
-	leaseDB     *db.DB
+	leaseDB *db.DB
+	// readinessDB lets health probes reach PostgreSQL while the request pool is busy.
+	readinessDB *db.DB
 	RedisClient redis.UniversalClient
 	Config      *billing.Config
 	// ProviderEndpoints are the loopback fakes the provider clients reach
@@ -542,6 +544,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	if r.leaseDB != nil {
 		_ = r.leaseDB.Close()
 		r.leaseDB = nil
+	}
+	if r.readinessDB != nil {
+		_ = r.readinessDB.Close()
 	}
 	if r.DB != nil {
 		if err := r.DB.Close(); err != nil {

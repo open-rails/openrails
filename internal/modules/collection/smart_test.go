@@ -503,6 +503,18 @@ func TestSmartNextAttemptFallbackLabelsAndReasons(t *testing.T) {
 	require.Equal(t, "business_hours", label)
 	require.Equal(t, "2026-09-03", at.Format(time.DateOnly))
 
+	loc := time.FixedZone("UTC+12", 12*60*60)
+	friday := time.Date(2026, 9, 4, 12, 0, 0, 0, loc)
+	weekendCase := c
+	weekendCase.Due = friday.AddDate(0, 0, -13)
+	weekendCase.PeriodStart = weekendCase.Due
+	weekendCase.PeriodEnd = weekendCase.Due.AddDate(0, 0, 30)
+	at, reason, label = smartNextAttempt(policy, weekendCase, Answer{Decline: nsf, At: friday}, MonthlyCycleHours, friday, friday.Add(48*time.Hour), loc, invID)
+	require.Equal(t, time.Sunday, at.In(loc).Weekday())
+	require.Equal(t, time.Saturday, at.Weekday())
+	require.Empty(t, reason)
+	require.Equal(t, "weekend_morning", label)
+
 	// Window ends before the next payday and no morning fits -> deadline fallback.
 	declinedWedNoon := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
 	fixedWedNoon := declinedWedNoon.Add(48 * time.Hour)

@@ -2284,8 +2284,19 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 			// Pass 2: link or escalate customer-vault reversals (refund,
 			// chargeback, void). Standalone sales that succeeded above are
 			// already recorded and never raise history_unplaced.
-			for i := range c.txns {
-				t := &c.txns[i]
+			// Refunds can lock the orphan before the reversal finding.
+			// Process them before voids regardless of the report's order.
+			voidLast := func(t reconcile.RemoteTransaction) int {
+				if t.Type == reconcile.TransactionTypeVoid {
+					return 1
+				}
+				return 0
+			}
+			reversals := slices.SortedStableFunc(slices.Values(c.txns), func(a, b reconcile.RemoteTransaction) int {
+				return cmp.Compare(voidLast(a), voidLast(b))
+			})
+			for i := range reversals {
+				t := &reversals[i]
 				if !t.Success {
 					continue
 				}
@@ -2296,10 +2307,10 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 						return fmt.Errorf("record unplaced customer %s %s: %w", t.Type, id, err)
 					}
 					if linked {
-						if _, err := incidents.Clear(ctx, txdb.Gen(ctx), merchantID, incidents.PullReversalUnlinked, string(models.RailNMI)+":"+t.TransactionID); err != nil {
+						if _, err := blocks.ClearOrphan(ctx, txdb.Gen(ctx), merchantID, psp, blocks.OrphanSubject(blocks.OrphanTransaction, id), uuid.Nil); err != nil {
 							return err
 						}
-						if _, err := blocks.ClearOrphan(ctx, txdb.Gen(ctx), merchantID, psp, blocks.OrphanSubject(blocks.OrphanTransaction, id), uuid.Nil); err != nil {
+						if _, err := incidents.Clear(ctx, txdb.Gen(ctx), merchantID, incidents.PullReversalUnlinked, string(models.RailNMI)+":"+t.TransactionID); err != nil {
 							return err
 						}
 						continue
