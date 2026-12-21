@@ -283,7 +283,7 @@ func (s *Service) ApprovePendingActions(ctx context.Context, req billing.Approve
 		out.Skipped = append(out.Skipped, billing.PendingActionSkip{
 			ID:     billing.ProviderOperationID(row.ID).String(),
 			Source: billing.PendingActionSourceAction,
-			Reason: "not a waiting system action, already approved, or already submitted",
+			Reason: "not a waiting system action, already approved, already submitted, or needs destructive confirmation",
 		})
 	}
 	return out, nil

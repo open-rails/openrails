@@ -632,4 +632,83 @@ func TestMerchantControls(t *testing.T) {
 			return err == nil && got.Status == billing.PaymentSucceeded
 		}, 20*time.Second, 20*time.Millisecond, "the refund settles as succeeded")
 	})
+	t.Run("OR-J06-S194/one-held-staff-refund-is-released-by-destructive-confirmation-without-arming", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		require.NotEmpty(t, payments.Items)
+		paymentID := payments.Items[0].ID
+
+		fleet := startFleet(t, a.world)
+		for _, key := range []string{"disarmed-partial-refund-1", "disarmed-partial-refund-2"} {
+			status, raw := a.request(t, http.MethodPost, "/v1/payments/"+paymentID.String()+"/refunds", a.aliceToken,
+				billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund while disarmed"},
+				map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusAccepted, status, string(raw))
+		}
+		eventually(t, func() bool {
+			return allHeld(t, a.world, a.alpha, "refund", 2, incidents.HoldControls, incidents.ControlDisarmed)
+		}, 15*time.Second, 50*time.Millisecond, "both refunds wait on hold.controls/disarmed")
+
+		pending := getPendingActionsHTTP(t, a, a.aliceToken)
+		var refundIDs []billing.ProviderOperationID
+		for _, item := range pending.Items {
+			if item.Kind != "refund" {
+				continue
+			}
+			require.True(t, item.CanApprove, "held staff refund must be approvable")
+			require.True(t, item.RequiresDestructiveConfirm, "held staff refund must require destructive confirmation")
+			opID, err := billing.ParseProviderOperationID(item.ID)
+			require.NoError(t, err)
+			refundIDs = append(refundIDs, opID)
+		}
+		require.Len(t, refundIDs, 2)
+
+		refundEffects := func() int {
+			n := 0
+			for _, effect := range p.effects(t) {
+				if effect.Kind == "refund" {
+					n++
+				}
+			}
+			return n
+		}
+
+		skipped, err := a.alpha.Merchant().ApprovePendingActions(t.Context(), billing.ApprovePendingActionsParams{
+			IDs:    []billing.ProviderOperationID{refundIDs[0]},
+			Reason: "try without destructive confirmation",
+		})
+		require.NoError(t, err)
+		require.Empty(t, skipped.Approved)
+		require.Len(t, skipped.Skipped, 1)
+		require.Equal(t, refundIDs[0].String(), skipped.Skipped[0].ID)
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.Equal(t, 0, refundEffects(), "without destructive confirmation no refund reaches the provider")
+
+		approved, err := a.alpha.Merchant().ApprovePendingActions(t.Context(), billing.ApprovePendingActionsParams{
+			IDs:                  []billing.ProviderOperationID{refundIDs[0]},
+			Reason:               "confirm single held staff refund",
+			DestructiveConfirmed: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, []billing.ProviderOperationID{refundIDs[0]}, approved.Approved)
+		eventually(t, func() bool { return refundEffects() == 1 }, 20*time.Second, 20*time.Millisecond, "first refund reaches the provider")
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.Equal(t, 1, refundEffects(), "no second refund reaches the provider")
+		var held int
+		for _, op := range opsOf(t, a.world, "refund") {
+			if op.ID == refundIDs[1].UUID() {
+				require.Equal(t, "pending", op.Status, "second refund stays pending")
+				require.NotNil(t, op.BlockedBy, "second refund stays blocked")
+				typ, subject := holdKind(t, a.world, *op.BlockedBy)
+				require.Equal(t, incidents.HoldControls, typ)
+				require.Equal(t, incidents.ControlDisarmed, subject)
+				held++
+			}
+		}
+		require.Equal(t, 1, held, "second refund stays held on hold.controls/disarmed")
+		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "merchant stays disarmed")
+	})
 }

@@ -265,7 +265,7 @@ A merchant's configuration is its display name, settings, notification operators
 | `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `destructive_armed` and the last change |
 | `UpdateControls` | change them at once, with a `Reason` recorded in the history; the next operation runs under them |
 | `GetPendingActions` | list concrete staged/held actions (`billing.actions`, plus held customer notices while `readonly`), with blockers and totals |
-| `ApprovePendingActions` | approve named waiting system actions with a `Reason` (records pre-approval under `readonly`, wakes immediately under `limited`, and optionally confirms single-action destructive admission) |
+| `ApprovePendingActions` | approve named waiting system actions, or with destructive confirmation a person's own action held only by disarmed, with a `Reason` (records pre-approval under `readonly`, wakes immediately under `limited`, and optionally confirms single-action destructive admission) |
 | `DiscardPendingActions` | permanently discard named unsubmitted staged actions or held customer notices under any write posture including `readonly` |
 
 A new merchant is `readonly` and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `embedded.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
