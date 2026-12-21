@@ -499,7 +499,7 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 
 	if intent.Status == intents.StatusFailedTerminal {
 		code := intents.EvidenceString(intent, collectionEvidenceFailureCodeNotExecuted)
-		if code == intents.NonexecutionPSPUnavailable || intents.EvidenceString(intent, collectionEvidenceNotExecuted) != "" {
+		if code == intents.NonexecutionPSPUnavailable || intents.EvidenceBool(intent, collectionEvidenceNotExecuted) {
 			return h.finalizeNotExecuted(ctx, intent, p, code, intents.EvidenceString(intent, collectionEvidenceFailureMsg)), true
 		}
 	}
