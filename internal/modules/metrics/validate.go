@@ -203,7 +203,17 @@ func validateRangeAndBuckets(q *Query, measures []*Measure, now time.Time, zone 
 					Message: fmt.Sprintf("renewal forecasts end within %d months of today", renewalForecastMonths)})
 			}
 		}
-		validateRangeYears(from, to, q.Compare, zone, add)
+		if validateRangeYears(from, to, q.Compare, zone, add) && !hasTime {
+			spanGrain := calendarutil.Day
+			if readsOnlyCohorts(measures) {
+				spanGrain = calendarutil.Month
+			}
+			starts, _ := calendarutil.Buckets(from, to, spanGrain, zone, MaxBuckets)
+			if len(starts) > MaxBuckets {
+				add(FieldError{Code: "range_too_many_buckets", Param: "range",
+					Message: fmt.Sprintf("range exceeds %d %s buckets — shrink the range", MaxBuckets, spanGrain)})
+			}
+		}
 	}
 	if grain == "auto" && !from.IsZero() && from.Before(to) {
 		grain = autoGrain(from, to)
@@ -270,7 +280,7 @@ func resolveRelativeQueryRange(rg *QueryRange, now time.Time, zone *time.Locatio
 	return from, to, relative, true
 }
 
-func validateRangeYears(from, to time.Time, compare string, zone *time.Location, add func(FieldError)) {
+func validateRangeYears(from, to time.Time, compare string, zone *time.Location, add func(FieldError)) bool {
 	earliest := from
 	switch compare {
 	case "previous_year":
@@ -281,9 +291,10 @@ func validateRangeYears(from, to time.Time, compare string, zone *time.Location,
 	for _, at := range []time.Time{from, to, earliest} {
 		if year := at.UTC().Year(); year < 1 || year > 9999 {
 			add(FieldError{Code: "invalid_range", Param: "range", Message: "range must fall within years 1 to 9999"})
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func validateFilters(raw map[string][]string, measures []*Measure, dims []string, add func(FieldError)) map[string][]string {

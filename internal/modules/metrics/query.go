@@ -21,7 +21,7 @@ var Grains = []string{"auto", "hour", "day", "week", "month", "quarter", "year"}
 var Compares = []string{"previous_period", "previous_year"}
 
 const (
-	// MaxBuckets caps a time series (range / grain).
+	// MaxBuckets caps a time series and the calendar span of an ungrouped query.
 	MaxBuckets = 400
 	// MaxLimit caps returned rows.
 	MaxLimit = 1000
