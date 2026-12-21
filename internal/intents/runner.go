@@ -263,14 +263,14 @@ func MerchantHolds(ctx context.Context, in gen.BillingAction, c controls.Control
 // WaitsOnArming reports an intent the merchant's destructive arming holds:
 // external provider cancels, deletes, and refunds convergence or an operator
 // queues, except a customer's own accepted cancel, the stop a provider's
-// chargeback notice requires, or a single system action explicitly approved
+// chargeback notice requires, or a single action explicitly approved
 // with destructive confirmation (bound to its own destructive_actions receipt).
 func WaitsOnArming(in gen.BillingAction) bool {
 	return isArmedIntent(in) && !isAcceptedCustomerCancel(in) && !isChargebackStop(in) && !isApprovedDestructiveAction(in)
 }
 
 func isApprovedDestructiveAction(in gen.BillingAction) bool {
-	return Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil && in.DestructiveActionID != nil
+	return in.ApprovedAt != nil && in.DestructiveActionID != nil
 }
 
 // record persists what the handler did — the ledger transition — on a context

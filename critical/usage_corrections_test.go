@@ -440,20 +440,24 @@ products:
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum}`,
 			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.01 USD'}}}`)
 
-		twentyDaysAgo := now.AddDate(0, 0, -20)
-		// Regular POST /v1/usage/events refuses a 20-day-old event as usage_expired.
+		// Keep the event in an already ended month and past the regular route's window.
+		lastMonth := now.AddDate(0, 0, -20)
+		if previousMonthEnd := time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, time.UTC).AddDate(0, 0, -1); previousMonthEnd.Before(lastMonth) {
+			lastMonth = previousMonthEnd
+		}
+		// Regular POST /v1/usage/events refuses the historical event as usage_expired.
 		regularRes := createEvents(t, w.alpha, billing.UsageEvent{
 			ID:         "too-old-for-regular",
 			CustomerID: customer,
 			Currency:   "USD",
 			EventType:  "chat",
-			Timestamp:  twentyDaysAgo,
+			Timestamp:  lastMonth,
 			Properties: billing.UsageProperties{"value": 10},
 		})
 		require.Len(t, regularRes.Refused, 1)
 		require.Equal(t, billing.CodeUsageExpired, regularRes.Refused[0].Error.Code)
 
-		// Backfill accepts a 20-day-old event in an open period.
+		// Backfill accepts the historical event in an open period.
 		bfParams := billing.CreateUsageBackfillParams{
 			Reason: "recover 20-day-old pipeline outage",
 			Events: []billing.UsageEvent{{
@@ -461,7 +465,7 @@ products:
 				CustomerID: customer,
 				Currency:   "USD",
 				EventType:  "chat",
-				Timestamp:  twentyDaysAgo,
+				Timestamp:  lastMonth,
 				Properties: billing.UsageProperties{"value": 75},
 			}},
 		}
@@ -485,7 +489,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, bf.ID, replayed.ID)
 
-		// Close the period containing twentyDaysAgo (already past its month end
+		// Close the period containing lastMonth (already past its month end
 		// + grace) by running usage posting to issue its usage invoice.
 		fleet := quietFleet(t, w)
 		postDays(t, fleet)
@@ -502,7 +506,7 @@ products:
 				CustomerID: customer,
 				Currency:   "USD",
 				EventType:  "chat",
-				Timestamp:  twentyDaysAgo.Add(time.Hour),
+				Timestamp:  lastMonth.Add(time.Hour),
 				Properties: billing.UsageProperties{"value": 50},
 			}},
 		}, openrails.WithIdempotencyKey("bf-closed-key"))

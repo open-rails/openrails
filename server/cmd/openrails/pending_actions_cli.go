@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
 // newMerchantPendingActionsCmd inspects, approves, or discards a merchant's
@@ -101,6 +102,9 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 						return fmt.Errorf("invalid action id %q: %w", raw, err)
 					}
 					parsed = append(parsed, id)
+				}
+				if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
+					return err
 				}
 				res, err := svc.ApprovePendingActions(ctx, billing.ApprovePendingActionsParams{
 					IDs:                  parsed,

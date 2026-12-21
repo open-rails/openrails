@@ -21,21 +21,16 @@ SET approved_at = COALESCE(approved_at, $1::timestamptz),
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, $1::timestamptz) ELSE next_attempt_at END,
     blocked_by = CASE
-        WHEN $5::boolean AND blocked_by IN (
-            SELECT h.id FROM billing.incidents h
-            WHERE h.merchant_id = $6::uuid
-              AND h.type = 'hold.controls'
-              AND (h.subject = 'limited'
-                   OR ($7::boolean AND h.subject = 'disarmed'))
-        ) THEN NULL
+        WHEN blocked_by IS NULL OR $5::boolean THEN $6::uuid
         ELSE blocked_by
     END,
     updated_at = now()
-WHERE merchant_id = $6::uuid
+WHERE merchant_id = $7::uuid
   AND id = $8::uuid
-  AND origin = 'system'
+  AND blocked_by IS NOT DISTINCT FROM $9::uuid
+  AND (origin = 'system' OR ($10::boolean AND destructive_action_id IS NOT NULL))
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-  AND (approved_at IS NULL OR ($7::boolean AND destructive_action_id IS NULL AND $4::uuid IS NOT NULL))
+  AND (approved_at IS NULL OR ($10::boolean AND destructive_action_id IS NULL AND $4::uuid IS NOT NULL))
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at, failover_group_id, failover_hop, failover_from_action_id, dispatch_at
 `
 
@@ -44,25 +39,30 @@ type ApprovePendingActionParams struct {
 	ApprovedBy          string
 	ApprovalReason      string
 	DestructiveActionID *uuid.UUID
-	ClearHolds          bool
+	ClearHold           bool
+	WriteHold           *uuid.UUID
 	MerchantID          uuid.UUID
-	ClearDisarmed       bool
 	ID                  uuid.UUID
+	ExpectedHold        *uuid.UUID
+	ClearDisarmed       bool
 }
 
-// Approves one waiting system action, optionally binding a single-action
-// destructive_actions admission that clears a 'disarmed' control hold.
-// NEVER clears a 'readonly' control hold.
+// Approves one waiting system action, or a person's own action held only by
+// disarmed that already holds its destructive admission, optionally binding a
+// single-action destructive_actions admission that clears a 'disarmed' control
+// hold. Moves released rows to the current write hold if writes are readonly.
 func (q *Queries) ApprovePendingAction(ctx context.Context, arg ApprovePendingActionParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, approvePendingAction,
 		arg.Now,
 		arg.ApprovedBy,
 		arg.ApprovalReason,
 		arg.DestructiveActionID,
-		arg.ClearHolds,
+		arg.ClearHold,
+		arg.WriteHold,
 		arg.MerchantID,
-		arg.ClearDisarmed,
 		arg.ID,
+		arg.ExpectedHold,
+		arg.ClearDisarmed,
 	)
 	var i BillingAction
 	err := row.Scan(

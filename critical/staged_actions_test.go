@@ -21,6 +21,7 @@ import (
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -195,12 +196,13 @@ func TestStagedActions(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		subA := buyNMIEngine(t, a, p, a.aliceToken, "cli-approve", "1111")
 		subB := buyNMIEngine(t, a, p, a.bobToken, "cli-discard", "2222")
-		ro := ops.ProviderWritesReadOnly
+		limited := ops.ProviderWritesLimited
 		disarmed := false
-		setMerchantControls(t, a, &ro, &disarmed, "stage actions for the CLI")
+		setMerchantControls(t, a, &limited, &disarmed, "stage actions for the CLI")
 		a.clock.advanceTo(subB.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
+		require.NoError(t, fleet.Stop(t.Context()))
 
 		args := []string{"merchant", "pending-actions", "--merchant", merchantRef(a.alpha.MerchantID()), "--format", "json"}
 		raw := hostCLI(t, a.world, args...)
@@ -230,6 +232,13 @@ func TestStagedActions(t *testing.T) {
 		row := merchantIntents(t, a)[idA.UUID()]
 		require.Equal(t, "pending", row.Status)
 		require.NotNil(t, row.ApprovedAt)
+		require.Nil(t, row.BlockedBy)
+		var queued bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT EXISTS (
+			SELECT 1 FROM `+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+`
+			WHERE kind = $1 AND args->>'intent_id' = $2 AND state IN ('available', 'scheduled')
+		)`, jobargs.KindProviderOperation, idA.UUID().String()).Scan(&queued))
+		require.True(t, queued, "CLI approval queues the operation for the fleet")
 		by, _, _ := pendingDecision(t, a, idA)
 		require.Equal(t, "staff:critical operator", by)
 
