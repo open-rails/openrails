@@ -644,3 +644,36 @@ SET psp_id = sqlc.arg(to_psp_id)::uuid, updated_at = now()
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.subscription_bill_kind = 'renewal'
   AND o.status = 'open' AND o.payment_status = 'requires_payment_method' AND o.psp_id = sqlc.arg(from_psp_id)::uuid;
+
+-- name: VoidCustomerPaymentBill :one
+UPDATE billing.invoices
+SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
+    completed_at = NULL, payment_id = NULL, payment_status = 'requires_payment_method'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND payment_id = sqlc.narg(payment_id)::uuid AND status = 'paid' AND subscription_id IS NULL
+  AND source_kind = sqlc.arg(source_kind)::text AND source_key = sqlc.arg(source_key)::text
+RETURNING *;
+
+-- name: MoveCustomerPaymentBillPayments :many
+UPDATE billing.payments
+SET invoice_id = sqlc.narg(invoice_id)::uuid, subscription_id = sqlc.narg(subscription_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.narg(old_invoice_id)::uuid
+  AND (id = sqlc.arg(payment_id)::uuid OR refunded_payment_id = sqlc.arg(payment_id)::uuid)
+  AND subscription_id IS NULL AND deleted_at IS NULL
+RETURNING *;
+
+-- name: MoveCustomerPaymentAttempt :exec
+UPDATE billing.payment_attempts
+SET invoice_id = sqlc.narg(invoice_id)::uuid, subscription_id = sqlc.narg(subscription_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.narg(old_invoice_id)::uuid
+  AND payment_id = sqlc.narg(payment_id)::uuid AND subscription_id IS NULL;
+
+-- name: ListStandaloneImportedCharges :many
+SELECT p.id, p.transaction_id, p.amount, p.currency, p.occurred_at
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.payment_id = p.id
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
+  AND p.customer_id = sqlc.arg(customer_id)::uuid AND p.subscription_id IS NULL
+  AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND i.source_kind = 'import_payment' AND i.subscription_id IS NULL AND i.status = 'paid'
+ORDER BY p.occurred_at, p.id;

@@ -680,10 +680,8 @@ const (
 	// taken to end: longer than a yearly cycle.
 	HistoryQuiet = 400 * 24 * time.Hour
 
-	// HistoryUnplaced is a provider charge the history read placed on
-	// no subscription of its vault's customer: recorded as the customer's
-	// payment. One on a vault no customer holds is an orphan of the vault
-	// (blocks.CustomerUnlinked).
+	// HistoryUnplaced flags a charge that history parked for lack of verified ownership.
+	// A unique email match may be included as a lead.
 	HistoryUnplaced = "history_unplaced"
 	// HistoryUnknownSchedule is a schedule the provider charged on a
 	// known customer's vault that OpenRails holds no subscription of and the

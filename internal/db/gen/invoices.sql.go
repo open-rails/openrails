@@ -2063,6 +2063,57 @@ func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHol
 	return items, nil
 }
 
+const listStandaloneImportedCharges = `-- name: ListStandaloneImportedCharges :many
+SELECT p.id, p.transaction_id, p.amount, p.currency, p.occurred_at
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.payment_id = p.id
+WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
+  AND p.customer_id = $3::uuid AND p.subscription_id IS NULL
+  AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND i.source_kind = 'import_payment' AND i.subscription_id IS NULL AND i.status = 'paid'
+ORDER BY p.occurred_at, p.id
+`
+
+type ListStandaloneImportedChargesParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type ListStandaloneImportedChargesRow struct {
+	ID            uuid.UUID
+	TransactionID string
+	Amount        int64
+	Currency      string
+	OccurredAt    time.Time
+}
+
+func (q *Queries) ListStandaloneImportedCharges(ctx context.Context, arg ListStandaloneImportedChargesParams) ([]ListStandaloneImportedChargesRow, error) {
+	rows, err := q.db.Query(ctx, listStandaloneImportedCharges, arg.MerchantID, arg.PspID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStandaloneImportedChargesRow
+	for rows.Next() {
+		var i ListStandaloneImportedChargesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.OccurredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockInvoice = `-- name: LockInvoice :one
 SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, dunning_retry_reason, dunning_scheduled_window FROM billing.invoices
 WHERE merchant_id = $1::uuid AND id = $2::uuid
@@ -2161,6 +2212,107 @@ func (q *Queries) LockInvoice(ctx context.Context, arg LockInvoiceParams) (Billi
 		&i.DunningScheduledWindow,
 	)
 	return i, err
+}
+
+const moveCustomerPaymentAttempt = `-- name: MoveCustomerPaymentAttempt :exec
+UPDATE billing.payment_attempts
+SET invoice_id = $1::uuid, subscription_id = $2::uuid
+WHERE merchant_id = $3::uuid AND invoice_id = $4::uuid
+  AND payment_id = $5::uuid AND subscription_id IS NULL
+`
+
+type MoveCustomerPaymentAttemptParams struct {
+	InvoiceID      *uuid.UUID
+	SubscriptionID *uuid.UUID
+	MerchantID     uuid.UUID
+	OldInvoiceID   *uuid.UUID
+	PaymentID      *uuid.UUID
+}
+
+func (q *Queries) MoveCustomerPaymentAttempt(ctx context.Context, arg MoveCustomerPaymentAttemptParams) error {
+	_, err := q.db.Exec(ctx, moveCustomerPaymentAttempt,
+		arg.InvoiceID,
+		arg.SubscriptionID,
+		arg.MerchantID,
+		arg.OldInvoiceID,
+		arg.PaymentID,
+	)
+	return err
+}
+
+const moveCustomerPaymentBillPayments = `-- name: MoveCustomerPaymentBillPayments :many
+UPDATE billing.payments
+SET invoice_id = $1::uuid, subscription_id = $2::uuid
+WHERE merchant_id = $3::uuid AND invoice_id = $4::uuid
+  AND (id = $5::uuid OR refunded_payment_id = $5::uuid)
+  AND subscription_id IS NULL AND deleted_at IS NULL
+RETURNING id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id, access_revoked_at, chargeback_payment_id
+`
+
+type MoveCustomerPaymentBillPaymentsParams struct {
+	InvoiceID      *uuid.UUID
+	SubscriptionID *uuid.UUID
+	MerchantID     uuid.UUID
+	OldInvoiceID   *uuid.UUID
+	PaymentID      uuid.UUID
+}
+
+func (q *Queries) MoveCustomerPaymentBillPayments(ctx context.Context, arg MoveCustomerPaymentBillPaymentsParams) ([]BillingPayment, error) {
+	rows, err := q.db.Query(ctx, moveCustomerPaymentBillPayments,
+		arg.InvoiceID,
+		arg.SubscriptionID,
+		arg.MerchantID,
+		arg.OldInvoiceID,
+		arg.PaymentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPayment
+	for rows.Next() {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.Metadata,
+			&i.OccurredAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
+			&i.TaxReversedAmount,
+			&i.ExternalTaxReversalID,
+			&i.AccessRevokedAt,
+			&i.ChargebackPaymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const nextInvoiceNumber = `-- name: NextInvoiceNumber :one
@@ -2716,6 +2868,119 @@ func (q *Queries) UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoice
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const voidCustomerPaymentBill = `-- name: VoidCustomerPaymentBill :one
+UPDATE billing.invoices
+SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz,
+    completed_at = NULL, payment_id = NULL, payment_status = 'requires_payment_method'
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND payment_id = $4::uuid AND status = 'paid' AND subscription_id IS NULL
+  AND source_kind = $5::text AND source_key = $6::text
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, dunning_retry_reason, dunning_scheduled_window
+`
+
+type VoidCustomerPaymentBillParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	PaymentID  *uuid.UUID
+	SourceKind string
+	SourceKey  string
+}
+
+func (q *Queries) VoidCustomerPaymentBill(ctx context.Context, arg VoidCustomerPaymentBillParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, voidCustomerPaymentBill,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.PaymentID,
+		arg.SourceKind,
+		arg.SourceKey,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.CollectionID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+		&i.Subtotal,
+		&i.DiscountAmount,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.DiscountSnapshot,
+		&i.FinalizedAt,
+		&i.Metadata,
+		&i.CreditedAmount,
+		&i.TaxAmount,
+		&i.TaxInclusiveAmount,
+		&i.TaxProvider,
+		&i.TaxCalculationID,
+		&i.ExternalTaxTransactionID,
+		&i.ExternalTaxVoidReversalID,
+		&i.TaxAddress,
+		&i.TaxExempt,
+		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
+		&i.CollectionActionID,
+		&i.DunningRetryReason,
+		&i.DunningScheduledWindow,
+	)
+	return i, err
 }
 
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many

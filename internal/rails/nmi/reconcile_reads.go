@@ -594,7 +594,11 @@ func (n *nmiPSPReader) landRosterRecord(ctx context.Context, mid billing.Merchan
 	}); err != nil {
 		return uuid.Nil, "", err
 	}
-	id, why, err := landNMIRecord(ctx, n.db, mid.UUID(), psp, owner, rec, true, nil, now)
+	proven, err := readStandaloneScheduleSales(ctx, n.db, n.client, mid.UUID(), psp, owner, strings.TrimSpace(rec.ID))
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	id, why, err := landNMIRecordWithHistory(ctx, n.db, mid.UUID(), psp, owner, rec, true, nil, proven, now)
 	if err != nil || id == uuid.Nil {
 		return id, why, err
 	}
@@ -770,7 +774,7 @@ type nmiRead struct {
 	sub    *models.Subscription
 	vault  string
 	record nmiint.V5Subscription
-	txns   []nmiint.QueryTransaction
+	txns   []nmiScheduleTransaction
 	out    *reconcile.PSPRead
 }
 
@@ -843,11 +847,13 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 			r.out.TransactionsDeferred = true
 		}
 		for _, t := range r.txns {
-			if err := qualifyNMITransaction(t); err != nil {
+			if err := qualifyNMITransaction(t.QueryTransaction); err != nil {
 				r.out.Err = err
 				break
 			}
-			for _, txn := range normalizeNMITransaction(t) {
+			scheduleProven := t.RecurringScheduleID() != "" || t.filteredAlone
+			for _, txn := range normalizeNMITransaction(t.QueryTransaction) {
+				txn.ScheduleProven = scheduleProven
 				if txn.SubscriptionID == "" {
 					txn.SubscriptionID = r.schedule()
 				}
@@ -1131,14 +1137,19 @@ func (n *nmiPSPReader) readTransactions(ctx context.Context, reads []*nmiRead, c
 // nmiScheduleRef is a schedule and the vault it charges, "" when unknown.
 type nmiScheduleRef struct{ ID, Vault string }
 
+type nmiScheduleTransaction struct {
+	nmiint.QueryTransaction
+	filteredAlone bool // Report requested exactly the schedule of this job.
+}
+
 // searchSchedules reads each schedule's transactions changed since its
 // since: one search for up to nmiint.MaxQueryIDs schedules whose vaults differ,
 // as NMI names no schedule on a transaction and a transaction is the one's
 // whose vault it charged. A schedule with no known vault is searched alone,
 // as is a batch's schedule with no transaction when the batch held one on a
 // vault none of it names.
-func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiScheduleRef, since func(string) time.Time, counts *nmiReadCounts) (map[string][]nmiint.QueryTransaction, map[string]error) {
-	out := map[string][]nmiint.QueryTransaction{}
+func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiScheduleRef, since func(string) time.Time, counts *nmiReadCounts) (map[string][]nmiScheduleTransaction, map[string]error) {
+	out := map[string][]nmiScheduleTransaction{}
 	failed := map[string]error{}
 	type batch struct {
 		ids    []string
@@ -1240,9 +1251,9 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		for _, t := range txns {
 			switch id := t.RecurringScheduleID(); {
 			case named[id]:
-				out[id] = append(out[id], t)
+				out[id] = append(out[id], nmiScheduleTransaction{QueryTransaction: t})
 			case b.vaults[t.Vault()] != "":
-				out[b.vaults[t.Vault()]] = append(out[b.vaults[t.Vault()]], t)
+				out[b.vaults[t.Vault()]] = append(out[b.vaults[t.Vault()]], nmiScheduleTransaction{QueryTransaction: t})
 			default:
 				unplaced = true
 				for _, rt := range normalizeNMITransaction(t) {
@@ -1310,7 +1321,11 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 						}
 					} else {
 						callCount++
-						out[job.id] = txns
+						rows := make([]nmiScheduleTransaction, len(txns))
+						for i, t := range txns {
+							rows[i] = nmiScheduleTransaction{QueryTransaction: t, filteredAlone: true}
+						}
+						out[job.id] = rows
 						completed[job.id] = true
 					}
 					mu.Unlock()
@@ -1334,7 +1349,7 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 // hasApprovedScheduleCharge reports whether txns already holds an approved
 // charge at or after both from and latestUnplaced, so an unplaced renewal on
 // an updated vault is never dropped behind an earlier decline or older sale.
-func hasApprovedScheduleCharge(txns []nmiint.QueryTransaction, from, latestUnplaced time.Time) bool {
+func hasApprovedScheduleCharge(txns []nmiScheduleTransaction, from, latestUnplaced time.Time) bool {
 	if len(txns) == 0 || latestUnplaced.IsZero() {
 		return false
 	}
@@ -1343,7 +1358,7 @@ func hasApprovedScheduleCharge(txns []nmiint.QueryTransaction, from, latestUnpla
 		cutoff = latestUnplaced.UTC()
 	}
 	for _, t := range txns {
-		for _, rt := range normalizeNMITransaction(t) {
+		for _, rt := range normalizeNMITransaction(t.QueryTransaction) {
 			if (rt.Type == reconcile.TransactionTypeSale || rt.Type == reconcile.TransactionTypeSettlement) &&
 				rt.Success && !rt.OccurredAt.IsZero() && !rt.OccurredAt.UTC().Before(cutoff) {
 				return true

@@ -17,6 +17,9 @@ import (
 // schedule cycle holds: one bill per provider transaction.
 const SourceHistory = "provider_pre_schedule"
 
+// SourceCustomerPayment identifies the purchase bill of a standalone receipt.
+const SourceCustomerPayment = "import_payment"
+
 // ReasonSchedulePaused is the unproven-schedule finding reason recorded when a
 // provider holds a live subscription's schedule paused (no future cycle can be
 // anchored while paused, while pre-pause receipts land as settled history).
@@ -89,14 +92,14 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	var hours, months int
 	if len(versions) > 0 {
 		first := versions[0]
-		if !at.Truncate(24 * time.Hour).Before(first.FromDueAt.UTC().Truncate(24 * time.Hour)) {
+		if !receipt.outsideCycle && !at.Truncate(24*time.Hour).Before(first.FromDueAt.UTC().Truncate(24*time.Hour)) {
 			return History{}, nil
 		}
 		// Before treating a receipt earlier than first.FromDueAt as pre-schedule
 		// history, check whether an open cycle invoice already holds its window
 		// or whether it is a live lead-cycle renewal/decline (e.g. NMI's schedule
 		// read advanced terms_due_at ahead of the current cycle's transaction pull).
-		if sub.Status.Live() && !receipt.HistoryOnly {
+		if !receipt.outsideCycle && sub.Status.Live() && !receipt.HistoryOnly {
 			if ok, err := hasOpenCycleInvoiceInWindow(ctx, q, sub, receipt); err != nil {
 				return History{}, err
 			} else if ok {
@@ -108,9 +111,18 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 				return History{}, nil
 			}
 		}
-		hours, months = int(first.CadenceHours), int(first.CadenceMonths)
+		cadence := first
+		if receipt.outsideCycle {
+			for _, version := range versions[1:] {
+				if version.FromDueAt.After(at) {
+					break
+				}
+				cadence = version
+			}
+		}
+		hours, months = int(cadence.CadenceHours), int(cadence.CadenceMonths)
 	} else {
-		noLiveSchedule := sub.Status == models.StatusEnded || receipt.HistoryOnly
+		noLiveSchedule := sub.Status == models.StatusEnded || receipt.HistoryOnly || receipt.outsideCycle
 		if !noLiveSchedule {
 			noLiveSchedule, err = q.HasNoLiveProviderSchedule(ctx, gen.HasNoLiveProviderScheduleParams{
 				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PausedReason: ReasonSchedulePaused,
@@ -149,7 +161,9 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		if existing.CustomerID != sub.CustomerID || existing.Amount != receipt.Amount || existing.Currency != currency || existing.SubscriptionID != nil && *existing.SubscriptionID != sub.ID {
 			return History{}, ErrConflict
 		}
-		return History{Skip: true}, nil
+		if existing.SubscriptionID != nil || !receipt.ScheduleProven {
+			return History{Skip: true}, nil
+		}
 	} else if !db.IsNotFound(err) {
 		return History{}, err
 	}

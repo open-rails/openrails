@@ -273,6 +273,7 @@ func backfillOneChargeInTx(ctx context.Context, d *db.DB, sub *models.Subscripti
 	receipt := observed.ScheduleReceipt{
 		TransactionID: t.TransactionID, Amount: amount, Currency: currency,
 		OccurredAt: t.OccurredAt, NextBillingAt: next, Approved: t.Success, HistoryOnly: t.HistoryOnly,
+		ScheduleProven: current.Rail == models.RailNMI && t.ScheduleProven && t.SubscriptionID != "" && t.SubscriptionID == current.RailSubscriptionID,
 	}
 	history, err := observed.HistoricalBill(ctx, d, current, receipt)
 	if err != nil {
@@ -296,11 +297,12 @@ func backfillOneChargeInTx(ctx context.Context, d *db.DB, sub *models.Subscripti
 			return observed.Result{}, false, err
 		}
 	}
+	bill.AttachCustomerPayment = receipt.ScheduleProven
 	result, err := observed.Record(ctx, d, bill, now)
 	if err != nil {
 		return observed.Result{}, false, err
 	}
-	if err := recordBackfillScheduleResult(ctx, d, current, t, bill, result, history.Bill != nil, amount, currency, now); err != nil {
+	if err := recordBackfillScheduleResult(ctx, d, current, t, bill, result, bill.SourceKind == observed.SourceHistory, amount, currency, now); err != nil {
 		return observed.Result{}, false, err
 	}
 	return result, true, recordBackfillAttemptIfRetained(ctx, d.Gen(ctx), current, t, now)
