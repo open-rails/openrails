@@ -686,6 +686,18 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			charges = append(charges, byID[id].txns...)
 		}
 		sub, why, plan, err := landNMISchedule(ctx, d, client, merchantID, psp, unknownCustomer[schedule], schedule, charges, now)
+		if errors.Is(err, errNMIHistoryImportHeld) {
+			for _, id := range ids {
+				kept, err := keepChargeStrict(ctx, d, merchantID, blocks.SubscriptionUnknown(psp, schedule), byID[id].raw)
+				if err != nil {
+					return err
+				}
+				if !kept {
+					return blocks.ErrCauseFixed
+				}
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1111,6 +1123,8 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 	return unknown, unknownCustomer, nil
 }
 
+var errNMIHistoryImportHeld = errors.New("NMI history schedule is held by an import")
+
 // landNMISchedule lands a schedule NMI charged on a known customer's vault
 // from NMI's own record, read by id: NMI lists no deleted schedule. One it
 // cannot land answers why, and its plan when that is unmapped.
@@ -1119,10 +1133,24 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 	if err != nil {
 		return uuid.Nil, "", "", &nmiProviderFetchError{err: fmt.Errorf("nmi schedule %s: %w", schedule, err)}
 	}
-	if strings.TrimSpace(rec.ID) == "" {
-		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", "", nil
-	}
-	sub, why, err := landNMIRecord(ctx, d, merchantID, psp, customer, rec, live, charges, now)
+	var sub uuid.UUID
+	var why string
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		held, err := blocks.ImportHolds(ctx, txdb.Gen(ctx), merchantID, psp, schedule)
+		if err != nil {
+			return err
+		}
+		if held {
+			return errNMIHistoryImportHeld
+		}
+		if strings.TrimSpace(rec.ID) == "" {
+			why = "NMI holds no schedule " + schedule + " under this key"
+			return nil
+		}
+		sub, why, err = landNMIRecord(ctx, txdb, merchantID, psp, customer, rec, live, charges, now)
+		return err
+	})
 	if plan := strings.TrimSpace(nmiTerms(rec, live, now).PlanID); err == nil && sub == uuid.Nil && plan != "" && why == reconcile.UnmappedPlanReason(plan, psp) {
 		return sub, why, plan, nil
 	}

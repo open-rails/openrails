@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,4 +208,92 @@ func TestRecordNMIHistoryResolvesAlreadyLandedScheduleAndRecordsPayments(t *test
 		require.Equal(t, racedLiveSubID, gotID)
 		return nil
 	}))
+}
+
+func TestRecordNMIHistoryDefersToStagedImport(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	database, schema, mid, pspID, prodID, priceID, customer := seedNMIWebhookFixture(t, "nmi_import_hold", now)
+	ctx := merchant.WithID(t.Context(), mid)
+	schedule := "sched_import_hold"
+	at := now.Add(-time.Hour)
+	importCustomer, importedSub := uuid.New(), uuid.New()
+	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if err := q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: mid.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		_, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: customer,
+			Rail: "nmi", RailCustomerRef: "held_vault", RailMethodRef: "1", PspID: &pspID, CreatedAt: now, UpdatedAt: now})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.price_psp_bindings (merchant_id, price_id, psp_id, rail, plan_id, configuration)
+			VALUES ($1,$2,$3,'nmi','mapped_plan','{}')`, mid.UUID(), priceID, pspID); err != nil {
+			return err
+		}
+		imp, err := q.CreatePSPImport(ctx, gen.CreatePSPImportParams{MerchantID: mid.UUID(), PspID: pspID, Rail: "nmi", Rules: []byte("[]")})
+		if err != nil {
+			return err
+		}
+		if err := q.UpsertPSPImportRecords(ctx, gen.UpsertPSPImportRecordsParams{MerchantID: mid.UUID(), PspID: pspID, ImportID: imp.ID,
+			Kinds: []string{"subscription"}, Refs: []string{schedule}, CustomerRefs: []string{"held_vault"}, SubscriptionRefs: []string{""},
+			OccurredAts: []time.Time{{}}, Facts: [][]byte{[]byte("{}")}, Data: [][]byte{[]byte("{}")}}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id,id) VALUES ($1,$2)`, mid.UUID(), importCustomer); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE `+schema+`.import_records SET customer_id=$3, state='linked'
+			WHERE merchant_id=$1 AND import_id=$2`, mid.UUID(), imp.ID, importCustomer)
+		return err
+	}))
+	client := newNMIHistoryTestClient(t, mid, pspID, func(w http.ResponseWriter, r *http.Request) {
+		require.True(t, strings.HasSuffix(r.URL.Path, "/"+schedule))
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(nmiint.V5Subscription{
+			ID: schedule, CustomerVaultID: "held_vault", DelayedCondition: "inactive", StartDate: now.AddDate(0, -2, 0).Format("2006-01-02"),
+			Amount: "10.00", Plan: &nmiint.V5Plan{ID: "mapped_plan", DayFrequency: "30"},
+		}))
+	})
+	raw := nmiint.QueryTransaction{TransactionID: "held_charge", SubscriptionID: schedule, CustomerVaultID: "held_vault", Currency: "USD",
+		Condition: "complete", Email: "private@example.test", Actions: []nmiint.QueryAction{
+			{Amount: "10.00", ActionType: "sale", Source: "recurring", Date: at.Format(nmiint.QueryTimeFormat), Success: "1"},
+		}}
+	lc := newNMIHistoryTestLifecycle(database, now)
+	record := func(r nmiint.QueryTransaction) {
+		t.Helper()
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			return recordNMIHistory(ctx, database, lc, client, mid.UUID(), pspID, []nmiint.QueryTransaction{r}, true, nil, now)
+		}))
+	}
+	record(raw)
+	var n int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.subscriptions WHERE merchant_id=$1`, mid.UUID()).Scan(&n))
+	require.Zero(t, n)
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.payments WHERE merchant_id=$1`, mid.UUID()).Scan(&n))
+	require.Zero(t, n)
+	var body []byte
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT body->'transaction' FROM `+schema+`.incident_items
+		WHERE merchant_id=$1 AND key='transaction:held_charge' AND cleared_at IS NULL`, mid.UUID()).Scan(&body))
+	var kept nmiint.QueryTransaction
+	require.NoError(t, json.Unmarshal(body, &kept))
+	require.Empty(t, kept.Email)
+	require.Equal(t, raw.TransactionID, kept.TransactionID)
+	require.Equal(t, schedule, kept.RecurringScheduleID())
+
+	// The staged import hands the schedule off on the customer it chose.
+	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions
+			(merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy,
+			 rail_subscription_id, card_subscription, status, started_at, ended_at, end_reason)
+			VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',$7,true,'ended',$8,$9,'unknown')`,
+			mid.UUID(), importedSub, importCustomer, prodID, priceID, pspID, schedule, now.AddDate(0, -2, 0), at)
+		return err
+	}))
+	record(kept)
+	var bookedCustomer, bookedSub uuid.UUID
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT customer_id, subscription_id FROM `+schema+`.payments
+		WHERE merchant_id=$1 AND psp_id=$2 AND transaction_id=$3`, mid.UUID(), pspID, raw.TransactionID).Scan(&bookedCustomer, &bookedSub))
+	require.Equal(t, importCustomer, bookedCustomer)
+	require.Equal(t, importedSub, bookedSub)
 }
