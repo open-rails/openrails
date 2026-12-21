@@ -13,8 +13,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/app"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 )
@@ -286,4 +288,34 @@ func TestPendingActionsMaxPageWireSizeUnderClientCap(t *testing.T) {
 	raw, err := json.Marshal(resp)
 	require.NoError(t, err)
 	require.Less(t, len(raw), clientMaxResponseBytes, "max-limit pending-actions page must stay well under remote client 1 MiB response cap")
+}
+
+func TestPendingActionApprovalUsesActualHold(t *testing.T) {
+	merchantID, disarmedHold, otherHold, admission := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	row := gen.BillingAction{
+		ID: uuid.New(), MerchantID: merchantID, IntentType: intents.TypeMethodDelete,
+		Origin: string(intents.OriginAdmin), Status: intents.StatusPending,
+		BlockedBy: &otherHold, DestructiveActionID: &admission,
+	}
+	svc := &Service{}
+	current := controls.Controls{Writes: controls.ReadOnly, BookArmed: true}
+	item, err := svc.pendingActionFromRow(t.Context(), nil, merchantID, row, false, current, &disarmedHold, nil)
+	require.NoError(t, err)
+	require.False(t, item.CanApprove)
+	require.False(t, item.RequiresDestructiveConfirm)
+
+	row.BlockedBy = &disarmedHold
+	item, err = svc.pendingActionFromRow(t.Context(), nil, merchantID, row, false, current, &disarmedHold, nil)
+	require.NoError(t, err)
+	require.True(t, item.CanApprove)
+	require.True(t, item.RequiresDestructiveConfirm)
+
+	approvedAt := time.Now()
+	row.ApprovedAt = &approvedAt
+	row.BlockedBy = &otherHold
+	item, err = svc.pendingActionFromRow(t.Context(), nil, merchantID, row, false, current, &disarmedHold, nil)
+	require.NoError(t, err)
+	require.True(t, item.Approved)
+	require.False(t, item.CanApprove)
+	require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, item.Blockers)
 }
