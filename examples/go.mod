@@ -8,7 +8,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/open-rails/authkit v1.67.0
 	github.com/open-rails/helpers v1.28.0
-	github.com/open-rails/openrails v0.297.1
+	github.com/open-rails/openrails v0.297.2
 	github.com/open-rails/user-intelligence v0.19.2-0.20261213060528-782a159d0231
 	golang.org/x/oauth2 v0.38.0
 )

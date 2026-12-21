@@ -18,17 +18,20 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // ApproveRequest is one person's approval of the named waiting system
-// operations at At, the caller's clock. By names them when the context
+// operations (or, with DestructiveConfirmed, a person's own action held only
+// by disarmed) at At, the caller's clock. By names them when the context
 // carries no staff identity. When DestructiveConfirmed is true, each armed
-// action also records a single-action destructive_actions admission to clear
-// disarmed for that action alone; Readonly and BookArmed=false are NEVER
-// bypassed.
+// action without an admission also records a single-action destructive_actions
+// admission to clear disarmed for that action alone; Readonly and
+// BookArmed=false are NEVER bypassed.
 type ApproveRequest struct {
 	IDs                  []uuid.UUID
 	By                   string
@@ -84,21 +87,51 @@ func ValidateOperatorReason(raw string) (string, error) {
 	return reason, nil
 }
 
-// ApprovableFor reports whether in can be approved (or receive single-action
-// destructive confirmation when destructiveConfirmed is true).
-func ApprovableFor(in gen.BillingAction, destructiveConfirmed bool) bool {
+// DisarmedHoldID returns the merchant's open destructive-arming hold, if any.
+func DisarmedHoldID(ctx context.Context, q *gen.Queries, mid uuid.UUID) (*uuid.UUID, error) {
+	return controlHoldID(ctx, q, mid, incidents.ControlDisarmed)
+}
+
+func controlHoldID(ctx context.Context, q *gen.Queries, mid uuid.UUID, subject string) (*uuid.UUID, error) {
+	hold, err := q.GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{
+		MerchantID: &mid, Type: incidents.HoldControls, Subject: subject,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if hold.State != incidents.StateOpen {
+		return nil, nil
+	}
+	return &hold.ID, nil
+}
+
+// ApprovableFor includes single-action confirmation of a row parked on the
+// disarmed hold. Ordinary approval of a waiting system action is also allowed.
+func ApprovableFor(in gen.BillingAction, destructiveConfirmed bool, disarmedHoldID *uuid.UUID) bool {
 	if Approvable(in) {
 		return true
 	}
-	// An already pre-approved system action that still waits on disarmed can
-	// receive explicit single-action destructive confirmation.
-	if destructiveConfirmed && Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil && in.DestructiveActionID == nil && WaitsOnArming(in) {
-		switch in.Status {
-		case StatusPending, StatusFailedRetryable:
-			return true
-		case StatusUnknownNeedsVerify:
-			return !Submitted(in)
+	if !destructiveConfirmed || disarmedHoldID == nil || in.BlockedBy == nil ||
+		*in.BlockedBy != *disarmedHoldID || !WaitsOnArming(in) {
+		return false
+	}
+	// An already approved system action can acquire an admission. A person's
+	// action must already have its admission from when they asked.
+	if Origin(in.Origin) == OriginSystem {
+		if in.DestructiveActionID != nil {
+			return false
 		}
+	} else if in.ApprovedAt != nil || in.DestructiveActionID == nil {
+		return false
+	}
+	switch in.Status {
+	case StatusPending, StatusFailedRetryable:
+		return true
+	case StatusUnknownNeedsVerify:
+		return !Submitted(in)
 	}
 	return false
 }
@@ -117,7 +150,9 @@ func destructiveKindForAction(in gen.BillingAction) destructive.Kind {
 // Approve makes each named waiting system operation its approver's request,
 // recording who approved it and why on it: it runs under a limited write
 // posture, and one a posture or a hold parked is due again at once when
-// writes >= limited and book is armed.
+// writes >= limited and book is armed. With DestructiveConfirmed, it also
+// releases a person's own destructive action held only by disarmed without
+// taking a second admission.
 // INVIOLABLE RULE: Readonly and BookArmed=false are NEVER bypassed — under
 // ReadOnly or BookArmed=false, Approve records pre-approval only and wakes
 // nothing until Writes >= Limited and BookArmed = true.
@@ -165,9 +200,14 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			if req.Admissions == nil {
 				return ApproveResult{}, apperr.Invalidf("destructive confirmation is not wired")
 			}
+			q := s.db.Gen(ctx)
+			disarmedHoldID, err := DisarmedHoldID(ctx, q, mid.UUID())
+			if err != nil {
+				return ApproveResult{}, err
+			}
 			preloaded := make([]gen.BillingAction, 0, len(ids))
 			for _, id := range ids {
-				row, err := s.db.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
+				row, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ApproveResult{}, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderOperationID(id).String()+" is not the merchant's")
 				}
@@ -177,7 +217,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 				preloaded = append(preloaded, row)
 			}
 			for _, row := range preloaded {
-				if !ApprovableFor(row, true) || !WaitsOnArming(row) || row.DestructiveActionID != nil {
+				if !ApprovableFor(row, true, disarmedHoldID) || !WaitsOnArming(row) || row.DestructiveActionID != nil {
 					continue
 				}
 				act, err := req.Admissions.Admit(ctx, destructive.Command{
@@ -201,35 +241,51 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 		if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			local := s.withTxDB(s.db.NewWithPgxTx(tx))
 			q := gen.New(tx)
-			ctrl, ctrlErr := controls.Load(ctx, q, mid.UUID())
-			readOnly := ctrlErr != nil || ctrl.Posture().ReadOnly()
+			if err := q.LockMerchantControls(ctx, mid.UUID()); err != nil {
+				return err
+			}
+			ctrl, err := controls.Load(ctx, q, mid.UUID())
+			if err != nil {
+				return err
+			}
+			disarmedHoldID, err := DisarmedHoldID(ctx, q, mid.UUID())
+			if err != nil {
+				return err
+			}
 
-			var rows []gen.BillingAction
-			var candidates []gen.BillingAction
+			limitedHoldID, err := controlHoldID(ctx, q, mid.UUID(), incidents.ControlLimited)
+			if err != nil {
+				return err
+			}
+			readOnly := ctrl.Posture().ReadOnly()
+			var waitsOnWrites *uuid.UUID
 			for _, id := range ids {
-				row, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
+				cand, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderOperationID(id).String()+" is not the merchant's")
 				}
 				if err != nil {
 					return fmt.Errorf("intents: load for approval: %w", err)
 				}
-				rows = append(rows, row)
-				if ApprovableFor(row, req.DestructiveConfirmed) {
-					candidates = append(candidates, row)
-				} else {
-					out.Skipped = append(out.Skipped, row)
+				if !ApprovableFor(cand, req.DestructiveConfirmed, disarmedHoldID) {
+					out.Skipped = append(out.Skipped, cand)
+					continue
 				}
-			}
-			if len(candidates) == 0 {
-				return nil
-			}
-			got := map[uuid.UUID]bool{}
-			var approved []gen.BillingAction
-			for _, cand := range candidates {
 				var daID *uuid.UUID
 				if id, ok := admitted[cand.ID]; ok {
 					daID = &id
+				}
+				confirmed := req.DestructiveConfirmed && (daID != nil || cand.DestructiveActionID != nil)
+				clearHold := cand.BlockedBy != nil && (sameOptionalID(cand.BlockedBy, limitedHoldID) ||
+					confirmed && sameOptionalID(cand.BlockedBy, disarmedHoldID))
+				// A write that is now eligible still waits on readonly, if set.
+				if readOnly && waitsOnWrites == nil && (cand.BlockedBy == nil || clearHold) {
+					writeHold := holds.Controls(ctrl, holds.Work{Merchant: mid.UUID(), Write: true})[0]
+					holdID, err := holds.Park(ctx, q, writeHold)
+					if err != nil {
+						return err
+					}
+					waitsOnWrites = &holdID
 				}
 				row, err := q.ApprovePendingAction(ctx, gen.ApprovePendingActionParams{
 					MerchantID:          mid.UUID(),
@@ -238,10 +294,13 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 					ApprovedBy:          string(approver),
 					ApprovalReason:      reason,
 					DestructiveActionID: daID,
-					ClearHolds:          !readOnly,
-					ClearDisarmed:       req.DestructiveConfirmed && (daID != nil || cand.DestructiveActionID != nil),
+					ExpectedHold:        cand.BlockedBy,
+					WriteHold:           waitsOnWrites,
+					ClearHold:           clearHold,
+					ClearDisarmed:       confirmed,
 				})
 				if errors.Is(err, pgx.ErrNoRows) {
+					out.Skipped = append(out.Skipped, cand)
 					continue
 				}
 				if err != nil {
@@ -250,24 +309,16 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 				if daID != nil && row.DestructiveActionID != nil && *row.DestructiveActionID == *daID {
 					bound[*daID] = true
 				}
-				got[row.ID] = true
-				approved = append(approved, row)
+				out.Approved = append(out.Approved, row)
 				// INVIOLABLE RULE: never wake under ReadOnly / BookArmed=false,
 				// nor while another hold (e.g. disarmed without confirmation)
 				// still blocks the row.
-				if !readOnly && row.BlockedBy == nil {
+				if row.BlockedBy == nil {
 					if err := jobargs.QueueProviderOperation(ctx, local.db, tx, row); err != nil {
 						return fmt.Errorf("intents: wake approved %s: %w", row.ID, err)
 					}
 				}
 			}
-			// One its executor claimed meanwhile is left to it.
-			for _, row := range rows {
-				if !got[row.ID] && ApprovableFor(row, req.DestructiveConfirmed) {
-					out.Skipped = append(out.Skipped, row)
-				}
-			}
-			out.Approved = append(out.Approved, approved...)
 			return nil
 		}); err != nil {
 			releaseUnbound(nil)

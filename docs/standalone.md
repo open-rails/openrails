@@ -802,7 +802,7 @@ Each PSP's environment decides whether money is real, and the provider must agre
 4. Review `GET /v1/incidents`.
 5. `openrails merchant writes full`. Missed whole periods are never back-billed.
 
-**Destructive actions.** Disarmed (the default for every new merchant), external irreversible provider writes — provider schedule deletes and cancels (NMI, CCBill), card/vault deletes, and legacy residual stub soft-deletes — wait until armed, while verified local state convergence (ending subscriptions and revoking local access from verified PSP reads, webhooks, or dunning expiry) runs immediately, protected by the roster plausibility breaker and stale-record checks. The first completed pull stamps `first_pull_completed_at`. A rollback of a destructive run disarms its merchant. Review the first pull, then arm:
+**Destructive actions.** Disarmed (the default for every new merchant), external irreversible provider writes — provider schedule deletes and cancels (NMI, CCBill), refunds on every rail, card/vault deletes, and legacy residual stub soft-deletes — wait until armed, while verified local state convergence (ending subscriptions and revoking local access from verified PSP reads, webhooks, or dunning expiry) runs immediately, protected by the roster plausibility breaker and stale-record checks. The first completed pull stamps `first_pull_completed_at`. A rollback of a destructive run disarms its merchant. Review the first pull, then arm:
 
 ```sh
 openrails merchant controls --merchant shop
@@ -829,7 +829,7 @@ Every external side-effecting billing operation — charges, renewals, dunning r
 
 Operators act directly on individual items via `POST /v1/pending-actions/approve` and `POST /v1/pending-actions/discard` (with a required reason):
 
-- **Approve** (`POST /v1/pending-actions/approve`): records approval on named waiting system actions. Per-action approval **never** bypasses `writes = readonly` or `book_armed = false` (under `readonly` it records pre-approval only). Under `writes = limited`, it wakes only the approved actions immediately; passing `destructive_confirmed: true` records a single-action `destructive_actions` admission to clear `disarmed` for that action alone.
+- **Approve** (`POST /v1/pending-actions/approve`): records approval on named waiting system actions. With `destructive_confirmed: true` it also releases a person's own action that waits only on `disarmed` (a staff refund or cancel, already admitted to the destructive-action breaker when asked) for that action alone, taking no second admission. Per-action approval **never** bypasses `writes = readonly` or `book_armed = false` (under `readonly` it records pre-approval only). Under `writes = limited`, it wakes only the approved actions immediately; passing `destructive_confirmed: true` records a single-action `destructive_actions` admission to clear `disarmed` for that action alone.
 - **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`), and suppresses re-staging on subsequent worker passes.
 
 Reading pending actions needs `merchant:pending-actions:read`; approving and discarding need `merchant:pending-actions:manage` (or their `root:` twins); the merchant's owner holds them.

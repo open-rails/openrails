@@ -22,9 +22,10 @@ ORDER BY i.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ApprovePendingAction :one
--- Approves one waiting system action, optionally binding a single-action
--- destructive_actions admission that clears a 'disarmed' control hold.
--- NEVER clears a 'readonly' control hold.
+-- Approves one waiting system action, or a person's own action held only by
+-- disarmed that already holds its destructive admission, optionally binding a
+-- single-action destructive_actions admission that clears a 'disarmed' control
+-- hold. Moves released rows to the current write hold if writes are readonly.
 UPDATE billing.actions
 SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
     approved_by = COALESCE(approved_by, sqlc.arg(approved_by)::text),
@@ -33,19 +34,14 @@ SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
     blocked_by = CASE
-        WHEN sqlc.arg(clear_holds)::boolean AND blocked_by IN (
-            SELECT h.id FROM billing.incidents h
-            WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
-              AND h.type = 'hold.controls'
-              AND (h.subject = 'limited'
-                   OR (sqlc.arg(clear_disarmed)::boolean AND h.subject = 'disarmed'))
-        ) THEN NULL
+        WHEN blocked_by IS NULL OR sqlc.arg(clear_hold)::boolean THEN sqlc.narg(write_hold)::uuid
         ELSE blocked_by
     END,
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
-  AND origin = 'system'
+  AND blocked_by IS NOT DISTINCT FROM sqlc.narg(expected_hold)::uuid
+  AND (origin = 'system' OR (sqlc.arg(clear_disarmed)::boolean AND destructive_action_id IS NOT NULL))
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
   AND (approved_at IS NULL OR (sqlc.arg(clear_disarmed)::boolean AND destructive_action_id IS NULL AND sqlc.narg(destructive_action_id)::uuid IS NOT NULL))
 RETURNING *;
