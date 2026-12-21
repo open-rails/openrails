@@ -88,9 +88,9 @@ SELECT DISTINCT (r.body->>'customer')::text AS vault, (r.body->>'subscription'):
 FROM billing.incidents f
 JOIN billing.incident_items r ON r.incident_id = f.id AND r.merchant_id = f.merchant_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
-  AND f.type = 'orphan.unplaced' AND f.state = 'open'
-  AND r.cleared_at IS NULL AND NOT r.body ? 'placement_error'
-  AND r.body->>'orphan' = 'subscription' AND r.body->>'rail' = 'nmi'
+  AND f.state = 'open' AND r.cleared_at IS NULL
+  AND ((f.type = 'orphan.unplaced' AND r.body->>'orphan' = 'subscription' AND r.body->>'rail' = 'nmi')
+       OR (f.type = 'orphan.unattributed' AND f.subject = 'plan_missing'))
   AND r.body->>'customer' = ANY(sqlc.arg(vaults)::text[])
   AND r.body->>'subscription' <> '';
 

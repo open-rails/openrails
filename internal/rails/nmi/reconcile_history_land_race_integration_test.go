@@ -5,6 +5,7 @@ package nmi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 )
 
 func TestRecordNMIHistoryResolvesAlreadyLandedScheduleAndRecordsPayments(t *testing.T) {
@@ -328,11 +330,15 @@ func TestPlaceNMIHistoryChecksCompetingSchedulesBeforeSoleSpan(t *testing.T) {
 	}))
 
 	for _, tc := range []struct {
-		name, reply                       string
-		page, parked, landsBeforeHeldRead bool
+		name, reply                               string
+		page, parked, placementError, missingPlan bool
+		landsBeforeHeldRead                       bool
 	}{
 		{name: "sole span"},
 		{name: "same-page unlanded schedule", page: true, reply: "other"},
+		{name: "placement error on the sale vault without proof", parked: true, placementError: true},
+		{name: "missing plan on the sale vault without proof", parked: true, missingPlan: true},
+		{name: "missing plan on the sale vault with proof of the held schedule", parked: true, missingPlan: true, reply: "held"},
 		{name: "parked on the sale vault without proof", parked: true},
 		{name: "parked schedule lands during exact report", parked: true, reply: "other"},
 		{name: "parked schedule lands between candidate reads", parked: true, reply: "other", landsBeforeHeldRead: true},
@@ -358,12 +364,30 @@ func TestPlaceNMIHistoryChecksCompetingSchedulesBeforeSoleSpan(t *testing.T) {
 				})
 			}
 			if tc.parked {
-				require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return blocks.Keep(ctx, gen.New(tx), mid.UUID(), blocks.Orphan{
-						Cause: blocks.PriceUnmapped(pspID, "unmapped_plan"), Kind: blocks.OrphanSubscription,
-						Rail: "nmi", Ref: "other", Facts: map[string]any{"customer": "vault_sale", "subscription": "other"},
-					})
-				}))
+				unplaced := webhooks.UnplacedSubscription{PSP: pspID, Rail: "nmi", Ref: "other", Customer: "vault_sale"}
+				if tc.missingPlan {
+					require.NoError(t, unplaced.Unattributed(ctx, database, "plan_missing"))
+				} else {
+					cause := blocks.PriceUnmapped(pspID, "unmapped_plan")
+					require.NoError(t, unplaced.Keep(ctx, database, cause))
+					if tc.placementError {
+						require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+							q := gen.New(tx)
+							items, err := blocks.PlaceRecords(ctx, q, mid.UUID(), cause, "", 1)
+							if err != nil {
+								return err
+							}
+							require.Len(t, items, 1)
+							return blocks.Unplaceable(ctx, q, mid.UUID(), cause, items[0], errors.New("placement failed"))
+						}))
+					}
+				}
+				t.Cleanup(func() {
+					ctx := context.WithoutCancel(ctx)
+					require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						return blocks.Landed(ctx, gen.New(tx), mid.UUID(), pspID, "other")
+					}))
+				})
 			}
 			var calls atomic.Int32
 			client := newNMIHistoryTestClient(t, mid, pspID, func(w http.ResponseWriter, r *http.Request) {
@@ -371,7 +395,7 @@ func TestPlaceNMIHistoryChecksCompetingSchedulesBeforeSoleSpan(t *testing.T) {
 				require.NoError(t, r.ParseForm())
 				w.Header().Set("Content-Type", "application/xml")
 				if tc.reply != "" && r.Form.Get("subscription_id") == tc.reply {
-					if tc.parked && !tc.landsBeforeHeldRead {
+					if tc.reply == "other" && tc.parked && !tc.landsBeforeHeldRead {
 						land()
 					}
 					fmt.Fprint(w, "<nm_response><transaction><transaction_id>sale</transaction_id></transaction></nm_response>")
@@ -403,6 +427,10 @@ func TestPlaceNMIHistoryChecksCompetingSchedulesBeforeSoleSpan(t *testing.T) {
 			if !tc.parked && !tc.page {
 				require.Equal(t, held, sale.sub)
 				require.Zero(t, calls.Load())
+			} else if tc.reply == "held" {
+				require.Equal(t, held, sale.sub)
+				require.EqualValues(t, 2, calls.Load())
+				require.Empty(t, unknown)
 			} else if tc.landsBeforeHeldRead {
 				require.Equal(t, landed, sale.sub)
 				require.EqualValues(t, 2, calls.Load())
@@ -414,7 +442,23 @@ func TestPlaceNMIHistoryChecksCompetingSchedulesBeforeSoleSpan(t *testing.T) {
 					require.Contains(t, unknown["other"], "sale")
 				} else {
 					require.Empty(t, unknown)
+					require.True(t, sale.attachmentUnresolved)
 				}
+			}
+			if (tc.placementError || tc.missingPlan) && tc.reply == "" {
+				raw.TransactionID = "sale-" + uuid.NewString()
+				lc := newNMIHistoryTestLifecycle(database, now)
+				require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+					return recordNMIHistory(ctx, database, lc, client, mid.UUID(), pspID, []nmiint.QueryTransaction{raw}, true, nil, now)
+				}))
+				var sub *uuid.UUID
+				require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT subscription_id FROM `+schema+`.payments
+					WHERE merchant_id=$1 AND psp_id=$2 AND transaction_id=$3`, mid.UUID(), pspID, raw.TransactionID).Scan(&sub))
+				require.Nil(t, sub)
+				var findings int
+				require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.incident_items
+					WHERE merchant_id=$1 AND key=$2 AND cleared_at IS NULL`, mid.UUID(), "attachment:"+raw.TransactionID).Scan(&findings))
+				require.Equal(t, 1, findings)
 			}
 		})
 	}
