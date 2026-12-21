@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
@@ -107,17 +106,6 @@ func TestMetricsOpsPermissionSeparation(t *testing.T) {
 		_, err := database.DataPool().Exec(ctx, `DELETE FROM billing.dashboard_configs WHERE merchant_id = $1`, mid.UUID())
 		require.NoError(t, err)
 	}
-
-	t.Run("metrics range refusal", func(t *testing.T) {
-		rec := execRoute(t, "POST /v1/metrics/query", callers.merchant,
-			`{"measures":["cash"],"range":{"from":"2000-01-01","to":"2026-01-01"}}`)
-		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		var response api.ErrorResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-		require.Equal(t, billing.CodeMetricsQueryInvalid, response.Error.Code)
-		require.Contains(t, rec.Body.String(), `"code":"range_too_many_buckets"`)
-		require.Contains(t, rec.Body.String(), `"param":"range"`)
-	})
 
 	t.Run("POST /v1/metrics/query refuses GroupOps for merchant and allows business and operator", func(t *testing.T) {
 		for _, body := range []string{

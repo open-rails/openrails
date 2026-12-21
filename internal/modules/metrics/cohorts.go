@@ -13,13 +13,13 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// readsOnlyCohorts reports whether the query reads only FamCohort measures
+// isCohortPlan reports whether plan queries only FamCohort measures
 // (cohort_retention, cohort_ltv).
-func readsOnlyCohorts(measures []*Measure) bool {
-	if len(measures) == 0 {
+func isCohortPlan(plan *Plan) bool {
+	if plan == nil || len(plan.Measures) == 0 {
 		return false
 	}
-	for _, m := range measures {
+	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			if leaf.Family != FamCohort {
 				return false
@@ -33,7 +33,7 @@ func readsOnlyCohorts(measures []*Measure) bool {
 // calendar month in plan.zone() so relative windows like Last:"12m" include the
 // complete opening cohort instead of silently truncating earlier days of that month.
 func alignCohortPlan(plan *Plan) *Plan {
-	if plan == nil || !readsOnlyCohorts(plan.Measures) || plan.From.IsZero() {
+	if !isCohortPlan(plan) || plan.From.IsZero() {
 		return plan
 	}
 	start := calendarutil.BucketStart(plan.From, "month", plan.zone()).UTC()
