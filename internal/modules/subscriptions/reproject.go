@@ -398,20 +398,23 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 		}
 	}
 	by.FromDunningState = string(fromDunning)
-	if derived.Status == models.StatusEnded && derived.EndReason != nil && *derived.EndReason == models.EndReasonUnpaidCutoff {
-		if by.CancelReason == "" {
+	if derived.Status == models.StatusEnded && derived.EndReason != nil {
+		cutoff := *derived.EndReason == models.EndReasonUnpaidCutoff
+		exhaustedNMI := *derived.EndReason == models.EndReasonDunningExhausted &&
+			derived.CollectionPolicy == models.CollectionPolicyNMISchedule && derived.Dunning != nil
+		if cutoff && by.CancelReason == "" {
 			by.CancelReason = CancelResumeCutoff
 		}
-		if before.Status.Live() {
-			// Persist the cutoff decision before its provider stop can confirm it.
-			reason := string(models.EndReasonUnpaidCutoff)
+		if before.Status.Live() && (cutoff || exhaustedNMI) {
+			// Replay the local end before its provider stop is confirmed.
+			reason := string(*derived.EndReason)
 			if err := subscriptionlog.AppendFact(ctx, q, subscriptionlog.FactParams{
 				MerchantID:     before.MerchantID,
 				SubscriptionID: before.ID,
 				FactType:       subscriptionlog.FactCancelRequested,
 				EffectiveAt:    now,
 				ObservedAt:     now,
-				DedupeKey:      "unpaid_cutoff:" + now.Format(time.RFC3339Nano),
+				DedupeKey:      reason + ":" + now.Format(time.RFC3339Nano),
 				Source:         "system",
 				EndReason:      &reason,
 				Reason:         by.CancelReason,
@@ -420,7 +423,7 @@ func (s *SubscriptionLifecycleService) reprojectAndSyncTx(
 					"ended_at":    derived.EndedAt,
 				},
 			}); err != nil {
-				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: record unpaid cutoff %s: %w", before.ID, err)
+				return ReprojectOutcome{}, fmt.Errorf("reproject and sync: record %s end for %s: %w", reason, before.ID, err)
 			}
 		}
 	}
