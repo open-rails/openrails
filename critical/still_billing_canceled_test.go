@@ -1221,6 +1221,11 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		drainReads(t, verifier, mid, pspUUID)
 
 		fleet := quietFleet(t, c.a.world)
+		// The roster queues subscription convergence separately from customer convergence.
+		settle(t, fleet, kindConverge)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.OrphanUnplaced,
+			"customer.unlinked:"+pspUUID.String()+":"+unlinkedVault, billing.IncidentOpen), 1)
+
 		convergeCustomers := func() {
 			t.Helper()
 			_, err := fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: delayedCust.UUID()}, nil)
