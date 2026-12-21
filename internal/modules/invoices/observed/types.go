@@ -69,6 +69,8 @@ type Bill struct {
 	// Payment is one actual movement; Record supplies its order reference.
 	// Nil records the bill without inventing gateway money.
 	Payment *gen.BillingPayment
+	// AttachCustomerPayment permits moving this capture from its standalone bill.
+	AttachCustomerPayment bool `json:"-"`
 	// Settled is verified provider evidence that the obligation is paid.
 	// SettlementSource is cash, or how a provider settled it without cash
 	// (credit, out_of_band, mixed): its invoice.paid event says so.

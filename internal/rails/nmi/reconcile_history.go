@@ -773,7 +773,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if backfillErr != nil && !errors.As(backfillErr, &unresolved) {
 			return fmt.Errorf("record history of %s: %w", billing.SubscriptionID(sub), backfillErr)
 		}
-		if err := pullSubscriptionStartBack(ctx, d, current, txns, unresolved, now); err != nil {
+		if err := pullSubscriptionStartBack(ctx, d, client, current, txns, unresolved, now); err != nil {
 			return fmt.Errorf("pull start back for %s: %w", billing.SubscriptionID(sub), err)
 		}
 		if current.Status.Live() && current.CollectionPolicy != models.CollectionPolicyEngine && current.CurrentPeriodEndsAt != nil {
@@ -1164,6 +1164,10 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 	if err != nil {
 		return uuid.Nil, "", "", &nmiProviderFetchError{err: fmt.Errorf("nmi schedule %s: %w", schedule, err)}
 	}
+	proven, err := readStandaloneScheduleSales(ctx, d, client, merchantID, psp, customer, strings.TrimSpace(rec.ID))
+	if err != nil {
+		return uuid.Nil, "", "", err
+	}
 	var sub uuid.UUID
 	var why string
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1179,7 +1183,7 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 			why = "NMI holds no schedule " + schedule + " under this key"
 			return nil
 		}
-		sub, why, err = landNMIRecord(ctx, txdb, merchantID, psp, customer, rec, live, charges, now)
+		sub, why, err = landNMIRecordWithHistory(ctx, txdb, merchantID, psp, customer, rec, live, charges, proven, now)
 		return err
 	})
 	if plan := strings.TrimSpace(nmiTerms(rec, live, now).PlanID); err == nil && sub == uuid.Nil && plan != "" && why == reconcile.UnmappedPlanReason(plan, psp) {
@@ -1449,6 +1453,119 @@ func parkUnpricedSubscriptionCharges(ctx context.Context, d *db.DB, merchantID, 
 	}
 	return noteHistory(ctx, q, merchantID, psp, incidents.High, "history_price_unknown", "subscription:"+sub.ID.String(), ev,
 		"NMI recorded charges for subscription "+billing.SubscriptionID(sub.ID).String()+" whose local price is still unset: assign or map its price and replay its transactions so no money fact is dropped.")
+}
+
+// landNMIRecordWithHistory repairs standalone charges when history or the roster lands their schedule.
+func landNMIRecordWithHistory(ctx context.Context, d *db.DB, merchantID, psp, customer uuid.UUID, rec nmiint.V5Subscription, live bool, charges []reconcile.RemoteTransaction, proven map[string]bool, now time.Time) (uuid.UUID, string, error) {
+	var id uuid.UUID
+	var why string
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
+			return err
+		}
+		var err error
+		id, why, err = landNMIRecord(ctx, txdb, merchantID, psp, customer, rec, live, charges, now)
+		if err != nil || id == uuid.Nil || len(proven) == 0 {
+			return err
+		}
+		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByID(ctx, id)
+		if err != nil || sub.CustomerID != customer {
+			return err
+		}
+		return attachStandaloneScheduleSales(ctx, txdb, sub, proven, now)
+	})
+	return id, why, err
+}
+
+// readStandaloneScheduleSales fetches proof before the customer is locked.
+func readStandaloneScheduleSales(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp, customer uuid.UUID, schedule string) (map[string]bool, error) {
+	if schedule == "" {
+		return nil, nil
+	}
+	charges, err := d.Gen(ctx).ListStandaloneImportedCharges(ctx, gen.ListStandaloneImportedChargesParams{
+		MerchantID: merchantID, PspID: psp, CustomerID: customer,
+	})
+	if err != nil || len(charges) == 0 {
+		return nil, err
+	}
+	report, err := client.ScheduleTransactions(nmiint.Bulk(ctx), []string{schedule}, charges[0].OccurredAt)
+	if err != nil {
+		return nil, &nmiProviderFetchError{err: fmt.Errorf("read standalone charges of NMI schedule %s: %w", schedule, err)}
+	}
+	reported := make(map[string]bool, len(report))
+	for _, t := range report {
+		if named := t.RecurringScheduleID(); named == "" || named == schedule {
+			reported[strings.TrimSpace(t.TransactionID)] = true
+		}
+	}
+	proven := make(map[string]bool)
+	for _, charge := range charges {
+		if reported[charge.TransactionID] {
+			proven[charge.TransactionID] = true
+		}
+	}
+	return proven, nil
+}
+
+func attachStandaloneScheduleSales(ctx context.Context, txdb *db.DB, sub *models.Subscription, proven map[string]bool, now time.Time) error {
+	if len(proven) == 0 {
+		return nil
+	}
+	// Recheck eligibility under the customer lock after the report returns.
+	q := txdb.Gen(ctx)
+	charges, err := q.ListStandaloneImportedCharges(ctx, gen.ListStandaloneImportedChargesParams{
+		MerchantID: sub.MerchantID, PspID: sub.PspID, CustomerID: sub.CustomerID,
+	})
+	if err != nil {
+		return err
+	}
+	var sales []reconcile.RemoteTransaction
+	for _, charge := range charges {
+		if !proven[charge.TransactionID] {
+			continue
+		}
+		amount, err := moneyutil.FormatMoney(charge.Amount, charge.Currency)
+		if err != nil {
+			return err
+		}
+		sales = append(sales, reconcile.RemoteTransaction{
+			TransactionID: charge.TransactionID, SubscriptionID: sub.RailSubscriptionID,
+			ScheduleProven: true, Type: reconcile.TransactionTypeSale, Success: true,
+			Amount: amount.String(), Currency: charge.Currency, OccurredAt: charge.OccurredAt,
+		})
+	}
+	if len(sales) == 0 {
+		return nil
+	}
+	if _, err := reconcile.BackfillSubscriptionPayments(ctx, txdb, sub, sales, now, now.Sub(sales[0].OccurredAt)); err != nil {
+		return err
+	}
+	// A sale with no available cycle can stay standalone with its finding.
+	for _, sale := range sales {
+		rail := string(sub.Rail)
+		p, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+			MerchantID: sub.MerchantID, PspID: &sub.PspID, Rail: &rail,
+			Channel: string(models.ChannelRail), TransactionID: sale.TransactionID,
+		})
+		if err != nil {
+			return err
+		}
+		if models.DerefUUID(p.SubscriptionID) != sub.ID {
+			continue
+		}
+		items, err := q.ListOrphanRecords(ctx, gen.ListOrphanRecordsParams{
+			MerchantID: sub.MerchantID, PspID: sub.PspID, Types: []string{incidents.ProviderUnapplied},
+			Key: "attachment:" + sale.TransactionID,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := incidents.ClearItems(ctx, q, sub.MerchantID, items); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // landNMIRecord lands NMI's record of a schedule on customer: its start, the
@@ -1818,7 +1935,7 @@ func placeDay0StandaloneSales(byID map[string]*nmiCharge, order []string, preSta
 	}
 	day0Claim := map[uuid.UUID][]*nmiCharge{}
 	for _, c := range preStartCharges {
-		if c.sub != uuid.Nil || c.attachmentUnresolved || c.raw.RecurringScheduleID() != "" {
+		if c.sub != uuid.Nil || isUnnamedRecurring(c.raw) || c.raw.RecurringScheduleID() != "" {
 			continue
 		}
 		amount, currency, saleAt, ok := approvedSaleOf(c.txns)
@@ -1906,7 +2023,7 @@ func earliestRecordedApprovedSaleAt(txns []reconcile.RemoteTransaction, unresolv
 // cycle before the new start is re-checked and uniquely attached as the
 // subscription's Day-0 sale so oldest-to-newest and newest-to-oldest sweeps
 // converge to identical attribution.
-func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscription, txns []reconcile.RemoteTransaction, unresolved *reconcile.UnresolvedReceiptError, now time.Time) error {
+func pullSubscriptionStartBack(ctx context.Context, d *db.DB, client *nmiint.NMIClient, sub *models.Subscription, txns []reconcile.RemoteTransaction, unresolved *reconcile.UnresolvedReceiptError, now time.Time) error {
 	earliest, ok := earliestRecordedApprovedSaleAt(txns, unresolved, now, reconcile.HistoryLookback)
 	if !ok {
 		return nil
@@ -1914,8 +2031,21 @@ func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscr
 	if sub.StartedAt != nil && !earliest.Before(*sub.StartedAt) {
 		return nil
 	}
+	var proven map[string]bool
+	if sub.StartedAt == nil {
+		var err error
+		proven, err = readStandaloneScheduleSales(ctx, d, client, sub.MerchantID, sub.PspID, sub.CustomerID, sub.RailSubscriptionID)
+		if err != nil {
+			return err
+		}
+	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
+		if sub.StartedAt == nil {
+			if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil {
+				return err
+			}
+		}
 		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return err
@@ -1930,6 +2060,12 @@ func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscr
 			Now:        now,
 		}); err != nil {
 			return err
+		}
+		if locked.StartedAt == nil {
+			locked.StartedAt = &earliest
+			if err := attachStandaloneScheduleSales(ctx, txdb, locked, proven, now); err != nil {
+				return err
+			}
 		}
 		return attachStandaloneDay0Sale(ctx, txdb, locked, earliest, now)
 	})
@@ -1985,6 +2121,7 @@ func attachStandaloneDay0Sale(ctx context.Context, txdb *db.DB, locked *models.S
 		   AND customer_id = $3
 		   AND subscription_id IS NULL
 		   AND reversal_kind IS NULL
+		   AND metadata->>'nmi_attribution' IS DISTINCT FROM 'unnamed_recurring'
 		   AND amount > 0
 		   AND deleted_at IS NULL
 		 ORDER BY occurred_at ASC, id ASC`,
@@ -2129,6 +2266,9 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 				t := &c.txns[i]
 				switch {
 				case t.Success && t.Type == reconcile.TransactionTypeSale:
+					if isUnnamedRecurring(c.raw) {
+						t.PaymentMetadata = map[string]any{nmiAttributionMetaKey: "unnamed_recurring"}
+					}
 					if err := reconcile.RecordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
 						return fmt.Errorf("record %s as a customer payment: %w", id, err)
 					}

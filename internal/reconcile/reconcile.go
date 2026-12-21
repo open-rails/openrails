@@ -193,6 +193,8 @@ type RemoteTransaction struct {
 	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`
 	// PaymentMetadata annotates the payment a backfill records.
 	PaymentMetadata map[string]any `json:"-"`
+	// ScheduleProven marks schedule attribution confirmed by the provider.
+	ScheduleProven bool `json:"-"`
 	// HistoryOnly marks a charge belonging to a schedule the current read
 	// already confirmed holds no live recurring billing (ended or paused).
 	HistoryOnly bool `json:"-"`

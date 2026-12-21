@@ -207,6 +207,9 @@ func SeedScheduleCadence(ctx context.Context, d *db.DB, invoiceID, subscriptionI
 // ScheduleReceipt is an executed provider attempt together with a verified
 // schedule boundary. Retry counters and changed retry dates are not evidence.
 type ScheduleReceipt struct {
+	// ScheduleProven allows a standalone receipt to move to this bill.
+	ScheduleProven            bool
+	outsideCycle              bool
 	TransactionID             string
 	Amount                    int64
 	Currency                  string
@@ -346,6 +349,17 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		// No price and so no accepted terms: the provider's own receipt
 		// is the renewal.
 		return unpricedRenewal(ctx, q, sub, receipt)
+	}
+	// The exact report proves the charge's schedule even when no cycle fits.
+	if matches != 1 && receipt.ScheduleProven {
+		receipt.outsideCycle = true
+		history, err := HistoricalBill(ctx, d, sub, receipt)
+		if err != nil {
+			return Bill{}, err
+		}
+		if history.Bill != nil {
+			return *history.Bill, nil
+		}
 	}
 	if matches == 0 && paid {
 		out := &CyclePaidError{}
