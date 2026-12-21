@@ -166,7 +166,7 @@ func expectedRenewals(t *testing.T) {
 	customerCancel(t, a, alice.ID)
 
 	p.core.SetDecline("3333", "insufficient_funds")
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	renew := func() {
 		t.Helper()
 		current, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
@@ -240,6 +240,9 @@ func expectedRenewals(t *testing.T) {
 		require.Contains(t, failure.Message, "12 months")
 	})
 	t.Run("forecast-budget", func(t *testing.T) {
+		// Drain workers before taking the lock used to observe forecast reads.
+		// Convergence reads subscription_items too.
+		require.NoError(t, fleet.Stop(t.Context()))
 		lock, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = lock.Rollback(context.WithoutCancel(t.Context())) }()
