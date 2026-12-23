@@ -126,14 +126,8 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		}
 
 		// The id is the terms': a deleted price of these terms revives.
-		revived, err := gen.New(tx).RevivePrice(ctx, gen.RevivePriceParams{MerchantID: tid.UUID(), ID: priceID, Archived: req.Archived})
-		if err != nil {
-			return fmt.Errorf("revive price %s: %w", priceID, err)
-		}
-		if revived > 0 {
-			if err := catalog.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
-				return err
-			}
+		if _, err := prices.Revive(ctx, priceID, req.Archived); err != nil {
+			return err
 		}
 		existing, existErr := prices.GetByID(ctx, priceID)
 		if existErr != nil && !errors.Is(existErr, pgx.ErrNoRows) {
