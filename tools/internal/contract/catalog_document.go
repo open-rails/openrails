@@ -2,6 +2,7 @@ package contract
 
 import (
 	"reflect"
+	"time"
 
 	"github.com/open-rails/openrails/catalog"
 )
@@ -48,6 +49,15 @@ type ApplyPrice struct {
 	Archived catalog.Field[bool]             `json:"archived,omitzero"`
 	Fixed    *ApplyFixedPrice                `json:"fixed,omitempty"`
 	Metered  *MeteredPriceDocument           `json:"metered,omitempty"`
+	Schedule []MeteredPriceIntervalDocument  `json:"schedule,omitempty"`
+}
+
+// MeteredPriceIntervalDocument is one half-open window with written amounts.
+type MeteredPriceIntervalDocument struct {
+	EffectiveFrom  catalog.Field[time.Time]        `json:"effective_from" binding:"required"`
+	EffectiveUntil catalog.Field[time.Time]        `json:"effective_until" binding:"required"`
+	Currency       catalog.Field[catalog.Currency] `json:"currency,omitzero"`
+	Metered        MeteredPriceDocument            `json:"metered" binding:"required"`
 }
 
 // ApplyFixedPrice is catalog.ApplyFixedPrice in a document: its amount, never
@@ -154,6 +164,7 @@ var documentMirrors = []struct {
 	{reflect.TypeFor[ApplyProduct](), reflect.TypeFor[catalog.ApplyProduct](), nil, nil},
 	{reflect.TypeFor[CreditGrantDocument](), reflect.TypeFor[catalog.CreditGrantSpec](), nil, nil},
 	{reflect.TypeFor[ApplyPrice](), reflect.TypeFor[catalog.ApplyPrice](), nil, nil},
+	{reflect.TypeFor[MeteredPriceIntervalDocument](), reflect.TypeFor[catalog.MeteredPriceInterval](), nil, nil},
 	{reflect.TypeFor[ApplyFixedPrice](), reflect.TypeFor[catalog.ApplyFixedPrice](), []string{"unit_amount"}, []string{"amount", "access_duration", "billing_interval"}},
 	{reflect.TypeFor[CustomerAmountDocument](), reflect.TypeFor[catalog.CustomerAmount](), nil, nil},
 	{reflect.TypeFor[ApplyProviderPrice](), reflect.TypeFor[catalog.ApplyProviderPrice](), []string{"unit_amount"}, []string{"amount", "access_duration", "billing_interval"}},

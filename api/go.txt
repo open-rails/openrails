@@ -6557,6 +6557,7 @@ pkg openrails/catalog, method (*ApplyPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProduct) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProviderPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Field[T]) UnmarshalJSON([]byte) error
+pkg openrails/catalog, method (*MeteredPriceInterval) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Quantity) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*RatePrice) EachAmount(func(*Decimal) error) error
 pkg openrails/catalog, method (*UsagePeriod) UnmarshalJSON([]byte) error
@@ -6583,6 +6584,7 @@ pkg openrails/catalog, method (Decimal) String() string
 pkg openrails/catalog, method (Decimal) Valid() bool
 pkg openrails/catalog, method (Field[T]) IsZero() bool
 pkg openrails/catalog, method (Field[T]) MarshalJSON() ([]byte, error)
+pkg openrails/catalog, method (MeteredPriceInterval) MarshalJSON() ([]byte, error)
 pkg openrails/catalog, method (Overage) Validate() error
 pkg openrails/catalog, method (Overrun) Validate() error
 pkg openrails/catalog, method (Ownership) Validate() error
@@ -6642,6 +6644,7 @@ pkg openrails/catalog, type ApplyPrice struct, Currency Field[Currency] `json:"c
 pkg openrails/catalog, type ApplyPrice struct, ID string `json:"id,omitempty"`
 pkg openrails/catalog, type ApplyPrice struct, Kind PriceKind `json:"kind"`
 pkg openrails/catalog, type ApplyPrice struct, Metered *MeteredPrice `json:"metered,omitempty"`
+pkg openrails/catalog, type ApplyPrice struct, Schedule []MeteredPriceInterval `json:"schedule,omitempty"`
 pkg openrails/catalog, type ApplyPrice struct, embedded *ApplyFixedPrice
 pkg openrails/catalog, type ApplyProduct struct
 pkg openrails/catalog, type ApplyProduct struct, Archived Field[bool] `json:"archived,omitzero"`
@@ -6700,6 +6703,11 @@ pkg openrails/catalog, type MatrixCell struct, UnitAmount Decimal `json:"unit_am
 pkg openrails/catalog, type MeteredPrice struct
 pkg openrails/catalog, type MeteredPrice struct, Meter string `json:"meter"`
 pkg openrails/catalog, type MeteredPrice struct, embedded MeteredTerms
+pkg openrails/catalog, type MeteredPriceInterval struct
+pkg openrails/catalog, type MeteredPriceInterval struct, Currency Field[Currency] `json:"currency,omitzero"`
+pkg openrails/catalog, type MeteredPriceInterval struct, EffectiveFrom Field[time.Time] `json:"effective_from"`
+pkg openrails/catalog, type MeteredPriceInterval struct, EffectiveUntil Field[time.Time] `json:"effective_until"`
+pkg openrails/catalog, type MeteredPriceInterval struct, Metered *MeteredPrice `json:"metered"`
 pkg openrails/catalog, type MeteredTerms struct
 pkg openrails/catalog, type MeteredTerms struct, Filter map[string][]string `json:"filter,omitempty"`
 pkg openrails/catalog, type MeteredTerms struct, Pricing RatePrice `json:"pricing"`

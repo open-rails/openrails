@@ -684,13 +684,13 @@ jobs:
       # itself gives up on a stalled download and retries it, and a retry
       # waits for the lock a timed-out try's apt-get still holds.
       - name: Start PgBouncer
-        timeout-minutes: 7
+        timeout-minutes: 12
         run: |
           printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "120";\n' |
             sudo tee /etc/apt/apt.conf.d/90-ci-stalls >/dev/null
           get_pgbouncer() {
-            sudo timeout 90 apt-get update -qq &&
-              sudo DEBIAN_FRONTEND=noninteractive timeout 90 apt-get install -y -qq --no-install-recommends pgbouncer
+            sudo timeout 240 apt-get update -qq &&
+              sudo DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y -qq --no-install-recommends pgbouncer
           }
           get_pgbouncer || { echo "::warning::apt stalled installing PgBouncer; trying again"; get_pgbouncer; }
           dir="$RUNNER_TEMP/pgbouncer"

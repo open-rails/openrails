@@ -445,39 +445,31 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 		return nil, err
 	}
 	wasArchived := current.Archived
+	if current.Metered != nil {
+		if wasArchived {
+			archived := false
+			if err := s.editMeteredPrice(ctx, prices, current, UpdatePriceRequest{Archived: &archived}); err != nil {
+				return nil, err
+			}
+		}
+		updated, err := prices.GetByID(ctx, priceID)
+		if err != nil {
+			return nil, priceLookup(err)
+		}
+		return s.priceView(ctx, updated)
+	}
 	if wasArchived {
 		tid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if current.Metered != nil {
-			if err := s.checkMeteredPrice(ctx, s.catalogDatabase().Gen(ctx), tid.UUID(), current.Metered, false); err != nil {
-				return nil, err
-			}
-			// Only archive displaced prices for unbounded metered versions;
-			// effective-dated versions rely on the DB overlap trigger (23P01 -> 409).
-			if current.EffectiveFrom == nil {
-				active, aErr := prices.ListActiveByKey(ctx, tid.UUID(), current.ProductID, current.Key)
-				if aErr != nil {
-					return nil, fmt.Errorf("resolve active holders of metered price key %q: %w", current.Key, aErr)
-				}
-				for _, displaced := range active {
-					if displaced.ID != priceID {
-						if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
-							return nil, fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, current.Key, err)
-						}
-					}
-				}
-			}
-		} else {
-			displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), current.ProductID, current.Key)
-			if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {
-				return nil, fmt.Errorf("resolve current holder of price key %q: %w", current.Key, dErr)
-			}
-			if displaced != nil && displaced.ID != priceID {
-				if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
-					return nil, fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, current.Key, err)
-				}
+		displaced, dErr := prices.GetCurrentByKey(ctx, tid.UUID(), current.ProductID, current.Key)
+		if dErr != nil && !errors.Is(dErr, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("resolve current holder of price key %q: %w", current.Key, dErr)
+		}
+		if displaced != nil && displaced.ID != priceID {
+			if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
+				return nil, fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, current.Key, err)
 			}
 		}
 	}
@@ -527,7 +519,12 @@ func (s *Service) deactivatePrice(ctx context.Context, id billing.PriceID) (*bil
 		return nil, priceLookup(err)
 	}
 	priceID := resolved.ID
-	if err := prices.Deactivate(ctx, priceID); err != nil {
+	if resolved.Metered != nil {
+		archived := true
+		if err := s.editMeteredPrice(ctx, prices, resolved, UpdatePriceRequest{Archived: &archived}); err != nil {
+			return nil, err
+		}
+	} else if err := prices.Deactivate(ctx, priceID); err != nil {
 		return nil, priceLookup(err)
 	}
 	updated, err := prices.GetByID(ctx, priceID)

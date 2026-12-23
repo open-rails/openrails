@@ -1005,6 +1005,21 @@ SELECT 1 FROM {database}.usage_events WHERE merchant_id = %[1]s AND event_type I
 	return found, err
 }
 
+// UsageExistsBetween checks recent intake at exact event times.
+func (s *Store) UsageExistsBetween(ctx context.Context, eventType string, from, until time.Time) (bool, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return false, err
+	}
+	sql := fmt.Sprintf(`SELECT count() > 0 FROM (
+SELECT 1 FROM {database}.usage_events
+WHERE merchant_id = %s AND event_type = %s AND occurred_at >= %s AND occurred_at < %s LIMIT 1)`,
+		mid, stringLiteral(eventType), timeLiteral(from), timeLiteral(until))
+	var found bool
+	err = s.query(ctx, "read recent usage activity", sql, func(rows interface{ Scan(...any) error }) error { return rows.Scan(&found) })
+	return found, err
+}
+
 // stringLiteral quotes text for a query.
 func stringLiteral(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\x00", `\0`, "\n", `\n`, "\r", `\r`).Replace(s) + "'"

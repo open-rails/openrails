@@ -22,7 +22,7 @@ import (
 func TestUsageInvoices(t *testing.T) {
 	t.Run("OR-J24-S100/usage-in-a-period-is-billed-once-on-one-invoice-at-its-end-paid-from-the-balance", periodBilledOnce)
 	t.Run("OR-J24-S101/a-price-version-change-mid-period-bills-two-lines-at-the-two-prices", priceVersionSplit)
-	t.Run("OR-J24-S252/restored-terms-keep-their-id-and-rate-in-activation-order", func(t *testing.T) {
+	t.Run("OR-J24-S252/restored-terms-rate-in-activation-order-and-preserve-the-earlier-version", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		earlyInMonth(w)
 		_, first := usageMeter(t, w.alpha, 1_000_000)
@@ -39,12 +39,21 @@ func TestUsageInvoices(t *testing.T) {
 		}}}
 		b, err := w.alpha.Catalog().CreatePrice(t.Context(), second)
 		require.NoError(t, err)
+		w.clock.advanceTo(*b.EffectiveFrom)
 		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "b", 1)).Refused)
 
 		w.clock.Advance(time.Minute)
 		restored, err := w.alpha.Catalog().CreatePrice(t.Context(), first)
 		require.NoError(t, err)
-		require.Equal(t, a, restored.ID)
+		require.NotEqual(t, a, restored.ID)
+		earlier, err := w.alpha.Catalog().GetPrice(t.Context(), a)
+		require.NoError(t, err)
+		same(t, earlier.Metered, restored.Metered)
+		sameInstant(t, *b.EffectiveFrom, *earlier.EffectiveUntil)
+		w.clock.advanceTo(*restored.EffectiveFrom)
+		retried, err := w.alpha.Catalog().CreatePrice(t.Context(), first)
+		require.NoError(t, err)
+		require.Equal(t, restored.ID, retried.ID)
 		require.Empty(t, createEvents(t, w.alpha, usageInput(customer, "a-again", 1)).Refused)
 
 		fleet := quietFleet(t, w)
@@ -57,7 +66,7 @@ func TestUsageInvoices(t *testing.T) {
 		for _, line := range meteredLines(t, invoices[0]) {
 			amounts[line.price] += line.amount
 		}
-		require.Equal(t, map[billing.PriceID]int64{a: 2_000_000, b.ID: 2_000_000}, amounts)
+		require.Equal(t, map[billing.PriceID]int64{a: 1_000_000, b.ID: 2_000_000, restored.ID: 1_000_000}, amounts)
 		postDays(t, fleet)
 		require.Len(t, periodUsageInvoices(t, w.alpha, customer), 1)
 	})
@@ -203,16 +212,21 @@ func priceVersionSplit(t *testing.T) {
 	stream := newStream()
 	settleUsage(t, w.alpha, stream, walletInput(customer, "before", 2))
 
-	// A new version from now on: 150 a unit. The usage before stays at 100.
+	// A new version from the withdrawal: 150 a unit. The usage before stays at 100.
 	w.clock.Advance(time.Hour)
 	old, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", first)
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", first, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &old.Revision})
+	withdrawn, err := invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", first, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &old.Revision})
 	require.NoError(t, err)
+	w.clock.Advance(time.Second)
 	next, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: old.ProductID, Key: "compute", Kind: catalog.PriceMetered, Currency: walletUnit,
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decCredits(150), DivideBy: 1}}}}})
 	require.NoError(t, err)
 	require.NotEqual(t, first, next.ID)
+	require.NotNil(t, withdrawn.EffectiveUntil)
+	require.NotNil(t, next.EffectiveFrom)
+	sameInstant(t, *withdrawn.EffectiveUntil, *next.EffectiveFrom)
+	w.clock.advanceTo(*next.EffectiveFrom)
 	settleUsage(t, w.alpha, stream, walletInput(customer, "after", 3))
 
 	fleet := quietFleet(t, w)

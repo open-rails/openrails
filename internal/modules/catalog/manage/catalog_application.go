@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 const applyCatalogOperation = "catalog_documents.apply"
@@ -141,6 +142,20 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		product := params.Products[productKey]
 		for _, key := range slices.Sorted(maps.Keys(product.Prices)) {
 			price := product.Prices[key]
+			for i, entry := range price.Schedule {
+				code := catalogwire.Currency(moneyutil.NormalizeCurrency(string(entry.Currency.Value)))
+				stored, err := meteredTerms(reg, billing.CreatePriceParams{Key: key, Kind: price.Kind, Currency: code, Metered: entry.Metered})
+				if err != nil {
+					return nil, fmt.Errorf("product %q price %q schedule[%d]: %w", productKey, key, i, err)
+				}
+				price.Schedule[i].Metered, err = stored.Wire(reg, code)
+				if err != nil {
+					return nil, err
+				}
+				if entry.Currency.Set {
+					price.Schedule[i].Currency = catalogwire.Value(code)
+				}
+			}
 			if price.Metered == nil {
 				continue
 			}
@@ -244,6 +259,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err != nil {
 			return nil, err
 		}
+		if err := scoped.lockApplicationSchedules(ctx, q, mid.UUID(), plan); err != nil {
+			return nil, err
+		}
 		// What leaves sale goes first: what takes its place, such as a
 		// product's one live price on a meter, finds it free.
 		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
@@ -325,7 +343,7 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 		return true, nil
 	}
 	*s.catalog.keyChanges = (*s.catalog.keyChanges)[:keyChanges]
-	if !isRefusal(err) {
+	if code, _ := billing.ErrorCodeFrom(err); code == billing.CodeMeteredPriceOverlap || !isRefusal(err) {
 		return false, err
 	}
 	receipt.Failed = append(receipt.Failed, catalogFailure(obj, err))
@@ -414,6 +432,17 @@ func (s *Service) archiveUndeclared(ctx context.Context, archive []catalogObject
 				archived := true
 				_, err := s.patchProduct(ctx, billing.ProductID(st.productID), UpdateProductRequest{Archived: &archived, SkipRailSync: true})
 				return err
+			}
+			if len(st.schedule) > 0 {
+				products, err := s.requireProductService()
+				if err != nil {
+					return err
+				}
+				product, err := products.GetByID(ctx, st.productID)
+				if err != nil {
+					return err
+				}
+				return s.applyMeteredSchedule(ctx, product, obj.priceKey, catalogwire.ApplyPrice{Kind: catalogwire.PriceMetered, Archived: catalogwire.Value(true)})
 			}
 			_, err := s.DeactivatePrice(ctx, st.publicID)
 			return err
@@ -517,16 +546,23 @@ func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Produ
 // applyDeclaredPrice makes a price key of ours its declaration: a version
 // with the declared terms, with its links, methods and archived state.
 func (s *Service) applyDeclaredPrice(ctx context.Context, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) error {
+	if decl.Kind == catalogwire.PriceMetered {
+		products, err := s.requireProductService()
+		if err != nil {
+			return err
+		}
+		stored, err := products.GetByID(ctx, product.ID.UUID())
+		if err != nil {
+			return err
+		}
+		return s.applyMeteredSchedule(ctx, stored, key, decl)
+	}
 	reg, err := s.registryFor(ctx, string(decl.Currency.Value))
 	if err != nil {
 		return err
 	}
 	current, req, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
 	if err != nil {
-		return err
-	}
-	if req.Metered != nil {
-		_, err := s.commandCreatePrice(ctx, req)
 		return err
 	}
 	preparedLinks, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]
@@ -649,9 +685,6 @@ func catalogApplicationPriceRequest(reg currency.Registry, product *billing.Prod
 	}
 	if product.Archived && decl.Archived.Set && !decl.Archived.Value {
 		return nil, req, apperr.Invalidf("cannot explicitly activate price %q under archived product", key)
-	}
-	if decl.Kind == catalogwire.PriceMetered {
-		return catalogMeteredPriceRequest(reg, product, key, decl, byKey[key], byID)
 	}
 	optional := func(f catalogwire.Field[int]) *int {
 		if !f.Set || f.Null {

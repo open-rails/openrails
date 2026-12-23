@@ -48,6 +48,9 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			return err
 		}
 		now := s.now()
+		q := gen.New(tx)
+		var historyErr error
+		var overlaps catalogOverlaps
 
 		// A key names at most one non-archived row per product (prices_key_key),
 		// so the row holding it is archived first, never after. Same key with new
@@ -69,41 +72,96 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			return priceConflict(nil, product.Key, key, w)
 		}
 		if w.terms.metered != nil {
-			if err := s.checkMeteredPrice(ctx, gen.New(tx), tid.UUID(), w.terms.metered, req.Archived); err != nil {
+			if err := s.checkMeteredPrice(ctx, q, tid.UUID(), w.terms.metered, req.Archived); err != nil {
+				return err
+			}
+		}
+		if req.Archived && w.terms.metered != nil {
+			if st := s.catalog.before[priceObject(product.Key, key)]; st != nil &&
+				slices.ContainsFunc(st.schedule, func(window meteredWindow) bool { return window.id == priceID }) {
+				current, err := prices.GetByID(ctx, priceID)
+				if err != nil {
+					return err
+				}
+				archived := true
+				if err := s.editMeteredPrice(ctx, prices, current, UpdatePriceRequest{Archived: &archived}); err != nil {
+					return err
+				}
+				price, err = prices.GetByID(ctx, priceID)
 				return err
 			}
 		}
 		if !req.Archived {
 			if w.terms.metered != nil {
-				active, aErr := prices.ListActiveByKey(ctx, tid.UUID(), product.ID, key)
-				if aErr != nil {
-					return fmt.Errorf("resolve active holders of metered price key %q: %w", key, aErr)
-				}
-				if req.EffectiveFrom != nil {
-					// Scheduling a new effective-dated metered version closes any
-					// earlier open-ended version at T while keeping it non-archived
-					// so usage occurring before T still rates at the prior version.
-					for _, displaced := range active {
-						if displaced.ID == priceID {
-							continue
-						}
-						if displaced.EffectiveUntil == nil && (displaced.EffectiveFrom == nil || displaced.EffectiveFrom.Before(*req.EffectiveFrom)) {
-							if err := prices.SetEffectiveUntil(ctx, displaced.ID, req.EffectiveFrom); err != nil {
-								if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
-									return priceConflict(err, product.Key, key, w)
+				if !s.catalog.applying {
+					var before []meteredWindow
+					if st := s.catalog.before[priceObject(product.Key, key)]; st != nil {
+						before = st.schedule
+					}
+					next := meteredWindow{From: req.EffectiveFrom, Until: req.EffectiveUntil, Currency: req.Currency, Metered: w.terms.metered}
+					safe, fresh, err := s.meteredScheduleGuard(ctx, q, tid.UUID(), product.ID, key, before, []meteredWindow{next})
+					if err != nil {
+						return err
+					}
+					implicitStart := next.From == nil && next.Until == nil && !fresh
+					if implicitStart {
+						next.From = &safe
+						if len(before) > 0 {
+							last := before[len(before)-1]
+							if last.Until == nil && sameWindowIdentity(last, meteredWindow{From: last.From, Currency: next.Currency, Metered: next.Metered}) {
+								next.From = last.From
+							} else if store := s.catalogDatabase().EventStore(); store != nil && last.Until != nil && last.Until.Before(safe) && last.Until.After(s.now()) &&
+								last.Metered.Meter == next.Metered.Meter {
+								// A just-withdrawn offer can hand off at its existing end
+								// if no intake used the intervening gap under the same fence.
+								meter, err := q.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{MerchantID: tid.UUID(), MeterKey: next.Metered.Meter})
+								if err != nil {
+									return err
 								}
-								return fmt.Errorf("close displaced metered price %s for key %q: %w", displaced.ID, key, err)
+								eventType := meter.EventType
+								if eventType == "" {
+									eventType = next.Metered.Meter
+								}
+								used, err := store.UsageExistsBetween(ctx, eventType, *last.Until, safe)
+								if err != nil {
+									return err
+								}
+								if !used {
+									next.From = last.Until
+									safe = *last.Until
+								}
 							}
 						}
+						req.EffectiveFrom = next.From
+						w.terms.req = req
+						priceID = w.terms.id(product.ID, key)
+						existing, err := prices.FindByTerms(ctx, w.terms.row(key))
+						if err == nil {
+							priceID = existing.ID
+						} else if !errors.Is(err, pgx.ErrNoRows) {
+							return err
+						}
 					}
-				} else {
-					for _, displaced := range active {
-						if displaced.ID == priceID {
-							continue
+					next.id = priceID
+					after := meteredCreateWindows(before, next)
+					if implicitStart && next.From != nil && len(before) > 0 {
+						last := before[len(before)-1]
+						if last.Until != nil && last.Until.After(*next.From) && compareWindowStarts(last, next) < 0 {
+							after[len(before)-1].Until = next.From
 						}
-						if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
-							return fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, key, err)
+					}
+					if err := validateMeteredEdit(before, after, safe, true); err != nil {
+						return err
+					}
+					historyErr = validateMeteredEdit(before, after, safe, fresh)
+					if historyErr != nil {
+						overlaps, err = readCatalogOverlaps(ctx, q, tid.UUID(), true)
+						if err != nil {
+							return err
 						}
+					}
+					if err := writeMeteredBounds(ctx, prices, before, after); err != nil {
+						return err
 					}
 				}
 			} else {
@@ -139,14 +197,6 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			if existing.ProviderOwned != w.providerOwned {
 				return priceConflict(nil, product.Key, key, w)
 			}
-			if existing.Archived != req.Archived {
-				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
-					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
-						return priceConflict(err, product.Key, key, w)
-					}
-					return fmt.Errorf("reactivate price %s: %w", priceID, err)
-				}
-			}
 			if w.terms.metered != nil && !sameTimePtr(existing.EffectiveUntil, req.EffectiveUntil) {
 				if err := prices.SetEffectiveUntil(ctx, priceID, req.EffectiveUntil); err != nil {
 					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
@@ -155,6 +205,14 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 					return err
 				}
 				existing.EffectiveUntil = req.EffectiveUntil
+			}
+			if existing.Archived != req.Archived {
+				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
+					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
+						return priceConflict(err, product.Key, key, w)
+					}
+					return fmt.Errorf("reactivate price %s: %w", priceID, err)
+				}
 			}
 			if req.FixedPriceTerms != nil && !w.providerOwned && !slices.Equal(existing.SellVia, req.SellVia) {
 				if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
@@ -178,7 +236,12 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			}
 		}
 
-		return nil
+		if historyErr != nil {
+			if err := overlaps.refuseNew(ctx, q, tid.UUID()); err != nil {
+				return err
+			}
+		}
+		return historyErr
 	})
 	if err != nil {
 		return nil, err

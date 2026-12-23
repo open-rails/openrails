@@ -40,7 +40,7 @@ type batch struct {
 }
 
 // prepare reads what a batch's transaction needs first, each in one read:
-// its customers' keys and the currency of each event naming none. An event
+// its customers' keys. An event
 // with no id is given a UUIDv7, and one that did not decode from JSON is
 // refused early. A new
 // customer's accounts then open, and their postings queue, in a short
@@ -63,9 +63,6 @@ func (s Syncer) prepare(ctx context.Context, merchant uuid.UUID, stream uuid.UUI
 		}
 	}
 	if err := s.customers(ctx, merchant, b); err != nil {
-		return nil, err
-	}
-	if err := s.currencies(ctx, merchant, b); err != nil {
 		return nil, err
 	}
 	if stream != uuid.Nil && mayBeForgotten(stream, s.Now()) {
@@ -122,7 +119,7 @@ func (s Syncer) customers(ctx context.Context, merchant uuid.UUID, b *batch) err
 // currencies gives each event naming no currency the one the merchant's
 // metered prices price its event type in, every type read at once; with none
 // or several, or a price in any money currency, the event is refused early.
-func (s Syncer) currencies(ctx context.Context, merchant uuid.UUID, b *batch) error {
+func inferUsageCurrencies(ctx context.Context, q *gen.Queries, merchant uuid.UUID, b *batch, asOf time.Time) error {
 	var types []string
 	for i, u := range b.events {
 		if b.early[i] == nil && u.Currency == "" && u.EventType != "" && !slices.Contains(types, u.EventType) {
@@ -132,19 +129,33 @@ func (s Syncer) currencies(ctx context.Context, merchant uuid.UUID, b *batch) er
 	if len(types) == 0 {
 		return nil
 	}
-	rows, err := s.DB.Gen(ctx).ListEventTypeCurrencies(ctx, gen.ListEventTypeCurrenciesParams{MerchantID: merchant, EventTypes: types})
+	var fence []string
+	for i, u := range b.events {
+		eventType := strings.TrimSpace(u.EventType)
+		if b.early[i] == nil && eventType != "" && !slices.Contains(fence, eventType) {
+			fence = append(fence, eventType)
+		}
+	}
+	if err := q.ShareUsageEventTypes(ctx, gen.ShareUsageEventTypesParams{MerchantID: merchant, EventTypes: fence}); err != nil {
+		return err
+	}
+	rows, err := q.ListEventTypeCurrencies(ctx, gen.ListEventTypeCurrenciesParams{MerchantID: merchant, EventTypes: types})
 	if err != nil {
 		return err
 	}
-	priced := map[string][]*string{}
+	priced := map[string][]gen.ListEventTypeCurrenciesRow{}
 	for _, r := range rows {
-		priced[r.EventType] = append(priced[r.EventType], r.Currency)
+		priced[r.EventType] = append(priced[r.EventType], r)
 	}
 	for i, u := range b.events {
 		if b.early[i] != nil || u.Currency != "" {
 			continue
 		}
-		switch in := priced[u.EventType]; {
+		at := u.Timestamp
+		if at.IsZero() {
+			at = asOf
+		}
+		switch in := eventCurrencies(priced[u.EventType], u.CustomerID.UUID(), at.Truncate(time.Microsecond), asOf); {
 		case u.EventType == "":
 		case len(in) == 1 && in[0] != nil:
 			b.events[i].Currency = catalog.Currency(*in[0])
@@ -157,6 +168,27 @@ func (s Syncer) currencies(ctx context.Context, merchant uuid.UUID, b *batch) er
 		}
 	}
 	return nil
+}
+
+func eventCurrencies(rows []gen.ListEventTypeCurrenciesRow, customer uuid.UUID, at, asOf time.Time) []*string {
+	var out []*string
+	for _, row := range rows {
+		if row.EffectiveFrom != nil && at.Before(*row.EffectiveFrom) ||
+			row.EffectiveUntil != nil && !at.Before(*row.EffectiveUntil) {
+			continue
+		}
+		if row.CustomerID != nil && (*row.CustomerID != customer ||
+			row.RecordedAt != nil && asOf.Before(*row.RecordedAt) ||
+			row.SupersededAt != nil && !asOf.Before(*row.SupersededAt)) {
+			continue
+		}
+		if !slices.ContainsFunc(out, func(c *string) bool {
+			return c == nil && row.Currency == nil || c != nil && row.Currency != nil && *c == *row.Currency
+		}) {
+			out = append(out, row.Currency)
+		}
+	}
+	return out
 }
 
 // openAccounts opens, in a short transaction, the accounts of the batch's
@@ -172,7 +204,7 @@ func (s Syncer) openAccounts(ctx context.Context, merchant uuid.UUID, b *batch) 
 	units := s.Ledger.UsageCurrencies()
 	var items []ledger.UsageItem
 	for i, u := range b.events {
-		if b.early[i] != nil {
+		if b.early[i] != nil || u.Currency == "" {
 			continue
 		}
 		item, err := check.usageItem(u)
@@ -276,6 +308,10 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 			return err
 		}
 		r.settled.SetStored(stored)
+	}
+	// Infer currency under the same fence as the rating snapshot.
+	if err := inferUsageCurrencies(r.ctx, r.q, r.merchant, r.b, r.now); err != nil {
+		return err
 	}
 	stored := r.settled.Stored()
 	var copies []eventstore.UsageEvent

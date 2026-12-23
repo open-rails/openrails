@@ -82,6 +82,18 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 	if referenced {
 		return ErrProductInUse
 	}
+	for _, st := range s.catalog.before {
+		if st.productID != productID || len(st.schedule) == 0 {
+			continue
+		}
+		safe, _, err := s.meteredScheduleGuard(ctx, q, mid.UUID(), productID, "", st.schedule, nil)
+		if err != nil {
+			return err
+		}
+		if err := validateMeteredEdit(st.schedule, nil, safe, false); err != nil {
+			return ErrProductInUse
+		}
+	}
 	if err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID}); err != nil {
 		return err
 	}

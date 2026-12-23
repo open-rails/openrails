@@ -575,8 +575,9 @@ func TestUsageStore(t *testing.T) {
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, walletInput(customer, "old-card", 2))
 			params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
-			_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
+			price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 			require.NoError(t, err)
+			w.clock.advanceTo(*price.EffectiveFrom)
 			settleUsage(t, w.alpha, stream, walletInput(customer, "new-card", 1))
 			fleet := quietFleet(t, w)
 			used := w.clock.Now()
@@ -997,10 +998,10 @@ products:
 		// A live stream refuses the archive: this one closes.
 		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: newStream(), Close: true, Events: []billing.UsageEvent{walletInput(customer, "archived", 3)}})
 		walletBalance(t, source.alpha, customer, 700, 300, 1000)
-		archived, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
+		withdrawn, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
 		require.NoError(t, err)
-		require.Greater(t, archived.Revision, initial.Revision)
+		require.Greater(t, withdrawn.Revision, initial.Revision)
 		archive := archiveBytes(t, source.alpha)
 
 		_, refused := archiveTarget(t, source, withoutEventStore)
@@ -1063,22 +1064,30 @@ products:
 
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		restored, err := invoke[*billing.Price](t.Context(), client, "GetPrice", archived.ID)
+		restored, err := invoke[*billing.Price](t.Context(), client, "GetPrice", withdrawn.ID)
 		require.NoError(t, err)
-		require.Equal(t, archived.Revision, restored.Revision)
-		require.True(t, restored.Archived)
-		require.Equal(t, archived.Metered, restored.Metered)
+		require.Equal(t, withdrawn.Revision, restored.Revision)
+		require.False(t, restored.Archived)
+		require.NotNil(t, withdrawn.EffectiveUntil)
+		require.NotNil(t, restored.EffectiveUntil)
+		sameInstant(t, *withdrawn.EffectiveUntil, *restored.EffectiveUntil)
+		require.Equal(t, withdrawn.Metered, restored.Metered)
 		restoredFixed, err := invoke[*billing.Price](t.Context(), client, "GetPrice", fixed.ID)
 		require.NoError(t, err)
 		require.Equal(t, fixed.FixedPriceTerms, restoredFixed.FixedPriceTerms)
-		// The restored key keeps its revision: an edit read before the archive
-		// is stale.
-		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
-			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
+		// The restored key keeps its revision for the next prospective version.
+		start := target.clock.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+		next := billing.CreatePriceParams{
+			ProductID: restored.ProductID, Key: restored.Key, Kind: restored.Kind, Currency: restored.Currency,
+			Metered: restored.Metered, EffectiveFrom: &start, ExpectedRevision: &initial.Revision,
+		}
+		_, err = client.Catalog().CreatePrice(t.Context(), next)
 		require.ErrorIs(t, err, billing.ErrConflict)
-		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
-			Archived: catalog.Value(false), ExpectedRevision: &restored.Revision})
+		next.ExpectedRevision = &restored.Revision
+		successor, err := client.Catalog().CreatePrice(t.Context(), next)
 		require.NoError(t, err)
+		require.NotEqual(t, restored.ID, successor.ID)
+		sameInstant(t, start, *successor.EffectiveFrom)
 		walletBalance(t, client, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, target, events))
 		// The destination reads the usage the source does, and still does once

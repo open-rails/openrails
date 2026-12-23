@@ -209,11 +209,11 @@ FROM (
 ORDER BY w.customer_id, w.product_id, w.starts_at;
 
 -- name: ListEventTypeCurrencies :many
--- The currencies the merchant's metered prices and customer price overrides
--- price each event type in, in one read: a usage event naming no currency
--- takes the one its type is priced in. A null currency is a price in any money
--- currency.
-SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency
+-- Candidate currencies and their effective and assertion windows. A null
+-- currency is a price in any money currency.
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency,
+       price.effective_from, price.effective_until, NULL::uuid AS customer_id,
+       NULL::timestamptz AS recorded_at, NULL::timestamptz AS superseded_at
 FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
@@ -221,11 +221,11 @@ JOIN billing.prices price
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[])
 UNION
-SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency,
+       ov.effective_from, ov.effective_until, ov.customer_id, ov.created_at, ov.superseded_at
 FROM billing.catalog_meters cm
 JOIN billing.customer_price_overrides ov
   ON ov.merchant_id = cm.merchant_id AND ov.meter_key = cm.key
- AND ov.superseded_at IS NULL
 WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[]);
 
