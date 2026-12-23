@@ -718,7 +718,13 @@ jobs:
         timeout-minutes: 12
         run: |
           get_browser() { timeout 300 pnpm --dir web/billing-ui exec playwright install --with-deps chromium; }
-          get_browser || { echo "::warning::the browser install stalled; trying again"; get_browser; }
+          get_browser || {
+            echo "::warning::the browser install stalled; trying again"
+            # The timed-out try's apt-get outlives it and holds the dpkg lock.
+            sudo pkill -x apt-get || true
+            sudo dpkg --configure -a || true
+            get_browser
+          }
       - uses: ./.github/actions/critical-binaries
         with:
           step: wait
