@@ -520,7 +520,7 @@ func (s Syncer) ApplyBackfill(
 
 		var allStaged []eventstore.UsageEvent
 		for _, d := range diffs {
-			if d.AppliedAt != nil {
+			if d.AppliedAt != nil || d.Resolution == string(billing.UsageBackfillDiffInsufficientDetail) {
 				continue
 			}
 			targetInv, err := q.LockInvoice(ctx, gen.LockInvoiceParams{
@@ -1212,31 +1212,80 @@ func (s Syncer) createBackfillPreviewSync(
 			pEnd := inv.PeriodEndsAt.UTC()
 			custID := billing.CustomerID(inv.CustomerID)
 
-			rawEvents, err := store.ListPeriodUsageEvents(mctx, custID, inv.Currency, pStart)
-			if err != nil {
-				return err
-			}
-			var rolledUp []eventstore.PeriodUsage
-			if len(rawEvents) == 0 {
-				rolledUp, err = store.UsagePeriods(mctx, []billing.CustomerID{custID}, inv.Currency, pStart)
-				if err != nil {
-					return err
-				}
-			}
-
-			expectedAmount, expectedLines, err := ledgerSvc.ReRatePeriodEvents(
-				ctx, q, merchantID, inv.CustomerID, inv.Currency, pStart, pEnd, rawEvents, rolledUp, bucket.stagedEvents,
-			)
-			if err != nil {
-				return err
-			}
-
 			billedLines, err := q.ListUsageInvoiceMeteredLines(ctx, gen.ListUsageInvoiceMeteredLinesParams{
 				MerchantID: merchantID,
 				InvoiceID:  inv.ID,
 			})
 			if err != nil {
 				return err
+			}
+			rawEvents, err := store.ListPeriodUsageEvents(mctx, custID, inv.Currency, pStart)
+			if err != nil {
+				return err
+			}
+
+			var rolledUp []eventstore.PeriodUsage
+			insufficientDetail := false
+			if len(rawEvents) == 0 {
+				// A statement cut can separate the statement start from the
+				// pricing periods on its lines. Check those periods before
+				// treating the statement as entirely rolled up.
+				seen := map[time.Time]bool{pStart: true}
+				for _, line := range billedLines {
+					if line.MeteredQuantity == nil {
+						continue
+					}
+					period := line.PeriodStartsAt.UTC()
+					if seen[period] {
+						continue
+					}
+					seen[period] = true
+					detail, err := store.ListPeriodUsageEvents(mctx, custID, inv.Currency, period)
+					if err != nil {
+						return err
+					}
+					if slices.ContainsFunc(detail, func(ev eventstore.UsageEvent) bool {
+						return !ev.OccurredAt.Before(pStart) && ev.OccurredAt.Before(pEnd)
+					}) {
+						insufficientDetail = true
+						break
+					}
+				}
+				if !insufficientDetail {
+					rolledUp, err = store.UsagePeriods(mctx, []billing.CustomerID{custID}, inv.Currency, pStart)
+					if err != nil {
+						return err
+					}
+				}
+			} else {
+				coverageEnd := pEnd
+				if bucket := pEnd.Truncate(eventstore.HistoryBucket); bucket.Before(pEnd) && bucket.Before(now.Add(-store.EventsKept())) {
+					// An old cut inside a history bucket needs the whole
+					// bucket's detail to establish coverage through the cut.
+					coverageEnd = bucket.Add(eventstore.HistoryBucket)
+				}
+				history, err := store.UsageBefore(mctx, custID, inv.Currency, pStart, coverageEnd)
+				if err != nil {
+					return err
+				}
+				insufficientDetail = !ledger.BackfillDetailCovers(pStart, pEnd, coverageEnd, rawEvents, history, billedLines)
+				rawEvents = slices.DeleteFunc(rawEvents, func(ev eventstore.UsageEvent) bool {
+					return !ev.OccurredAt.Before(pEnd)
+				})
+			}
+
+			var expectedAmount int64
+			var expectedLines []ledger.BackfillRatedLine
+			staged := bucket.stagedEvents
+			if insufficientDetail {
+				staged = nil
+			} else {
+				expectedAmount, expectedLines, err = ledgerSvc.ReRatePeriodEvents(
+					ctx, q, merchantID, inv.CustomerID, inv.Currency, pStart, pEnd, rawEvents, rolledUp, staged,
+				)
+				if err != nil {
+					return err
+				}
 			}
 			diffLines, baseBilled, err := buildDiffLines(ctx, q, merchantID, billedLines, expectedLines)
 			if err != nil {
@@ -1252,12 +1301,17 @@ func (s Syncer) createBackfillPreviewSync(
 			billedAmount := baseBilled + priorApplied
 			diffAmount := expectedAmount - billedAmount
 			resolution := ClassifyBackfillDiffResolution(diffAmount)
+			if insufficientDetail {
+				resolution = billing.UsageBackfillDiffInsufficientDetail
+				expectedAmount = billedAmount
+				diffAmount = 0
+				diffLines = []BackfillDiffLineStored{}
+			}
 
 			linesJSON, err := json.Marshal(diffLines)
 			if err != nil {
 				return err
 			}
-			staged := bucket.stagedEvents
 			if staged == nil {
 				staged = []eventstore.UsageEvent{}
 			}

@@ -23,6 +23,7 @@ func TestBackfillAndHybridInvoices(t *testing.T) {
 	t.Run("OR-J24-S259/closed-period-backfill-positive-diff-adjustment-invoice-and-staged-events", closedPeriodBackfillPositiveDiffAndStagedEvents)
 	t.Run("OR-J24-S260/consolidated-hybrid-invoice-subscription-usage-marc-scoped-credits-and-zero-usage", consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage)
 	t.Run("OR-J24-S262/closed-period-backfill-refuses-stale-confirmation", closedPeriodBackfillRefusesStaleConfirmation)
+	t.Run("OR-J24-S263/closed-period-backfill-refuses-partial-detail", closedPeriodBackfillRefusesPartialDetail)
 }
 
 func wrongSHA256Hex(actual string) string {
@@ -741,4 +742,76 @@ func consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage(t *testing.T) {
 	require.Equal(t, billing.CommitInstallmentCompleted, marc.Installments[1].Status)
 
 	booksAudited(t, a.world)
+}
+
+func closedPeriodBackfillRefusesPartialDetail(t *testing.T) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	start := w.clock.Now().UTC()
+	end := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+
+	usageMeter(t, w.alpha, 1_000_000)
+	customer := billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+
+	early := usageInput(customer, "early-90", 90)
+	early.Timestamp = start
+	require.Empty(t, createEvents(t, w.alpha, early).Refused)
+	w.clock.advanceTo(end.Add(-time.Hour))
+	late := usageInput(customer, "late-10", 10)
+	late.Timestamp = w.clock.Now().UTC()
+	require.Empty(t, createEvents(t, w.alpha, late).Refused)
+
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 1)
+	invoice := invoices[0]
+	require.Equal(t, decUSD(100_000_000), invoice.Total)
+
+	params := billing.CreateUsageBackfillParams{
+		Reason:           "check the billed usage against retained detail",
+		ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+		WindowFrom:       &invoice.Usage.PeriodStartsAt,
+		WindowTo:         &invoice.Usage.PeriodEndsAt,
+		CustomerIDs:      []billing.CustomerID{customer},
+	}
+	full, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, full.Diffs, 1)
+	require.Equal(t, billing.UsageBackfillDiffNone, full.Diffs[0].Resolution)
+	require.Equal(t, invoice.Total, full.Diffs[0].ExpectedAmount)
+
+	ageUsage(t, w, "1", 10*time.Minute)
+	rollUp(t, w)
+
+	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE merchant_id = {m} AND id = 'early-90' SETTINGS mutations_sync = 2")
+	partial, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, partial.Diffs, 1)
+	diff := partial.Diffs[0]
+	require.Equal(t, invoice.ID, diff.TargetInvoiceID)
+	require.Equal(t, invoice.Total, diff.BilledAmount)
+	require.Equal(t, decUSD(0), diff.DiffAmount, "partial detail proposed %s with resolution %s", diff.DiffAmount, diff.Resolution)
+	require.Equal(t, billing.UsageBackfillDiffInsufficientDetail, diff.Resolution)
+	require.Empty(t, diff.Lines)
+	require.NotNil(t, partial.DiffDigest)
+	applied, err := w.alpha.Usage().ApplyBackfill(ctx, partial.ID, billing.ApplyUsageBackfillParams{
+		ExpectedDiffDigest: *partial.DiffDigest,
+	}, openrails.WithIdempotencyKey("confirm-partial-detail"))
+	require.NoError(t, err)
+	require.Len(t, applied.Diffs, 1)
+	require.Nil(t, applied.Diffs[0].AppliedAt)
+	require.Nil(t, applied.Diffs[0].CreditNoteID)
+	require.Nil(t, applied.Diffs[0].AdjustmentInvoiceID)
+	require.Empty(t, collect(t, w.alpha.CreditNotes().List(ctx, billing.CreditNoteListParams{InvoiceID: invoice.ID})))
+
+	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE merchant_id = {m} AND id = 'late-10' SETTINGS mutations_sync = 2")
+	rolledUp, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, rolledUp.Diffs, 1)
+	require.Equal(t, billing.UsageBackfillDiffNone, rolledUp.Diffs[0].Resolution)
+	require.Equal(t, invoice.Total, rolledUp.Diffs[0].ExpectedAmount)
 }

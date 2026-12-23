@@ -46986,6 +46986,7 @@
             "enum": [
               "adjustment_invoice",
               "credit_note",
+              "insufficient_detail",
               "none"
             ]
           },

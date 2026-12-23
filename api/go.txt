@@ -1197,6 +1197,7 @@ pkg openrails/billing, const UsageBackfillClosedPeriodRefuse UsageBackfillClosed
 pkg openrails/billing, const UsageBackfillCompleted UsageBackfillStatus = "completed"
 pkg openrails/billing, const UsageBackfillDiffAdjustmentInvoice UsageBackfillDiffResolution = "adjustment_invoice"
 pkg openrails/billing, const UsageBackfillDiffCreditNote UsageBackfillDiffResolution = "credit_note"
+pkg openrails/billing, const UsageBackfillDiffInsufficientDetail UsageBackfillDiffResolution = "insufficient_detail"
 pkg openrails/billing, const UsageBackfillDiffNone UsageBackfillDiffResolution = "none"
 pkg openrails/billing, const UsageBackfillDiscarded UsageBackfillStatus = "discarded"
 pkg openrails/billing, const UsageBackfillFailed UsageBackfillStatus = "failed"

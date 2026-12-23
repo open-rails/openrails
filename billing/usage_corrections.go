@@ -113,14 +113,16 @@ const (
 	UsageBackfillClosedPeriodPreview UsageBackfillClosedPeriodMode = "preview"
 )
 
-// UsageBackfillDiffResolution is the financial settlement artifact for a
-// closed-period backfill diff.
+// UsageBackfillDiffResolution is the outcome of a closed-period preview.
 type UsageBackfillDiffResolution string
 
 const (
 	UsageBackfillDiffNone              UsageBackfillDiffResolution = "none"
 	UsageBackfillDiffCreditNote        UsageBackfillDiffResolution = "credit_note"
 	UsageBackfillDiffAdjustmentInvoice UsageBackfillDiffResolution = "adjustment_invoice"
+
+	// UsageBackfillDiffInsufficientDetail leaves the statement unpriced.
+	UsageBackfillDiffInsufficientDetail UsageBackfillDiffResolution = "insufficient_detail"
 )
 
 // UsageEventSnapshot captures the active state of a usage event immediately
@@ -216,7 +218,8 @@ type UsageBackfillDiffLine struct {
 }
 
 // UsageBackfillDiff is one deterministic closed-period expected-vs-billed diff
-// computed for an immutable issued usage invoice.
+// computed for an immutable issued usage invoice. If the period has
+// insufficient detail, ExpectedAmount equals BilledAmount and Lines is empty.
 type UsageBackfillDiff struct {
 	ID                  UsageBackfillDiffID         `json:"id"`
 	CustomerID          CustomerID                  `json:"customer_id"`
