@@ -182,31 +182,18 @@ SELECT count(*) FROM (
 
 -- name: ListCustomers :many
 -- Identified customers (signed in or with a recorded contact) first, then
--- newest first. Keyset pagination derives the cursor's rank from after_id so
--- pagination.TimeID stays valid without changing cursor shape.
-SELECT c.* FROM billing.customers c
+-- newest first. Resume from the rank emitted with the cursor.
+SELECT sqlc.embed(c), r.identified::boolean AS identified FROM billing.customers c
 LEFT JOIN billing.customer_contacts cc
   ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
-LEFT JOIN billing.customers ac
-  ON ac.merchant_id = c.merchant_id AND ac.id = sqlc.narg(after_id)::uuid
-LEFT JOIN billing.customer_contacts acc
-  ON acc.merchant_id = c.merchant_id AND acc.customer_id = sqlc.narg(after_id)::uuid
+CROSS JOIN LATERAL (SELECT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) AS identified) r
 WHERE c.merchant_id = sqlc.arg(merchant_id)
   AND (
     sqlc.narg(after_at)::timestamptz IS NULL
-    OR (
-      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-      AND (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid)
-    )
-    OR (
-      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-    )
+    OR (r.identified, c.created_at, c.id) <
+       (sqlc.narg(after_identified)::boolean, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid)
   )
-ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
-         c.created_at DESC,
-         c.id DESC
+ORDER BY r.identified DESC, c.created_at DESC, c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListMemberCustomers :many
@@ -215,6 +202,7 @@ LIMIT sqlc.arg(row_limit)::int;
 WITH params AS (
     SELECT sqlc.arg(merchant_id)::uuid AS merchant_id,
            sqlc.narg(after_at)::timestamptz AS after_at,
+           sqlc.narg(after_identified)::boolean AS after_identified,
            sqlc.narg(after_id)::uuid AS after_id,
            sqlc.arg(at)::timestamptz AS at,
            sqlc.arg(suspend_during_dunning)::boolean AS suspend_during_dunning,
@@ -225,26 +213,15 @@ SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at,
        c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts,
        c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at,
        c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value,
-       c.tax_exempt, c.default_address_id, c.limits, c.erased_at
+       c.tax_exempt, c.default_address_id, c.limits, c.erased_at,
+       (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)::boolean AS identified
 FROM params p
 JOIN billing.customers c ON c.merchant_id = p.merchant_id
 LEFT JOIN billing.customer_contacts cc
   ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
-LEFT JOIN billing.customers ac
-  ON ac.merchant_id = c.merchant_id AND ac.id = p.after_id
-LEFT JOIN billing.customer_contacts acc
-  ON acc.merchant_id = c.merchant_id AND acc.customer_id = p.after_id
 WHERE (
     p.after_at IS NULL
-    OR (
-      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-      AND (c.created_at, c.id) < (p.after_at, p.after_id)
-    )
-    OR (
-      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-    )
+    OR ((c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL), c.created_at, c.id) < (p.after_identified, p.after_at, p.after_id)
   )
   AND (EXISTS (
     SELECT 1 FROM billing.product_access pa
@@ -344,7 +321,7 @@ WHERE (
                AND ls.line_start >= s.ended_at)
       AND ls.line_start <= p.at AND ef.eff_end > p.at AND ls.line_start < ef.eff_end
   ))
-ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+ORDER BY identified DESC,
          c.created_at DESC,
          c.id DESC
 LIMIT sqlc.arg(row_limit)::int;

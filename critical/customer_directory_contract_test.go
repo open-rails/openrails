@@ -240,6 +240,77 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, "search", deref(refused.Param))
 		require.Contains(t, refused.Message, "narrow the search")
 	})
+	t.Run("OR-J07-S35/list-cursors-keep-the-emitted-rank-after-contact-loss", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		second := keptCustomer(t, a, "next-page")
+		first := keptCustomer(t, a, "first-page")
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "directory-paging", DisplayName: "Directory paging", Entitlements: []string{"directory:paging"},
+		})
+		require.NoError(t, err)
+		_, err = a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{
+			{CustomerID: first, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp},
+			{CustomerID: second, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp},
+		}, openrails.WithIdempotencyKey("directory-paging"))
+		require.NoError(t, err)
+
+		cursors := make(map[bool]string)
+		for _, members := range []bool{false, true} {
+			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alphaRemote, "ListCustomers", billing.CustomerListParams{
+				Members: members, PageRequest: billing.PageRequest{Limit: 1},
+			})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			require.Equal(t, first, page.Items[0].ID)
+			require.NotEmpty(t, page.Next)
+			cursors[members] = page.Next
+		}
+
+		contacts := pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+contacts+" SET email = NULL, user_name = NULL, display_name = NULL WHERE merchant_id = $1 AND customer_id = $2",
+			a.alpha.MerchantID().UUID(), first.UUID())
+		require.NoError(t, err)
+		for _, members := range []bool{false, true} {
+			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alphaRemote, "ListCustomers", billing.CustomerListParams{
+				Members: members, PageRequest: billing.PageRequest{Limit: 1, Cursor: cursors[members]},
+			})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1, "members %t", members)
+			require.Equal(t, second, page.Items[0].ID, "members %t", members)
+		}
+	})
+	t.Run("OR-J07-S36/large-search-matches-the-authoritative-contact", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		const query = "asserted-contact@directory.invalid"
+		var asserted billing.CustomerToken
+		w.command(t, map[string]string{"Op": "customer-token", "Merchant": "alpha", "ID": w.AliceID, "Email": query}, &asserted)
+		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		search := func() []billing.Customer {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{
+				Search: query, PageRequest: billing.PageRequest{Limit: 1},
+			})
+			require.NoError(t, err)
+			return page.Items
+		}
+		found := search()
+		require.Len(t, found, 1)
+		require.Equal(t, alice, found[0].ID)
+
+		var native struct{ Value string }
+		w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": "alpha", "Account": "alice"}, &native)
+		status, raw = w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, search(), "small directory search")
+
+		customers := pgx.Identifier{w.schema, "customers"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+customers+" (merchant_id) SELECT $1::uuid FROM generate_series(1, 5001)", w.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		require.Empty(t, search(), "large directory search")
+	})
 	t.Run("OR-J07-S12/a-customer-tokens-verified-email-is-its-kept-contact-and-its-receipts-address", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {

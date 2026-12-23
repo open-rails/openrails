@@ -100,7 +100,7 @@ type ready struct {
 type command struct {
 	Op, Merchant, Account, Nonce string
 	Scopes, Permissions          []string
-	ID                           string
+	ID, Email                    string
 	Body                         json.RawMessage
 	reply                        chan answer
 }
@@ -538,7 +538,7 @@ func TestServerFixture(t *testing.T) {
 			case "customer-token":
 				id, err := billing.ParseCustomerID(cmd.ID)
 				require.NoError(t, err)
-				token, err := clients[cmd.Merchant].Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: id})
+				token, err := clients[cmd.Merchant].Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: id, Email: cmd.Email, EmailVerified: cmd.Email != ""})
 				require.NoError(t, err)
 				result.Result = token
 			case "soft-delete":
