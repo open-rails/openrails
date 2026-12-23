@@ -918,9 +918,17 @@ func TestMerchantConsoleActions(t *testing.T) {
 		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		opener := consoleStaff(t, a, "console-opener", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		for _, id := range users {
+		for i, id := range users {
 			status, raw := a.request(t, http.MethodDelete, "/v1/customers/"+id.String(), opener, nil)
-			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.CustomerErasureResult
+			require.NoError(t, json.Unmarshal(raw, &result), string(raw))
+			if i == 0 {
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Equal(t, billing.CustomerErasureCommitted, result.State)
+			} else {
+				require.Equal(t, http.StatusAccepted, status, string(raw), "the second erasure waits under the hold")
+				require.Equal(t, billing.CustomerErasureHeld, result.State)
+			}
 		}
 		state := func(target billing.CustomerID) string {
 			t.Helper()
