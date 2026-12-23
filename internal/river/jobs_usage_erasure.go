@@ -14,7 +14,6 @@ import (
 )
 
 // UsageErasureWorker erases a customer's personal data from the event store.
-// Without a store there is none.
 type UsageErasureWorker struct {
 	WorkerDefaults[erasure.UsageArgs]
 	DB *db.DB
@@ -25,7 +24,8 @@ func (UsageErasureWorker) Kind() string { return erasure.KindUsage }
 func (w UsageErasureWorker) Work(ctx context.Context, job *river.Job[erasure.UsageArgs]) error {
 	store := w.DB.EventStore()
 	if store == nil {
-		return nil
+		// Detached: the scrub waits for the store to be attached again.
+		return river.JobSnooze(time.Hour)
 	}
 	if errors.Is(store.Availability(), eventstore.ErrUnavailable) {
 		return river.JobSnooze(30 * time.Second)

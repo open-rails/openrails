@@ -45,6 +45,27 @@ SELECT * FROM billing.usage_backfill_jobs
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid;
 
+-- name: EraseUsageBackfillPreviewRefusalDetails :exec
+-- Preview refusals have no customer ID, and diagnostics can echo event data.
+WITH jobs AS (
+    SELECT merchant_id, id
+    FROM billing.usage_backfill_jobs
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND closed_period_mode = 'preview'
+      AND refused_details @? '$[*].error ? (@.message != @.code || exists (@.param) || exists (@.metadata))'
+    ORDER BY id
+    FOR UPDATE
+)
+UPDATE billing.usage_backfill_jobs j
+SET refused_details = (
+    SELECT jsonb_agg(refusal || jsonb_build_object('error', jsonb_build_object(
+        'type', refusal->'error'->'type', 'code', refusal->'error'->'code', 'message', refusal->'error'->'code'
+    )) ORDER BY position)
+    FROM jsonb_array_elements(j.refused_details) WITH ORDINALITY AS r(refusal, position)
+)
+FROM jobs
+WHERE j.merchant_id = jobs.merchant_id AND j.id = jobs.id;
+
 -- name: GetUsageBackfillJobForUpdate :one
 SELECT * FROM billing.usage_backfill_jobs
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -158,6 +179,16 @@ SELECT * FROM billing.usage_backfill_diffs
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND backfill_id = sqlc.arg(backfill_id)::uuid
 ORDER BY customer_id, currency, period_starts_at, id;
+
+-- name: EraseCustomerUsageBackfillDiffs :exec
+UPDATE billing.usage_backfill_diffs
+SET staged_events = (
+    SELECT jsonb_agg(event - ARRAY['Invoker', 'Properties'] ORDER BY position)
+    FROM jsonb_array_elements(staged_events) WITH ORDINALITY AS e(event, position)
+)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND staged_events @? '$[*] ? (exists (@.Invoker) || exists (@.Properties))';
 
 -- name: ListUsageBackfillDiffsForUpdate :many
 SELECT * FROM billing.usage_backfill_diffs
