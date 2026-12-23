@@ -153,7 +153,7 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 	if deliveryErr != nil && !invalid && job.Attempt < job.MaxAttempts {
 		return deliveryErr
 	}
-	finished := time.Now() //openrails:clock River schedules on its own wall clock
+	finished := time.Now()
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		if err := q.LockEventLogStream(ctx, mid.UUID()); err != nil {
