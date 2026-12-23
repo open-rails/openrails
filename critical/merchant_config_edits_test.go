@@ -834,6 +834,43 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Contains(t, string(raw), `"deleted":true`)
 		})
 
+		t.Run("routing selectors must name a PSP or rail and protect named PSPs", func(t *testing.T) {
+			a, _ := vaultNMIWorld(t)
+			input := nmiAccount("primary", "critical-primary")
+			delete(input.Credentials, "webhook_signing_secret")
+			psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", input)
+			require.NoError(t, err)
+			setRouting := func(rules ...billing.PSPRoutingRule) (int, []byte) {
+				return a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"psp_routing": rules})
+			}
+			status, raw := setRouting(prefer("primray"))
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Contains(t, string(raw), `"code":"invalid_param"`)
+			require.Contains(t, string(raw), "settings.psp_routing[0].prefer[0]")
+			require.Contains(t, string(raw), "primray")
+
+			status, raw = setRouting(prefer(" PRIMARY ", "stripe"))
+			require.Equal(t, http.StatusOK, status, string(raw))
+			path := "/v1/psps/" + psp.ID.String()
+			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Contains(t, string(raw), `"code":"resource_conflict"`)
+			require.Contains(t, string(raw), "referenced by psp_routing[0].prefer;")
+			require.Equal(t, psp.Revision, vaultVersion(t, a, "psps/"+psp.Key))
+
+			status, raw = setRouting(prefer("nmi"))
+			require.Equal(t, http.StatusOK, status, string(raw))
+			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			recreated, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", input)
+			require.NoError(t, err)
+			require.Equal(t, psp.ID, recreated.ID)
+			require.EqualValues(t, 1, recreated.Revision)
+			repeated, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", input)
+			require.NoError(t, err)
+			require.Equal(t, recreated.Revision, repeated.Revision)
+		})
+
 		t.Run("a referenced checkout PSP cannot be deleted", func(t *testing.T) {
 			a, _ := vaultNMIWorld(t)
 			primary := takingPSP(t, a.alphaRemote, nmiAccount("primary", "critical-primary"))
