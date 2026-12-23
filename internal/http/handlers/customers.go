@@ -65,11 +65,16 @@ func DeleteCustomer(r *httprequest.Request) {
 	if !r.BindOptionalJSON(&params) {
 		return
 	}
-	if err := svc.DeleteCustomer(r.Request.Context(), customer, params); err != nil {
+	result, err := svc.DeleteCustomer(r.Request.Context(), customer, params)
+	if err != nil {
 		writeRefusal(r, err, "customer deletion failed")
 		return
 	}
-	r.SuccessJSON(billing.DeleteResult{ID: customer.String(), Deleted: true})
+	if result.State == billing.CustomerErasureHeld {
+		r.JSON(http.StatusAccepted, result)
+		return
+	}
+	r.SuccessJSON(result)
 }
 
 // CreateCustomer ensures one customer exists and returns the customer record.

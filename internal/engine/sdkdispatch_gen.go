@@ -808,10 +808,7 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		if err := s.DeleteCustomer(ctx, id, p); err != nil {
-			return nil, err
-		}
-		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
+		return s.DeleteCustomer(ctx, id, p)
 	},
 	"GET /v1/customers/{customer_id}/addresses": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseCustomerID(req.Args[0])

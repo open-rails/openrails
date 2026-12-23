@@ -674,6 +674,48 @@ products:
 		booksAudited(t, w)
 	})
 
+	t.Run("OR-J24-S264/queued-erasure-preserves-raw-events-for-a-reused-key", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		old, next := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		const key = "reusable"
+		setKey := func(customer billing.CustomerID) {
+			t.Helper()
+			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Key: catalog.Value(key)})
+			require.NoError(t, err)
+		}
+		ingest := func(id string) {
+			t.Helper()
+			result, err := w.alpha.Usage().IngestRaw(t.Context(), billing.IngestRawUsageParams{
+				Events: []billing.RawUsageEvent{{ID: id, Source: "web", CustomerKey: key, EventType: "usage",
+					Timestamp: w.clock.Now().Add(-time.Minute), Invoker: id, Properties: billing.UsageProperties{"tokens": 1}}},
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, result.Accepted)
+		}
+		setKey(old)
+		ingest("old-owner")
+		_, err := w.alpha.Customers().Delete(t.Context(), old)
+		require.NoError(t, err)
+		setKey(next)
+		ingest("new-owner")
+
+		quietFleet(t, w)
+		read := func(id string) (key, invoker string, erased uint8) {
+			t.Helper()
+			require.NoError(t, w.deps.ClickHouse.QueryRow(t.Context(), "SELECT customer_key, invoker, erased FROM `"+
+				w.schema+"`.raw_usage_events FINAL WHERE merchant_id = ? AND id = ?", w.alpha.MerchantID().UUID(), id).Scan(&key, &invoker, &erased))
+			return
+		}
+		eventually(t, func() bool {
+			_, _, erased := read("old-owner")
+			return erased == 1
+		}, 15*time.Second, 100*time.Millisecond, "the queued erasure runs")
+		gotKey, invoker, erased := read("new-owner")
+		require.Equal(t, key, gotKey)
+		require.Equal(t, "new-owner", invoker)
+		require.Zero(t, erased)
+	})
+
 	t.Run("pan-rejection-and-gdpr-erasure-scrubs-raw-usage-and-rating-failures", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())

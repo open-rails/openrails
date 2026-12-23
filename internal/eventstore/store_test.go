@@ -247,6 +247,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	ctx := merchant.WithID(t.Context(), mid)
 	transportErr := errors.New("connection refused")
+	before := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	sampleEvent := UsageEvent{EventID: uuid.New(), CustomerID: customer, Currency: "USD", EventType: "compute", Outcome: UsageSucceeded}
 
 	t.Run("InsertUsage marks down and gates subsequent calls", func(t *testing.T) {
@@ -266,7 +267,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		require.ErrorIs(t, s.InsertUsage(ctx, []UsageEvent{sampleEvent}), ErrUnavailable)
 		_, err = s.UsageExists(ctx, []string{"compute"})
 		require.ErrorIs(t, err, ErrUnavailable)
-		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer, "", before), ErrUnavailable)
 		require.Equal(t, 1, conn.batches)
 		require.Zero(t, conn.queries)
 		require.Zero(t, conn.execs)
@@ -304,17 +305,17 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		conn := &fakeConn{id: storeID, execErr: transportErr}
 		s := &Store{conn: conn, database: "billing", id: storeID, downCh: make(chan struct{}, 1)}
 
-		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer, "", before), ErrUnavailable)
 		require.ErrorIs(t, s.Availability(), ErrUnavailable)
 		require.Equal(t, 1, conn.execs)
 
 		// Already down: EraseCustomer fast-fails without touching ClickHouse.
-		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
+		require.ErrorIs(t, s.EraseCustomer(ctx, customer, "", before), ErrUnavailable)
 		require.Equal(t, 1, conn.execs)
 
 		conn.execErr = nil
 		require.NoError(t, s.ProbeAvailability(t.Context()))
-		require.NoError(t, s.EraseCustomer(ctx, customer))
+		require.NoError(t, s.EraseCustomer(ctx, customer, "", before))
 		// 1 failed attempt + 2 statements on usage_events + 2 statements on raw_usage_events.
 		require.Equal(t, 5, conn.execs)
 	})

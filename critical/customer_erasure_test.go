@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -109,6 +110,90 @@ func erasureState(t *testing.T, a *authorityWorld, customer billing.CustomerID) 
 }
 
 func TestCustomerErasure(t *testing.T) {
+	t.Run("OR-J07-S39/staff-erasure-reports-held-until-the-core-scrub-commits", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+		})
+		staff := roleKey(t, a, "outcome-staff", billing.MerchantCustomerManage)
+		spent, waiting := keptCustomer(t, a, "spent"), keptCustomer(t, a, "waiting")
+		status, committed := a.request(t, http.MethodDelete, "/v1/customers/"+spent.String(), staff, nil)
+		require.Equal(t, http.StatusOK, status)
+		status, held := a.request(t, http.MethodDelete, "/v1/customers/"+waiting.String(), staff, nil)
+		require.Equal(t, http.StatusAccepted, status, string(held))
+		require.Contains(t, string(held), `"state":"held"`)
+		require.NotContains(t, string(held), `"deleted":true`)
+		require.Contains(t, string(committed), `"state":"committed"`)
+		require.Len(t, erasureFacts(t, a), 1)
+	})
+
+	t.Run("OR-J07-S40/in-process-erasure-distinguishes-held-from-committed", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+		})
+		staff, err := embedded.ActingFor(a.alpha, holdReviewer)
+		require.NoError(t, err)
+		spent, waiting := keptCustomer(t, a, "embedded-spent"), keptCustomer(t, a, "embedded-waiting")
+		committed, err := staff.Customers().Delete(t.Context(), spent)
+		require.NoError(t, err)
+		held, err := staff.Customers().Delete(t.Context(), waiting)
+		require.NoError(t, err)
+		heldJSON, err := json.Marshal(held)
+		require.NoError(t, err)
+		require.Contains(t, string(heldJSON), `"state":"held"`)
+		committedJSON, err := json.Marshal(committed)
+		require.NoError(t, err)
+		require.Contains(t, string(committedJSON), `"state":"committed"`)
+		require.Len(t, erasureFacts(t, a), 1)
+		// The host acting on its own can still commit while staff erasures wait.
+		host := keptCustomer(t, a, "host-purge")
+		result, err := a.alpha.Customers().Delete(t.Context(), host)
+		require.NoError(t, err)
+		hostJSON, err := json.Marshal(result)
+		require.NoError(t, err)
+		require.Contains(t, string(hostJSON), `"state":"committed"`)
+	})
+
+	t.Run("OR-J07-S41/completed-erasure-retries-return-the-original-receipt", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		customer := keptCustomer(t, a, "receipt")
+		const email = "receipt@example.invalid"
+		linked, unmatched, _ := importedCopies(t, a.world, customer.UUID(), email)
+		params := billing.DeleteCustomerParams{Emails: []string{email}}
+		first, err := a.alpha.Customers().Delete(t.Context(), customer, params)
+		require.NoError(t, err)
+		requireRefsOnly(t, a.world, linked, unmatched)
+		id, _ := erasureState(t, a, customer)
+		retry, err := a.alpha.Customers().Delete(t.Context(), customer, params)
+		require.NoError(t, err)
+		require.Len(t, erasureFacts(t, a), 1)
+		retriedID, _ := erasureState(t, a, customer)
+		require.Equal(t, id, retriedID)
+		require.Equal(t, first, retry)
+		raw, err := json.Marshal(retry)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), id.String())
+		require.Len(t, jobsOfKind(t, a.world, erasureCleanupJob), 1)
+	})
+
+	t.Run("OR-J07-S42/new-evidence-admits-another-erasure-once", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		customer := keptCustomer(t, a, "new-evidence")
+		first, err := a.alpha.Customers().Delete(t.Context(), customer)
+		require.NoError(t, err)
+		const email = "new-evidence@example.invalid"
+		linked, unmatched, _ := importedCopies(t, a.world, customer.UUID(), email)
+		params := billing.DeleteCustomerParams{Emails: []string{email}}
+		second, err := a.alpha.Customers().Delete(t.Context(), customer, params)
+		require.NoError(t, err)
+		requireRefsOnly(t, a.world, linked, unmatched)
+		require.Len(t, erasureFacts(t, a), 2)
+		retry, err := a.alpha.Customers().Delete(t.Context(), customer, params)
+		require.NoError(t, err)
+		require.Len(t, erasureFacts(t, a), 2)
+		require.NotEqual(t, first, second)
+		require.Equal(t, second, retry)
+	})
+
 	t.Run("OR-J07-S27/an-erasure-records-customer-erased-with-itself-naming-only-the-customer", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
@@ -269,8 +354,9 @@ func TestCustomerErasure(t *testing.T) {
 		// The directory hides her soft-deleted account before the purge hook.
 		directory.set(a.alice.ID, true, false)
 		params := billing.DeleteCustomerParams{Emails: []string{" " + strings.ToUpper(a.alice.Email) + " ", a.alice.Email}}
-		_, err = support.Customers().Delete(t.Context(), alice, params)
+		held, err := support.Customers().Delete(t.Context(), alice, params)
 		require.NoError(t, err)
+		require.Equal(t, billing.CustomerErasureHeld, held.State)
 		id, state := erasureState(t, a, alice)
 		require.Equal(t, "reserved", state)
 		_, err = support.Customers().Delete(t.Context(), alice, params)
@@ -288,6 +374,10 @@ func TestCustomerErasure(t *testing.T) {
 			_, state := erasureState(t, a, alice)
 			return state == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "released, her erasure runs")
+		committed, err := support.Customers().Delete(t.Context(), alice, params)
+		require.NoError(t, err)
+		require.Equal(t, billing.CustomerErasureCommitted, committed.State)
+		require.Equal(t, held.ErasureID, committed.ErasureID)
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Contains(t, facts, "name", "another person's record keeps its facts")
