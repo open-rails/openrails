@@ -110,12 +110,13 @@ ORDER BY admission_sequence LIMIT 1 FOR UPDATE;
 
 -- A merchant's contact erasures, apart from every other budget: those
 -- running, and those done since the day began after a person last resolved
--- its erasure hold (reset_at).
+-- its erasure hold (reset_at). The in-process host's own erasures are
+-- uncounted.
 -- name: CountErasureUnits :one
 WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
+ SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND origin<>'host' AND state IN ('started','uncertain')
  UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admitted_at,finished_at)>sqlc.arg(reset_at)::timestamptz AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
+ SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND origin<>'host' AND state='succeeded' AND greatest(admitted_at,finished_at)>sqlc.arg(reset_at)::timestamptz AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
 )
 SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM counted;

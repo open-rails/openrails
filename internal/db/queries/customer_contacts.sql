@@ -129,9 +129,9 @@ WITH emails AS (
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
           JOIN emails ON emails.email = lower(e.v))))
 )
-UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, erased_at = COALESCE(r.erased_at, sqlc.arg(erased_at)::timestamptz), updated_at = now()
 FROM scrubbed s
-WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data);
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = s.id AND (r.erased_at IS NULL OR (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data));
 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept
