@@ -11,6 +11,46 @@ import (
 	"github.com/google/uuid"
 )
 
+const getCatalogMeter = `-- name: GetCatalogMeter :one
+SELECT key,
+       COALESCE(event_type, '')::text AS event_type,
+       COALESCE(value_property, '')::text AS value_property,
+       COALESCE(aggregation, '')::text AS aggregation,
+       COALESCE(unit, '')::text AS unit,
+       dimensions
+FROM billing.catalog_meters
+WHERE merchant_id = $1::uuid
+  AND key = $2::text
+`
+
+type GetCatalogMeterParams struct {
+	MerchantID uuid.UUID
+	Key        string
+}
+
+type GetCatalogMeterRow struct {
+	Key           string
+	EventType     string
+	ValueProperty string
+	Aggregation   string
+	Unit          string
+	Dimensions    []byte
+}
+
+func (q *Queries) GetCatalogMeter(ctx context.Context, arg GetCatalogMeterParams) (GetCatalogMeterRow, error) {
+	row := q.db.QueryRow(ctx, getCatalogMeter, arg.MerchantID, arg.Key)
+	var i GetCatalogMeterRow
+	err := row.Scan(
+		&i.Key,
+		&i.EventType,
+		&i.ValueProperty,
+		&i.Aggregation,
+		&i.Unit,
+		&i.Dimensions,
+	)
+	return i, err
+}
+
 const listCatalogMeters = `-- name: ListCatalogMeters :many
 
 SELECT key,

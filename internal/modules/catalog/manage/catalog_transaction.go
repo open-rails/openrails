@@ -44,6 +44,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		return out, err
 	}
 	var committedWork []func(context.Context, *Service)
+	var changed bool
 	err = s.catalogDatabase().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		admission, _ := ctx.Value(catalogAdmissionKey{}).(*catalogAdmission)
@@ -113,9 +114,10 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 				return errCatalogSnapshotMoved
 			}
 		}
+		diff := diffCatalogState(scoped.catalog.before, after)
 		var revisions map[catalogObject]int64
 		if !scoped.catalog.applying {
-			if revisions, err = stepUnmovedRevisions(ctx, q, mid.UUID(), scoped.catalog.before, after, diffCatalogState(scoped.catalog.before, after)); err != nil {
+			if revisions, err = stepUnmovedRevisions(ctx, q, mid.UUID(), scoped.catalog.before, after, diff); err != nil {
 				return err
 			}
 		}
@@ -134,10 +136,11 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 				return err
 			}
 		}
+		changed = len(diff.changed) > 0 || len(diff.gone) > 0
 		return nil
 	})
 	if err == nil {
-		if writes {
+		if writes && changed {
 			s.InvalidatePublicPricing(mid)
 			if s.rt.MerchantChanged != nil {
 				s.rt.MerchantChanged(mid)

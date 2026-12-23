@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
@@ -231,9 +232,8 @@ func validateAllowanceRolloverBounds(d allowances.Definition) error {
 	return nil
 }
 
-// writeAllowance stores next over current; declared are the other allowances a
-// document declares with it, which count as they will be.
-func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
+// writeAllowance stores next over current.
+func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, units currency.Registry) error {
 	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current, units)), catalogJSON(catalogAllowanceValues(next, units))) {
 		return nil
 	}
@@ -267,15 +267,14 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 	}
 	var meterKey *string
 	if !next.Credit() && !next.Restriction() {
-		meters, err := q.ListCatalogMeters(ctx, merchantID)
+		meter, err := q.GetCatalogMeter(ctx, gen.GetCatalogMeterParams{MerchantID: merchantID, Key: next.Meter})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.Invalidf("allowance %q names undeclared meter %q", next.Key, next.Meter).WithParam("meter")
+		}
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(meters, func(m gen.ListCatalogMetersRow) bool { return m.Key == next.Meter })
-		if i < 0 {
-			return apperr.Invalidf("allowance %q names undeclared meter %q", next.Key, next.Meter).WithParam("meter")
-		}
-		if !catalogrules.BillingSupported(catalogwire.Aggregation(meters[i].Aggregation)) {
+		if !catalogrules.BillingSupported(catalogwire.Aggregation(meter.Aggregation)) {
 			return apperr.Invalidf("allowance %q requires a sum or count meter", next.Key).WithParam("meter")
 		}
 		meterKey = &next.Meter
@@ -330,12 +329,6 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 	if err != nil {
 		return err
 	}
-	declared := map[string]allowances.Definition{}
-	for key, decl := range doc.Allowances {
-		if d, err := declaredAllowance(key, decl, units); err == nil {
-			declared[key] = d
-		}
-	}
 	for _, key := range slices.Sorted(maps.Keys(doc.Allowances)) {
 		if _, err := s.applyCatalogObject(ctx, receipt, allowanceObject(key), func(ctx context.Context, s *Service) error {
 			q := s.catalogDatabase().Gen(ctx)
@@ -351,7 +344,7 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			if err != nil {
 				return err
 			}
-			return s.writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
+			return s.writeAllowance(ctx, q, mid.UUID(), prior, next, units)
 		}); err != nil {
 			return err
 		}
@@ -454,11 +447,11 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 			current, err := allowances.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, allowances.ErrNotFound):
-				return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
+				return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), nil, next, units)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
+			return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), &current, next, units)
 		})
 	})
 	if err != nil {
