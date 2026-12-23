@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -21,6 +22,7 @@ func TestBackfillAndHybridInvoices(t *testing.T) {
 	t.Run("OR-J24-S258/closed-period-backfill-preview-apply-credit-note-and-discard", closedPeriodBackfillPreviewApplyCreditNoteAndDiscard)
 	t.Run("OR-J24-S259/closed-period-backfill-positive-diff-adjustment-invoice-and-staged-events", closedPeriodBackfillPositiveDiffAndStagedEvents)
 	t.Run("OR-J24-S260/consolidated-hybrid-invoice-subscription-usage-marc-scoped-credits-and-zero-usage", consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage)
+	t.Run("OR-J24-S262/closed-period-backfill-refuses-stale-confirmation", closedPeriodBackfillRefusesStaleConfirmation)
 }
 
 func wrongSHA256Hex(actual string) string {
@@ -375,6 +377,67 @@ func closedPeriodBackfillPositiveDiffAndStagedEvents(t *testing.T) {
 	require.Equal(t, decUSD(10_000_000), allUsageInvs[1].Total, "Month 2 must bill only $10 without double-billing the +30 Month 1 staged events")
 
 	booksAudited(t, w)
+}
+
+func closedPeriodBackfillRefusesStaleConfirmation(t *testing.T) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	usageMeter(t, w.alpha, 1_000_000)
+	customer := billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+	initial := usageInput(customer, "s262-initial", 50)
+	initial.Timestamp = w.clock.Now().UTC().Truncate(time.Microsecond)
+	require.Empty(t, createEvents(t, w.alpha, initial).Refused)
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+	statements := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, statements, 1)
+	require.Equal(t, billing.InvoiceOpen, statements[0].Status)
+	require.Equal(t, decUSD(50_000_000), statements[0].Total)
+
+	late := usageInput(customer, "s262-late", 30)
+	late.Timestamp = initial.Timestamp.Add(time.Hour)
+	preview := func(key string) *billing.UsageBackfill {
+		bf, err := w.alpha.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{
+			Reason:           "late usage",
+			ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+			Events:           []billing.UsageEvent{late},
+		}, openrails.WithIdempotencyKey(key))
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillPendingConfirmation, bf.Status)
+		require.NotNil(t, bf.DiffDigest)
+		require.Len(t, bf.Diffs, 1)
+		require.Equal(t, statements[0].ID, bf.Diffs[0].TargetInvoiceID)
+		require.Equal(t, decUSD(50_000_000), bf.Diffs[0].BilledAmount)
+		require.Equal(t, decUSD(30_000_000), bf.Diffs[0].DiffAmount)
+		return bf
+	}
+	first, second := preview("s262-preview-first"), preview("s262-preview-second")
+	require.NotEqual(t, first.ID, second.ID)
+	apply := func(bf *billing.UsageBackfill, key string) (*billing.UsageBackfill, error) {
+		return w.alpha.Usage().ApplyBackfill(ctx, bf.ID, billing.ApplyUsageBackfillParams{
+			ExpectedDiffDigest: *bf.DiffDigest,
+		}, openrails.WithIdempotencyKey(key))
+	}
+	applied, err := apply(first, "s262-apply-first")
+	require.NoError(t, err)
+	require.Equal(t, billing.UsageBackfillCompleted, applied.Status)
+	require.NotNil(t, applied.Diffs[0].AdjustmentInvoiceID)
+	_, conflict := apply(second, "s262-apply-second")
+
+	adjustments, err := invoke[*billing.ListPage[billing.Invoice]](ctx, w.alpha, "ListInvoices", billing.InvoiceListParams{
+		CustomerID: customer,
+		Origin:     billing.InvoiceOriginMerchant,
+	})
+	require.NoError(t, err)
+	if assert.Len(t, adjustments.Items, 1, "the two previews must produce only one adjustment invoice") {
+		require.Equal(t, *applied.Diffs[0].AdjustmentInvoiceID, adjustments.Items[0].ID)
+		require.Equal(t, decUSD(30_000_000), adjustments.Items[0].Total)
+	}
+	requireStatusCode(t, conflict, http.StatusConflict, billing.CodeResourceConflict)
+	require.ErrorContains(t, conflict, "preview again")
 }
 
 // An engine-owned monthly subscription with consolidate_with_usage=true attaches

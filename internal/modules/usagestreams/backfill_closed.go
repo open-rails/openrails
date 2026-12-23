@@ -538,6 +538,28 @@ func (s Syncer) ApplyBackfill(
 						billing.InvoiceID(targetInv.ID), targetInv.Status))
 			}
 
+			billedLines, err := q.ListUsageInvoiceMeteredLines(ctx, gen.ListUsageInvoiceMeteredLinesParams{
+				MerchantID: mid.UUID(),
+				InvoiceID:  targetInv.ID,
+			})
+			if err != nil {
+				return err
+			}
+			billedAmount, err := q.SumAppliedBackfillDiffsForInvoice(ctx, gen.SumAppliedBackfillDiffsForInvoiceParams{
+				MerchantID:      mid.UUID(),
+				TargetInvoiceID: targetInv.ID,
+			})
+			if err != nil {
+				return err
+			}
+			for _, line := range billedLines {
+				billedAmount += line.Amount
+			}
+			if billedAmount != d.BilledAmount {
+				return apperr.New(http.StatusConflict, billing.CodeResourceConflict,
+					fmt.Sprintf("billed usage for invoice %s changed since the backfill preview; preview again", billing.InvoiceID(targetInv.ID)))
+			}
+
 			var staged []eventstore.UsageEvent
 			if len(d.StagedEvents) > 0 {
 				if err := json.Unmarshal(d.StagedEvents, &staged); err != nil {
