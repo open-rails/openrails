@@ -205,7 +205,7 @@ products:
 	require.NoError(t, err)
 	flat, err := ParseApplicationYAML([]byte(flattenedYAML))
 	require.NoError(t, err)
-	require.Equal(t, canon, flat)
+	require.Equal(t, canon, flat) //openrails:testequal the catalog document decodes every bound in UTC
 
 	d1, err := canon.CanonicalDigest()
 	require.NoError(t, err)
@@ -218,7 +218,7 @@ products:
 	require.NoError(t, err)
 	back, err := ParseApplicationJSON(raw)
 	require.NoError(t, err)
-	require.Equal(t, canon, back)
+	require.Equal(t, canon, back) //openrails:testequal the catalog document decodes every bound in UTC
 
 	// Strict conflict, retired-field, cross-kind, and unknown-field refusals.
 	price := func(body string) string {
@@ -291,7 +291,7 @@ products:
 	require.NoError(t, err)
 	nested, err := ParseApplicationYAML([]byte(nestedYAML))
 	require.NoError(t, err)
-	require.Equal(t, flat, nested)
+	require.Equal(t, flat, nested) //openrails:testequal the catalog document decodes every bound in UTC
 
 	d1, err := flat.CanonicalDigest()
 	require.NoError(t, err)

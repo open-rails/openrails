@@ -295,10 +295,11 @@ var ErrPriceKeyCadenceConflict error = newCodedError(CodePriceKeyCadenceConflict
 // weekly, monthly, quarterly or yearly for exactly 168, 720, 2160 or 8760
 // hours; "onetime" when the price does not renew. A default key held by a
 // price on another cadence is refused with ErrPriceKeyCadenceConflict.
-// Creating a price under the key of a live price with other terms makes it
-// the key's current version and archives the previous one. The price is ours:
-// OpenRails sells it by card through the merchant's charge PSPs, and on
-// Solana; it does not synchronize provider catalogs.
+// A fixed price with new terms archives the prior version under the key.
+// An undated metered replacement starts at a safe cutover and retains the
+// prior version for earlier usage. The price is ours: OpenRails sells it by
+// card through the merchant's charge PSPs, and on Solana; it does not
+// synchronize provider catalogs.
 type CreatePriceParams struct {
 	ProductID        ProductID           `json:"product_id,omitzero"`
 	ProductKey       string              `json:"product_key,omitempty"`
@@ -357,6 +358,8 @@ type CreateProviderPriceParams struct {
 // UpdatePriceParams changes what about a price can change; omitted fields are
 // left as they are. Keys and financial terms are immutable.
 type UpdatePriceParams struct {
+	// Archiving a metered offer ends its coverage prospectively. Retained
+	// versions report their effective end and remain non-archived.
 	Archived catalog.Field[bool] `json:"archived,omitzero"`
 	// SellVia restricts the methods one of ours sells through; null sells
 	// through every method the merchant has. It is not a term: the price

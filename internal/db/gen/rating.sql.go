@@ -81,7 +81,9 @@ func (q *Queries) ListCustomerPeriodAnchors(ctx context.Context, arg ListCustome
 }
 
 const listEventTypeCurrencies = `-- name: ListEventTypeCurrencies :many
-SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency,
+       price.effective_from, price.effective_until, NULL::uuid AS customer_id,
+       NULL::timestamptz AS recorded_at, NULL::timestamptz AS superseded_at
 FROM billing.catalog_meters cm
 JOIN billing.prices price
   ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
@@ -89,11 +91,11 @@ JOIN billing.prices price
 WHERE cm.merchant_id = $1::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
 UNION
-SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, ov.currency,
+       ov.effective_from, ov.effective_until, ov.customer_id, ov.created_at, ov.superseded_at
 FROM billing.catalog_meters cm
 JOIN billing.customer_price_overrides ov
   ON ov.merchant_id = cm.merchant_id AND ov.meter_key = cm.key
- AND ov.superseded_at IS NULL
 WHERE cm.merchant_id = $1::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
 `
@@ -104,14 +106,17 @@ type ListEventTypeCurrenciesParams struct {
 }
 
 type ListEventTypeCurrenciesRow struct {
-	EventType string
-	Currency  *string
+	EventType      string
+	Currency       *string
+	EffectiveFrom  *time.Time
+	EffectiveUntil *time.Time
+	CustomerID     *uuid.UUID
+	RecordedAt     *time.Time
+	SupersededAt   *time.Time
 }
 
-// The currencies the merchant's metered prices and customer price overrides
-// price each event type in, in one read: a usage event naming no currency
-// takes the one its type is priced in. A null currency is a price in any money
-// currency.
+// Candidate currencies and their effective and assertion windows. A null
+// currency is a price in any money currency.
 func (q *Queries) ListEventTypeCurrencies(ctx context.Context, arg ListEventTypeCurrenciesParams) ([]ListEventTypeCurrenciesRow, error) {
 	rows, err := q.db.Query(ctx, listEventTypeCurrencies, arg.MerchantID, arg.EventTypes)
 	if err != nil {
@@ -121,7 +126,15 @@ func (q *Queries) ListEventTypeCurrencies(ctx context.Context, arg ListEventType
 	var items []ListEventTypeCurrenciesRow
 	for rows.Next() {
 		var i ListEventTypeCurrenciesRow
-		if err := rows.Scan(&i.EventType, &i.Currency); err != nil {
+		if err := rows.Scan(
+			&i.EventType,
+			&i.Currency,
+			&i.EffectiveFrom,
+			&i.EffectiveUntil,
+			&i.CustomerID,
+			&i.RecordedAt,
+			&i.SupersededAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

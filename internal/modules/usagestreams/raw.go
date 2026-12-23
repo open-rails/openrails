@@ -490,7 +490,7 @@ func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []
 
 	now := s.Now().UTC()
 
-	// Phase 1: batch-resolve customer keys and inferred currencies via short PG reads.
+	// Phase 1: batch-resolve customer keys before taking the rating locks.
 	var keys []string
 	var missingCurTypes []string
 	for _, raw := range unrated {
@@ -509,123 +509,6 @@ func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []
 			return res, err
 		}
 		resolvedKeys = found
-	}
-
-	pricedCurrencies := map[string][]*string{}
-	allowanceCurrencies := map[string][]*string{}
-	hasAllowance := map[string]bool{}
-	allowanceFallbackCurrency := ""
-	if len(missingCurTypes) > 0 {
-		rows, err := s.DB.Gen(ctx).ListEventTypeCurrencies(ctx, gen.ListEventTypeCurrenciesParams{
-			MerchantID: merchantID,
-			EventTypes: missingCurTypes,
-		})
-		if err != nil {
-			return res, err
-		}
-		for _, r := range rows {
-			pricedCurrencies[r.EventType] = append(pricedCurrencies[r.EventType], r.Currency)
-		}
-		// Check meter-bound catalog allowances for any event_type without a
-		// metered price so pure allowance-only meters infer currency cleanly.
-		var unpricedTypes []string
-		for _, et := range missingCurTypes {
-			if len(pricedCurrencies[et]) == 0 {
-				unpricedTypes = append(unpricedTypes, et)
-			}
-		}
-		if len(unpricedTypes) > 0 {
-			aRows, err := s.DB.Gen(ctx).ListAllowanceEventTypeCurrencies(ctx, gen.ListAllowanceEventTypeCurrenciesParams{
-				MerchantID: merchantID,
-				EventTypes: unpricedTypes,
-			})
-			if err != nil {
-				return res, err
-			}
-			for _, r := range aRows {
-				hasAllowance[r.EventType] = true
-				allowanceCurrencies[r.EventType] = append(allowanceCurrencies[r.EventType], r.Currency)
-			}
-			if len(hasAllowance) > 0 {
-				allowanceFallbackCurrency = s.inferAllowanceFallbackCurrency(ctx)
-			}
-		}
-	}
-
-	var (
-		items    []ledger.UsageItem
-		itemRaws []eventstore.RawUsageEvent
-		failures []ratingFailureRecord
-	)
-
-	for _, raw := range unrated {
-		var cid billing.CustomerID
-		switch {
-		case raw.CustomerID != nil && !raw.CustomerID.IsZero():
-			cid = *raw.CustomerID
-		case raw.CustomerKey != "":
-			found, ok := resolvedKeys[raw.CustomerKey]
-			if !ok {
-				failures = append(failures, ratingFailureRecord{
-					raw:    raw,
-					code:   billing.CodeResourceNotFound,
-					reason: "no customer of the merchant holds the key",
-				})
-				continue
-			}
-			cid = found
-		default:
-			failures = append(failures, ratingFailureRecord{
-				raw:    raw,
-				code:   billing.CodeInvalidParam,
-				reason: "customer_id or customer_key is required",
-			})
-			continue
-		}
-		cidUUID := cid.UUID()
-
-		cur := raw.Currency
-		if cur == "" {
-			var curErr error
-			cur, curErr = resolveRawEventCurrency(raw.EventType, pricedCurrencies[raw.EventType], hasAllowance[raw.EventType], allowanceCurrencies[raw.EventType], allowanceFallbackCurrency)
-			if curErr != nil {
-				failures = append(failures, ratingFailureRecord{
-					raw:        raw,
-					customerID: &cidUUID,
-					code:       billing.CodeInvalidParam,
-					reason:     curErr.Error(),
-				})
-				continue
-			}
-		}
-
-		var props billing.UsageProperties
-		if raw.Properties != "" && raw.Properties != "{}" {
-			if err := json.Unmarshal([]byte(raw.Properties), &props); err != nil {
-				failures = append(failures, ratingFailureRecord{
-					raw:        raw,
-					customerID: &cidUUID,
-					code:       billing.CodeInvalidParam,
-					reason:     "properties is not a valid JSON object",
-				})
-				continue
-			}
-		}
-
-		items = append(items, ledger.UsageItem{
-			EventID:    raw.EventID,
-			StreamID:   uuid.Nil,
-			Source:     raw.Source,
-			ID:         raw.ID,
-			Customer:   cid,
-			Invoker:    raw.Invoker,
-			Currency:   cur,
-			EventType:  raw.EventType,
-			Properties: props,
-			Amount:     raw.Stated,
-			OccurredAt: raw.OccurredAt,
-		})
-		itemRaws = append(itemRaws, raw)
 	}
 
 	// Phase 2: serialize per merchant with a PgBouncer-safe advisory xact lock,
@@ -658,6 +541,130 @@ func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []
 		}
 		if _, err := q.ReadMerchantSettingsLock(ctx, merchantID); err != nil {
 			return err
+		}
+
+		if len(missingCurTypes) > 0 {
+			var eventTypes []string
+			for _, raw := range unrated {
+				eventType := strings.TrimSpace(raw.EventType)
+				if eventType != "" && !slices.Contains(eventTypes, eventType) {
+					eventTypes = append(eventTypes, eventType)
+				}
+			}
+			if err := q.ShareUsageEventTypes(ctx, gen.ShareUsageEventTypesParams{MerchantID: merchantID, EventTypes: eventTypes}); err != nil {
+				return err
+			}
+		}
+		pricedCurrencies := map[string][]gen.ListEventTypeCurrenciesRow{}
+		allowanceCurrencies := map[string][]*string{}
+		hasAllowance := map[string]bool{}
+		allowanceFallbackCurrency := ""
+		if len(missingCurTypes) > 0 {
+			rows, err := q.ListEventTypeCurrencies(ctx, gen.ListEventTypeCurrenciesParams{
+				MerchantID: merchantID,
+				EventTypes: missingCurTypes,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				pricedCurrencies[r.EventType] = append(pricedCurrencies[r.EventType], r)
+			}
+			// Check meter-bound catalog allowances for any event_type without a
+			// metered price so pure allowance-only meters infer currency cleanly.
+
+			if len(missingCurTypes) > 0 {
+				aRows, err := q.ListAllowanceEventTypeCurrencies(ctx, gen.ListAllowanceEventTypeCurrenciesParams{
+					MerchantID: merchantID,
+					EventTypes: missingCurTypes,
+				})
+				if err != nil {
+					return err
+				}
+				for _, r := range aRows {
+					hasAllowance[r.EventType] = true
+					allowanceCurrencies[r.EventType] = append(allowanceCurrencies[r.EventType], r.Currency)
+				}
+				if len(hasAllowance) > 0 {
+					allowanceFallbackCurrency = s.inferAllowanceFallbackCurrency(ctx)
+				}
+			}
+		}
+
+		var (
+			items    []ledger.UsageItem
+			itemRaws []eventstore.RawUsageEvent
+			failures []ratingFailureRecord
+		)
+
+		for _, raw := range unrated {
+			var cid billing.CustomerID
+			switch {
+			case raw.CustomerID != nil && !raw.CustomerID.IsZero():
+				cid = *raw.CustomerID
+			case raw.CustomerKey != "":
+				found, ok := resolvedKeys[raw.CustomerKey]
+				if !ok {
+					failures = append(failures, ratingFailureRecord{
+						raw:    raw,
+						code:   billing.CodeResourceNotFound,
+						reason: "no customer of the merchant holds the key",
+					})
+					continue
+				}
+				cid = found
+			default:
+				failures = append(failures, ratingFailureRecord{
+					raw:    raw,
+					code:   billing.CodeInvalidParam,
+					reason: "customer_id or customer_key is required",
+				})
+				continue
+			}
+			cidUUID := cid.UUID()
+
+			cur := raw.Currency
+			if cur == "" {
+				var curErr error
+				cur, curErr = resolveRawEventCurrency(raw.EventType, eventCurrencies(pricedCurrencies[raw.EventType], cidUUID, raw.OccurredAt, now), hasAllowance[raw.EventType], allowanceCurrencies[raw.EventType], allowanceFallbackCurrency)
+				if curErr != nil {
+					failures = append(failures, ratingFailureRecord{
+						raw:        raw,
+						customerID: &cidUUID,
+						code:       billing.CodeInvalidParam,
+						reason:     curErr.Error(),
+					})
+					continue
+				}
+			}
+
+			var props billing.UsageProperties
+			if raw.Properties != "" && raw.Properties != "{}" {
+				if err := json.Unmarshal([]byte(raw.Properties), &props); err != nil {
+					failures = append(failures, ratingFailureRecord{
+						raw:        raw,
+						customerID: &cidUUID,
+						code:       billing.CodeInvalidParam,
+						reason:     "properties is not a valid JSON object",
+					})
+					continue
+				}
+			}
+
+			items = append(items, ledger.UsageItem{
+				EventID:    raw.EventID,
+				StreamID:   uuid.Nil,
+				Source:     raw.Source,
+				ID:         raw.ID,
+				Customer:   cid,
+				Invoker:    raw.Invoker,
+				Currency:   cur,
+				EventType:  raw.EventType,
+				Properties: props,
+				Amount:     raw.Stated,
+				OccurredAt: raw.OccurredAt,
+			})
+			itemRaws = append(itemRaws, raw)
 		}
 
 		// Lock target customers in sorted UUID order so concurrent usage invoice

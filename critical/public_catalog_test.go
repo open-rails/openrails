@@ -187,7 +187,7 @@ products:
 		require.False(t, day.BillingIntervalHours.Set)
 		local, err := invoke[*catalog.Application](ctx, iw.alpha, "GetCatalogDocument")
 		require.NoError(t, err)
-		require.Equal(t, exported, local, "in process and over HTTP it is one document")
+		require.Equal(t, exported, local, "in process and over HTTP it is one document") //openrails:testequal the catalog document decodes every bound in UTC
 
 		// Back to a file: the dashboard's catalog, as a document, is that file;
 		// applying it changes nothing.
@@ -200,7 +200,7 @@ products:
 		require.Equal(t, before, prices(), "no price is created, archived or restored")
 		after, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
 		require.NoError(t, err)
-		require.Equal(t, exported, after)
+		require.Equal(t, exported, after) //openrails:testequal the catalog document decodes every bound in UTC
 	})
 
 	t.Run("OR-J05-S17/catalog-writes-only-changed-state", func(t *testing.T) {
@@ -531,19 +531,23 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, first.ID, *created.PriceID)
 		price.Metered.Pricing.PerUnit.UnitAmount = decUSD(2)
+		price.EffectiveFrom = ptr(a.clock.Now().UTC().Truncate(time.Microsecond))
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
+		require.ErrorContains(t, err, "metered price history is protected", "an explicit immediate cutover would change protected coverage")
+		cut := a.clock.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+		price.EffectiveFrom = &cut
 		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		old, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", first.ID)
 		require.NoError(t, err)
-		require.True(t, old.Archived)
+		require.False(t, old.Archived)
+		sameInstant(t, cut, *old.EffectiveUntil)
 		require.Equal(t, decUSD(1), old.Metered.Pricing.PerUnit.UnitAmount)
-		declared, err := catalog.ParseApplicationJSON([]byte(`
-			{"schema_version":1,"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
-			 "products":{"metered":{"display_name":"Metered","prices":{"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case",
-				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000003 USD","divide_by":1}}}}}}}}
-		`))
+		declared, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
+		version := declared.Products["metered"].Prices["requests"]
+		version.Schedule[1].Metered.Pricing.PerUnit.UnitAmount = decUSD(3)
 		updated, err := declare(t, a.alphaRemote, declared)
 		require.NoError(t, err)
 		require.Empty(t, updated.Failed)
@@ -551,15 +555,14 @@ products:
 		require.NoError(t, err)
 		sameInstant(t, created.CreatedAt, read.CreatedAt)
 		require.Equal(t, created.Revision, read.Revision)
-		currentPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", *read.PriceID)
-		require.NoError(t, err)
-		require.Equal(t, decUSD(3), currentPrice.Metered.Pricing.PerUnit.UnitAmount)
-		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", currentPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		scheduled := collect(t, a.alphaRemote.Catalog().ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID, Key: "requests", EffectiveAt: &cut, Archived: ptr(false)}))
+		require.Len(t, scheduled, 1)
+		require.Equal(t, decUSD(3), scheduled[0].Metered.Pricing.PerUnit.UnitAmount)
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", scheduled[0].ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Nil(t, read.PriceID)
-
+		require.Equal(t, first.ID, *read.PriceID, "withdrawal preserves current coverage during clock skew")
 		references, err := catalog.ParseApplicationJSON([]byte(`{
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
@@ -567,7 +570,7 @@ products:
 				"mixed":{"meter":"Mixed Case","amount":"100"},
 				"jobs":{"meter":"Jobs","amount":"100"}
 			},
-			"products":{"document-metered":{"display_name":"Document metered","entitlements":["document-metered"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"amount":"1 USD"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000001 USD","divide_by":1}}}}}}}
+			"products":{"document-metered":{"display_name":"Document metered","entitlements":["document-metered"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"amount":"1 USD"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Jobs","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000001 USD","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
 		receipt, err = declare(t, a.alphaRemote, references)
@@ -578,7 +581,7 @@ products:
 			require.NoError(t, err)
 			require.Equal(t, ptr(meterKey), limit.Meter)
 		}
-		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Jobs")
 		require.NoError(t, err)
 		require.NotNil(t, read.PriceID)
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"document-metered"}})
@@ -597,6 +600,7 @@ products:
 		require.Error(t, err)
 		duplicate := price
 		duplicate.Key = "another-active-price"
+		duplicate.Metered = meteredPrice.Metered
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", duplicate)
 		requireCode(t, err, billing.CodeMeteredPriceOverlap) // a second product outside a tier group pricing the meter
 		equal, err := declare(t, a.alphaRemote, references)
@@ -615,7 +619,7 @@ products:
 		require.NoError(t, err)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Nil(t, read.PriceID)
+		require.Equal(t, first.ID, *read.PriceID)
 		before := *read
 		status, raw = a.request(t, http.MethodPut, path, a.alphaKey.Secret, billing.SetMeterParams{EventType: "refused", ValueProperty: "units", Aggregation: catalog.AggregationMax})
 		require.Equal(t, http.StatusConflict, status, string(raw))

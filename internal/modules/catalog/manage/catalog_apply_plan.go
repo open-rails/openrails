@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -31,7 +32,7 @@ type catalogPlan struct {
 	units currency.Registry
 }
 
-func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, units currency.Registry) (catalogPlan, error) {
+func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, units currency.Registry, safe time.Time) (catalogPlan, error) {
 	plan := catalogPlan{units: units, document: catalogwire.Application{
 		SchemaVersion: params.SchemaVersion,
 		Products:      map[string]catalogwire.ApplyProduct{},
@@ -64,7 +65,12 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			plan.fields[key] = true
 		}
 		for name, price := range decl.Prices {
-			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price, units) {
+			st := live[priceObject(key, name)]
+			if price.Kind == catalogwire.PriceMetered && price.Archived.Value &&
+				(st == nil || string(st.fields["kind"]) == `"metered"` && !slices.ContainsFunc(st.schedule, func(w meteredWindow) bool { return w.Until == nil || w.Until.After(safe) })) {
+				continue
+			}
+			if st == nil || !priceDeclarationEqual(st, price, units) {
 				product.Prices = putDeclaration(product.Prices, name, price)
 			}
 		}
@@ -86,6 +92,13 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			continue
 		}
 		decl, declared := params.Products[obj.key]
+		if obj.kind == billing.CatalogObjectPrice && len(st.schedule) > 0 {
+			if usage && !hasKey(decl.Prices, obj.priceKey) && !hasKey(decl.ProviderPrices, obj.priceKey) &&
+				slices.ContainsFunc(st.schedule, func(w meteredWindow) bool { return w.Until == nil || w.Until.After(safe) }) {
+				plan.archive = append(plan.archive, obj)
+			}
+			continue
+		}
 		switch {
 		case obj.kind == billing.CatalogObjectProduct && !declared:
 		case obj.kind != billing.CatalogObjectPrice || !declared:

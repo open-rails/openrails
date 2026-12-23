@@ -750,6 +750,9 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 	if req.SetEffectiveUntil && req.EffectiveUntil != nil && existing.EffectiveFrom != nil && !req.EffectiveUntil.After(*existing.EffectiveFrom) {
 		return nil, apperr.Invalidf("effective_until must be strictly after effective_from").WithParam("effective_until")
 	}
+	if req.EffectiveUntil != nil && req.EffectiveUntil.Nanosecond()%1000 != 0 {
+		return nil, apperr.Invalidf("metered price bounds require microsecond precision").WithParam("effective_until")
+	}
 	priceID := existing.ID
 	updated, err := catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*models.Price, error) {
 		prices, err := scoped.requirePriceService()
@@ -765,6 +768,12 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 		}
 		if !reflect.DeepEqual(current, existing) {
 			return nil, ErrCatalogConflict
+		}
+		if current.Metered != nil {
+			if err := scoped.editMeteredPrice(ctx, prices, current, req); err != nil {
+				return nil, err
+			}
+			return prices.GetByID(ctx, priceID)
 		}
 		if req.SetSellVia && !slices.Equal(current.SellVia, req.SellVia) {
 			if !current.Archived && current.IsRecurring() {
@@ -785,11 +794,6 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 				}
 			}
 			if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
-				return nil, priceLookup(err)
-			}
-		}
-		if req.SetEffectiveUntil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil) {
-			if err := prices.SetEffectiveUntil(ctx, priceID, req.EffectiveUntil); err != nil {
 				return nil, priceLookup(err)
 			}
 		}
@@ -852,6 +856,11 @@ func defaultRecurringAccess(req *billing.CreatePriceParams) {
 }
 
 func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePriceParams) error {
+	for _, bound := range []*time.Time{req.EffectiveFrom, req.EffectiveUntil} {
+		if bound != nil && bound.Nanosecond()%1000 != 0 {
+			return apperr.Invalidf("metered price bounds require microsecond precision")
+		}
+	}
 	if req.EffectiveFrom != nil {
 		t := req.EffectiveFrom.UTC()
 		req.EffectiveFrom = &t

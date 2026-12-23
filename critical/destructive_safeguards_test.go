@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/stretchr/testify/require"
 )
@@ -125,11 +126,19 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.NotNil(t, meter.PriceID)
 		price, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", *meter.PriceID)
 		require.NoError(t, err)
-		archived, err := invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{
+		withdrawn, err := invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &price.Revision,
 		})
 		require.NoError(t, err)
-		require.True(t, archived.Archived)
+		require.False(t, withdrawn.Archived)
+		require.NotNil(t, withdrawn.EffectiveUntil)
+		safe := w.clock.Now().Add(retention.UsageClockSkew).Truncate(time.Microsecond).Add(time.Microsecond)
+		sameInstant(t, safe, *withdrawn.EffectiveUntil)
+		read, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
+		require.NoError(t, err)
+		require.False(t, read.Archived)
+		require.NotNil(t, read.EffectiveUntil)
+		sameInstant(t, safe, *read.EffectiveUntil)
 
 		var edits int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "destructive_actions"}.Sanitize()+
