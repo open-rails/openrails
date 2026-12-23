@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/internal/configdocument"
 )
@@ -105,6 +106,9 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 	if _, ok := reflect.Zero(shape).Interface().(interface{ validateField() error }); ok {
 		value, _ := shape.FieldByName("Value")
 		return applicationJSONNames(raw, value.Type)
+	}
+	if shape == reflect.TypeFor[time.Time]() {
+		return nil
 	}
 	switch shape.Kind() {
 	case reflect.Struct:

@@ -46,5 +46,5 @@ products:
 	require.NoError(t, err)
 	again, err := ParseApplicationJSON(raw)
 	require.NoError(t, err)
-	require.Equal(t, app, again)
+	require.Equal(t, app, again) //openrails:testequal the catalog document decodes every bound in UTC
 }

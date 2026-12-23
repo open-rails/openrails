@@ -445,6 +445,11 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 		changed := req.Archived != nil && *req.Archived != current.Archived ||
 			req.SetSellVia && !slices.Equal(req.SellVia, current.SellVia) ||
 			req.SetEffectiveUntil && current.Metered != nil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil)
+		if current.Metered != nil && req.Archived != nil && *req.Archived {
+			changed = changed || slices.ContainsFunc(state[obj].schedule, func(w meteredWindow) bool {
+				return w.Until == nil || w.Until.After(s.meteredSafeTime())
+			})
+		}
 		if changed {
 			return []catalogObject{obj}, nil
 		}
@@ -511,16 +516,18 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 			return nil, err
 		}
 		if terms.metered != nil {
-			fields := map[string]json.RawMessage{
-				"kind":            catalogJSON(req.Kind),
-				"currency":        catalogJSON(req.Currency),
-				"metered":         catalogJSON(terms.metered),
-				"archived":        catalogJSON(req.Archived),
-				"effective_from":  catalogOptionalTime(req.EffectiveFrom),
-				"effective_until": catalogOptionalTime(req.EffectiveUntil),
-			}
-			if catalogFieldsChanged(obj, old, fields) {
-				targets = append(targets, obj)
+			if old != nil {
+				next := meteredWindow{From: req.EffectiveFrom, Until: req.EffectiveUntil, Currency: req.Currency, Metered: terms.metered}
+				if req.Archived {
+					if slices.ContainsFunc(old.schedule, func(w meteredWindow) bool { return sameWindowIdentity(w, next) }) {
+						schedule := withdrawMeteredWindows(old.schedule, s.meteredSafeTime())
+						if catalogFieldsChanged(obj, old, map[string]json.RawMessage{"schedule": catalogJSON(schedule)}) {
+							targets = append(targets, obj)
+						}
+					}
+				} else if catalogFieldsChanged(obj, old, map[string]json.RawMessage{"schedule": catalogJSON(meteredCreateWindows(old.schedule, next))}) {
+					targets = append(targets, obj)
+				}
 			}
 			return targets, nil
 		}

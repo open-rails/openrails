@@ -92,3 +92,28 @@ FROM billing.catalog_meters
 WHERE merchant_id = sqlc.arg(merchant_id)
   AND key = sqlc.arg(meter_key)
 FOR UPDATE;
+
+-- name: HasMeteredPricingHistory :one
+-- A meter may have read the event type under an earlier definition.
+WITH pricing_scope AS (
+    SELECT m.key
+    FROM billing.catalog_meters m
+    WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND COALESCE(NULLIF(m.event_type, ''), m.key) = ANY(sqlc.arg(event_types)::text[])
+    UNION
+    SELECT c.object_id
+    FROM billing.merchant_config_changes c
+    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.object_type = 'meter'
+      AND (c.changes #>> '{fields,event_type,before}' = ANY(sqlc.arg(event_types)::text[])
+        OR c.changes #>> '{fields,event_type,after}' = ANY(sqlc.arg(event_types)::text[]))
+)
+SELECT EXISTS (
+    SELECT 1 FROM billing.prices p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.kind = 'metered'
+      AND ((p.product_id = sqlc.arg(product_id)::uuid AND p.key = sqlc.arg(price_key)::text)
+           OR p.meter_key IN (SELECT key FROM pricing_scope))
+    UNION ALL
+    SELECT 1 FROM billing.customer_price_overrides o
+    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND o.meter_key IN (SELECT key FROM pricing_scope)
+) AS established;

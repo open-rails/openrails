@@ -87,6 +87,13 @@ func (s *Service) normalizeDocumentAmounts(ctx context.Context, app *catalogwire
 					return nil, err
 				}
 			}
+			for _, interval := range price.Schedule {
+				if err := interval.Metered.Pricing.EachAmount(func(v *catalogwire.Decimal) error {
+					return normalize(field+".schedule.metered", interval.Currency.Value, v)
+				}); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return used, nil

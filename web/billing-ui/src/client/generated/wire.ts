@@ -152,6 +152,7 @@ export type ApplyPrice = {
   archived?: boolean | null
   fixed?: ApplyFixedPrice
   metered?: MeteredPriceDocument
+  schedule?: MeteredPriceIntervalDocument[]
 }
 
 export type ApplyProduct = {
@@ -2399,6 +2400,13 @@ export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
   pricing: RatePriceDocument
+}
+
+export type MeteredPriceIntervalDocument = {
+  effective_from: string | null
+  effective_until: string | null
+  currency?: string | null
+  metered: MeteredPriceDocument
 }
 
 export type MetricsBatchAnswer = {

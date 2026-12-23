@@ -75,7 +75,7 @@ func TestUsageReprice(t *testing.T) {
 	t.Run("OR-J26-S86/a-repriced-fee-bills-its-period-once-at-the-new-price-and-a-period-that-cost-nothing-carries", func(t *testing.T) {
 		t.Run("a-period-that-cost-nothing-carries", func(t *testing.T) {
 			w := feeWorld(t)
-			require.Zero(t, parseUSD(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount), "the fee is priced at nothing")
+			require.Zero(t, parseUSD(t, feePrice(t, w).Schedule[0].Metered.Pricing.PerUnit.UnitAmount), "the fee is priced at nothing")
 
 			customer := billing.CustomerID(uuid.New())
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, w.clock.Now()))
@@ -89,14 +89,24 @@ func TestUsageReprice(t *testing.T) {
 
 		t.Run("december-volume-bills-once-at-the-new-price-on-the-second-bill-date", func(t *testing.T) {
 			w := feeWorld(t)
-			// The file, applied again at the new price, reprices it.
-			receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "100"))
+			cut := w.clock.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+			document := feeDocument(t, "100")
+			product := document.Products["usage"]
+			price := product.Prices[feeMeter]
+			old := feePrice(t, w).Schedule[0]
+			old.EffectiveUntil = catalog.Value(cut)
+			product.Prices[feeMeter] = catalog.ApplyPrice{Kind: catalog.PriceMetered, Schedule: []catalog.MeteredPriceInterval{
+				old,
+				{EffectiveFrom: catalog.Value(cut), EffectiveUntil: catalog.Null[time.Time](), Currency: price.Currency, Metered: price.Metered},
+			}}
+			receipt, err := w.alpha.Catalog().Apply(t.Context(), document)
 			require.NoError(t, err)
 			require.Empty(t, receipt.Failed)
 			require.Len(t, receipt.Changes, 1)
-			require.EqualValues(t, 100, parseUSD(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount))
+			require.EqualValues(t, 100, parseUSD(t, feePrice(t, w).Schedule[1].Metered.Pricing.PerUnit.UnitAmount))
 
 			customer := billing.CustomerID(uuid.New())
+			w.clock.advanceTo(cut)
 			paid := w.clock.Now()
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, paid))
 			b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})

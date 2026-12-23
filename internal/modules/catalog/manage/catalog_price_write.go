@@ -73,37 +73,39 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 				return err
 			}
 		}
+		if req.Archived && w.terms.metered != nil {
+			if st := s.catalog.before[priceObject(product.Key, key)]; st != nil &&
+				slices.ContainsFunc(st.schedule, func(window meteredWindow) bool { return window.id == priceID }) {
+				current, err := prices.GetByID(ctx, priceID)
+				if err != nil {
+					return err
+				}
+				archived := true
+				if err := s.editMeteredPrice(ctx, prices, current, UpdatePriceRequest{Archived: &archived}); err != nil {
+					return err
+				}
+				price, err = prices.GetByID(ctx, priceID)
+				return err
+			}
+		}
 		if !req.Archived {
 			if w.terms.metered != nil {
-				active, aErr := prices.ListActiveByKey(ctx, tid.UUID(), product.ID, key)
-				if aErr != nil {
-					return fmt.Errorf("resolve active holders of metered price key %q: %w", key, aErr)
-				}
-				if req.EffectiveFrom != nil {
-					// Scheduling a new effective-dated metered version closes any
-					// earlier open-ended version at T while keeping it non-archived
-					// so usage occurring before T still rates at the prior version.
-					for _, displaced := range active {
-						if displaced.ID == priceID {
-							continue
-						}
-						if displaced.EffectiveUntil == nil && (displaced.EffectiveFrom == nil || displaced.EffectiveFrom.Before(*req.EffectiveFrom)) {
-							if err := prices.SetEffectiveUntil(ctx, displaced.ID, req.EffectiveFrom); err != nil {
-								if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
-									return priceConflict(err, product.Key, key, w)
-								}
-								return fmt.Errorf("close displaced metered price %s for key %q: %w", displaced.ID, key, err)
-							}
-						}
+				if !s.catalog.applying {
+					var before []meteredWindow
+					if st := s.catalog.before[priceObject(product.Key, key)]; st != nil {
+						before = st.schedule
 					}
-				} else {
-					for _, displaced := range active {
-						if displaced.ID == priceID {
-							continue
-						}
-						if err := prices.SetArchived(ctx, displaced.ID, true); err != nil {
-							return fmt.Errorf("archive displaced price %s for key %q: %w", displaced.ID, key, err)
-						}
+					next := meteredWindow{From: req.EffectiveFrom, Until: req.EffectiveUntil, Currency: req.Currency, Metered: w.terms.metered, id: priceID}
+					after := meteredCreateWindows(before, next)
+					safe, fresh, err := s.meteredScheduleGuard(ctx, gen.New(tx), tid.UUID(), product.ID, key, before, after)
+					if err != nil {
+						return err
+					}
+					if err := validateMeteredEdit(before, after, safe, fresh); err != nil {
+						return err
+					}
+					if err := writeMeteredBounds(ctx, prices, before, after); err != nil {
+						return err
 					}
 				}
 			} else {
@@ -139,14 +141,6 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			if existing.ProviderOwned != w.providerOwned {
 				return priceConflict(nil, product.Key, key, w)
 			}
-			if existing.Archived != req.Archived {
-				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
-					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
-						return priceConflict(err, product.Key, key, w)
-					}
-					return fmt.Errorf("reactivate price %s: %w", priceID, err)
-				}
-			}
 			if w.terms.metered != nil && !sameTimePtr(existing.EffectiveUntil, req.EffectiveUntil) {
 				if err := prices.SetEffectiveUntil(ctx, priceID, req.EffectiveUntil); err != nil {
 					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
@@ -155,6 +149,14 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 					return err
 				}
 				existing.EffectiveUntil = req.EffectiveUntil
+			}
+			if existing.Archived != req.Archived {
+				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
+					if db.IsUniqueViolation(err) || db.IsExclusionViolation(err) {
+						return priceConflict(err, product.Key, key, w)
+					}
+					return fmt.Errorf("reactivate price %s: %w", priceID, err)
+				}
 			}
 			if req.FixedPriceTerms != nil && !w.providerOwned && !slices.Equal(existing.SellVia, req.SellVia) {
 				if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {

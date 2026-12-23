@@ -124,6 +124,51 @@ func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMete
 	return i, err
 }
 
+const hasMeteredPricingHistory = `-- name: HasMeteredPricingHistory :one
+WITH pricing_scope AS (
+    SELECT m.key
+    FROM billing.catalog_meters m
+    WHERE m.merchant_id = $1::uuid
+      AND COALESCE(NULLIF(m.event_type, ''), m.key) = ANY($4::text[])
+    UNION
+    SELECT c.object_id
+    FROM billing.merchant_config_changes c
+    WHERE c.merchant_id = $1::uuid AND c.object_type = 'meter'
+      AND (c.changes #>> '{fields,event_type,before}' = ANY($4::text[])
+        OR c.changes #>> '{fields,event_type,after}' = ANY($4::text[]))
+)
+SELECT EXISTS (
+    SELECT 1 FROM billing.prices p
+    WHERE p.merchant_id = $1::uuid AND p.kind = 'metered'
+      AND ((p.product_id = $2::uuid AND p.key = $3::text)
+           OR p.meter_key IN (SELECT key FROM pricing_scope))
+    UNION ALL
+    SELECT 1 FROM billing.customer_price_overrides o
+    WHERE o.merchant_id = $1::uuid
+      AND o.meter_key IN (SELECT key FROM pricing_scope)
+) AS established
+`
+
+type HasMeteredPricingHistoryParams struct {
+	MerchantID uuid.UUID
+	ProductID  uuid.UUID
+	PriceKey   string
+	EventTypes []string
+}
+
+// A meter may have read the event type under an earlier definition.
+func (q *Queries) HasMeteredPricingHistory(ctx context.Context, arg HasMeteredPricingHistoryParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasMeteredPricingHistory,
+		arg.MerchantID,
+		arg.ProductID,
+		arg.PriceKey,
+		arg.EventTypes,
+	)
+	var established bool
+	err := row.Scan(&established)
+	return established, err
+}
+
 const listUsageMetersWithCatalog = `-- name: ListUsageMetersWithCatalog :many
 SELECT meter.key,
        COALESCE(meter.event_type, '') AS event_type,
