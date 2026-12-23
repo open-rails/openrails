@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/stretchr/testify/require"
 )
 
@@ -303,14 +304,16 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S92/an-ordinary-ccbill-cancellation-the-roster-still-lists-is-not-critical", func(t *testing.T) {
-		// Paid through the end of today.
-		paidThrough := func(now time.Time) time.Time { return now }
+		// Leave paid time even when the clock starts just before midnight.
+		paidThrough := func(now time.Time) time.Time { return ccbill.DayEnd(now.Add(time.Hour)) }
 		c := startCallbackEvidence(t, "945280", true, paidThrough)
 		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "user", "source": "webAdmin"})
 		require.Equal(t, http.StatusOK, status, body)
 		ended := onlySubscription(t, c.alpha, c.alice)
 		require.Equal(t, billing.SubscriptionActive, ended.Status)
 		require.True(t, ended.CancelAtPeriodEnd)
+		require.NotNil(t, ended.CurrentPeriodEndsAt)
+		sameInstant(t, paidThrough(c.clock.Now()), *ended.CurrentPeriodEndsAt)
 		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"), "the paid day is kept")
 
 		// CCBill keeps it on the roster for hours after its own expiry.
