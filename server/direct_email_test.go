@@ -46,7 +46,7 @@ func TestDirectEmailGreeting(t *testing.T) {
 
 func TestInitDirectEmailNilSender(t *testing.T) {
 	s := &Server{}
-	if err := s.initDirectEmail(context.Background(), nil, nil, nil); err != nil {
+	if err := s.initDirectEmail(context.Background(), nil, nil, nil, ""); err != nil {
 		t.Fatalf("initDirectEmail(nil) = %v, want nil", err)
 	}
 	if s.DirectEmail() != nil {
@@ -65,6 +65,28 @@ func TestDirectEmailDeliveryModeInvalidScopeFailsClosed(t *testing.T) {
 	}
 	if mode != outbox.DeliveryModeHold {
 		t.Fatalf("directEmailDeliveryMode(invalid) = %q, want %q", mode, outbox.DeliveryModeHold)
+	}
+	mode, err = s.directEmailDeliveryMode(context.Background(), deploymentEmailScope)
+	if err != nil {
+		t.Fatalf("directEmailDeliveryMode(deployment) err = %v, want nil", err)
+	}
+	if mode != outbox.DeliveryModeLive {
+		t.Fatalf("directEmailDeliveryMode(deployment) = %q, want %q", mode, outbox.DeliveryModeLive)
+	}
+}
+
+func TestServerDeploymentOperatorsNilControlPlane(t *testing.T) {
+	s := &Server{}
+	ops, err := s.deploymentOperators(context.Background())
+	if err != nil || len(ops) != 0 {
+		t.Fatalf("deploymentOperators(nil cp) = (%v, %v), want (nil, nil)", ops, err)
+	}
+	pub := serverDeploymentPublisher{s: s}
+	if err := pub.Publish(context.Background(), nil); err != nil {
+		t.Fatalf("Publish(nil pub) = %v, want nil", err)
+	}
+	if err := pub.Withdraw(context.Background(), nil); err != nil {
+		t.Fatalf("Withdraw(nil pub) = %v, want nil", err)
 	}
 }
 
@@ -167,7 +189,7 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 		cfg: Config{Engine: embedded.Config{Database: billing.DatabaseConfig{Schema: baseSchema}}},
 		log: logger,
 	}
-	if err := freshSrv.initDirectEmail(ctx, pool, nil, nil); err != nil {
+	if err := freshSrv.initDirectEmail(ctx, pool, nil, nil, ""); err != nil {
 		t.Fatalf("initDirectEmail(nil sender, fresh schema): %v", err)
 	}
 	if freshSrv.DirectEmail() != nil {
@@ -184,7 +206,7 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 		graph: &app.App{Runtime: rt},
 		log:   logger,
 	}
-	if err := srv.initDirectEmail(ctx, pool, nil, stubEmailSender{}); err != nil {
+	if err := srv.initDirectEmail(ctx, pool, nil, stubEmailSender{}, ""); err != nil {
 		t.Fatalf("initDirectEmail(enabled): %v", err)
 	}
 	rt.AddCustomerErasedHook(srv.eraseDirectEmailCustomer)
@@ -263,7 +285,7 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 		graph: &app.App{Runtime: rtNoMail},
 		log:   logger,
 	}
-	if err := srvNoMail.initDirectEmail(ctx, pool, nil, nil); err != nil {
+	if err := srvNoMail.initDirectEmail(ctx, pool, nil, nil, ""); err != nil {
 		t.Fatalf("initDirectEmail(nil sender, existing schema): %v", err)
 	}
 	if srvNoMail.DirectEmail() != nil {

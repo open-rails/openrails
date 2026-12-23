@@ -171,20 +171,21 @@ type NotificationChannels interface {
 // transaction, with each change's sequence. A customer's ID is its inbox user
 // ID when it is one of the host's own users or comes from one of Issuers,
 // compared exactly; any other customer receives none. Identity is never
-// matched by email or name. Operators are the inbox user IDs told of the
-// merchant's incidents; none tells no one.
+// matched by email or name. Operators resolves the live inbox user IDs told of
+// the merchant's incidents on each delivery; nil or an empty list tells no one.
 type NotificationChannel struct {
 	Merchant  billing.MerchantID
 	Publisher notify.Publisher
 	Issuers   []string
-	Operators []string
+	Operators func(context.Context) ([]string, error)
 }
 
 // DeploymentNotifications are the deployment's incident notices into the
-// host's inbox: Publisher is its producer, Operators the inbox user IDs told.
+// host's inbox: Publisher is its producer, Operators resolves the live inbox
+// user IDs told of deployment incidents on each delivery.
 type DeploymentNotifications struct {
 	Publisher notify.Publisher
-	Operators []string
+	Operators func(context.Context) ([]string, error)
 }
 
 // Channel is c when it is merchant's.

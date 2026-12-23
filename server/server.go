@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
+	hnotify "github.com/open-rails/helpers/notify"
 	"github.com/open-rails/user-intelligence/inbox"
 	"github.com/open-rails/user-intelligence/outbox"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -214,6 +215,7 @@ type Server struct {
 	directEmail       *inbox.DirectEmail
 	directEmailOutbox *outbox.Outbox
 	directEmailPool   *pgxpool.Pool
+	deploymentPub     hnotify.Publisher
 
 	directEmailMu   sync.Mutex
 	directEmailStop context.CancelFunc
@@ -288,6 +290,12 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	deps.Engine.UserInfo = customerDirectory{s}
 	if deps.Email != nil {
 		deps.Engine.Notifications = &serverNotifications{s: s, host: deps.Engine.Notifications}
+		if deps.Engine.DeploymentNotifications == nil {
+			deps.Engine.DeploymentNotifications = &embedded.DeploymentNotifications{
+				Publisher: serverDeploymentPublisher{s: s},
+				Operators: s.deploymentOperators,
+			}
+		}
 	}
 	eng, err := embedded.New(ctx, cfg.Engine, deps.Engine)
 	if err != nil {
@@ -348,7 +356,11 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if err := operator.Join(s.graph, s.cp); err != nil {
 		return fail(err)
 	}
-	if err := s.initDirectEmail(ctx, akDeps.Postgres, deps.Engine.PostgresRead, deps.Email); err != nil {
+	var consoleURL string
+	if consoleEnabled {
+		consoleURL = strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.Path
+	}
+	if err := s.initDirectEmail(ctx, akDeps.Postgres, deps.Engine.PostgresRead, deps.Email, consoleURL); err != nil {
 		return fail(fmt.Errorf("server: direct email: %w", err))
 	}
 	s.graph.Runtime.AddCustomerErasedHook(s.eraseDirectEmailCustomer)
@@ -364,8 +376,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	}); err != nil {
 		return fail(fmt.Errorf("server: HTTP surface: %w", err))
 	}
-	if consoleEnabled {
-		s.graph.Runtime.SetConsoleURL(strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.Path)
+	if consoleURL != "" {
+		s.graph.Runtime.SetConsoleURL(consoleURL)
 	}
 	return s, nil
 }

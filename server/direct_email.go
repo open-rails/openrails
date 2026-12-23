@@ -4,21 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/message"
 	hnotify "github.com/open-rails/helpers/notify"
 	"github.com/open-rails/user-intelligence/inbox"
+	uinotify "github.com/open-rails/user-intelligence/notify"
 	"github.com/open-rails/user-intelligence/outbox"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -29,6 +33,8 @@ const (
 	directEmailRateCapMax    = 6
 	directEmailRateCapWindow = 24 * time.Hour
 	directEmailMaxQueueAge   = 72 * time.Hour
+	deploymentEmailScope     = "deployment"
+	deploymentProducer       = "openrails-deployment"
 )
 
 func directEmailSchema(cfg *embedded.Config) string {
@@ -43,7 +49,7 @@ func directEmailGreeting(name, _ string) string {
 	return "Hi " + name + ","
 }
 
-func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Pool, sender message.Sender) error {
+func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Pool, sender message.Sender, consoleURL string) error {
 	schema := directEmailSchema(&s.cfg.Engine)
 	if sender == nil {
 		if pool == nil {
@@ -96,6 +102,32 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 	s.directEmail = de
 	s.directEmailOutbox = de.Outbox()
 	s.directEmailPool = pool
+	deployInbox, err := inbox.New(inbox.Config{
+		Pool:     pool,
+		ReadPool: readPool,
+		Schema:   schema,
+		Outbox:   s.directEmailOutbox,
+		Contacts: deploymentContacts{s},
+		Greeting: directEmailGreeting,
+		Logger:   s.log,
+		Producers: []inbox.Producer{{
+			Name:       deploymentProducer,
+			Origin:     uinotify.OriginScope{System: deploymentProducer, Scope: "root"},
+			Visibility: uinotify.VisibilityTenant,
+			Contacts:   message.Scope{Tenant: deploymentEmailScope},
+			Rules: map[string]inbox.Rule{
+				incidents.NoticeKindOf: {Email: true, Severity: "critical", LinkBaseURL: consoleURL},
+			},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	pub, err := deployInbox.Publisher(deploymentEmailScope, deploymentProducer)
+	if err != nil {
+		return err
+	}
+	s.deploymentPub = pub
 	return nil
 }
 
@@ -169,6 +201,9 @@ func (s *Server) stopDirectEmail(ctx context.Context) {
 }
 
 func (s *Server) directEmailDeliveryMode(ctx context.Context, scope string) (outbox.DeliveryMode, error) {
+	if scope == deploymentEmailScope {
+		return outbox.DeliveryModeLive, nil
+	}
 	mid, err := billing.ParseMerchantID(scope)
 	if err != nil {
 		return outbox.DeliveryModeHold, fmt.Errorf("server: invalid merchant scope %q: %w", scope, err)
@@ -258,4 +293,70 @@ func (p directEmailPublisher) Publish(ctx context.Context, batch []hnotify.Publi
 		return nil
 	}
 	return p.Publisher.Publish(ctx, batch, tx...)
+}
+
+type deploymentContacts struct{ s *Server }
+
+func (c deploymentContacts) Recipients(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+	if c.s == nil || c.s.cp == nil {
+		return map[string]message.Recipient{}, nil
+	}
+	return c.s.cp.Core().Contacts().Recipients(ctx, message.Scope{Tenant: scope.Tenant}, ids)
+}
+
+type serverDeploymentPublisher struct{ s *Server }
+
+func (p serverDeploymentPublisher) Publish(ctx context.Context, batch []hnotify.Publication, tx ...pgx.Tx) error {
+	if p.s == nil || p.s.deploymentPub == nil {
+		return nil
+	}
+	return p.s.deploymentPub.Publish(ctx, batch, tx...)
+}
+
+func (p serverDeploymentPublisher) Withdraw(ctx context.Context, batch []hnotify.Withdrawal, tx ...pgx.Tx) error {
+	if p.s == nil || p.s.deploymentPub == nil {
+		return nil
+	}
+	return p.s.deploymentPub.Withdraw(ctx, batch, tx...)
+}
+
+// deploymentOperators resolves live AuthKit root-group users holding
+// billing.RootConfigRead on each delivery so operator roster changes take
+// effect without static configuration or restarts.
+func (s *Server) deploymentOperators(ctx context.Context) ([]string, error) {
+	if s == nil || s.cp == nil {
+		return nil, nil
+	}
+	ak := s.cp.Core()
+	perm, err := ak.Permission(string(billing.RootConfigRead))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for member, err := range iam.All(func(p iam.PageRequest) (iam.ListPage[iam.GroupMember], error) {
+		return ak.Groups().Members(ctx, iam.RootGroup(), iam.MemberQuery{
+			Kinds:    []iam.SubjectKind{iam.SubjectKindUser},
+			LiveOnly: true,
+			Page:     p,
+		})
+	}) {
+		if err != nil {
+			return nil, err
+		}
+		if member.Subject.Kind != iam.SubjectKindUser {
+			continue
+		}
+		id := strings.TrimSpace(member.Subject.ID)
+		if id == "" || slices.Contains(out, id) {
+			continue
+		}
+		ok, err := ak.Can(ctx, iam.UserIdentity(id), iam.RootGroup(), perm)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
