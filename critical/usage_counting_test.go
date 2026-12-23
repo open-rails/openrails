@@ -647,8 +647,9 @@ CREATE TRIGGER timeout_usage_account BEFORE INSERT ON %s FOR EACH STATEMENT EXEC
 		old.Invoker = "old"
 		settleUsage(t, w.alpha, stream, old)
 		params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
-		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
+		price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
+		w.clock.advanceTo(*price.EffectiveFrom)
 		next := walletInput(customer, "new-card", 1)
 		next.Invoker = "new"
 		settleUsage(t, w.alpha, stream, next)

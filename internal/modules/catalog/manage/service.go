@@ -35,11 +35,13 @@ var errCurrencyUnsupported = apperr.New(http.StatusBadRequest, billing.CodeCurre
 // mutation or document application. Stored by value on Service so scoping to a
 // nested transaction copies it cleanly.
 type catalogApplyTx struct {
-	tx            *db.DB
-	localOnly     bool
-	writeLocked   bool
-	committedWork *[]func(context.Context, *Service)
-	preparedLinks map[[2]string]map[string]map[string]string
+	meteredHistory map[string]bool
+	meteredSafeAt  time.Time
+	tx             *db.DB
+	localOnly      bool
+	writeLocked    bool
+	committedWork  *[]func(context.Context, *Service)
+	preparedLinks  map[[2]string]map[string]map[string]string
 	// preparedProviders are an application's provider prices, read from their
 	// providers.
 	preparedProviders map[[2]string]*providerPrice
@@ -162,8 +164,15 @@ func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Applica
 			}
 		}
 		for _, priceKey := range slices.Sorted(maps.Keys(product.Prices)) {
-			if price := product.Prices[priceKey]; price.Currency.Set {
-				if err := s.ownUnit(ctx, "products."+key+".prices."+priceKey+".currency", string(price.Currency.Value)); err != nil {
+			price := product.Prices[priceKey]
+			at := "products." + key + ".prices." + priceKey
+			if price.Currency.Set {
+				if err := s.ownUnit(ctx, at+".currency", string(price.Currency.Value)); err != nil {
+					return err
+				}
+			}
+			for i, interval := range price.Schedule {
+				if err := s.ownUnit(ctx, fmt.Sprintf("%s.schedule[%d].currency", at, i), string(interval.Currency.Value)); err != nil {
 					return err
 				}
 			}

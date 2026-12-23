@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 )
@@ -15,15 +16,16 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 	type price ApplyPrice
 	var decoded struct {
 		price
-		Fixed   json.RawMessage `json:"fixed"`
-		Metered json.RawMessage `json:"metered"`
-		Meter   json.RawMessage `json:"meter"`
-		Filter  json.RawMessage `json:"filter"`
-		Pricing json.RawMessage `json:"pricing"`
-		Model   json.RawMessage `json:"model"`
-		PerUnit json.RawMessage `json:"per_unit"`
-		Tiered  json.RawMessage `json:"tiered"`
-		Package json.RawMessage `json:"package"`
+		Schedule json.RawMessage `json:"schedule"`
+		Fixed    json.RawMessage `json:"fixed"`
+		Metered  json.RawMessage `json:"metered"`
+		Meter    json.RawMessage `json:"meter"`
+		Filter   json.RawMessage `json:"filter"`
+		Pricing  json.RawMessage `json:"pricing"`
+		Model    json.RawMessage `json:"model"`
+		PerUnit  json.RawMessage `json:"per_unit"`
+		Tiered   json.RawMessage `json:"tiered"`
+		Package  json.RawMessage `json:"package"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -42,6 +44,17 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 	} {
 		if len(field) > 0 {
 			flatMetered[name] = field
+		}
+	}
+	if len(decoded.Schedule) > 0 {
+		if !present(decoded.Schedule) {
+			return fmt.Errorf("schedule must be a nonempty list")
+		}
+		if len(decoded.Metered) > 0 || len(decoded.Fixed) > 0 || len(flatMetered) > 0 {
+			return fmt.Errorf("schedule cannot be combined with singleton price fields")
+		}
+		if err := json.Unmarshal(decoded.Schedule, &decoded.price.Schedule); err != nil {
+			return err
 		}
 	}
 	if len(decoded.Metered) > 0 && len(flatMetered) > 0 {
@@ -191,4 +204,47 @@ func (p ApplyPrice) MarshalJSON() ([]byte, error) {
 
 func present(raw json.RawMessage) bool {
 	return len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func (w *MeteredPriceInterval) UnmarshalJSON(raw []byte) error {
+	type interval MeteredPriceInterval
+	var decoded struct {
+		interval
+		Metered json.RawMessage `json:"metered"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	if present(decoded.Metered) {
+		metered, err := decodeMetered(decoded.Metered, &decoded.Currency)
+		if err != nil {
+			return err
+		}
+		decoded.interval.Metered = metered
+	}
+	*w = MeteredPriceInterval(decoded.interval)
+	return nil
+}
+
+func (w MeteredPriceInterval) MarshalJSON() ([]byte, error) {
+	type interval MeteredPriceInterval
+	out := struct {
+		interval
+		Metered json.RawMessage `json:"metered"`
+	}{interval: interval(w)}
+	for _, b := range []*Field[time.Time]{&out.EffectiveFrom, &out.EffectiveUntil} {
+		if b.Set && !b.Null {
+			b.Value = b.Value.UTC()
+		}
+	}
+	if w.Metered != nil {
+		raw, err := encodeMetered(*w.Metered, w.Currency.Value)
+		if err != nil {
+			return nil, err
+		}
+		out.Metered = raw
+	}
+	return json.Marshal(out)
 }

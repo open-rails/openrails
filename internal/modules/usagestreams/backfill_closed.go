@@ -1424,6 +1424,9 @@ func (s Syncer) backfillPreviewBatchTx(
 		return end, ok, nil
 	}
 
+	if err := inferUsageCurrencies(ctx, q, merchantID, b, s.Now()); err != nil {
+		return nil, err
+	}
 	run := s.newIntake(ctx, q, tx, merchantID, s.Now(), b, uuid.Nil, EventsFailpointKind)
 	ids := make([]uuid.UUID, len(b.events))
 	first := map[uuid.UUID]int{}

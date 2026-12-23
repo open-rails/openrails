@@ -18,12 +18,9 @@ import (
 )
 
 // CatalogDocument is the merchant's live catalog as the document ApplyCatalog
-// takes, written from the state an application compares against, so applying
-// it changes nothing: a file. Archived products and price keys are left out,
-// as a file leaves them out, and so is a field at its default. A price key is
-// its current version. Without the event store, metered prices, which it
-// could not apply, are left out. It holds any number of objects: the caps
-// bound a document submitted, not the catalog written.
+// takes. It includes retained metered schedules, even for ended offers and
+// archived products. Without the event store it leaves out metered prices.
+// The caps bound a submitted document, not the catalog written.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -57,10 +54,18 @@ func catalogDocument(state catalogState, usage bool, units currency.Registry) (*
 		return out
 	}
 	products, meters, allowances := map[string]object{}, map[string]object{}, map[string]object{}
+	retainedParents := map[string]bool{}
+	if usage {
+		for obj, st := range state {
+			if len(st.schedule) > 0 {
+				retainedParents[obj.key] = true
+			}
+		}
+	}
 	var defaults json.RawMessage
 	for obj, st := range state {
 		switch {
-		case string(st.fields["archived"]) == "true":
+		case string(st.fields["archived"]) == "true" && !retainedParents[obj.key]:
 		case obj.kind == billing.CatalogObjectProduct:
 			product := declared(obj.kind, st)
 			// tax_code is tracked in catalog state and history, not in the public catalog document shape.
@@ -150,8 +155,13 @@ type nativeDocument struct {
 
 type (
 	nativeProductFields catalogwire.ApplyProduct
-	nativePrice         catalogwire.ApplyPrice
-	nativeProvider      catalogwire.ApplyProviderPrice
+	nativePrice         struct {
+		nativePriceFields
+		Schedule []nativeMeteredInterval `json:"schedule,omitempty"`
+	}
+	nativePriceFields     catalogwire.ApplyPrice
+	nativeMeteredInterval catalogwire.MeteredPriceInterval
+	nativeProvider        catalogwire.ApplyProviderPrice
 )
 
 type nativeProduct struct {
@@ -172,7 +182,11 @@ func (d nativeDocument) application() *catalogwire.Application {
 			if product.Prices == nil {
 				product.Prices = map[string]catalogwire.ApplyPrice{}
 			}
-			product.Prices[name] = catalogwire.ApplyPrice(price)
+			decl := catalogwire.ApplyPrice(price.nativePriceFields)
+			for _, interval := range price.Schedule {
+				decl.Schedule = append(decl.Schedule, catalogwire.MeteredPriceInterval(interval))
+			}
+			product.Prices[name] = decl
 		}
 		for name, price := range p.ProviderPrices {
 			if product.ProviderPrices == nil {
@@ -191,24 +205,27 @@ func (d nativeDocument) application() *catalogwire.Application {
 func documentPrice(st *catalogObjectState, units currency.Registry) (map[string]json.RawMessage, error) {
 	f := st.fields
 	out := map[string]json.RawMessage{"kind": f["kind"]}
+	if len(st.schedule) > 0 {
+		schedule := make([]nativeMeteredInterval, 0, len(st.schedule))
+		for _, w := range st.schedule {
+			wire, err := w.Metered.Wire(units, w.Currency)
+			if err != nil {
+				return nil, err
+			}
+			entry := catalogwire.MeteredPriceInterval{EffectiveFrom: intervalBound(w.From), EffectiveUntil: intervalBound(w.Until), Metered: wire}
+			if w.Currency != "" {
+				entry.Currency = catalogwire.Value(w.Currency)
+			}
+			schedule = append(schedule, nativeMeteredInterval(entry))
+		}
+		return map[string]json.RawMessage{"kind": f["kind"], "schedule": catalogJSON(schedule)}, nil
+	}
 	var code catalogwire.Currency
 	if err := json.Unmarshal(f["currency"], &code); err != nil {
 		return nil, err
 	}
 	if code != "" {
 		out["currency"] = f["currency"]
-	}
-	if string(f["kind"]) == `"metered"` {
-		var stored models.MeteredPrice
-		if err := json.Unmarshal(f["metered"], &stored); err != nil {
-			return nil, err
-		}
-		wire, err := stored.Wire(units, code)
-		if err != nil {
-			return nil, err
-		}
-		out["metered"] = catalogJSON(wire)
-		return out, nil
 	}
 	unitAmount, err := wireFieldAmount(f["unit_amount"], code, units)
 	if err != nil {

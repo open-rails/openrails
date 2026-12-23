@@ -137,7 +137,7 @@ func TestDocumentAmountsAreWritten(t *testing.T) {
 	}
 	again, err := ParseApplicationJSON(raw)
 	require.NoError(t, err)
-	require.Equal(t, app, again)
+	require.Equal(t, app, again) //openrails:testequal the catalog document decodes every bound in UTC
 	first, err := app.CanonicalDigest()
 	require.NoError(t, err)
 	second, err := again.CanonicalDigest()
@@ -215,7 +215,7 @@ func TestIntegerFormHintsAndCurrencylessExport(t *testing.T) {
 	require.Contains(t, string(raw), `"unit_amount":"1000"`)
 	var back ApplyPrice
 	require.NoError(t, json.Unmarshal(raw, &back), "it decodes, as the Go client reads a catalog")
-	require.Equal(t, stored, back)
+	require.Equal(t, stored, back) //openrails:testequal the catalog document decodes every bound in UTC
 	app := Application{SchemaVersion: ApplicationSchemaVersion, Meters: map[string]ApplyMeter{"calls": {EventType: Value("call"), Aggregation: Value(AggregationCount)}},
 		Products: map[string]ApplyProduct{"api": {DisplayName: Value("API"), Prices: map[string]ApplyPrice{"p": back}}}}
 	require.ErrorContains(t, app.Validate(), `product "api": price "p": a metered price with amounts names its currency: declare the price's currency`)
@@ -285,3 +285,42 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestMeteredScheduleDocumentBounds(t *testing.T) {
+	const input = `schema_version: 1
+products:
+  api:
+    display_name: API
+    prices:
+      requests:
+        kind: metered
+        schedule:
+          - effective_from: null
+            effective_until: "2027-02-01T01:00:00.000001+01:00"
+            currency: usd
+            metered: {meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: "1 USD"}}}
+          - effective_from: "2027-02-01T00:00:00.000001Z"
+            effective_until: null
+            currency: USD
+            metered: {meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: "2 USD"}}}
+`
+	document, err := ParseApplicationYAML([]byte(input))
+	require.NoError(t, err)
+	wire, err := json.Marshal(document)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), `"effective_until":"2027-02-01T00:00:00.000001Z"`)
+	require.Contains(t, string(wire), `"effective_from":null`)
+	_, err = ParseApplicationJSON(wire)
+	require.NoError(t, err)
+
+	for _, changed := range []string{
+		strings.Replace(input, "            effective_until: null\n", "", 1),
+		strings.Replace(input, "00:00:00.000001Z", "00:00:00.0000001Z", 1),
+		strings.Replace(input, "00:00:00.000001Z", "00:00:00Z", 1),
+		strings.Replace(input, "            effective_until: null", `            effective_until: "2027-01-01T00:00:00Z"`, 1),
+		strings.Replace(input, "        schedule:", "        currency: USD\n        schedule:", 1),
+	} {
+		_, err := ParseApplicationYAML([]byte(changed))
+		require.Error(t, err)
+	}
+}

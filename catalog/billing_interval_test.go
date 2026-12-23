@@ -34,7 +34,7 @@ func TestBillingIntervalUnits(t *testing.T) {
 	var text, numeric ApplyPrice
 	require.NoError(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval":"30 days"}}`), &text))
 	require.NoError(t, json.Unmarshal([]byte(`{"kind":"fixed","fixed":{"billing_interval_hours":720}}`), &numeric))
-	require.Equal(t, numeric, text)
+	require.Equal(t, numeric, text) //openrails:testequal the catalog document decodes every bound in UTC
 
 	// ISO 8601 durations normalize identically to legacy duration syntax.
 	for _, pair := range [][2]string{
@@ -51,7 +51,7 @@ func TestBillingIntervalUnits(t *testing.T) {
 		var legacy, iso ApplyPrice
 		require.NoError(t, json.Unmarshal([]byte(pair[0]), &legacy), pair[0])
 		require.NoError(t, json.Unmarshal([]byte(pair[1]), &iso), pair[1])
-		require.Equal(t, legacy, iso, "%s vs %s", pair[0], pair[1])
+		require.Equal(t, legacy, iso, "%s vs %s", pair[0], pair[1]) //openrails:testequal the catalog document decodes every bound in UTC
 	}
 
 	// Reject malformed, zero, negative, fractional, sub-hour, and mixed calendar+fixed ISO 8601 billing intervals.
