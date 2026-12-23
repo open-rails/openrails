@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -85,7 +86,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
-	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "shipping_profile", "shipping_spec", "entitlements", "required_entitlements", "credit_grant"},
+	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "tax_code", "shipping_profile", "shipping_spec", "entitlements", "required_entitlements", "credit_grant"},
 	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "effective_from", "effective_until", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:     {"event_type", "value_property", "aggregation", "unit", "dimensions"},
 	billing.CatalogObjectAllowance: {"meter", "amount", "levels", "usage_period", "overage", "overrun", "max_rollover_amount", "min_rollover_amount", "preserve_overage_at_reset"},
@@ -161,6 +162,53 @@ func catalogOptionalText(v *string) json.RawMessage {
 	return catalogJSON(*v)
 }
 
+func catalogOptionalTime(v *time.Time) json.RawMessage {
+	if v == nil {
+		return json.RawMessage("null")
+	}
+	return catalogJSON(v.UTC())
+}
+
+func productStateFields(p gen.ListCatalogStateProductsRow, units currency.Registry) (map[string]json.RawMessage, error) {
+	entitlements := slices.Sorted(slices.Values(p.Entitlements))
+	credit := json.RawMessage("null")
+	if len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null" {
+		var stored models.CreditGrant
+		if err := json.Unmarshal(p.CreditGrant, &stored); err != nil {
+			return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
+		}
+		spec, err := stored.Wire(units)
+		if err != nil {
+			return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
+		}
+		if credit, err = declaredCredit(units, spec); err != nil {
+			return nil, err
+		}
+	}
+	shipSpec := json.RawMessage("null")
+	if len(p.ShippingSpec) > 0 && string(p.ShippingSpec) != "null" {
+		var spec catalogwire.ShippingSpec
+		if err := json.Unmarshal(p.ShippingSpec, &spec); err != nil {
+			return nil, fmt.Errorf("product %q shipping_spec: %w", p.Key, err)
+		}
+		shipSpec = catalogJSON(spec)
+	}
+	return map[string]json.RawMessage{
+		"display_name":          catalogJSON(p.DisplayName),
+		"description":           catalogJSON(p.Description),
+		"tier_group":            catalogOptionalText(p.TierGroup),
+		"tier_rank":             catalogJSON(int(p.TierRank)),
+		"archived":              catalogJSON(p.Archived),
+		"ownership":             catalogOptionalText(p.Ownership),
+		"tax_code":              catalogOptionalText(p.TaxCode),
+		"shipping_profile":      catalogOptionalText(p.ShippingProfile),
+		"shipping_spec":         shipSpec,
+		"entitlements":          catalogJSON(append([]string{}, entitlements...)),
+		"credit_grant":          credit,
+		"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
+	}, nil
+}
+
 // readCatalogState reads every catalog object of the merchant in the
 // transaction that holds its catalog lock.
 // catalogState is the merchant's catalog as stored, its allowances' amounts
@@ -186,42 +234,11 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	productKeys := make(map[uuid.UUID]string, len(products))
 	for _, p := range products {
 		productKeys[p.ID] = p.Key
-		entitlements := slices.Sorted(slices.Values(p.Entitlements))
-		credit := json.RawMessage("null")
-		if len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null" {
-			var stored models.CreditGrant
-			if err := json.Unmarshal(p.CreditGrant, &stored); err != nil {
-				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
-			}
-			spec, err := stored.Wire(units)
-			if err != nil {
-				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
-			}
-			if credit, err = declaredCredit(units, spec); err != nil {
-				return nil, err
-			}
+		fields, err := productStateFields(p, units)
+		if err != nil {
+			return nil, err
 		}
-		shipSpec := json.RawMessage("null")
-		if len(p.ShippingSpec) > 0 && string(p.ShippingSpec) != "null" {
-			var spec catalogwire.ShippingSpec
-			if err := json.Unmarshal(p.ShippingSpec, &spec); err != nil {
-				return nil, fmt.Errorf("product %q shipping_spec: %w", p.Key, err)
-			}
-			shipSpec = catalogJSON(spec)
-		}
-		state[productObject(p.Key)] = &catalogObjectState{revision: p.Revision, productID: p.ID, fields: map[string]json.RawMessage{
-			"display_name":          catalogJSON(p.DisplayName),
-			"description":           catalogJSON(p.Description),
-			"tier_group":            catalogOptionalText(p.TierGroup),
-			"tier_rank":             catalogJSON(int(p.TierRank)),
-			"archived":              catalogJSON(p.Archived),
-			"ownership":             catalogOptionalText(p.Ownership),
-			"shipping_profile":      catalogOptionalText(p.ShippingProfile),
-			"shipping_spec":         shipSpec,
-			"entitlements":          catalogJSON(append([]string{}, entitlements...)),
-			"credit_grant":          credit,
-			"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
-		}}
+		state[productObject(p.Key)] = &catalogObjectState{revision: p.Revision, productID: p.ID, fields: fields}
 	}
 	prices, err := q.ListCatalogStatePrices(ctx, merchantID)
 	if err != nil {
@@ -245,8 +262,8 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 					"currency":        catalogJSON(models.DerefStr(p.Currency)),
 					"archived":        catalogJSON(p.Archived),
 					"metered":         catalogJSON(price),
-					"effective_from":  catalogJSON(p.EffectiveFrom),
-					"effective_until": catalogJSON(p.EffectiveUntil),
+					"effective_from":  catalogOptionalTime(p.EffectiveFrom),
+					"effective_until": catalogOptionalTime(p.EffectiveUntil),
 				}}
 			continue
 		}

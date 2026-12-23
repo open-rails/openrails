@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
@@ -184,6 +185,80 @@ products:
 		history := objectHistory(t, api, billing.LogObjectProduct, book.Key)
 		require.Len(t, history, 2)
 		require.Contains(t, changeOf(t, history[0]).Fields, "shipping_spec")
+
+		// Dashboard PATCH changing only shipping_profile, only shipping_spec, only tax_code,
+		// and a metered price's effective_until must all admit and log cleanly with ExpectedRevision.
+		catalogFrom(t, a.alpha, billing.CatalogSourceDashboard)
+		book = productByKey(t, api, "book")
+		editedProfile, err := invoke[*billing.Product](ctx, api, "UpdateProduct", book.ID, billing.UpdateProductParams{
+			ShippingProfile:  catalog.Value("express"),
+			ExpectedRevision: &book.Revision,
+		})
+		require.NoError(t, err)
+		require.Equal(t, ptr("express"), editedProfile.ShippingProfile)
+		require.Greater(t, editedProfile.Revision, book.Revision)
+
+		editedSpec, err := invoke[*billing.Product](ctx, api, "UpdateProduct", book.ID, billing.UpdateProductParams{
+			ShippingSpec:     catalog.Value(catalog.ShippingSpec{WeightGrams: ptr(650), RequiresSignature: false}),
+			ExpectedRevision: &editedProfile.Revision,
+		})
+		require.NoError(t, err)
+		require.Equal(t, ptr(650), editedSpec.ShippingSpec.WeightGrams)
+
+		editedTax, err := invoke[*billing.Product](ctx, api, "UpdateProduct", book.ID, billing.UpdateProductParams{
+			TaxCode:          catalog.Value("physical_books"),
+			ExpectedRevision: &editedSpec.Revision,
+		})
+		require.NoError(t, err)
+		require.Equal(t, ptr("physical_books"), editedTax.TaxCode)
+		require.Greater(t, editedTax.Revision, editedSpec.Revision)
+		taxHistory := objectHistory(t, api, billing.LogObjectProduct, book.Key)
+		require.Contains(t, changeOf(t, taxHistory[0]).Fields, "tax_code")
+
+		clearedTax, err := invoke[*billing.Product](ctx, api, "UpdateProduct", book.ID, billing.UpdateProductParams{
+			TaxCode:          catalog.Null[string](),
+			ExpectedRevision: &editedTax.Revision,
+		})
+		require.NoError(t, err)
+		require.Nil(t, clearedTax.TaxCode)
+
+		_, err = invoke[*billing.Meter](ctx, api, "SetMeter", "pages", billing.SetMeterParams{
+			EventType:   "page_print",
+			Aggregation: catalog.AggregationCount,
+		})
+		require.NoError(t, err)
+		from := a.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
+		meteredPrice, err := invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{
+			ProductID:     book.ID,
+			Key:           "print_usage",
+			Kind:          catalog.PriceMetered,
+			Currency:      "USD",
+			EffectiveFrom: &from,
+			Metered: &catalog.MeteredPrice{
+				Meter: "pages",
+				MeteredTerms: catalog.MeteredTerms{
+					Pricing: catalog.RatePrice{
+						Model:   catalog.ModelPerUnit,
+						PerUnit: &catalog.PerUnitPrice{UnitAmount: "0.05"},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		until := from.Add(24 * time.Hour)
+		bounded, err := invoke[*billing.Price](ctx, api, "UpdatePrice", meteredPrice.ID, billing.UpdatePriceParams{
+			EffectiveUntil:   catalog.Value(until),
+			ExpectedRevision: &meteredPrice.Revision,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, bounded.EffectiveUntil)
+		sameInstant(t, until, *bounded.EffectiveUntil)
+		unbounded, err := invoke[*billing.Price](ctx, api, "UpdatePrice", meteredPrice.ID, billing.UpdatePriceParams{
+			EffectiveUntil:   catalog.Null[time.Time](),
+			ExpectedRevision: &bounded.Revision,
+		})
+		require.NoError(t, err)
+		require.Nil(t, unbounded.EffectiveUntil)
 	})
 
 	t.Run("OR-J05-S46/a-recurring-price-can-only-return-to-a-unique-product", func(t *testing.T) {
@@ -212,6 +287,35 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, price.ID, restored.ID)
 		require.False(t, restored.Archived)
+
+		// Delete the unreferenced product and its unbound recurring price, recreate
+		// the key with consumable ownership, and verify POSTing the same recurring
+		// terms refuses revival and leaves the price tombstone intact.
+		product = ptr(productByKey(t, api, "access"))
+		require.NoError(t, invokeErr(ctx, api, "DeleteProduct", product.ID, billing.DeleteProductParams{ExpectedRevision: &product.Revision}))
+		recreated, err := invoke[*billing.Product](ctx, api, "CreateProduct", billing.CreateProductParams{Key: "access", DisplayName: "Access", Ownership: catalog.OwnershipConsumable})
+		require.NoError(t, err)
+		require.Equal(t, product.ID, recreated.ID)
+		_, err = invoke[*billing.Price](ctx, api, "CreatePrice", params)
+		requireCode(t, err, billing.CodeInvalidParam)
+		require.Empty(t, collect(t, api.Catalog().ListPrices(ctx, billing.PriceListParams{ProductKey: "access", Key: "monthly"})))
+
+		table := pgx.Identifier{a.schema, "prices"}.Sanitize()
+		var archivedRow bool
+		var deletedAt *time.Time
+		require.NoError(t, a.pool.QueryRow(ctx,
+			"SELECT archived, deleted_at FROM "+table+" WHERE merchant_id = $1 AND product_id = $2 AND key = 'monthly'",
+			a.alpha.MerchantID().UUID(), recreated.ID.UUID(),
+		).Scan(&archivedRow, &deletedAt))
+		require.True(t, archivedRow)
+		require.NotNil(t, deletedAt, "refused revival must leave tombstone deleted_at intact")
+
+		_, err = invoke[*billing.Product](ctx, api, "UpdateProduct", recreated.ID, billing.UpdateProductParams{Ownership: catalog.Value(catalog.OwnershipUnique), ExpectedRevision: &recreated.Revision})
+		require.NoError(t, err)
+		revived, err := invoke[*billing.Price](ctx, api, "CreatePrice", params)
+		require.NoError(t, err)
+		require.Equal(t, price.ID, revived.ID)
+		require.False(t, revived.Archived)
 	})
 
 	t.Run("OR-J05-S24/a-reapplied-file-changes-nothing", func(t *testing.T) {
