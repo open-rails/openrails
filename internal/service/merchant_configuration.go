@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -203,10 +205,19 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
-		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
+		pspKeys := set.DeclaredPSPKeys()
+		for i, rule := range settings.Config.PSPRouting {
+			for j, selector := range rule.Prefer {
+				if !slices.Contains(pspKeys, selector) && !rails.SupportsPSPs(models.Rail(selector)) {
+					return nil, apperr.Invalidf("unknown PSP routing selector %q: expected a declared PSP key or rail", selector).
+						WithParam(fmt.Sprintf("settings.psp_routing[%d].prefer[%d]", i, j))
+				}
+			}
+		}
+		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, pspKeys); err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
 		}
-		if err := merchantconfig.CheckPaymentFailoverPSPs(settings.Config.PaymentFailover, set.DeclaredPSPKeys()); err != nil {
+		if err := merchantconfig.CheckPaymentFailoverPSPs(settings.Config.PaymentFailover, pspKeys); err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.payment_failover")
 		}
 		if settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !s.rt.NetworkEnabled() {

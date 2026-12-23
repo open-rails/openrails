@@ -152,6 +152,24 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		defer finish()
 		return c.admittedWriteWithRollback(ctx, id, name, next, cas, write, rollback)
 	}
+	digest := edit.digest
+	if psp, _ := ParseDoc(name); psp != "" && admissions != nil {
+		generation, err := admissions.ConfigurationDeleteGeneration(ctx, id, name)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		if generation != 0 {
+			// Deleting PSP metadata resets its source revision. Keep replays
+			// within the generation that admitted them.
+			digest, err = configurationFingerprint(key, struct {
+				Generation int64
+				Request    string
+			}{generation, edit.digest})
+			if err != nil {
+				return WriteResult{}, err
+			}
+		}
+	}
 	// Read the durable source, never an old cached value, before deciding this is
 	// cosmetic, a replay, or a new admission.
 	before, err := waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.source.Load(ctx, id) })
@@ -195,7 +213,7 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		actorErr = nil
 	}
 	if admissions != nil && actorErr == nil && edit.action == nil {
-		pending, found, err := admissions.FindPending(ctx, id.UUID(), name, actor, edit.digest)
+		pending, found, err := admissions.FindPending(ctx, id.UUID(), name, actor, digest)
 		if err != nil {
 			return WriteResult{}, err
 		}
@@ -279,7 +297,7 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 	}
 	if edit.action == nil {
 		command := destructive.Command{MerchantID: id.UUID(), Kind: destructive.ConfigurationChange, Target: name,
-			Key: fmt.Sprintf("%d:%s:%s", cas, name, edit.digest), Digest: edit.digest, Units: int64(len(changes)), Actor: actor}
+			Key: fmt.Sprintf("%d:%s:%s", cas, name, digest), Digest: digest, Units: int64(len(changes)), Actor: actor}
 		var action destructive.Action
 		if origin != "" {
 			action, err = admissions.AdmitAutonomous(ctx, command, origin)

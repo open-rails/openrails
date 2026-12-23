@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -25,18 +27,33 @@ import (
 // lockCCBillSubscription locks the customer in canonical spend-lock order
 // before locking the CCBill subscription row for update.
 func lockCCBillSubscription(ctx context.Context, d *db.DB, railSubID string) (*models.Subscription, error) {
-	repo := subscriptions.NewSubscriptionRepo(d)
-	peek, err := repo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
+	railSubID = strings.TrimSpace(railSubID)
+	if railSubID == "" {
+		return nil, errors.New("provider subscription reference is required")
+	}
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := d.Gen(ctx)
+	// The repository lookup can respell the provider ID and lock the subscription.
+	peek, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+		MerchantID: mid.UUID(), PspID: psp, Rail: string(models.RailCCBill), RailSubscriptionID: railSubID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
 		MerchantID: peek.MerchantID,
 		ID:         peek.CustomerID,
 	}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("failed to lock customer: %w", err)
 	}
-	return repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
+	return subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
 }
 
 // ccbillCanResume reports whether a canceled or ended CCBill subscription can
