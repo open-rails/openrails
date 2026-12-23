@@ -22,6 +22,7 @@ migration 0018_incident_dispatch_and_notices.up.sql sha256:74d9adf48626fe69255a3
 migration 0019_materialize_book_access_projection.up.sql sha256:41e668bf782402dbfa9324d2877bf49dda2d3cb4b676b1f5532aa79d1aebc069
 migration 0020_approve_held_person_action.up.sql sha256:c198c76c39dd9df216477e2d0c8edffc7ec9c9b51f5d9ae8323a05484a4bb25e
 migration 0021_import_record_erasure.up.sql sha256:13341546f0080caedd52a8ab3b38f3f9f38be2b68313d00de5f35cb1626acc64
+migration 0022_usage_backfill_insufficient_detail.up.sql sha256:8e736ea81914fc43f1a3d2116f6ef1c20141c28c6deb1080e97eba2e35924655
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3586,8 +3587,7 @@ table billing.usage_backfill_diffs
   constraint usage_backfill_diffs_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint usage_backfill_diffs_period_check CHECK ((period_starts_at < period_ends_at))
   constraint usage_backfill_diffs_pkey PRIMARY KEY (merchant_id, id)
-  constraint usage_backfill_diffs_resolution_check CHECK ((resolution = ANY (ARRAY['none'::text, 'credit_note'::text, 'adjustment_invoice'::text])))
-  constraint usage_backfill_diffs_resolution_sign_check CHECK ((((resolution = 'none'::text) AND (diff_amount = 0)) OR ((resolution = 'credit_note'::text) AND (diff_amount < 0)) OR ((resolution = 'adjustment_invoice'::text) AND (diff_amount > 0))))
+  constraint usage_backfill_diffs_resolution_sign_check CHECK ((((resolution = 'none'::text) AND (diff_amount = 0)) OR ((resolution = 'credit_note'::text) AND (diff_amount < 0)) OR ((resolution = 'adjustment_invoice'::text) AND (diff_amount > 0)) OR ((resolution = 'insufficient_detail'::text) AND (diff_amount = 0) AND (staged_events = '[]'::jsonb))))
   constraint usage_backfill_diffs_scope_key UNIQUE (merchant_id, backfill_id, customer_id, currency, period_starts_at)
   constraint usage_backfill_diffs_staged_events_check CHECK ((jsonb_typeof(staged_events) = 'array'::text))
   constraint usage_backfill_diffs_target_invoice_fkey FOREIGN KEY (merchant_id, target_invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE RESTRICT

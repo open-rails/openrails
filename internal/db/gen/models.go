@@ -2477,7 +2477,7 @@ type BillingUsageBackfillDiff struct {
 	Lines []byte
 	// Validated closed-period usage events held out of ClickHouse until explicit apply.
 	StagedEvents []byte
-	// Financial settlement artifact for diff_amount: none (=0), credit_note (<0), or adjustment_invoice (>0).
+	// Closed-period preview outcome: none, credit_note, adjustment_invoice, or insufficient_detail (unpriced).
 	Resolution          string
 	CreditNoteID        *uuid.UUID
 	AdjustmentInvoiceID *uuid.UUID

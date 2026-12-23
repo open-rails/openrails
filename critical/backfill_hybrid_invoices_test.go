@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -21,6 +22,8 @@ func TestBackfillAndHybridInvoices(t *testing.T) {
 	t.Run("OR-J24-S258/closed-period-backfill-preview-apply-credit-note-and-discard", closedPeriodBackfillPreviewApplyCreditNoteAndDiscard)
 	t.Run("OR-J24-S259/closed-period-backfill-positive-diff-adjustment-invoice-and-staged-events", closedPeriodBackfillPositiveDiffAndStagedEvents)
 	t.Run("OR-J24-S260/consolidated-hybrid-invoice-subscription-usage-marc-scoped-credits-and-zero-usage", consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage)
+	t.Run("OR-J24-S262/closed-period-backfill-refuses-stale-confirmation", closedPeriodBackfillRefusesStaleConfirmation)
+	t.Run("OR-J24-S263/closed-period-backfill-refuses-partial-detail", closedPeriodBackfillRefusesPartialDetail)
 }
 
 func wrongSHA256Hex(actual string) string {
@@ -377,6 +380,67 @@ func closedPeriodBackfillPositiveDiffAndStagedEvents(t *testing.T) {
 	booksAudited(t, w)
 }
 
+func closedPeriodBackfillRefusesStaleConfirmation(t *testing.T) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	usageMeter(t, w.alpha, 1_000_000)
+	customer := billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+	initial := usageInput(customer, "s262-initial", 50)
+	initial.Timestamp = w.clock.Now().UTC().Truncate(time.Microsecond)
+	require.Empty(t, createEvents(t, w.alpha, initial).Refused)
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+	statements := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, statements, 1)
+	require.Equal(t, billing.InvoiceOpen, statements[0].Status)
+	require.Equal(t, decUSD(50_000_000), statements[0].Total)
+
+	late := usageInput(customer, "s262-late", 30)
+	late.Timestamp = initial.Timestamp.Add(time.Hour)
+	preview := func(key string) *billing.UsageBackfill {
+		bf, err := w.alpha.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{
+			Reason:           "late usage",
+			ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+			Events:           []billing.UsageEvent{late},
+		}, openrails.WithIdempotencyKey(key))
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillPendingConfirmation, bf.Status)
+		require.NotNil(t, bf.DiffDigest)
+		require.Len(t, bf.Diffs, 1)
+		require.Equal(t, statements[0].ID, bf.Diffs[0].TargetInvoiceID)
+		require.Equal(t, decUSD(50_000_000), bf.Diffs[0].BilledAmount)
+		require.Equal(t, decUSD(30_000_000), bf.Diffs[0].DiffAmount)
+		return bf
+	}
+	first, second := preview("s262-preview-first"), preview("s262-preview-second")
+	require.NotEqual(t, first.ID, second.ID)
+	apply := func(bf *billing.UsageBackfill, key string) (*billing.UsageBackfill, error) {
+		return w.alpha.Usage().ApplyBackfill(ctx, bf.ID, billing.ApplyUsageBackfillParams{
+			ExpectedDiffDigest: *bf.DiffDigest,
+		}, openrails.WithIdempotencyKey(key))
+	}
+	applied, err := apply(first, "s262-apply-first")
+	require.NoError(t, err)
+	require.Equal(t, billing.UsageBackfillCompleted, applied.Status)
+	require.NotNil(t, applied.Diffs[0].AdjustmentInvoiceID)
+	_, conflict := apply(second, "s262-apply-second")
+
+	adjustments, err := invoke[*billing.ListPage[billing.Invoice]](ctx, w.alpha, "ListInvoices", billing.InvoiceListParams{
+		CustomerID: customer,
+		Origin:     billing.InvoiceOriginMerchant,
+	})
+	require.NoError(t, err)
+	if assert.Len(t, adjustments.Items, 1, "the two previews must produce only one adjustment invoice") {
+		require.Equal(t, *applied.Diffs[0].AdjustmentInvoiceID, adjustments.Items[0].ID)
+		require.Equal(t, decUSD(30_000_000), adjustments.Items[0].Total)
+	}
+	requireStatusCode(t, conflict, http.StatusConflict, billing.CodeResourceConflict)
+	require.ErrorContains(t, conflict, "preview again")
+}
+
 // An engine-owned monthly subscription with consolidate_with_usage=true attaches
 // its aligned renewal and a postpaid MARC shortfall true-up onto one period
 // origin='usage' hybrid invoice while respecting scoped credits (usage-only
@@ -678,4 +742,76 @@ func consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage(t *testing.T) {
 	require.Equal(t, billing.CommitInstallmentCompleted, marc.Installments[1].Status)
 
 	booksAudited(t, a.world)
+}
+
+func closedPeriodBackfillRefusesPartialDetail(t *testing.T) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	start := w.clock.Now().UTC()
+	end := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+
+	usageMeter(t, w.alpha, 1_000_000)
+	customer := billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+
+	early := usageInput(customer, "early-90", 90)
+	early.Timestamp = start
+	require.Empty(t, createEvents(t, w.alpha, early).Refused)
+	w.clock.advanceTo(end.Add(-time.Hour))
+	late := usageInput(customer, "late-10", 10)
+	late.Timestamp = w.clock.Now().UTC()
+	require.Empty(t, createEvents(t, w.alpha, late).Refused)
+
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 1)
+	invoice := invoices[0]
+	require.Equal(t, decUSD(100_000_000), invoice.Total)
+
+	params := billing.CreateUsageBackfillParams{
+		Reason:           "check the billed usage against retained detail",
+		ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+		WindowFrom:       &invoice.Usage.PeriodStartsAt,
+		WindowTo:         &invoice.Usage.PeriodEndsAt,
+		CustomerIDs:      []billing.CustomerID{customer},
+	}
+	full, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, full.Diffs, 1)
+	require.Equal(t, billing.UsageBackfillDiffNone, full.Diffs[0].Resolution)
+	require.Equal(t, invoice.Total, full.Diffs[0].ExpectedAmount)
+
+	ageUsage(t, w, "1", 10*time.Minute)
+	rollUp(t, w)
+
+	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE merchant_id = {m} AND id = 'early-90' SETTINGS mutations_sync = 2")
+	partial, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, partial.Diffs, 1)
+	diff := partial.Diffs[0]
+	require.Equal(t, invoice.ID, diff.TargetInvoiceID)
+	require.Equal(t, invoice.Total, diff.BilledAmount)
+	require.Equal(t, decUSD(0), diff.DiffAmount, "partial detail proposed %s with resolution %s", diff.DiffAmount, diff.Resolution)
+	require.Equal(t, billing.UsageBackfillDiffInsufficientDetail, diff.Resolution)
+	require.Empty(t, diff.Lines)
+	require.NotNil(t, partial.DiffDigest)
+	applied, err := w.alpha.Usage().ApplyBackfill(ctx, partial.ID, billing.ApplyUsageBackfillParams{
+		ExpectedDiffDigest: *partial.DiffDigest,
+	}, openrails.WithIdempotencyKey("confirm-partial-detail"))
+	require.NoError(t, err)
+	require.Len(t, applied.Diffs, 1)
+	require.Nil(t, applied.Diffs[0].AppliedAt)
+	require.Nil(t, applied.Diffs[0].CreditNoteID)
+	require.Nil(t, applied.Diffs[0].AdjustmentInvoiceID)
+	require.Empty(t, collect(t, w.alpha.CreditNotes().List(ctx, billing.CreditNoteListParams{InvoiceID: invoice.ID})))
+
+	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE merchant_id = {m} AND id = 'late-10' SETTINGS mutations_sync = 2")
+	rolledUp, err := w.alpha.Usage().CreateBackfill(ctx, params)
+	require.NoError(t, err)
+	require.Len(t, rolledUp.Diffs, 1)
+	require.Equal(t, billing.UsageBackfillDiffNone, rolledUp.Diffs[0].Resolution)
+	require.Equal(t, invoice.Total, rolledUp.Diffs[0].ExpectedAmount)
 }

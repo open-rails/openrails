@@ -31,6 +31,73 @@ type BackfillRatedLine struct {
 	Amount                  int64
 }
 
+// BackfillDetailCovers checks the original charge stamps before a statement's
+// cut, before either re-rating or adding staged events.
+func BackfillDetailCovers(start, end, coverageEnd time.Time, events []eventstore.UsageEvent, history []eventstore.PeriodUsage, billed []gen.ListUsageInvoiceMeteredLinesRow) bool {
+	detail, totals, billable := periodTotals{}, periodTotals{}, periodTotals{}
+	for _, ev := range events {
+		if !ev.OccurredAt.Before(coverageEnd) {
+			continue
+		}
+		for _, ch := range ev.Charges {
+			detail.add(start, lineKey{meter: ch.Meter, cell: ch.Cell, version: ch.PriceID}, ch.Quantity, ch.Stated)
+			if ev.OccurredAt.Before(end) {
+				billable.add(start, lineKey{meter: ch.Meter, cell: ch.Cell}, ch.Quantity, 0)
+			}
+		}
+	}
+	// Compare pre-allowance quantities on both sides. Invoice quantities are
+	// net of allowances, so they can only establish a lower bound.
+	for _, row := range history {
+		if !row.PeriodStartsAt.Equal(start) {
+			continue
+		}
+		if row.Overflow {
+			return false
+		}
+		totals.add(start, lineKey{meter: row.Meter, cell: row.Cell, version: row.PriceID}, row.Quantity, row.Stated)
+	}
+	for k, q := range totals[start] {
+		retained := detail.get(start, k)
+		if retained == nil {
+			if q.quantity != 0 || q.stated != 0 {
+				return false
+			}
+		} else if retained.quantity != q.quantity || retained.stated != q.stated {
+			return false
+		}
+		delete(detail[start], k)
+	}
+	for _, q := range detail[start] {
+		if q.quantity != 0 || q.stated != 0 {
+			return false
+		}
+	}
+
+	measured := periodTotals{}
+	for _, line := range billed {
+		if line.MeteredQuantity == nil {
+			continue
+		}
+		// The re-rater only takes one pricing period. A statement that
+		// includes other pricing periods cannot be rebuilt from that input.
+		if !line.PeriodStartsAt.Equal(start) {
+			return false
+		}
+		k := lineKey{meter: strings.TrimPrefix(*line.Source, "metered:")}
+		if line.Cell != nil {
+			k.cell = *line.Cell
+		}
+		measured.add(start, k, *line.MeteredQuantity, 0)
+	}
+	for k, q := range measured[start] {
+		if retained := billable.get(start, k); q.quantity > 0 && (retained == nil || retained.quantity < q.quantity) {
+			return false
+		}
+	}
+	return true
+}
+
 // ReRatePeriodEvents re-stamps active raw events against current bi-temporal
 // metered prices and customer price overrides and prices the combined period
 // totals (plus any rolled-up quantities when raw events have aged out) using
