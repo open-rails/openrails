@@ -199,7 +199,7 @@ products:
 	}, openrails.WithIdempotencyKey("grant-ro-1"))
 	require.NoError(t, err)
 
-	t.Run("job progress probe reads River tables via PostgresRead", func(t *testing.T) {
+	t.Run("job progress probe reads River tables on primary", func(t *testing.T) {
 		primaryTracer.reset()
 		readTracer.reset()
 
@@ -212,8 +212,11 @@ products:
 			}
 		}
 		require.True(t, found)
-		require.True(t, readTracer.contains("river_job"), "openrails_job_progress must query river_job on PostgresRead")
-		require.False(t, primaryTracer.contains("river_job"), "openrails_job_progress must not query river_job on primary")
+		// river_leader is UNLOGGED, which PostgreSQL standbys reject during recovery (SQLSTATE 0A000).
+		require.True(t, primaryTracer.contains("river_leader"), "openrails_job_progress must query river_leader on primary")
+		require.True(t, primaryTracer.contains("river_job"), "openrails_job_progress must query river_job on primary")
+		require.False(t, readTracer.contains("river_leader"), "openrails_job_progress must not query river_leader on PostgresRead")
+		require.False(t, readTracer.contains("river_job"), "openrails_job_progress must not query river_job on PostgresRead")
 	})
 
 	t.Run("read-only entitlement checks and grant lists route to PostgresRead", func(t *testing.T) {

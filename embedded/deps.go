@@ -41,9 +41,10 @@ type Deps struct {
 	Postgres *pgxpool.Pool
 	// PostgresRead is an optional read-only replica pool of the same billing
 	// database, owned and closed by the host. When set, OpenRails routes pure
-	// read-only queries (job health checks, metrics/reporting, dashboards,
-	// read-only entitlement checks, and read-only admin listings) through it;
-	// nil falls back to Postgres. Migrations, River workers, transactions,
+	// read-only queries (metrics/reporting, dashboards, read-only entitlement
+	// checks, and read-only admin listings) through it; nil falls back to
+	// Postgres. Migrations, River workers and job health checks (river_leader
+	// is UNLOGGED and unreadable on a standby in recovery), transactions,
 	// checkout, webhooks, billing mutations, and read-your-own-write paths
 	// always use Postgres.
 	PostgresRead *pgxpool.Pool
