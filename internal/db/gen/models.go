@@ -1030,6 +1030,8 @@ type BillingImportRecord struct {
 	UpdatedAt   time.Time
 	// Earliest book evidence time (as_of) that declared a subscription active (without an end), kept via LEAST across re-declarations so unread provisional access stays anchored and order-independent.
 	FirstActiveAsOf *time.Time
+	// When customer contact erasure scrubbed this import record; keeps later provider pulls from restoring personal facts or raw data.
+	ErasedAt *time.Time
 }
 
 // Problems that need a person, or that OpenRails is repairing: one row per problem type and subject (a cause, a PSP, a configuration key...), each opening an episode, closing when its last item clears or someone resolves or dismisses it. A merchant's, or the deployment's when merchant_id is NULL. Retention: resolved incidents are deleted 12 months (366 days) after they were resolved and last seen.

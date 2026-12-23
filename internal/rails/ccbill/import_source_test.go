@@ -37,3 +37,25 @@ func TestCCBillHistoryWindowIsOneDay(t *testing.T) {
 	src := &importSource{}
 	require.Equal(t, 24*time.Hour, src.HistoryWindow())
 }
+
+func TestCCBillRosterPaidThrough(t *testing.T) {
+	day := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 23, 23, 59, 59, 0, time.UTC)
+	at := day.Add(12 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		record ccbillint.CCBillRecord
+		want   time.Time
+	}{
+		{"rebill date", ccbillint.CCBillRecord{NextBillingAt: &day}, end},
+		{"expiry date", ccbillint.CCBillRecord{ExpiresAt: &day}, end},
+		{"rebill timestamp", ccbillint.CCBillRecord{NextBillingAt: &at}, at},
+		{"expiry timestamp", ccbillint.CCBillRecord{ExpiresAt: &at}, at},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RemoteSubscription(tc.record).NextBillingAt
+			require.NotNil(t, got)
+			require.WithinDuration(t, tc.want, *got, 0)
+		})
+	}
+}
