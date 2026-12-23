@@ -201,6 +201,76 @@ func catalogFieldsChanged(obj catalogObject, old *catalogObjectState, fields map
 	return false
 }
 
+func productEditFields(ctx context.Context, s *Service, req UpdateProductRequest) (map[string]json.RawMessage, error) {
+	fields := map[string]json.RawMessage{}
+	if req.DisplayName != nil {
+		fields["display_name"] = catalogJSON(*req.DisplayName)
+	}
+	if req.Description != nil {
+		fields["description"] = catalogJSON(*req.Description)
+	}
+	if req.SetCreditGrant {
+		credit := json.RawMessage("null")
+		if req.CreditGrant != nil {
+			reg, err := s.registryFor(ctx, string(req.CreditGrant.Currency))
+			if err != nil {
+				return nil, err
+			}
+			if credit, err = declaredCredit(reg, req.CreditGrant); err != nil {
+				return nil, err
+			}
+		}
+		fields["credit_grant"] = credit
+	}
+	if req.SetEntitlements {
+		keys, err := syntax.NormalizeEntitlements(req.Entitlements)
+		if err != nil {
+			return nil, apperr.Invalidf("%s", err)
+		}
+		keys = append([]string{}, keys...)
+		slices.Sort(keys)
+		fields["entitlements"] = catalogJSON(keys)
+	}
+	if req.SetRequiredEntitlements {
+		keys, err := syntax.NormalizeRequiredEntitlements(req.RequiredEntitlements)
+		if err != nil {
+			return nil, apperr.Invalidf("%s", err)
+		}
+		fields["required_entitlements"] = catalogJSON(append([]string{}, keys...))
+	}
+	if req.SetTierGroup {
+		fields["tier_group"] = catalogOptionalText(req.TierGroup)
+	}
+	if req.TierRank != nil {
+		fields["tier_rank"] = catalogJSON(*req.TierRank)
+	}
+	if req.SetOwnership {
+		var value *string
+		if req.Ownership != "" {
+			v := string(req.Ownership)
+			value = &v
+		}
+		fields["ownership"] = catalogOptionalText(value)
+	}
+	if req.SetTaxCode {
+		fields["tax_code"] = catalogOptionalText(req.TaxCode)
+	}
+	if req.SetShippingProfile {
+		fields["shipping_profile"] = catalogOptionalText(req.ShippingProfile)
+	}
+	if req.SetShippingSpec {
+		shipSpec := json.RawMessage("null")
+		if req.ShippingSpec != nil {
+			shipSpec = catalogJSON(*req.ShippingSpec)
+		}
+		fields["shipping_spec"] = shipSpec
+	}
+	if req.Archived != nil {
+		fields["archived"] = catalogJSON(*req.Archived)
+	}
+	return fields, nil
+}
+
 func productEditPlan(id billing.ProductID, req UpdateProductRequest) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		obj, old, err := catalogObjectWithProductID(state, id)
@@ -210,52 +280,9 @@ func productEditPlan(id billing.ProductID, req UpdateProductRequest) catalogClas
 		if err = checkRevision(obj.String(), req.ExpectedRevision, old.revision); err != nil {
 			return nil, err
 		}
-		fields := map[string]json.RawMessage{}
-		if req.SetCreditGrant {
-			credit := json.RawMessage("null")
-			if req.CreditGrant != nil {
-				reg, err := s.registryFor(ctx, string(req.CreditGrant.Currency))
-				if err != nil {
-					return nil, err
-				}
-				if credit, err = declaredCredit(reg, req.CreditGrant); err != nil {
-					return nil, err
-				}
-			}
-			fields["credit_grant"] = credit
-		}
-		if req.SetEntitlements {
-			keys, err := syntax.NormalizeEntitlements(req.Entitlements)
-			if err != nil {
-				return nil, apperr.Invalidf("%s", err)
-			}
-			keys = append([]string{}, keys...)
-			slices.Sort(keys)
-			fields["entitlements"] = catalogJSON(keys)
-		}
-		if req.SetRequiredEntitlements {
-			keys, err := syntax.NormalizeRequiredEntitlements(req.RequiredEntitlements)
-			if err != nil {
-				return nil, apperr.Invalidf("%s", err)
-			}
-			fields["required_entitlements"] = catalogJSON(append([]string{}, keys...))
-		}
-		if req.SetTierGroup {
-			fields["tier_group"] = catalogOptionalText(req.TierGroup)
-		}
-		if req.TierRank != nil {
-			fields["tier_rank"] = catalogJSON(*req.TierRank)
-		}
-		if req.SetOwnership {
-			var value *string
-			if req.Ownership != "" {
-				v := string(req.Ownership)
-				value = &v
-			}
-			fields["ownership"] = catalogOptionalText(value)
-		}
-		if req.Archived != nil {
-			fields["archived"] = catalogJSON(*req.Archived)
+		fields, err := productEditFields(ctx, s, req)
+		if err != nil {
+			return nil, err
 		}
 		if catalogFieldsChanged(obj, old, fields) {
 			return []catalogObject{obj}, nil
@@ -415,7 +442,9 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 		if err = checkRevision(obj.String(), req.ExpectedRevision, current.KeyRevision); err != nil {
 			return nil, err
 		}
-		changed := req.Archived != nil && *req.Archived != current.Archived || req.SetSellVia && !slices.Equal(req.SellVia, current.SellVia)
+		changed := req.Archived != nil && *req.Archived != current.Archived ||
+			req.SetSellVia && !slices.Equal(req.SellVia, current.SellVia) ||
+			req.SetEffectiveUntil && current.Metered != nil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil)
 		if changed {
 			return []catalogObject{obj}, nil
 		}
@@ -482,8 +511,14 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 			return nil, err
 		}
 		if terms.metered != nil {
-			fields := map[string]json.RawMessage{"kind": catalogJSON(req.Kind), "currency": catalogJSON(req.Currency),
-				"metered": catalogJSON(terms.metered), "archived": catalogJSON(req.Archived)}
+			fields := map[string]json.RawMessage{
+				"kind":            catalogJSON(req.Kind),
+				"currency":        catalogJSON(req.Currency),
+				"metered":         catalogJSON(terms.metered),
+				"archived":        catalogJSON(req.Archived),
+				"effective_from":  catalogOptionalTime(req.EffectiveFrom),
+				"effective_until": catalogOptionalTime(req.EffectiveUntil),
+			}
 			if catalogFieldsChanged(obj, old, fields) {
 				targets = append(targets, obj)
 			}

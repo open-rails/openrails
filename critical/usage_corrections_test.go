@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 func requireStatusCode(t *testing.T, err error, status int, code billing.ErrorCode) {
@@ -492,6 +493,7 @@ products:
 		// Close the period containing lastMonth (already past its month end
 		// + grace) by running usage posting to issue its usage invoice.
 		fleet := quietFleet(t, w)
+		w.clock.Advance(ledger.UsageInvoiceGrace)
 		postDays(t, fleet)
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 1)

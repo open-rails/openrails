@@ -63,6 +63,8 @@ func catalogDocument(state catalogState, usage bool, units currency.Registry) (*
 		case string(st.fields["archived"]) == "true":
 		case obj.kind == billing.CatalogObjectProduct:
 			product := declared(obj.kind, st)
+			// tax_code is tracked in catalog state and history, not in the public catalog document shape.
+			delete(product, "tax_code")
 			if raw, ok := product["credit_grant"].(json.RawMessage); ok {
 				var stored models.CreditGrant
 				if err := json.Unmarshal(raw, &stored); err != nil {

@@ -534,6 +534,42 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 	})
 }
 
+// Revive restores a soft-deleted price row. When restoring recurring terms,
+// it enforces the same unique-ownership rule as Create and SetArchived and
+// rolls back cleanly if refused, leaving the tombstone intact.
+func (s *PriceService) Revive(ctx context.Context, id uuid.UUID, archived bool) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	var revived bool
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		n, err := q.RevivePrice(ctx, gen.RevivePriceParams{MerchantID: mid.UUID(), ID: id, Archived: archived})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: mid.UUID(), ID: id})
+		if err != nil {
+			return err
+		}
+		if price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil {
+			if err := requireRecurringOwnership(ctx, q, price.MerchantID, price.ProductID); err != nil {
+				return err
+			}
+		}
+		revived = true
+		return Authored(ctx, q, mid.UUID())
+	})
+	if err != nil {
+		return false, err
+	}
+	return revived, nil
+}
+
 func requireRecurringOwnership(ctx context.Context, q *gen.Queries, merchantID, productID uuid.UUID) error {
 	product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: productID})
 	if err != nil {

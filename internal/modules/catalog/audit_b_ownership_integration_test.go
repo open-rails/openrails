@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
@@ -85,4 +86,58 @@ func TestAuditB6RejectsNonUniqueOwnershipOnRecurringPricesPG(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "product with recurring prices requires unique ownership")
 	}
+
+	// 3. Reviving a soft-deleted recurring price tombstone onto a product recreated with
+	//    non-unique ownership is refused and rolls back cleanly, leaving the tombstone intact.
+	reviveProdID := uuid.New()
+	require.NoError(t, prodSvc.Create(mctx, &models.Product{
+		ID: reviveProdID, Key: "revive-sub", DisplayName: "Revive Sub", Ownership: catalogwire.OwnershipUnique, CreatedAt: now, UpdatedAt: now,
+	}))
+	revivePriceID := uuid.New()
+	require.NoError(t, priceSvc.Create(mctx, &models.Price{
+		ID: revivePriceID, ProductID: reviveProdID, Key: "monthly", Amount: 9_990_000, Currency: "USD",
+		BillingIntervalMonths: &months, CreatedAt: now, UpdatedAt: now,
+	}))
+	q := database.Gen(mctx)
+	require.NoError(t, q.DeleteProductPrices(mctx, gen.DeleteProductPricesParams{MerchantID: mid, ProductID: reviveProdID}))
+	_, err = q.DeleteProduct(mctx, gen.DeleteProductParams{MerchantID: mid, ID: reviveProdID})
+	require.NoError(t, err)
+
+	var editsBefore int64
+	var deletedBefore *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT edits, deleted_at FROM billing.prices WHERE merchant_id = $1 AND id = $2`, mid, revivePriceID,
+	).Scan(&editsBefore, &deletedBefore))
+	require.NotNil(t, deletedBefore)
+
+	// Recreate the same product key with consumable ownership (revives the product row under reviveProdID).
+	require.NoError(t, prodSvc.Create(mctx, &models.Product{
+		ID: reviveProdID, Key: "revive-sub", DisplayName: "Revive Sub", Ownership: catalogwire.OwnershipConsumable, CreatedAt: now, UpdatedAt: now,
+	}))
+	revived, err := priceSvc.Revive(mctx, revivePriceID, false)
+	require.Error(t, err)
+	require.False(t, revived)
+	require.Contains(t, err.Error(), "recurring price requires unique product ownership")
+
+	var archivedAfter bool
+	var editsAfter int64
+	var deletedAfter *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT archived, edits, deleted_at FROM billing.prices WHERE merchant_id = $1 AND id = $2`, mid, revivePriceID,
+	).Scan(&archivedAfter, &editsAfter, &deletedAfter))
+	require.True(t, archivedAfter, "tombstone must remain archived")
+	require.NotNil(t, deletedAfter, "tombstone deleted_at must remain set")
+	require.Equal(t, editsBefore, editsAfter, "rolled-back revival must not increment edits")
+
+	// Switching the product back to unique ownership allows reviving the tombstone cleanly.
+	_, _, err = prodSvc.UpdateDefinition(mctx, reviveProdID, ProductDefinitionUpdateParams{
+		SetOwnership: true, Ownership: catalogwire.OwnershipUnique,
+	})
+	require.NoError(t, err)
+	revived, err = priceSvc.Revive(mctx, revivePriceID, false)
+	require.NoError(t, err)
+	require.True(t, revived)
+	got, err := priceSvc.GetByID(mctx, revivePriceID)
+	require.NoError(t, err)
+	require.False(t, got.Archived)
 }

@@ -145,7 +145,7 @@ func (q *Queries) ListCatalogStatePrices(ctx context.Context, merchantID uuid.UU
 
 const listCatalogStateProducts = `-- name: ListCatalogStateProducts :many
 SELECT id, key, display_name, COALESCE(description, '')::text AS description,
-       entitlements, credit_grant, tier_group, tier_rank, ownership, shipping_profile, shipping_spec, required_entitlements, archived, revision
+       entitlements, credit_grant, tier_group, tier_rank, ownership, tax_code, shipping_profile, shipping_spec, required_entitlements, archived, revision
 FROM billing.products
 WHERE merchant_id = $1::uuid AND deleted_at IS NULL
 ORDER BY key
@@ -161,6 +161,7 @@ type ListCatalogStateProductsRow struct {
 	TierGroup            *string
 	TierRank             int32
 	Ownership            *string
+	TaxCode              *string
 	ShippingProfile      *string
 	ShippingSpec         []byte
 	RequiredEntitlements []string
@@ -189,6 +190,7 @@ func (q *Queries) ListCatalogStateProducts(ctx context.Context, merchantID uuid.
 			&i.TierGroup,
 			&i.TierRank,
 			&i.Ownership,
+			&i.TaxCode,
 			&i.ShippingProfile,
 			&i.ShippingSpec,
 			&i.RequiredEntitlements,
