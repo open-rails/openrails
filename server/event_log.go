@@ -13,15 +13,12 @@ import (
 
 // ListEvents is the privileged platform's read-only log for one merchant,
 // including a soft-deleted or archived merchant. As with GetMerchant, the
-// caller authorizes and audits access. It rechecks directory existence on
+// caller authorizes and audits access. It rechecks book existence on
 // every call; cursors remain bound to this merchant and filter. Ordinary
 // Client/HTTP calls still require a live merchant.
 func (s *Server) ListEvents(ctx context.Context, id billing.MerchantID, query billing.EventListParams) (*billing.EventPage, error) {
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped != id {
 		return nil, apperr.Invalidf("event merchant differs from the authorized scope")
-	}
-	if _, err := s.GetMerchant(ctx, id); err != nil {
-		return nil, err
 	}
 	rt := s.graph.Runtime
 	now := time.Now()

@@ -709,6 +709,49 @@ func TestNoticeDestinations(t *testing.T) {
 		}
 	})
 
+	t.Run("OR-J39-S99/retiring-an-issuer-endpoint-clears-its-incident-and-delivers-at-the-default", func(t *testing.T) {
+		const issuer = "https://one.example"
+		var fallback, retired *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &fallback), func(w *world) {
+			w.deps.UserInfo = nil
+			retired = issuerEndpoint(t, w, issuer)
+		})
+		retired.set(func(e *signedEndpoint) { e.deny = http.StatusNotFound })
+		customer := issuedCustomer(t, a, "retired-route", issuer)
+		paidExternally(t, a, customer, messageSale(t, a), "retired-route")
+		fleet := startFleet(t, a.world)
+		eventually(t, func() bool {
+			return noticeCircuits(t, a.world) == 1 && len(customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the notice waits behind the issuer's circuit")
+		broken := incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentOpen)
+		require.Len(t, broken, 1)
+		require.Equal(t, "issuer:"+issuer, broken[0].ItemKey)
+		require.Empty(t, fallback.to(customer.String()))
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fleet.Stop(ctx))
+
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
+			m := cfgMerchant(*cfg, "alpha")
+			n := *m.Notifications
+			n.Issuers = nil
+			m.Notifications = &n
+			setCfgMerchant(cfg, "alpha", m)
+		})
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		mid := a.alpha.MerchantID()
+		_, err := engine.Graph(second.engine).Runtime.MerchantConfig.Reload(merchant.WithID(t.Context(), mid), mid)
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			return len(fallback.to(customer.String())) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the default delivers the waiting notice")
+		noticesDelivered(t, a.world)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentOpen))
+	})
+
 	t.Run("OR-J39-S78/a-test-psp-fact-stays-not-live-after-its-psp-goes-live-and-is-never-emailed-direct", func(t *testing.T) {
 		// An endpoint takes the notice of a fact on a test PSP, marked as
 		// Stripe marks a test event, even when the PSP is live by the time

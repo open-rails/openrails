@@ -42,13 +42,18 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped != merchantID {
 		return billing.EventPage{}, apperr.Invalidf("event merchant differs from the authorized scope")
 	}
-	env := billing.MerchantEnvironmentLive
+	var env billing.MerchantEnvironment
 	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, NormalizeQuery: normalizeQuery, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
 		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
-			if row, err := q.GetMerchantEnvironment(ctx, merchantID.UUID()); err == nil && row.Environment != "" {
-				env = billing.MerchantEnvironment(row.Environment)
+			row, err := q.GetPlatformMerchant(ctx, merchantID.UUID())
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s (%w)", billing.ErrMerchantNotFound, merchantID, billing.ErrNotFound)
 			}
+			if err != nil {
+				return err
+			}
+			env = billing.MerchantEnvironment(row.Environment)
 			return fn(snapshot{q: q, mid: merchantID})
 		})
 	}}
