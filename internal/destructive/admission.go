@@ -448,6 +448,21 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 	return out, err
 }
 
+// ConfigurationDeleteGeneration returns the sequence of the last successful
+// document deletion, or zero for the initial generation.
+func (a *Admissions) ConfigurationDeleteGeneration(ctx context.Context, mid billing.MerchantID, target string) (int64, error) {
+	var generation int64
+	err := a.db.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		var err error
+		generation, err = a.db.Gen(ctx).ConfigurationDeleteGeneration(ctx, gen.ConfigurationDeleteGenerationParams{
+			MerchantID: mid.UUID(),
+			Target:     target,
+		})
+		return err
+	})
+	return generation, err
+}
+
 // FindPending returns an earlier unresolved external command for a retry whose
 // latest document revision may already include a successful-but-unacknowledged
 // write. The caller must read back its exact safe terms before another write.

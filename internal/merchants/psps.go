@@ -771,6 +771,13 @@ func pspSettingsReference(settings billing.MerchantSettings, key string) string 
 			}
 		}
 	}
+	if settings.PSPRouting != nil {
+		for i, rule := range *settings.PSPRouting {
+			if slices.ContainsFunc(rule.Prefer, matchesKey) {
+				return fmt.Sprintf("psp_routing[%d].prefer", i)
+			}
+		}
+	}
 	return ""
 }
 
