@@ -12,6 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const configurationDeleteGeneration = `-- name: ConfigurationDeleteGeneration :one
+SELECT COALESCE(MAX(admission_sequence), 0)::bigint
+FROM billing.destructive_actions
+WHERE merchant_id=$1::uuid AND target=$2::text
+ AND kind='configuration_change' AND state='succeeded' AND result='deleted'
+`
+
+type ConfigurationDeleteGenerationParams struct {
+	MerchantID uuid.UUID
+	Target     string
+}
+
+func (q *Queries) ConfigurationDeleteGeneration(ctx context.Context, arg ConfigurationDeleteGenerationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, configurationDeleteGeneration, arg.MerchantID, arg.Target)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countErasureUnits = `-- name: CountErasureUnits :one
 WITH counted AS (
  SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND origin<>'host' AND state IN ('started','uncertain')
@@ -239,29 +258,44 @@ func (q *Queries) ErasureQueuedBefore(ctx context.Context, arg ErasureQueuedBefo
 	return queued, err
 }
 
-const findPendingDestructiveAction = `-- name: FindPendingDestructiveAction :one
+const findCoveringErasure = `-- name: FindCoveringErasure :one
 SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
-WHERE merchant_id=$1::uuid AND target=$2::text
- AND actor_issuer=$3::text AND actor_id=$4::text
- AND request_digest=$5::text AND state IN ('reserved','started','uncertain')
-ORDER BY admission_sequence LIMIT 1
+WHERE merchant_id = $1::uuid AND kind = 'erase_contact'
+  AND target = $2::text
+  AND (
+    (state = 'succeeded' AND coalesce(import_record_ids, '{}'::uuid[]) @> coalesce($3::uuid[], '{}'::uuid[]))
+    OR (state IN ('reserved', 'started', 'uncertain')
+        AND actor_issuer = $4::text AND actor_id = $5::text
+        AND request_digest = $6::text
+        AND (NOT $7::boolean OR coalesce(import_record_ids, '{}'::uuid[]) @> coalesce($3::uuid[], '{}'::uuid[])))
+  )
+ORDER BY (state = 'succeeded') DESC,
+         CASE WHEN state = 'succeeded' THEN admission_sequence END DESC,
+         admission_sequence
+LIMIT 1 FOR UPDATE
 `
 
-type FindPendingDestructiveActionParams struct {
-	MerchantID    uuid.UUID
-	Target        string
-	ActorIssuer   string
-	ActorID       string
-	RequestDigest string
+type FindCoveringErasureParams struct {
+	MerchantID        uuid.UUID
+	Target            string
+	RecordIds         []uuid.UUID
+	ActorIssuer       string
+	ActorID           string
+	RequestDigest     string
+	HasSuppliedEmails bool
 }
 
-func (q *Queries) FindPendingDestructiveAction(ctx context.Context, arg FindPendingDestructiveActionParams) (BillingDestructiveAction, error) {
-	row := q.db.QueryRow(ctx, findPendingDestructiveAction,
+// A completed erasure covers the records it captured and evidence already
+// scrubbed. Pending erasures remain scoped to the actor who admitted them.
+func (q *Queries) FindCoveringErasure(ctx context.Context, arg FindCoveringErasureParams) (BillingDestructiveAction, error) {
+	row := q.db.QueryRow(ctx, findCoveringErasure,
 		arg.MerchantID,
 		arg.Target,
+		arg.RecordIds,
 		arg.ActorIssuer,
 		arg.ActorID,
 		arg.RequestDigest,
+		arg.HasSuppliedEmails,
 	)
 	var i BillingDestructiveAction
 	err := row.Scan(
@@ -288,35 +322,29 @@ func (q *Queries) FindPendingDestructiveAction(ctx context.Context, arg FindPend
 	return i, err
 }
 
-const findPendingErasure = `-- name: FindPendingErasure :one
+const findPendingDestructiveAction = `-- name: FindPendingDestructiveAction :one
 SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
-WHERE merchant_id = $1::uuid AND kind = 'erase_contact'
-  AND target = $2::text
-  AND actor_issuer = $3::text AND actor_id = $4::text
-  AND request_digest = $5::text AND state IN ('reserved', 'started', 'uncertain')
-  AND coalesce(import_record_ids, '{}'::uuid[]) @> $6::uuid[]
-ORDER BY admission_sequence LIMIT 1 FOR UPDATE
+WHERE merchant_id=$1::uuid AND target=$2::text
+ AND actor_issuer=$3::text AND actor_id=$4::text
+ AND request_digest=$5::text AND state IN ('reserved','started','uncertain')
+ORDER BY admission_sequence LIMIT 1
 `
 
-type FindPendingErasureParams struct {
-	MerchantID        uuid.UUID
-	Target            string
-	ActorIssuer       string
-	ActorID           string
-	RequestDigest     string
-	RequiredRecordIds []uuid.UUID
+type FindPendingDestructiveActionParams struct {
+	MerchantID    uuid.UUID
+	Target        string
+	ActorIssuer   string
+	ActorID       string
+	RequestDigest string
 }
 
-// Admitted evidence is immutable. A retry can reuse a pending erasure
-// when that erasure already covers the records it asks to scrub.
-func (q *Queries) FindPendingErasure(ctx context.Context, arg FindPendingErasureParams) (BillingDestructiveAction, error) {
-	row := q.db.QueryRow(ctx, findPendingErasure,
+func (q *Queries) FindPendingDestructiveAction(ctx context.Context, arg FindPendingDestructiveActionParams) (BillingDestructiveAction, error) {
+	row := q.db.QueryRow(ctx, findPendingDestructiveAction,
 		arg.MerchantID,
 		arg.Target,
 		arg.ActorIssuer,
 		arg.ActorID,
 		arg.RequestDigest,
-		arg.RequiredRecordIds,
 	)
 	var i BillingDestructiveAction
 	err := row.Scan(

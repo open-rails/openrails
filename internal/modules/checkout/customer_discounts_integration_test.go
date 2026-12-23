@@ -351,7 +351,8 @@ func TestCustomerAttachedDiscountsLifecycleConcurrencyAndErasure(t *testing.T) {
 		Contacts:   identity.Kept{DB: env.db},
 		Clock:      env.clock,
 	}
-	require.NoError(t, eraser.Customer(eraseCtx, env.mid, custID, nil))
+	_, err = eraser.Customer(eraseCtx, env.mid, custID, nil)
+	require.NoError(t, err)
 	afterErase, err := discSvc.ListCustomerDiscounts(env.mctx, billing.CustomerID(custID), billing.CustomerDiscountListParams{})
 	require.NoError(t, err)
 	require.Empty(t, afterErase.Items)

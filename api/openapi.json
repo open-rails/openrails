@@ -11709,7 +11709,7 @@
           "admin"
         ],
         "operationId": "DeleteCustomer",
-        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. An optional body supplies verified customer emails to match otherwise unmatched import records, even when the merchant has no customer row.",
+        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, its key, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. An optional body supplies verified customer emails to match otherwise unmatched import records, even when the merchant has no customer row. Returns 202 while the erasure is held and 200 when the core scrub is complete.",
         "parameters": [
           {
             "name": "customer_id",
@@ -11744,7 +11744,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeleteResult"
+                  "$ref": "#/components/schemas/CustomerErasureResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerErasureResult"
                 }
               }
             }
@@ -30054,6 +30064,28 @@
           "customer_id",
           "entitlement",
           "quantity"
+        ]
+      },
+      "CustomerErasureResult": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "erasure_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "committed",
+              "held"
+            ]
+          }
+        },
+        "required": [
+          "customer_id",
+          "state"
         ]
       },
       "CustomerLimit": {

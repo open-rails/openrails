@@ -541,22 +541,22 @@ func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID)
 // through leaves the rest for a retry, which converges: retry until it
 // succeeds. With verified emails, erasure also covers unmatched imports for
 // a customer the merchant has no record of.
-func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, params billing.DeleteCustomerParams) error {
+func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, params billing.DeleteCustomerParams) (*billing.CustomerErasureResult, error) {
 	if id.IsZero() {
-		return apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "").WithParam("customer_id")
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "").WithParam("customer_id")
 	}
 	admin, err := s.adminSubscriptions()
 	if err != nil || s.rt.DestructiveAdmissions == nil {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "account deletion is unavailable")
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "account deletion is unavailable")
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	const reason = "account deleted"
 	now := s.now()
@@ -565,7 +565,7 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, par
 	for page := (billing.PageRequest{Limit: billing.MaxPageLimit}); ; {
 		subs, err := admin.ListSubscriptions(ctx, subscriptions.GetSubscriptionsFilters{CustomerID: id}, page)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, row := range subs.Items {
 			sub := row.Subscription
@@ -575,11 +575,11 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, par
 				continue
 			}
 			if err := admin.CheckCancel(ctx, sub, true); err != nil {
-				return err
+				return nil, err
 			}
 			command, err := subscriptions.CancellationCommand(ctx, sub, reason, true, true, false)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			ending, commands = append(ending, sub), append(commands, command)
 		}
@@ -591,16 +591,16 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, par
 	if len(commands) > 0 {
 		actions, err := s.rt.DestructiveAdmissions.AdmitBatch(ctx, commands)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ctx = destructive.BindPreparedActions(ctx, actions)
 	}
 	for _, sub := range ending {
 		if err := admin.CancelSubscription(ctx, sub, reason, true, true); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	err = erasure.Eraser{
+	result, err := erasure.Eraser{
 		DB:         s.rt.DB,
 		Admissions: s.rt.DestructiveAdmissions,
 		Contacts:   s.rt.Contacts,
@@ -608,11 +608,11 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID, par
 	}.Customer(ctx, mid, id.UUID(), params.Emails)
 	switch {
 	case errors.Is(err, destructive.ErrDrainsBusy):
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
 	case errors.Is(err, erasure.ErrDirectory):
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the customer directory did not answer; retry the erasure before deleting the user")
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the customer directory did not answer; retry the erasure before deleting the user")
 	}
-	return err
+	return result, err
 }
 
 func subscriptionEndedAt(sub *models.Subscription) time.Time {

@@ -425,11 +425,11 @@ func (s *Store) StoredUsageEventIDs(ctx context.Context, ids []uuid.UUID) (map[u
 	return out, nil
 }
 
-// EraseCustomerRawUsage scrubs invoker, properties, and customer_key (and sets
+// eraseCustomerRawUsage scrubs invoker, properties, and customer_key (and sets
 // erased = 1) on raw_usage_events matching customer (by customer_id, and by
-// customerKey when non-empty). Preserves ingested_at so ReplacingMergeTree
+// customerKey on key-only rows ingested before the erasure). Preserves ingested_at so ReplacingMergeTree
 // favors the redacted copy, then mutates existing parts synchronously.
-func (s *Store) EraseCustomerRawUsage(ctx context.Context, customer billing.CustomerID, customerKey string) error {
+func (s *Store) eraseCustomerRawUsage(ctx context.Context, customer billing.CustomerID, customerKey string, before time.Time) error {
 	if err := s.Availability(); err != nil {
 		return err
 	}
@@ -439,8 +439,8 @@ func (s *Store) EraseCustomerRawUsage(ctx context.Context, customer billing.Cust
 	}
 	who := fmt.Sprintf("merchant_id = %s AND customer_id = %s", mid, uuidLiteral(uuid.UUID(customer)))
 	if customerKey != "" {
-		who = fmt.Sprintf("merchant_id = %s AND (customer_id = %s OR customer_key = %s)",
-			mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(customerKey))
+		who = fmt.Sprintf("merchant_id = %s AND (customer_id = %s OR (customer_id IS NULL AND customer_key = %s AND ingested_at < %s))",
+			mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(customerKey), timeLiteral(before))
 	}
 	personal := who + " AND (invoker != '' OR (properties != '' AND properties != '{}') OR customer_key != '' OR erased = 0)"
 	stmt := "INSERT INTO {database}.raw_usage_events " +

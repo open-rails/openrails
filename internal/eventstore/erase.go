@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,19 +21,12 @@ func (s *Store) mutate(ctx context.Context, what, stmt string) error {
 }
 
 // EraseCustomer clears the invoker and properties of a customer's usage
-// events; their meter cells' quantities, charges and what posted stay. The rollups name no
+// events. Quantities and charges stay. The rollups name no
 // invoker, so they keep the customer's usage as it is. A redacted copy of
 // each event is taken first: it keeps the copy's ingested_at, so it wins over
 // the original (the later of equal versions) and over any later copy, and
 // the update then clears the rest. Run again, it ends the same.
-func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) error {
-	return s.EraseCustomerWithKey(ctx, customer, "")
-}
-
-// EraseCustomerWithKey scrubs personal data from both usage_events and
-// raw_usage_events (matching by customer_id, and by customerKey on
-// raw_usage_events when non-empty).
-func (s *Store) EraseCustomerWithKey(ctx context.Context, customer billing.CustomerID, customerKey string) error {
+func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID, customerKey string, before time.Time) error {
 	if err := s.Availability(); err != nil {
 		return err
 	}
@@ -50,7 +44,7 @@ func (s *Store) EraseCustomerWithKey(ctx context.Context, customer billing.Custo
 	if err := s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', properties = '' WHERE "+personal); err != nil {
 		return err
 	}
-	return s.EraseCustomerRawUsage(ctx, customer, customerKey)
+	return s.eraseCustomerRawUsage(ctx, customer, customerKey, before)
 }
 
 // DeleteMerchant deletes every usage row of the context's merchant.

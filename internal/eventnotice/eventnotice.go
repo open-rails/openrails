@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
@@ -101,11 +102,15 @@ func Queue(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 // ReadOnly reports whether a merchant's writes are readonly.
 type ReadOnly func(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (bool, error)
 
-// Deliver posts the merchant's notice of its latest host position, then completes
-// the job under the stream's lock, queueing the next notice Pace later when it
-// moved meanwhile. Without a destination it sends nothing; while readOnly it
-// sends nothing and answers ErrReadOnly. A failed post is returned for River
-// to retry; each attempt reads the head again.
+// RetryDelay spaces calls by attempt⁴ seconds, capped at an hour.
+func RetryDelay(attempt int) time.Duration {
+	attempt = min(attempt, 8)
+	return min(time.Duration(attempt*attempt*attempt*attempt)*time.Second, time.Hour)
+}
+
+// Deliver posts the latest host position. Completion and terminal delivery
+// failure release the unique job under the stream lock so any follow-up
+// commits with that transition. Ordinary failures retry at the current head.
 func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly ReadOnly, job *river.Job[Args]) error {
 	mid := billing.MerchantID(job.Args.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
@@ -114,32 +119,42 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 		return err
 	}
 	var sent gen.GetEventNoticeHeadRow
+	var deliveryErr error
 	env := billing.MerchantEnvironmentLive
 	if dest != nil {
+		if err := config.ValidateEventNotices(dest); err != nil {
+			deliveryErr = fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
 		if err := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			q := database.Gen(ctx)
-			held, err := readOnly(ctx, q, mid.UUID())
-			if err != nil {
-				return err
+			if deliveryErr == nil {
+				held, err := readOnly(ctx, q, mid.UUID())
+				if err != nil {
+					return err
+				}
+				if held {
+					return ErrReadOnly
+				}
+				if row, envErr := q.GetMerchantEnvironment(ctx, mid.UUID()); envErr == nil && row.Environment != "" {
+					env = billing.MerchantEnvironment(row.Environment)
+				}
 			}
-			if held {
-				return ErrReadOnly
-			}
-			if row, envErr := q.GetMerchantEnvironment(ctx, mid.UUID()); envErr == nil && row.Environment != "" {
-				env = billing.MerchantEnvironment(row.Environment)
-			}
+			var err error
 			sent, err = head(ctx, q, mid)
 			return err
 		}); err != nil {
 			return err
 		}
-		if sent.Position > 0 {
-			if err := post(ctx, client, *dest, mid, env, sent.Epoch, sent.Position, time.Now()); err != nil {
-				return err
-			}
+		if deliveryErr == nil && sent.Position > 0 {
+			deliveryErr = post(ctx, client, *dest, mid, env, sent.Epoch, sent.Position, time.Now())
 		}
 	}
-	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	invalid := errors.Is(deliveryErr, ErrInvalidConfig)
+	if deliveryErr != nil && !invalid && job.Attempt < job.MaxAttempts {
+		return deliveryErr
+	}
+	finished := time.Now()
+	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		if err := q.LockEventLogStream(ctx, mid.UUID()); err != nil {
 			return err
@@ -148,35 +163,63 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 		if err != nil {
 			return err
 		}
-		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, db.RiverTx(tx), job); err != nil {
+		current, err := destination(ctx, database, mid)
+		if err != nil {
 			return err
 		}
-		if dest == nil || latest.Position <= sent.Position {
+		delay := Pace
+		if deliveryErr == nil {
+			if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, db.RiverTx(tx), job); err != nil {
+				return err
+			}
+		} else {
+			delay = RetryDelay(job.Attempt)
+			state := rivertype.JobStateDiscarded
+			if invalid {
+				state = rivertype.JobStateCancelled
+			}
+			// River's usual finalization runs after Work returns, outside the
+			// stream lock. Release the unique job before any append can coalesce.
+			errorData, err := json.Marshal(rivertype.AttemptError{
+				At: *job.AttemptedAt, Attempt: job.Attempt, Error: deliveryErr.Error(),
+			})
+			if err != nil {
+				return err
+			}
+			rc := river.ClientFromContext[pgx.Tx](ctx)
+			rows, err := rc.Pilot().JobSetStateIfRunningMany(ctx, rc.Driver().UnwrapExecutor(db.RiverTx(tx)), &riverdriver.JobSetStateIfRunningManyParams{
+				ID: []int64{job.ID}, Attempt: []*int{nil}, ErrData: [][]byte{errorData},
+				FinalizedAt: []*time.Time{&finished}, MetadataDoMerge: []bool{false},
+				ScheduledAt: []*time.Time{nil}, State: []rivertype.JobState{state}, Schema: rc.Schema(),
+			})
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return rivertype.ErrNotFound
+			}
+		}
+		if current == nil || latest.Position == 0 ||
+			(dest != nil && *dest == *current && latest.Epoch == sent.Epoch && latest.Position <= sent.Position) {
 			return nil
 		}
 		opts := job.Args.InsertOpts()
-		// River schedules on its own wall clock.
-		opts.ScheduledAt = time.Now().Add(Pace)
+		opts.ScheduledAt = finished.Add(delay)
 		_, err = database.InsertRiverJobTx(ctx, tx, job.Args, &opts)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return deliveryErr
 }
 
-// destination is where the merchant's document sends its notices, checked;
-// nil when it names nowhere.
 func destination(ctx context.Context, database *db.DB, mid billing.MerchantID) (*billing.EventNoticesConfig, error) {
 	cfg := database.MerchantConfig()
 	if cfg == nil {
 		return nil, nil
 	}
-	dest, err := cfg.MerchantEventNotices(ctx, mid)
-	if err != nil || dest == nil {
-		return nil, err
-	}
-	if err := config.ValidateEventNotices(dest); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
-	}
-	return dest, nil
+	return cfg.MerchantEventNotices(ctx, mid)
 }
 
 func head(ctx context.Context, q *gen.Queries, mid billing.MerchantID) (gen.GetEventNoticeHeadRow, error) {

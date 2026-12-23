@@ -1210,6 +1210,12 @@ export type CustomerEntitlement = {
   quantity: number | null
 }
 
+export type CustomerErasureResult = {
+  customer_id: string
+  erasure_id?: string
+  state: "committed" | "held"
+}
+
 export type CustomerLimit = {
   key: string
   amount: string
