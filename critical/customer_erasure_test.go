@@ -660,4 +660,53 @@ func TestCustomerErasure(t *testing.T) {
 		require.Contains(t, data["remote"].([]any)[0], "raw")
 	})
 
+	t.Run("OR-J07-S38/host-erasures-do-not-spend-the-staff-erasure-budget", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
+		})
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		hostOne, hostTwo := keptCustomer(t, a, "host-purge-one"), keptCustomer(t, a, "host-purge-two")
+		staffOne, staffTwo, staffThree := keptCustomer(t, a, "staff-erase-one"), keptCustomer(t, a, "staff-erase-two"), keptCustomer(t, a, "staff-erase-three")
+		contact := func(id billing.CustomerID) *billing.CustomerContact {
+			t.Helper()
+			read, err := a.alpha.Customers().Get(t.Context(), id)
+			require.NoError(t, err)
+			return read.Contact
+		}
+
+		// Two successful host-origin purges leave their audit rows intact and do not spend the hourly budget of two.
+		for _, id := range []billing.CustomerID{hostOne, hostTwo} {
+			_, err := a.alpha.Customers().Delete(t.Context(), id)
+			require.NoError(t, err)
+			require.Nil(t, contact(id))
+			var origin, state string
+			var units int64
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT origin, state, units FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+					" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2",
+				a.alpha.MerchantID().UUID(), id.UUID().String()).Scan(&origin, &state, &units))
+			require.Equal(t, "host", origin)
+			require.Equal(t, "succeeded", state)
+			require.Equal(t, int64(1), units)
+		}
+
+		// The next two staff erasures run immediately within the hourly limit of two.
+		for _, id := range []billing.CustomerID{staffOne, staffTwo} {
+			_, err := support.Customers().Delete(t.Context(), id)
+			require.NoError(t, err)
+			_, state := erasureState(t, a, id)
+			require.Equal(t, "succeeded", state)
+			require.Nil(t, contact(id))
+		}
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldErasures, "", billing.IncidentOpen))
+
+		// A third staff erasure exceeds the hourly limit of two and opens the hold.
+		_, err := support.Customers().Delete(t.Context(), staffThree)
+		require.NoError(t, err)
+		_, state := erasureState(t, a, staffThree)
+		require.Equal(t, "reserved", state)
+		require.NotNil(t, contact(staffThree))
+		require.Equal(t, incidents.HoldErasures, onlyErasureHold(t, a.alpha).Type)
+	})
 }
