@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
@@ -181,18 +182,65 @@ type ApplyProduct struct {
 // ApplyPrice declares the price its map key names: OpenRails vaults the card
 // and bills it, on no provider's catalog. A document writes each amount in
 // major units with its currency ("9.99 USD"); the declaration holds native
-// units of Currency, a merchant's unit's millionths (UnitScale) rather than
-// its declared scale. Its money terms are its identity: a declaration with other terms under the same key is a new
-// version of the price, and the previous one is archived. ID pins the
-// declaration to one existing price. Currency is fiat or SOL, never a
-// stablecoin.
+// units of Currency. A fixed offer declares one version. A metered offer
+// declares a schedule, or one undated interval via Currency and Metered.
+// ID pins a singleton declaration to one existing price.
 type ApplyPrice struct {
 	ID               string          `json:"id,omitempty"`
 	Kind             PriceKind       `json:"kind"`
 	Currency         Field[Currency] `json:"currency,omitzero"`
 	Archived         Field[bool]     `json:"archived,omitzero"`
 	*ApplyFixedPrice `json:"fixed,omitempty"`
-	Metered          *MeteredPrice `json:"metered,omitempty"`
+	Metered          *MeteredPrice          `json:"metered,omitempty"`
+	Schedule         []MeteredPriceInterval `json:"schedule,omitempty"`
+}
+
+// MeteredPriceInterval declares complete terms in a half-open window. Both
+// bounds are required. A null bound leaves that side open.
+type MeteredPriceInterval struct {
+	EffectiveFrom  Field[time.Time] `json:"effective_from"`
+	EffectiveUntil Field[time.Time] `json:"effective_until"`
+	Currency       Field[Currency]  `json:"currency,omitzero"`
+	Metered        *MeteredPrice    `json:"metered"`
+}
+
+func (p ApplyPrice) validateMeteredSchedule() error {
+	if p.Schedule != nil && (len(p.Schedule) == 0 || p.Currency.Set || p.Archived.Set || p.ID != "" || p.Metered != nil) {
+		return fmt.Errorf("schedule must be nonempty and cannot be combined with singleton price fields")
+	}
+	if p.Archived.Value && p.Metered == nil {
+		return nil
+	}
+	windows := p.Schedule
+	if windows == nil {
+		windows = []MeteredPriceInterval{{EffectiveFrom: Null[time.Time](), EffectiveUntil: Null[time.Time](), Currency: p.Currency, Metered: p.Metered}}
+	}
+	for i, w := range windows {
+		if err := validateApplicationFields(w); err != nil {
+			return err
+		}
+		for _, bound := range []Field[time.Time]{w.EffectiveFrom, w.EffectiveUntil} {
+			if !bound.Set || !bound.Null && (bound.Value.IsZero() || bound.Value.Nanosecond()%1000 != 0) {
+				return fmt.Errorf("schedule[%d]: both bounds are required, with microsecond precision", i)
+			}
+		}
+		if !w.EffectiveFrom.Null && !w.EffectiveUntil.Null && !w.EffectiveUntil.Value.After(w.EffectiveFrom.Value) {
+			return fmt.Errorf("schedule[%d]: effective_until must be strictly after effective_from", i)
+		}
+		if i > 0 && (w.EffectiveFrom.Null || windows[i-1].EffectiveUntil.Null || w.EffectiveFrom.Value.Before(windows[i-1].EffectiveUntil.Value)) {
+			return fmt.Errorf("schedule[%d]: windows must be ordered by start and cannot overlap", i)
+		}
+		if w.Metered == nil {
+			return fmt.Errorf("a metered price declares its metered terms")
+		}
+		if err := syntax.ValidateApplicationKey(w.Metered.Meter, "meter"); err != nil {
+			return err
+		}
+		if w.Metered.Pricing.Model != ModelDynamic && (!w.Currency.Set || w.Currency.Null || w.Currency.Value == "") {
+			return fmt.Errorf("a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"")
+		}
+	}
+	return nil
 }
 
 // ApplyFixedPrice declares checkout or renewal terms.
@@ -308,18 +356,13 @@ func (a Application) Validate() error {
 				if price.ApplyFixedPrice != nil {
 					return fmt.Errorf("price %q: metered price cannot have fixed terms", priceKey)
 				}
-				if price.Metered == nil {
-					return fmt.Errorf("price %q: a metered price declares its metered terms", priceKey)
+				if err := price.validateMeteredSchedule(); err != nil {
+					return fmt.Errorf("product %q: price %q: %w", key, priceKey, err)
 				}
-				if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
-					return fmt.Errorf("price %q: %w", priceKey, err)
-				}
-				if price.Metered.Pricing.Model != ModelDynamic && (!price.Currency.Set || price.Currency.Null || price.Currency.Value == "") {
-					return fmt.Errorf("product %q: price %q: a metered price with amounts names its currency: declare the price's currency and write its amounts in it, as in \"0.001 USD\"", key, priceKey)
-				}
+				count += len(price.Schedule)
 				continue
 			case PriceFixed:
-				if price.Metered != nil {
+				if price.Metered != nil || price.Schedule != nil {
 					return fmt.Errorf("price %q: fixed price cannot have metered terms", priceKey)
 				}
 			default:

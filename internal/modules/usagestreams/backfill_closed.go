@@ -485,24 +485,16 @@ func (s Syncer) ApplyBackfill(
 			return apperr.New(http.StatusConflict, billing.CodeResourceConflict, "backfill diff digest mismatch").WithParam("expected_diff_digest")
 		}
 
-		diffs, err := q.ListUsageBackfillDiffsForUpdate(ctx, gen.ListUsageBackfillDiffsForUpdateParams{
-			MerchantID: mid.UUID(),
-			BackfillID: row.ID,
-		})
-		if err != nil {
-			return err
-		}
-
 		var openEvents []billing.UsageEvent
 		if err := json.Unmarshal(row.StagedOpenEvents, &openEvents); err != nil {
 			return err
 		}
 
 		// Lock all distinct affected customers in sorted UUID order before
-		// mutating invoices, credit notes, or wallet balances.
+		// locking their diffs, as erasure also takes the customer lock first.
 		var custIDs []uuid.UUID
 		seenCust := map[uuid.UUID]bool{}
-		for _, d := range diffs {
+		for _, d := range preDiffs {
 			if !seenCust[d.CustomerID] {
 				seenCust[d.CustomerID] = true
 				custIDs = append(custIDs, d.CustomerID)
@@ -531,6 +523,14 @@ func (s Syncer) ApplyBackfill(
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: cid}); err != nil {
 				return err
 			}
+		}
+
+		diffs, err := q.ListUsageBackfillDiffsForUpdate(ctx, gen.ListUsageBackfillDiffsForUpdateParams{
+			MerchantID: mid.UUID(),
+			BackfillID: row.ID,
+		})
+		if err != nil {
+			return err
 		}
 
 		profiles, err := ledger.InvoiceProfilesTx(ctx, q, mid.UUID(), custIDs)
@@ -1193,6 +1193,12 @@ func (s Syncer) createBackfillPreviewSync(
 		if refused == nil {
 			refused = []billing.UsageEventRefusal{}
 		}
+		// Refusals have no customer attribution. Persist only their classification.
+		for _, refusal := range refused {
+			*refusal.Error = billing.ErrorDetails{
+				Type: refusal.Error.Type, Code: refusal.Error.Code, Message: string(refusal.Error.Code),
+			}
+		}
 		refusedJSON, err := json.Marshal(refused)
 		if err != nil {
 			return err
@@ -1345,6 +1351,18 @@ func (s Syncer) createBackfillPreviewSync(
 			if staged == nil {
 				staged = []eventstore.UsageEvent{}
 			}
+			if len(staged) > 0 {
+				customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: inv.CustomerID})
+				if err != nil {
+					return err
+				}
+				if customer.ErasedAt != nil {
+					for i := range staged {
+						staged[i].Invoker = ""
+						staged[i].Properties = ""
+					}
+				}
+			}
 			stagedJSON, err := json.Marshal(staged)
 			if err != nil {
 				return err
@@ -1459,6 +1477,9 @@ func (s Syncer) backfillPreviewBatchTx(
 		return end, ok, nil
 	}
 
+	if err := inferUsageCurrencies(ctx, q, merchantID, b, s.Now()); err != nil {
+		return nil, err
+	}
 	run := s.newIntake(ctx, q, tx, merchantID, s.Now(), b, uuid.Nil, EventsFailpointKind)
 	ids := make([]uuid.UUID, len(b.events))
 	first := map[uuid.UUID]int{}

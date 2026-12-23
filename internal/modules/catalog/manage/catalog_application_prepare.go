@@ -94,7 +94,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, err
 		}
-		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil, units)
+		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil, units, scoped.meteredSafeTime())
 		if err != nil {
 			return nil, err
 		}
@@ -223,6 +223,10 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	if prior := byKey[key]; len(prior) > 0 && prior[0].Provider != nil {
 		return apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", key, product.Key)
 	}
+	if decl.Kind == catalogwire.PriceMetered {
+		_, _, err := declaredMeteredWindows(decl, out.plan.units)
+		return err
+	}
 	reg, err := s.registryFor(ctx, string(decl.Currency.Value))
 	if err != nil {
 		return err
@@ -233,9 +237,6 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	}
 	if err := validateCatalogPriceTerms(reg, &request); err != nil {
 		return err
-	}
-	if request.Metered != nil {
-		return nil
 	}
 	if err := validateCreditPrice(wireCreditSale(product.CreditGrant), request); err != nil {
 		return err

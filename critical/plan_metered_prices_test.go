@@ -215,6 +215,20 @@ func planOverlapRefused(t *testing.T) {
 	requireCode(t, err, billing.CodeMeteredPriceOverlap)
 	require.Equal(t, ptr("plans"), productByKey(t, w.alpha, "pro").TierGroup)
 
+	// Establish rating history, then check that the overlap still takes precedence.
+	customer := billing.CustomerID(uuid.New())
+	fund(t, w.alpha, customer, "funded-overlap-check", 10_000)
+	settleUsage(t, w.alpha, newStream(), usageInput(customer, "before-overlap", 1))
+	team := productByKey(t, w.alpha, "team")
+	past := w.clock.Now().Add(-time.Hour).Truncate(time.Microsecond)
+	_, err = w.alpha.Catalog().CreatePrice(t.Context(), billing.CreatePriceParams{
+		ProductID: team.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD", EffectiveFrom: &past,
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
+			Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(70)}},
+		}},
+	})
+	requireCode(t, err, billing.CodeMeteredPriceOverlap)
+
 	// A document leaving a second default is refused whole: nothing applies.
 	doc := catalogFile(t, `schema_version: 1
 products:

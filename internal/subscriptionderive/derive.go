@@ -260,7 +260,9 @@ func collectStage4Events(ci canonicalInput, st stage1State, s2 stage2Result) ([]
 			resolvesDispute := isLiveProviderRead(o.Source) && !meta.latestNoticeDisputedAt.IsZero() && !o.ObservedAt.UTC().Before(meta.latestNoticeDisputedAt)
 			if resolvesDispute {
 				kind = lcEvProviderDeadResolved
-			} else if o.CanceledAt != nil && !o.CanceledAt.IsZero() {
+			} else if o.CanceledAt != nil && !o.CanceledAt.IsZero() && !(st.rail == models.RailCCBill && o.Source == "webhook" && o.KeepsPaidTime) {
+				// A CCBill paid cancellation mirror is excluded: it follows the
+				// scheduled cancel fact rather than sorting before it.
 				// Provider APIs (e.g. Stripe Unix seconds) truncate CanceledAt to
 				// whole seconds; do not let sub-second truncation sort a provider
 				// deletion response before the local cancel request that caused it.

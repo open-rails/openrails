@@ -88,3 +88,19 @@ func TestMeteredPriceEffectiveWindowTermsAndID(t *testing.T) {
 	require.True(t, cleared.SetEffectiveUntil)
 	require.Nil(t, cleared.EffectiveUntil)
 }
+
+func TestMeteredEditPreservesProtectedVersionsAndGaps(t *testing.T) {
+	safe := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	before := []meteredWindow{{id: uuid.New()}}
+	require.NoError(t, validateMeteredEdit(before, withdrawMeteredWindows(before, safe), safe, false))
+
+	inside := safe.Add(-time.Microsecond)
+	require.ErrorContains(t, validateMeteredEdit(before, withdrawMeteredWindows(before, inside), safe, false), "earliest safe effective time")
+	require.ErrorContains(t, validateMeteredEdit(nil, before, safe, false), "earliest safe effective time")
+	require.NoError(t, validateMeteredEdit(nil, before, safe, true))
+
+	gap := []meteredWindow{{id: before[0].id, Until: &inside}}
+	require.ErrorContains(t, validateMeteredEdit(gap, before, safe, false), "earliest safe effective time")
+	replacement := []meteredWindow{{id: uuid.New()}}
+	require.ErrorContains(t, validateMeteredEdit(before, replacement, safe, false), "earliest safe effective time")
+}

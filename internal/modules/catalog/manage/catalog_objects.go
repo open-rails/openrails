@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -87,7 +86,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "tax_code", "shipping_profile", "shipping_spec", "entitlements", "required_entitlements", "credit_grant"},
-	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "effective_from", "effective_until", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
+	billing.CatalogObjectPrice:     {"kind", "currency", "schedule", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:     {"event_type", "value_property", "aggregation", "unit", "dimensions"},
 	billing.CatalogObjectAllowance: {"meter", "amount", "levels", "usage_period", "overage", "overrun", "max_rollover_amount", "min_rollover_amount", "preserve_overage_at_reset"},
 	billing.CatalogObjectGrant:     {"entitlements"},
@@ -97,6 +96,7 @@ var catalogFields = map[billing.CatalogObjectKind][]string{
 // writes it, and content that changes the object without being a field of
 // its own, such as provider links.
 type catalogObjectState struct {
+	schedule  []meteredWindow
 	revision  int64
 	fields    map[string]json.RawMessage
 	hidden    json.RawMessage
@@ -160,13 +160,6 @@ func catalogOptionalText(v *string) json.RawMessage {
 		return json.RawMessage("null")
 	}
 	return catalogJSON(*v)
-}
-
-func catalogOptionalTime(v *time.Time) json.RawMessage {
-	if v == nil {
-		return json.RawMessage("null")
-	}
-	return catalogJSON(v.UTC())
 }
 
 func productStateFields(p gen.ListCatalogStateProductsRow, units currency.Registry) (map[string]json.RawMessage, error) {
@@ -256,15 +249,15 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 			if err := json.Unmarshal(p.MeteredTerms, &price.MeteredTerms); err != nil {
 				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
 			}
-			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
-				fields: map[string]json.RawMessage{
-					"kind":            catalogJSON(p.Kind),
-					"currency":        catalogJSON(models.DerefStr(p.Currency)),
-					"archived":        catalogJSON(p.Archived),
-					"metered":         catalogJSON(price),
-					"effective_from":  catalogOptionalTime(p.EffectiveFrom),
-					"effective_until": catalogOptionalTime(p.EffectiveUntil),
-				}}
+			st := &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
+				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "archived": catalogJSON(p.Archived)}}
+			if prior := state[obj]; prior != nil {
+				st.schedule = prior.schedule
+			}
+			if !p.Archived {
+				st.schedule = append(st.schedule, meteredWindow{From: p.EffectiveFrom, Until: p.EffectiveUntil, Currency: catalogwire.Currency(models.DerefStr(p.Currency)), Metered: &price, id: p.ID})
+			}
+			state[obj] = st
 			continue
 		}
 		customer := json.RawMessage("null")
@@ -320,6 +313,12 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 			"sell_via":        sellVia,
 			"provider":        provider,
 		}}
+	}
+	for _, st := range state {
+		if len(st.schedule) > 0 {
+			sortMeteredWindows(st.schedule)
+			st.fields["schedule"] = catalogJSON(st.schedule)
+		}
 	}
 	revisions, err := q.ListCatalogMeterRevisions(ctx, merchantID)
 	if err != nil {
@@ -439,12 +438,12 @@ func optionalField[T any](f catalogwire.Field[T]) json.RawMessage {
 func documentPriceFields(d catalogwire.ApplyPrice, units currency.Registry) (map[string]json.RawMessage, error) {
 	code := catalogwire.Currency(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
 	currency := catalogJSON(code)
-	if d.Kind == catalogwire.PriceMetered || d.ApplyFixedPrice == nil {
-		metered, err := models.StoredMetered(units, code, d.Metered)
+	if d.Kind == catalogwire.PriceMetered {
+		windows, _, err := declaredMeteredWindows(d, units)
 		if err != nil {
-			return nil, apperr.Invalidf("metered price: %v", err)
+			return nil, err
 		}
-		return map[string]json.RawMessage{"kind": catalogJSON(d.Kind), "currency": currency, "archived": catalogJSON(d.Archived.Value), "metered": catalogJSON(metered)}, nil
+		return map[string]json.RawMessage{"kind": catalogJSON(d.Kind), "archived": catalogJSON(d.Archived.Value), "schedule": catalogJSON(windows)}, nil
 	}
 	access := optionalField(d.AccessDurationHours)
 	if string(access) == "null" && d.BillingIntervalHours.Set && !d.BillingIntervalHours.Null {

@@ -17,12 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/hosttools"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -114,6 +118,306 @@ products:
     prices:
       monthly: {kind: fixed, fixed: {amount: 10 USD, billing_interval: 1 month}}
 `
+
+func TestMeteredCatalogSchedules(t *testing.T) {
+	t.Run("OR-J05-S47/export-and-apply-retain-all-effective-windows", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		first, second, cut := dashboardSchedule(t, a)
+		ctx := t.Context()
+		gap := cut.Add(-20 * time.Minute)
+		_, err := a.alphaRemote.Catalog().UpdatePrice(ctx, first.ID, billing.UpdatePriceParams{ExpectedRevision: &second.Revision, EffectiveUntil: catalog.Value(gap)})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Meter](ctx, a.alphaRemote, "SetMeter", "pages", billing.SetMeterParams{Aggregation: catalog.AggregationCount})
+		require.NoError(t, err)
+		single := *second.Metered
+		single.Meter = "pages"
+		_, err = a.alphaRemote.Catalog().CreatePrice(ctx, billing.CreatePriceParams{
+			ProductID: second.ProductID, Key: "page-rate", Kind: catalog.PriceMetered, Currency: "USD", Metered: &single,
+		})
+		require.NoError(t, err)
+		a.clock.advanceTo(gap.Add(time.Minute))
+		document, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		got := document.Products["requests"].Prices["rate"]
+		raw, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"schedule"`)
+		require.Contains(t, string(raw), cut.Format(time.RFC3339Nano))
+
+		catalogFrom(t, a.beta, billing.CatalogSourceFile)
+		receipt, err := a.betaRemote.Catalog().Apply(t.Context(), document)
+		require.NoError(t, err)
+		require.Equal(t, 2, receipt.PricesChanged)
+		exported, err := invoke[*catalog.Application](t.Context(), a.betaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		same(t, document.Products["requests"].Prices, exported.Products["requests"].Prices)
+		require.Len(t, exported.Products["requests"].Prices["page-rate"].Schedule, 1)
+		before := scheduleWriteCounts(t, a.world, a.beta.MerchantID())
+		replayed, err := a.betaRemote.Catalog().Apply(t.Context(), document)
+		require.NoError(t, err)
+		require.Empty(t, replayed.Changes)
+		require.Equal(t, receipt.AppliedRevision, replayed.AppliedRevision)
+		require.Equal(t, before, scheduleWriteCounts(t, a.world, a.beta.MerchantID()))
+		require.NotEqual(t, first.ID, second.ID)
+	})
+	t.Run("OR-J05-S48/omission-keeps-the-old-window-and-withdraws-future-versions", func(t *testing.T) {
+		a := newAuthorityWorld(t, calendarMonths, withRedis(t))
+		earlyInMonth(a.world)
+		first, second, cut := dashboardSchedule(t, a)
+		ctx := t.Context()
+		thirdFrom := cut.Add(time.Hour)
+		third, err := a.alphaRemote.Catalog().CreatePrice(ctx, billing.CreatePriceParams{
+			ProductID: first.ProductID, Key: "rate", Kind: catalog.PriceMetered, Currency: "USD",
+			EffectiveFrom: &thirdFrom, Metered: second.Metered,
+		})
+		require.NoError(t, err)
+		exported, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		catalogFrom(t, a.beta, billing.CatalogSourceFile)
+		_, err = a.betaRemote.Catalog().Apply(ctx, exported)
+		require.NoError(t, err)
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		withdrawal := a.clock.Now().Add(5 * time.Minute).Truncate(time.Microsecond).Add(time.Microsecond)
+		for _, api := range []*openrails.Client{a.alphaRemote, a.betaRemote} {
+			document := catalogFile(t, "schema_version: 1\n")
+			if api == a.alphaRemote {
+				document = catalogFile(t, "schema_version: 1\nproducts:\n  requests: {display_name: Requests}\n")
+			}
+			receipt, err := api.Catalog().Apply(ctx, document)
+			require.NoError(t, err)
+			require.Equal(t, 1, receipt.PricesChanged)
+			current, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
+			require.NoError(t, err)
+			schedule := current.Products["requests"].Prices["rate"].Schedule
+			require.Len(t, schedule, 1)
+			sameInstant(t, withdrawal, schedule[0].EffectiveUntil.Value)
+			require.Equal(t, api == a.betaRemote, current.Products["requests"].Archived.Value)
+			before := scheduleWriteCounts(t, a.world, api.MerchantID())
+			replayed, err := api.Catalog().Apply(ctx, document)
+			require.NoError(t, err)
+			require.Empty(t, replayed.Changes)
+			require.Equal(t, before, scheduleWriteCounts(t, a.world, api.MerchantID()))
+		}
+		for _, id := range []billing.PriceID{second.ID, third.ID} {
+			canceled, err := a.alphaRemote.Catalog().GetPrice(ctx, id)
+			require.NoError(t, err)
+			require.True(t, canceled.Archived)
+		}
+		a.clock.advanceTo(withdrawal.Add(time.Second))
+		for _, api := range []*openrails.Client{a.alphaRemote, a.betaRemote} {
+			customer := customerOf(a.alice)
+			require.NoError(t, api.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+			require.Empty(t, createEvents(t, api,
+				billing.UsageEvent{CustomerID: customer, Currency: "USD", EventType: "requests", Source: "critical", ID: "after-withdrawal", Timestamp: withdrawal.Add(time.Microsecond)},
+				billing.UsageEvent{CustomerID: customer, Currency: "USD", EventType: "requests", Source: "critical", ID: "withdrawn", Timestamp: withdrawal},
+				billing.UsageEvent{CustomerID: customer, Currency: "USD", EventType: "requests", Source: "critical", ID: "before-withdrawal", Timestamp: withdrawal.Add(-time.Microsecond)},
+			).Refused)
+			dollars(t, api, customer, 1_000_000, 0)
+		}
+		fleet := quietFleet(t, a.world)
+		nextMonth(a.world)
+		postDays(t, fleet)
+		invoices := periodUsageInvoices(t, a.alphaRemote, customerOf(a.alice))
+		require.Len(t, invoices, 1)
+		require.Len(t, invoices[0].Lines, 1)
+		require.Equal(t, first.ID, *invoices[0].Lines[0].PriceID)
+		require.Equal(t, decUSD(1_000_000), invoices[0].Total)
+		_, err = a.alphaRemote.Catalog().Apply(ctx, catalogFile(t, "schema_version: 1\n"))
+		require.NoError(t, err)
+		same(t, invoices, periodUsageInvoices(t, a.alphaRemote, customerOf(a.alice)))
+	})
+	t.Run("OR-J05-S49/both-sources-rate-and-post-across-the-microsecond-boundary", func(t *testing.T) {
+		a := newAuthorityWorld(t, calendarMonths, withRedis(t), func(w *world) {
+			beta := cfgMerchant(w.cfg, "beta")
+			beta.BillingPeriodBoundary = "calendar_month"
+			setCfgMerchant(&w.cfg, "beta", beta)
+		})
+		earlyInMonth(a.world)
+		first, second, cut := dashboardSchedule(t, a)
+		ctx := t.Context()
+		document, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		catalogFrom(t, a.beta, billing.CatalogSourceFile)
+		_, err = a.betaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		a.clock.advanceTo(cut.Add(time.Minute))
+		store := internalengine.Graph(a.engine).Runtime.DB.EventStore()
+		for _, api := range []*openrails.Client{a.alphaRemote, a.betaRemote} {
+			mid := api.MerchantID()
+			customer := customerOf(a.alice)
+			require.NoError(t, api.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+			events := []billing.UsageEvent{
+				{CustomerID: customer, EventType: "requests", Source: "critical", ID: "after", Timestamp: cut.Add(time.Microsecond)},
+				{CustomerID: customer, EventType: "requests", Source: "critical", ID: "before", Timestamp: cut.Add(-time.Microsecond)},
+				{CustomerID: customer, EventType: "requests", Source: "critical", ID: "at", Timestamp: cut},
+			}
+			require.Empty(t, createEvents(t, api, events...).Refused)
+			var ids []uuid.UUID
+			for _, event := range events {
+				ids = append(ids, eventstore.EventID(mid, event.Source, event.ID))
+			}
+			stored, err := store.LookupUsageEvents(merchant.WithID(ctx, mid), ids)
+			require.NoError(t, err)
+			for i, id := range ids {
+				at := events[i].Timestamp
+				rates := collect(t, api.Catalog().ListPrices(ctx, billing.PriceListParams{ProductKey: "requests", Key: "rate", EffectiveAt: &at, Archived: ptr(false)}))
+				require.Len(t, rates, 1)
+				var version uuid.UUID
+				require.NoError(t, a.pool.QueryRow(ctx, fmt.Sprintf("SELECT id FROM %s.prices WHERE merchant_id=$1 AND public_id=$2", pgx.Identifier{a.schema}.Sanitize()), mid.UUID(), rates[0].ID).Scan(&version))
+				require.Len(t, stored[id].Charges, 1)
+				require.Equal(t, version, stored[id].Charges[0].PriceID)
+			}
+			dollars(t, api, customer, 5_000_000, 0)
+		}
+		fleet := quietFleet(t, a.world)
+		nextMonth(a.world)
+		postDays(t, fleet)
+		for _, api := range []*openrails.Client{a.alphaRemote, a.betaRemote} {
+			invoices := periodUsageInvoices(t, api, customerOf(a.alice))
+			require.Len(t, invoices, 1)
+			require.Len(t, invoices[0].Lines, 2)
+			for _, line := range invoices[0].Lines {
+				require.NotNil(t, line.PriceID)
+				rate, err := api.Catalog().GetPrice(ctx, *line.PriceID)
+				require.NoError(t, err)
+				if rate.EffectiveFrom == nil {
+					require.Equal(t, first.Metered.Pricing.PerUnit.UnitAmount, line.Amount)
+				} else {
+					require.Equal(t, decUSD(4_000_000), line.Amount)
+					sameInstant(t, cut, *rate.EffectiveFrom)
+				}
+			}
+		}
+		require.NotEqual(t, first.ID, second.ID)
+	})
+	t.Run("OR-J05-S50/date-patch-is-revisioned-and-protects-admitted-future-events", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		first, second, cut := dashboardSchedule(t, a)
+		ctx, api := t.Context(), a.alphaRemote
+		before := objectHistory(t, api, billing.LogObjectPrice, "requests:rate")
+		end := cut.Add(-time.Minute)
+		edited, err := api.Catalog().UpdatePrice(ctx, first.ID, billing.UpdatePriceParams{
+			ExpectedRevision: &second.Revision, EffectiveUntil: catalog.Value(end),
+		})
+		require.NoError(t, err)
+		sameInstant(t, end, *edited.EffectiveUntil)
+		require.Greater(t, edited.Revision, second.Revision)
+		history := objectHistory(t, api, billing.LogObjectPrice, "requests:rate")
+		require.Len(t, history, len(before)+1)
+		require.Contains(t, changeOf(t, history[0]).Fields, "schedule")
+		_, err = api.Catalog().UpdatePrice(ctx, first.ID, billing.UpdatePriceParams{
+			ExpectedRevision: &second.Revision, EffectiveUntil: catalog.Value(end),
+		})
+		require.Equal(t, http.StatusConflict, requireCode(t, err, billing.CodeRevisionMismatch).Status)
+		customer := customerOf(a.alice)
+		require.NoError(t, api.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+		at := a.clock.Now().Add(4 * time.Minute).UTC().Truncate(time.Microsecond)
+		require.Empty(t, createEvents(t, api, billing.UsageEvent{CustomerID: customer, EventType: "requests", Source: "critical", ID: "within-skew", Timestamp: at}).Refused)
+		_, err = api.Catalog().UpdatePrice(ctx, first.ID, billing.UpdatePriceParams{
+			ExpectedRevision: &edited.Revision, EffectiveUntil: catalog.Value(at),
+		})
+		require.ErrorContains(t, err, "earliest safe effective time")
+		got, err := api.Catalog().GetPrice(ctx, first.ID)
+		require.NoError(t, err)
+		sameInstant(t, end, *got.EffectiveUntil)
+		require.Equal(t, edited.Revision, got.Revision)
+	})
+	t.Run("OR-J05-S51/invalid-windows-cannot-install-part-of-an-offer", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		_, _, cut := dashboardSchedule(t, a)
+		ctx, api := t.Context(), a.alphaRemote
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		document, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
+		require.NoError(t, err)
+		original, err := json.Marshal(document)
+		require.NoError(t, err)
+		for _, invalid := range []string{
+			strings.Replace(string(original), `"effective_from":null,`, "", 1),
+			strings.Replace(string(original), `"effective_from":"`+cut.Format(time.RFC3339Nano)+`"`, `"effective_from":null`, 1),
+			strings.Replace(string(original), `"effective_until":null`, `"effective_until":"`+cut.Format(time.RFC3339Nano)+`"`, 1),
+		} {
+			status, _ := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(invalid))
+			require.Equal(t, http.StatusBadRequest, status)
+		}
+		product := document.Products["requests"]
+		rate := product.Prices["rate"]
+		conflict := rate.Schedule[1]
+		conflict.EffectiveFrom = catalog.Value(cut.Add(time.Minute))
+		valid := conflict
+		valid.EffectiveFrom = catalog.Value(cut.Add(-2 * time.Minute))
+		valid.EffectiveUntil = catalog.Value(cut.Add(-time.Minute))
+		// The first interval fits a gap in the existing offer. The next
+		// overlaps, so the savepoint must also discard the first insertion.
+		rate.Schedule[0].EffectiveUntil = catalog.Value(cut.Add(-3 * time.Minute))
+		product.Prices["rate"] = rate
+		_, err = api.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		product.Prices["collision"] = catalog.ApplyPrice{Kind: catalog.PriceMetered, Schedule: []catalog.MeteredPriceInterval{valid, conflict}}
+		receipt, err := api.Catalog().Apply(ctx, document)
+		require.Error(t, err)
+		require.Equal(t, []string{"price collision of requests"}, failed(receipt))
+		require.Empty(t, collect(t, api.Catalog().ListPrices(ctx, billing.PriceListParams{ProductKey: "requests", Key: "collision"})))
+
+		customer := customerOf(a.alice)
+		require.NoError(t, api.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+		start, end := cut.Add(-time.Microsecond), cut.Add(time.Microsecond)
+		_, err = api.Customers().CreatePriceOverride(ctx, customer, billing.CreateCustomerPriceOverrideParams{
+			MeterKey: "requests", Currency: "USD", EffectiveFrom: start, EffectiveUntil: &end,
+			Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: "0.25"}},
+		})
+		require.NoError(t, err)
+		a.clock.advanceTo(cut.Add(time.Minute))
+		for _, use := range []struct {
+			id    string
+			at    time.Time
+			total int64
+		}{
+			{"before-override", cut.Add(-4 * time.Minute), 1_000_000},
+			{"during-override", cut, 1_250_000},
+			{"after-override", end, 3_250_000},
+		} {
+			require.Empty(t, createEvents(t, api, billing.UsageEvent{CustomerID: customer, EventType: "requests", Source: "critical", ID: use.id, Timestamp: use.at}).Refused)
+			dollars(t, api, customer, use.total, 0)
+		}
+	})
+}
+
+func scheduleWriteCounts(t *testing.T, w *world, id billing.MerchantID) [6]int64 {
+	t.Helper()
+	schema := pgx.Identifier{w.schema}.Sanitize()
+	var counts [6]int64
+	err := w.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT
+		(SELECT count(*) FROM %[1]s.prices WHERE merchant_id=$1),
+		(SELECT coalesce(sum(edits),0) FROM %[1]s.prices WHERE merchant_id=$1),
+		(SELECT catalog_revision FROM %[1]s.merchants WHERE id=$1),
+		(SELECT count(*) FROM %[1]s.merchant_config_changes WHERE merchant_id=$1),
+		(SELECT count(*) FROM %[1]s.usage_price_reactivations WHERE merchant_id=$1),
+		(SELECT count(*) FROM %[1]s.destructive_actions WHERE merchant_id=$1)
+	`, schema), id.UUID()).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5])
+	require.NoError(t, err)
+	return counts
+}
+
+func dashboardSchedule(t *testing.T, a *authorityWorld) (*billing.Price, *billing.Price, time.Time) {
+	t.Helper()
+	ctx, api := t.Context(), a.alphaRemote
+	_, err := invoke[*billing.Meter](ctx, api, "SetMeter", "requests", billing.SetMeterParams{Aggregation: catalog.AggregationCount})
+	require.NoError(t, err)
+	product, err := api.Catalog().CreateProduct(ctx, billing.CreateProductParams{Key: "requests", DisplayName: "Requests"})
+	require.NoError(t, err)
+	req := billing.CreatePriceParams{ProductID: product.ID, Key: "rate", Kind: catalog.PriceMetered, Currency: "USD",
+		Metered: &catalog.MeteredPrice{Meter: "requests", MeteredTerms: catalog.MeteredTerms{
+			Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: "1"}},
+		}}}
+	first, err := api.Catalog().CreatePrice(ctx, req)
+	require.NoError(t, err)
+	cut := a.clock.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	req.EffectiveFrom = &cut
+	req.Metered.Pricing.PerUnit.UnitAmount = "2"
+	second, err := api.Catalog().CreatePrice(ctx, req)
+	require.NoError(t, err)
+	return first, second, cut
+}
 
 func TestCatalogSource(t *testing.T) {
 	t.Run("OR-J05-S44/a-readded-ccbill-offer-restores-its-existing-price", func(t *testing.T) {
@@ -710,33 +1014,51 @@ products:
 		metered := func(key, amount string, archived bool) string {
 			return "      " + key + ": {kind: metered, currency: USD, archived: " + fmt.Sprint(archived) + ", metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '" + writtenUSD(amount) + "'}}}}\n"
 		}
-		active := func() string {
+		active := func(at time.Time) string {
 			t.Helper()
-			meter, err := invoke[*billing.Meter](ctx, a.alphaRemote, "GetMeter", "calls")
-			require.NoError(t, err)
-			require.NotNil(t, meter.PriceID)
-			price, err := invoke[*billing.Price](ctx, a.alphaRemote, "GetPrice", *meter.PriceID)
-			require.NoError(t, err)
-			return price.Key
+			prices := collect(t, a.alphaRemote.Catalog().ListPrices(ctx, billing.PriceListParams{
+				ProductKey: "api", EffectiveAt: &at, Archived: ptr(false),
+			}))
+			require.Len(t, prices, 1)
+			return prices[0].Key
 		}
 		_, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("standard", "1", false)))
 		require.NoError(t, err)
-		require.Equal(t, "standard", active())
+		require.Equal(t, "standard", active(a.clock.Now()))
 
-		// A product has one live price on a meter. The next file drops standard for
-		// discounted, which sorts first: standard leaves sale before discounted
-		// takes the meter.
-		moved, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("discounted", "2", false)))
+		// The omitted key ends where the new key starts, even when the new key
+		// sorts first.
+		cut := a.clock.Now().Add(5 * time.Minute).UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		next := file(metered("discounted", "2", false))
+		product := next.Products["api"]
+		discounted := product.Prices["discounted"]
+		product.Prices["discounted"] = catalog.ApplyPrice{Kind: catalog.PriceMetered, Schedule: []catalog.MeteredPriceInterval{{
+			EffectiveFrom: catalog.Value(cut), EffectiveUntil: catalog.Null[time.Time](),
+			Currency: discounted.Currency, Metered: discounted.Metered,
+		}}}
+		moved, err := a.alphaRemote.Catalog().Apply(ctx, next)
 		require.NoError(t, err)
 		require.Empty(t, moved.Failed)
-		require.Equal(t, "discounted", active())
-		require.True(t, priceByKey(t, a.alphaRemote, "api", "standard").Archived)
+		require.Equal(t, "standard", active(cut.Add(-time.Microsecond)))
+		require.Equal(t, "discounted", active(cut))
 
-		// And back, declaring discounted archived beside standard live again.
-		back, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("discounted", "2", true)+metered("standard", "1", false)))
+		// A legacy archive also withdraws prospectively. Restore standard with
+		// a new interval, keeping the terms already used before the first cut.
+		a.clock.advanceTo(cut)
+		resume := cut.Add(5*time.Minute + time.Microsecond)
+		current, err := a.alphaRemote.Catalog().GetDocument(ctx)
+		require.NoError(t, err)
+		declared := file(metered("discounted", "2", true))
+		standard := current.Products["api"].Prices["standard"]
+		again := standard.Schedule[0]
+		again.EffectiveFrom, again.EffectiveUntil = catalog.Value(resume), catalog.Null[time.Time]()
+		standard.Schedule = append(standard.Schedule, again)
+		declared.Products["api"].Prices["standard"] = standard
+		back, err := a.alphaRemote.Catalog().Apply(ctx, declared)
 		require.NoError(t, err)
 		require.Empty(t, back.Failed)
-		require.Equal(t, "standard", active())
+		require.Equal(t, "discounted", active(resume.Add(-time.Microsecond)))
+		require.Equal(t, "standard", active(resume))
 	})
 	t.Run("OR-J05-S34/a-file-the-cli-applies-reads-its-new-stripe-provider-price-from-stripe", func(t *testing.T) {
 		iw := bootImportWorld(t, "stripe")

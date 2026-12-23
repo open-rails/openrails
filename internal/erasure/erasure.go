@@ -134,6 +134,9 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.LockPendingUsageBackfillOpenEvents(ctx, action.MerchantID); err != nil {
 			return err
 		}
+		if err := q.EraseUsageBackfillPreviewRefusalDetails(ctx, action.MerchantID); err != nil {
+			return err
+		}
 		var customerKey string
 		// Lock before touching checkouts, as settlement does. Keep the key
 		// for scrubbing usage telemetry and rating failures attributed by it.
@@ -161,6 +164,9 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 			return err
 		}
 		if err := q.EraseCustomerUsageCorrections(ctx, gen.EraseCustomerUsageCorrectionsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		if err := q.EraseCustomerUsageBackfillDiffs(ctx, gen.EraseCustomerUsageBackfillDiffsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
 		if err := q.EraseCustomerUsageRatingFailures(ctx, gen.EraseCustomerUsageRatingFailuresParams{MerchantID: action.MerchantID, CustomerID: customer, CustomerKey: customerKey}); err != nil {
@@ -295,14 +301,18 @@ func (e Eraser) drained(ctx context.Context, action destructive.Action) (held bo
 
 // queueUsageErasure queues the erasure of the customer's usage from the event
 // store with the rest: its events keep their quantities and money, and lose
-// who invoked them and what they carried. Without a River producer it runs
-// once the erasure committed (inline).
+// who invoked them and what they carried. With a local store and no River
+// producer it runs once the erasure committed (inline).
 func queueUsageErasure(ctx context.Context, q *gen.Queries, args UsageArgs) (inline bool, err error) {
-	if db.EventStoreOf(q) == nil {
-		return false, nil
+	store := db.EventStoreOf(q)
+	if store == nil {
+		recorded, err := q.EventStoreRecorded(ctx)
+		if err != nil || !recorded {
+			return false, err
+		}
 	}
 	_, err = db.InsertRiverJobWith(ctx, q, args, nil)
-	if errors.Is(err, db.ErrNoRiverProducer) {
+	if store != nil && errors.Is(err, db.ErrNoRiverProducer) {
 		return true, nil
 	}
 	return false, err

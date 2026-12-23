@@ -129,6 +129,10 @@ func (s *CCBillWebhookService) cancelAndMirrorSubscription(ctx context.Context, 
 	if p.CanceledAtPayload != nil {
 		payload["canceled_at"] = p.CanceledAtPayload.UTC()
 	}
+	if !p.Immediate && p.Sub.CurrentPeriodEndsAt != nil && p.Sub.CurrentPeriodEndsAt.After(p.Now) {
+		// Keep the paid boundary when a later roster observation supersedes the live one.
+		payload["provider_paid_through"] = p.Sub.CurrentPeriodEndsAt.UTC()
+	}
 	if err := subscriptionlog.AppendFact(ctx, d.Gen(ctx), subscriptionlog.FactParams{
 		MerchantID:     p.Sub.MerchantID,
 		SubscriptionID: p.Sub.ID,
@@ -173,13 +177,18 @@ func (s *CCBillWebhookService) cancelAndMirrorSubscription(ctx context.Context, 
 	if mirrorEndReason == "" {
 		mirrorEndReason = endReasonStr
 	}
+	var paidThrough *time.Time
+	if outcome.After.CancelAtPeriodEnd {
+		paidThrough = outcome.After.CurrentPeriodEndsAt
+	}
 	s.mirrorSchedule(ctx, d, outcome.After, reconcile.RemoteSubscription{
 		RailSubscriptionID: strings.TrimSpace(p.RailSubID),
 		Status:             reconcile.SubscriptionStatusCanceled,
 		RawStatus:          p.RawStatus,
 		CanceledAt:         mirrorCanceledAt,
 		EndReason:          mirrorEndReason,
-	}, p.Now)
+		NextBillingAt:      paidThrough,
+	}, reprojectNow)
 	return outcome, nil
 }
 

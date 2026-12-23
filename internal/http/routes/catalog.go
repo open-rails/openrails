@@ -22,7 +22,9 @@ var (
 var catalogRoutes = []Route{
 	{Method: POST, Path: "/v1/catalog/apply", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ApplyCatalog", Level: LevelUpdate, IdempotencyKey: true,
 		Doc: "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole " +
-			"(an omitted field is its default), and each product and price key it does not declare is archived. " +
+			"(an omitted field is its default). Omitted products and fixed offers are archived. Omitted metered offers " +
+			"end prospectively after accepted usage clock skew. A metered schedule declares half-open intervals with " +
+			"explicit bounds. Null leaves that side open. Established coverage is protected through the accepted clock skew. " +
 			"Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, " +
 			"its error's catalog_receipt naming it in Failed beside what applied. A catalog it would leave letting a customer " +
 			"hold two metered prices on one meter is refused whole (metered_price_overlap). A merchant whose catalog source is the " +
@@ -31,9 +33,9 @@ var catalogRoutes = []Route{
 		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "invalid_param", "meter_price_conflict", "metered_price_overlap", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog), Service: (*catalogmanage.Service).ApplyCatalogWithKey},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
-			"changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each " +
-			"live product, price key, meter and limit is there with the fields not at their default; a price key is its " +
-			"current version. It reads a catalog of any size, past what a submitted document may hold. Without the event " +
+			"changes nothing. It includes live products and fixed offers, plus retained metered schedules with explicit " +
+			"bounds, including ended intervals and their products. It reads a catalog of any size, past what a " +
+			"submitted document may hold. Without the event " +
 			"store it leaves out meters, limits and metered prices.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument), Service: (*catalogmanage.Service).CatalogDocument},
 
@@ -76,7 +78,8 @@ var catalogRoutes = []Route{
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
 			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: " +
 			"on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, " +
-			"every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
+			"every other customer's. An undated metered replacement starts at a safe cutover and retains the earlier window. " +
+			"One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
 		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeResourceNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice), Service: (*catalogmanage.Service).CreatePrice},
 	{Method: POST, Path: "/v1/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
 		Doc: "CreateProviderPrice links a price a provider owns and runs to a product (a legacy NMI plan, a Stripe " +
@@ -88,7 +91,7 @@ var catalogRoutes = []Route{
 			"key: a key's current price is its one not archived.",
 		Query: billing.PriceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Price]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPrices), Service: (*catalogmanage.Service).ListPrices},
 	{Method: GET, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetPrice", Level: LevelRead,
-		Doc:       "GetPrice reads a price.",
+		Doc:       "GetPrice reads a price, including the stored effective_until of a withdrawn metered version.",
 		Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.GetPrice), Service: (*catalogmanage.Service).GetPrice},
 	{Method: GET, Path: "/v1/prices/{id}/verification", Group: CatalogAdmin, Auth: AuthMerchant, Name: "VerifyPrice", Level: LevelRead,
 		Doc: "VerifyPrice reads a price and, for a provider price, its terms at its provider: Provider.SyncStatus " +
@@ -99,7 +102,8 @@ var catalogRoutes = []Route{
 			"moved to which price, or was retired.",
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.PriceKeyMovement]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPriceHistory)},
 	{Method: PATCH, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdatePrice", Level: LevelUpdate,
-		Doc: "UpdatePrice archives or restores a price, or changes its PSP links. Omitted fields keep their " +
+		Doc: "UpdatePrice archives or restores a price, edits its sale methods, or changes a metered version's end. " +
+			"Archiving a metered offer withdraws it prospectively. Retained versions return effective_until and archived=false. Omitted fields keep their " +
 			"values; the key and financial terms are immutable.",
 		Request: billing.UpdatePriceParams{}, Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.UpdatePrice), Service: (*catalogmanage.Service).UpdatePrice},
 }
