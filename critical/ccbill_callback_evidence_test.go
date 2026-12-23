@@ -312,6 +312,8 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		ended := onlySubscription(t, c.alpha, c.alice)
 		require.Equal(t, billing.SubscriptionActive, ended.Status)
 		require.True(t, ended.CancelAtPeriodEnd)
+		require.NotNil(t, ended.CurrentPeriodEndsAt)
+		sameInstant(t, paidThrough(c.clock.Now()), *ended.CurrentPeriodEndsAt)
 		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"), "the paid day is kept")
 
 		// CCBill keeps it on the roster for hours after its own expiry.
