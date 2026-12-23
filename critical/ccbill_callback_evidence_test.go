@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -11,9 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -326,6 +332,44 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		found := c.mismatches(t)
 		require.Len(t, found, 1)
 		require.Equal(t, "critical", found[0].Severity)
+	})
+
+	t.Run("OR-J38-S175/a-roster-read-after-cancellation-keeps-paid-access", func(t *testing.T) {
+		c := prepareCallbackEvidence(t, "945280", true, func(now time.Time) time.Time {
+			return ccbill.DayEnd(now.Add(time.Hour))
+		})
+		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "user", "source": "webAdmin"})
+		require.Equal(t, http.StatusOK, status, body)
+		sub := onlySubscription(t, c.alpha, c.alice)
+		require.True(t, sub.CancelAtPeriodEnd)
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+
+		// A roster fetched after the callback can still list the same paid period.
+		c.clock.Advance(time.Second)
+		now := c.clock.Now()
+		d := internalengine.Graph(c.engine).Runtime.DB
+		mid := c.alpha.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		require.NoError(t, d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			tdb := d.NewWithPgxTx(tx)
+			if err := reconcile.MirrorProviderSchedule(ctx, tdb.Gen(ctx), mid.UUID(), sub.PSPID.UUID(), reconcile.ProviderCCBill, reconcile.RemoteSubscription{
+				RailSubscriptionID: ccbillProvider,
+				Status:             reconcile.SubscriptionStatusActive,
+				NextBillingAt:      sub.CurrentPeriodEndsAt,
+			}, now, reconcile.ObservationSourceRoster, &now); err != nil {
+				return err
+			}
+			return subscriptions.StampProviderRead(ctx, tdb, mid.UUID(), sub.ID.UUID(), now)
+		}))
+		after := onlySubscription(t, c.alpha, c.alice)
+		require.Equal(t, billing.SubscriptionActive, after.Status)
+		require.True(t, after.CancelAtPeriodEnd)
+		require.NotNil(t, after.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *after.CurrentPeriodEndsAt)
+		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
+		c.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
 	})
 
 	t.Run("OR-J38-S93/a-paced-ccbill-refresh-raises-only-the-rebill-no-read-lists", func(t *testing.T) {
