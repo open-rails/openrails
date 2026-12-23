@@ -97,6 +97,12 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
  AND request_digest=sqlc.arg(request_digest)::text AND state IN ('reserved','started','uncertain')
 ORDER BY admission_sequence LIMIT 1;
 
+-- name: ConfigurationDeleteGeneration :one
+SELECT COALESCE(MAX(admission_sequence), 0)::bigint
+FROM billing.destructive_actions
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
+ AND kind='configuration_change' AND state='succeeded' AND result='deleted';
+
 -- name: FindPendingErasure :one
 -- Admitted evidence is immutable. A retry can reuse a pending erasure
 -- when that erasure already covers the records it asks to scrub.

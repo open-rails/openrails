@@ -12,6 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const configurationDeleteGeneration = `-- name: ConfigurationDeleteGeneration :one
+SELECT COALESCE(MAX(admission_sequence), 0)::bigint
+FROM billing.destructive_actions
+WHERE merchant_id=$1::uuid AND target=$2::text
+ AND kind='configuration_change' AND state='succeeded' AND result='deleted'
+`
+
+type ConfigurationDeleteGenerationParams struct {
+	MerchantID uuid.UUID
+	Target     string
+}
+
+func (q *Queries) ConfigurationDeleteGeneration(ctx context.Context, arg ConfigurationDeleteGenerationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, configurationDeleteGeneration, arg.MerchantID, arg.Target)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countErasureUnits = `-- name: CountErasureUnits :one
 WITH counted AS (
  SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
