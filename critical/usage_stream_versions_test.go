@@ -286,18 +286,22 @@ func TestUsageStreamVersions(t *testing.T) {
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 100, boundOf(t, out, "compute"))
 
-		// A price change reaches the gate with its next view; usage admitted
-		// before it and settled after is priced by the cards in force.
+		// The gate's first view after cutover shows the new rate. Usage
+		// settled in the same sync follows each event's effective rate.
 		params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
-		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
+		price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
-		admitted := walletInput(customer, "before-the-edit", 1)
+		w.clock.advanceTo(*price.EffectiveFrom)
+		admitted := walletInput(customer, "before-cutover", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{admitted}, Views: []billing.ViewParams{walletView(customer)}})
+		admitted.Timestamp = w.clock.Now().Add(-time.Microsecond)
+		atCutover := walletInput(customer, "at-cutover", 1)
+		atCutover.Timestamp = w.clock.Now()
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{admitted, atCutover}, Views: []billing.ViewParams{walletView(customer)}})
 		require.Empty(t, out.Refused)
 		require.EqualValues(t, 300, boundOf(t, out, "compute"))
-		require.Equal(t, decCredits(700), lineOf(t, viewOf(t, out, customer), "balance").Remaining, "the view shows what the sync's own usage settled")
-		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		require.Equal(t, decCredits(600), lineOf(t, viewOf(t, out, customer), "balance").Remaining, "the view shows settlement at both effective rates")
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 	})
 	t.Run("OR-J24-S21/what-usage-leaves-owed-is-dated-before-its-periods-end", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)

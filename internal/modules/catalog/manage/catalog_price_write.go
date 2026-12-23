@@ -48,6 +48,9 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			return err
 		}
 		now := s.now()
+		q := gen.New(tx)
+		var historyErr error
+		var overlaps catalogOverlaps
 
 		// A key names at most one non-archived row per product (prices_key_key),
 		// so the row holding it is archived first, never after. Same key with new
@@ -69,7 +72,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			return priceConflict(nil, product.Key, key, w)
 		}
 		if w.terms.metered != nil {
-			if err := s.checkMeteredPrice(ctx, gen.New(tx), tid.UUID(), w.terms.metered, req.Archived); err != nil {
+			if err := s.checkMeteredPrice(ctx, q, tid.UUID(), w.terms.metered, req.Archived); err != nil {
 				return err
 			}
 		}
@@ -95,14 +98,67 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 					if st := s.catalog.before[priceObject(product.Key, key)]; st != nil {
 						before = st.schedule
 					}
-					next := meteredWindow{From: req.EffectiveFrom, Until: req.EffectiveUntil, Currency: req.Currency, Metered: w.terms.metered, id: priceID}
-					after := meteredCreateWindows(before, next)
-					safe, fresh, err := s.meteredScheduleGuard(ctx, gen.New(tx), tid.UUID(), product.ID, key, before, after)
+					next := meteredWindow{From: req.EffectiveFrom, Until: req.EffectiveUntil, Currency: req.Currency, Metered: w.terms.metered}
+					safe, fresh, err := s.meteredScheduleGuard(ctx, q, tid.UUID(), product.ID, key, before, []meteredWindow{next})
 					if err != nil {
 						return err
 					}
-					if err := validateMeteredEdit(before, after, safe, fresh); err != nil {
+					implicitStart := next.From == nil && next.Until == nil && !fresh
+					if implicitStart {
+						next.From = &safe
+						if len(before) > 0 {
+							last := before[len(before)-1]
+							if last.Until == nil && sameWindowIdentity(last, meteredWindow{From: last.From, Currency: next.Currency, Metered: next.Metered}) {
+								next.From = last.From
+							} else if store := s.catalogDatabase().EventStore(); store != nil && last.Until != nil && last.Until.Before(safe) && last.Until.After(s.now()) &&
+								last.Metered.Meter == next.Metered.Meter {
+								// A just-withdrawn offer can hand off at its existing end
+								// if no intake used the intervening gap under the same fence.
+								meter, err := q.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{MerchantID: tid.UUID(), MeterKey: next.Metered.Meter})
+								if err != nil {
+									return err
+								}
+								eventType := meter.EventType
+								if eventType == "" {
+									eventType = next.Metered.Meter
+								}
+								used, err := store.UsageExistsBetween(ctx, eventType, *last.Until, safe)
+								if err != nil {
+									return err
+								}
+								if !used {
+									next.From = last.Until
+									safe = *last.Until
+								}
+							}
+						}
+						req.EffectiveFrom = next.From
+						w.terms.req = req
+						priceID = w.terms.id(product.ID, key)
+						existing, err := prices.FindByTerms(ctx, w.terms.row(key))
+						if err == nil {
+							priceID = existing.ID
+						} else if !errors.Is(err, pgx.ErrNoRows) {
+							return err
+						}
+					}
+					next.id = priceID
+					after := meteredCreateWindows(before, next)
+					if implicitStart && next.From != nil && len(before) > 0 {
+						last := before[len(before)-1]
+						if last.Until != nil && last.Until.After(*next.From) && compareWindowStarts(last, next) < 0 {
+							after[len(before)-1].Until = next.From
+						}
+					}
+					if err := validateMeteredEdit(before, after, safe, true); err != nil {
 						return err
+					}
+					historyErr = validateMeteredEdit(before, after, safe, fresh)
+					if historyErr != nil {
+						overlaps, err = readCatalogOverlaps(ctx, q, tid.UUID(), true)
+						if err != nil {
+							return err
+						}
 					}
 					if err := writeMeteredBounds(ctx, prices, before, after); err != nil {
 						return err
@@ -180,7 +236,12 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			}
 		}
 
-		return nil
+		if historyErr != nil {
+			if err := overlaps.refuseNew(ctx, q, tid.UUID()); err != nil {
+				return err
+			}
+		}
+		return historyErr
 	})
 	if err != nil {
 		return nil, err

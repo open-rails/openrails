@@ -61,7 +61,7 @@ func TestUsageContracts(t *testing.T) {
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted month posts nothing again")
 	})
 
-	t.Run("OR-J24-S02/late-event-uses-ingest-price-and-prior-event-stays-pinned", func(t *testing.T) {
+	t.Run("OR-J24-S02/late-events-use-effective-price-and-prior-event-stays-pinned", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		_, params := walletMeter(t, w.alpha, 100)
@@ -70,16 +70,21 @@ func TestUsageContracts(t *testing.T) {
 		settleUsage(t, w.alpha, stream, original...)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		params.Metered.Pricing.PerUnit.UnitAmount = decCredits(300)
-		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
+		price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		late := walletInput(customer, "late-after-price-edit", 2)
-		late.Timestamp = w.clock.Now().Add(-time.Hour)
+		late.Timestamp = price.EffectiveFrom.Add(-time.Microsecond)
+		w.clock.advanceTo(price.EffectiveFrom.Add(time.Minute))
 		settleUsage(t, w.alpha, stream, late)
-		walletBalance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
+		atCutover := walletInput(customer, "at-cutover", 1)
+		atCutover.Timestamp = *price.EffectiveFrom
+		settleUsage(t, w.alpha, stream, atCutover)
+		walletBalance(t, w.alpha, customer, 300, 700, 1000)
 		// The first event stays as it was taken: its resend charges nothing.
 		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: original, Resend: true})
 		require.Empty(t, replay.Refused)
-		walletBalance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 300, 700, 1000)
 		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "different-units", Aggregation: catalog.AggregationSum}
 		_, err = invoke[*billing.Meter](t.Context(), w.alpha, "SetMeter", "compute", changed)
 		require.ErrorIs(t, err, billing.ErrConflict, "settled usage pins the meter's reading")
@@ -98,7 +103,7 @@ func TestUsageContracts(t *testing.T) {
 			require.Equal(t, fmt.Sprintf("events[%d].timestamp", i), *refused.Error.Param)
 			require.Equal(t, "timestamp must be within the last 35 days and not in the future", refused.Error.Message)
 		}
-		walletBalance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 300, 700, 1000)
 	})
 
 	t.Run("OR-J24-S03/batch-item-errors-preserve-neighbors-and-merchant-boundary", func(t *testing.T) {

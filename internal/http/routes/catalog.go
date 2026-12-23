@@ -78,7 +78,8 @@ var catalogRoutes = []Route{
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
 			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: " +
 			"on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, " +
-			"every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
+			"every other customer's. An undated metered replacement starts at a safe cutover and retains the earlier window. " +
+			"One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
 		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeResourceNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice), Service: (*catalogmanage.Service).CreatePrice},
 	{Method: POST, Path: "/v1/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
 		Doc: "CreateProviderPrice links a price a provider owns and runs to a product (a legacy NMI plan, a Stripe " +
@@ -90,7 +91,7 @@ var catalogRoutes = []Route{
 			"key: a key's current price is its one not archived.",
 		Query: billing.PriceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Price]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPrices), Service: (*catalogmanage.Service).ListPrices},
 	{Method: GET, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetPrice", Level: LevelRead,
-		Doc:       "GetPrice reads a price.",
+		Doc:       "GetPrice reads a price, including the stored effective_until of a withdrawn metered version.",
 		Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.GetPrice), Service: (*catalogmanage.Service).GetPrice},
 	{Method: GET, Path: "/v1/prices/{id}/verification", Group: CatalogAdmin, Auth: AuthMerchant, Name: "VerifyPrice", Level: LevelRead,
 		Doc: "VerifyPrice reads a price and, for a provider price, its terms at its provider: Provider.SyncStatus " +
@@ -102,7 +103,7 @@ var catalogRoutes = []Route{
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.PriceKeyMovement]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPriceHistory)},
 	{Method: PATCH, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdatePrice", Level: LevelUpdate,
 		Doc: "UpdatePrice archives or restores a price, edits its sale methods, or changes a metered version's end. " +
-			"Archiving a metered offer withdraws it prospectively. Omitted fields keep their " +
+			"Archiving a metered offer withdraws it prospectively. Retained versions return effective_until and archived=false. Omitted fields keep their " +
 			"values; the key and financial terms are immutable.",
 		Request: billing.UpdatePriceParams{}, Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.UpdatePrice), Service: (*catalogmanage.Service).UpdatePrice},
 }

@@ -446,9 +446,10 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 			req.SetSellVia && !slices.Equal(req.SellVia, current.SellVia) ||
 			req.SetEffectiveUntil && current.Metered != nil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil)
 		if current.Metered != nil && req.Archived != nil && *req.Archived {
-			changed = changed || slices.ContainsFunc(state[obj].schedule, func(w meteredWindow) bool {
-				return w.Until == nil || w.Until.After(s.meteredSafeTime())
-			})
+			changed = req.SetEffectiveUntil && !sameTimePtr(current.EffectiveUntil, req.EffectiveUntil) ||
+				slices.ContainsFunc(state[obj].schedule, func(w meteredWindow) bool {
+					return w.Until == nil || w.Until.After(s.meteredSafeTime())
+				})
 		}
 		if changed {
 			return []catalogObject{obj}, nil
@@ -525,8 +526,18 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 							targets = append(targets, obj)
 						}
 					}
-				} else if catalogFieldsChanged(obj, old, map[string]json.RawMessage{"schedule": catalogJSON(meteredCreateWindows(old.schedule, next))}) {
-					targets = append(targets, obj)
+				} else {
+					if next.From == nil && next.Until == nil && len(old.schedule) > 0 {
+						last := old.schedule[len(old.schedule)-1]
+						next.From = last.From
+						if last.Until == nil && sameWindowIdentity(last, next) {
+							return targets, nil
+						}
+						next.From = nil
+					}
+					if catalogFieldsChanged(obj, old, map[string]json.RawMessage{"schedule": catalogJSON(meteredCreateWindows(old.schedule, next))}) {
+						targets = append(targets, obj)
+					}
 				}
 			}
 			return targets, nil

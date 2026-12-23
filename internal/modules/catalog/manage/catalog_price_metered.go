@@ -253,6 +253,14 @@ func (s *Service) meteredScheduleGuard(ctx context.Context, q *gen.Queries, mid,
 				queryTypes = nil
 			}
 			established, err := q.HasMeteredPricingHistory(ctx, gen.HasMeteredPricingHistoryParams{MerchantID: mid, ProductID: product, PriceKey: key, EventTypes: queryTypes})
+			if err != nil {
+				return time.Time{}, false, err
+			}
+			if store := s.catalogDatabase().EventStore(); established && len(queryTypes) > 0 && store != nil {
+				// A sibling offer alone does not establish a dashboard scope.
+				// UsageExists covers raw intake and retained rollups.
+				established, err = store.UsageExists(ctx, queryTypes)
+			}
 			return safe, !established, err
 		}
 	}
@@ -352,8 +360,18 @@ func (s *Service) applyMeteredSchedule(ctx context.Context, product *models.Prod
 	if decl.Archived.Value {
 		after = withdrawMeteredWindows(before, safe)
 	}
-	if err := validateMeteredEdit(before, after, safe, fresh); err != nil {
+	if err := validateMeteredEdit(before, after, safe, true); err != nil {
 		return err
+	}
+	// Check conflicts in the proposed catalog before choosing a refusal.
+	// A history refusal rolls back this offer's savepoint.
+	historyErr := validateMeteredEdit(before, after, safe, fresh)
+	var overlaps catalogOverlaps
+	if historyErr != nil {
+		overlaps, err = readCatalogOverlaps(ctx, q, mid.UUID(), true)
+		if err != nil {
+			return err
+		}
 	}
 	if err := writeMeteredBounds(ctx, prices, before, after); err != nil {
 		return err
@@ -372,7 +390,12 @@ func (s *Service) applyMeteredSchedule(ctx context.Context, product *models.Prod
 			return err
 		}
 	}
-	return nil
+	if historyErr != nil {
+		if err := overlaps.refuseNew(ctx, q, mid.UUID()); err != nil {
+			return err
+		}
+	}
+	return historyErr
 }
 
 func withdrawMeteredWindows(before []meteredWindow, safe time.Time) []meteredWindow {

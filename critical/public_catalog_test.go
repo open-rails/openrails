@@ -531,8 +531,9 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, first.ID, *created.PriceID)
 		price.Metered.Pricing.PerUnit.UnitAmount = decUSD(2)
+		price.EffectiveFrom = ptr(a.clock.Now().UTC().Truncate(time.Microsecond))
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
-		require.Error(t, err, "an undated replacement cannot change protected coverage")
+		require.ErrorContains(t, err, "metered price history is protected", "an explicit immediate cutover would change protected coverage")
 		cut := a.clock.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 		price.EffectiveFrom = &cut
 		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)

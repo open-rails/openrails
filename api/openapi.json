@@ -4995,7 +4995,7 @@
           "catalog"
         ],
         "operationId": "CreatePrice",
-        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
+        "description": "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, every other customer's. An undated metered replacement starts at a safe cutover and retains the earlier window. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -5304,7 +5304,7 @@
           "catalog"
         ],
         "operationId": "GetPrice",
-        "description": "GetPrice reads a price.",
+        "description": "GetPrice reads a price, including the stored effective_until of a withdrawn metered version.",
         "parameters": [
           {
             "name": "id",
@@ -5368,7 +5368,7 @@
           "catalog"
         ],
         "operationId": "UpdatePrice",
-        "description": "UpdatePrice archives or restores a price, edits its sale methods, or changes a metered version's end. Archiving a metered offer withdraws it prospectively. Omitted fields keep their values; the key and financial terms are immutable.",
+        "description": "UpdatePrice archives or restores a price, edits its sale methods, or changes a metered version's end. Archiving a metered offer withdraws it prospectively. Retained versions return effective_until and archived=false. Omitted fields keep their values; the key and financial terms are immutable.",
         "parameters": [
           {
             "name": "id",

@@ -343,7 +343,7 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 		return true, nil
 	}
 	*s.catalog.keyChanges = (*s.catalog.keyChanges)[:keyChanges]
-	if !isRefusal(err) {
+	if code, _ := billing.ErrorCodeFrom(err); code == billing.CodeMeteredPriceOverlap || !isRefusal(err) {
 		return false, err
 	}
 	receipt.Failed = append(receipt.Failed, catalogFailure(obj, err))
