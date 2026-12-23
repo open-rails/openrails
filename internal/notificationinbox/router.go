@@ -195,8 +195,9 @@ func digestOf(ch *config.NotificationChannel) *string {
 // Reconfigured closes the circuits of ctx's merchant whose endpoint n, its
 // configuration as loaded, no longer has at the configuration it failed
 // with, and wakes the notices that waited on them, whatever configuration
-// this process served before: they are tried at the new one. A process that
-// binds no River producer leaves them open, to the probe.
+// this process served before: they are tried at the new one. Removed endpoints
+// also clear their incident items. A process that binds no River producer
+// leaves the circuits open, to the probe.
 func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -214,7 +215,8 @@ func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig)
 			if row.Endpoint == HostEndpoint {
 				continue
 			}
-			if digest, ok := current[row.Endpoint]; ok && row.Digest != nil && *row.Digest == digest {
+			digest, retained := current[row.Endpoint]
+			if retained && row.Digest != nil && *row.Digest == digest {
 				continue
 			}
 			deleted, err := q.DeleteNoticeCircuit(ctx, gen.DeleteNoticeCircuitParams{MerchantID: mid.UUID(), Endpoint: row.Endpoint, Digest: row.Digest})
@@ -222,6 +224,11 @@ func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig)
 				return err
 			}
 			if deleted > 0 {
+				if !retained {
+					if _, err := incidents.ClearSubject(ctx, q, mid.UUID(), incidents.NoticesEndpoint, "", row.Endpoint); err != nil {
+						return err
+					}
+				}
 				woken = append(woken, row.Endpoint)
 			}
 		}

@@ -403,6 +403,80 @@ func TestEventNotices(t *testing.T) {
 		require.Len(t, catchUp.Data, 3)
 	})
 
+	t.Run("OR-J39-S98/a-new-head-or-destination-gets-a-follow-up-wake", func(t *testing.T) {
+		t.Run("a-new-head-during-the-last-failed-attempt", func(t *testing.T) {
+			var ep *noticeEndpoint
+			w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
+			database := configuredDB(t, w)
+			mid := w.alpha.MerchantID()
+			fleet := manualFleet(t, w)
+			require.NoError(t, fleet.QueuePause(t.Context(), "billing", nil))
+			ep.fail(1)
+			waiting, release := ep.holdNext()
+			defer release()
+			hostFact(t, database, mid, "last-attempt")
+			table := pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()
+			updated, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET max_attempts = 1 WHERE kind = $1", eventnotice.Kind)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, updated.RowsAffected())
+			require.NoError(t, fleet.QueueResume(t.Context(), "billing", nil))
+			select {
+			case <-waiting:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the wake reached its destination")
+			}
+			hostFact(t, database, mid, "new-head")
+			release()
+			eventually(t, func() bool {
+				return slices.Equal(ep.accepted(), []int64{2})
+			}, 10*time.Second, 20*time.Millisecond, "the new head gets a fresh series")
+			jobs := eventNoticeJobs(t, fleet)
+			require.Len(t, jobs, 2)
+			var discarded, followUp *rivertype.JobRow
+			for _, job := range jobs {
+				if job.State == rivertype.JobStateDiscarded {
+					discarded = job
+				} else {
+					followUp = job
+				}
+			}
+			require.NotNil(t, discarded)
+			require.NotNil(t, followUp)
+			require.Greater(t, followUp.MaxAttempts, discarded.MaxAttempts)
+			require.GreaterOrEqual(t, followUp.ScheduledAt.Sub(*discarded.FinalizedAt), time.Second)
+		})
+
+		t.Run("a-destination-is-activated-during-a-wake", func(t *testing.T) {
+			old, oldDestination := newNoticeEndpoint(t)
+			replacement, newDestination := newNoticeEndpoint(t)
+			a, _ := newPSPWorld(t, withoutEventStore)
+			rt := internalengine.Graph(a.engine).Runtime
+			mid := a.alpha.MerchantID()
+			setDestination := func(dest billing.EventNoticesConfig) {
+				t.Helper()
+				editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["event_notices"] = dest })
+				_, err := rt.MerchantConfig.Reload(t.Context(), mid)
+				require.NoError(t, err)
+			}
+			setDestination(oldDestination)
+			waiting, release := old.holdNext()
+			defer release()
+			hostFact(t, rt.DB, mid, "before-activation")
+			fleet := manualFleet(t, a.world)
+			select {
+			case <-waiting:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the wake reached its destination")
+			}
+			setDestination(newDestination)
+			release()
+			eventually(t, func() bool {
+				return slices.Equal(replacement.accepted(), []int64{1})
+			}, 10*time.Second, 20*time.Millisecond, "the replacement gets a wake for the current head")
+			require.Len(t, eventNoticeJobs(t, fleet), 2)
+		})
+	})
+
 	t.Run("OR-J39-S66/a-merchant-without-a-destination-queues-and-sends-nothing", func(t *testing.T) {
 		var ep *noticeEndpoint
 		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))

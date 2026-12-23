@@ -103,16 +103,23 @@ FROM billing.destructive_actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
  AND kind='configuration_change' AND state='succeeded' AND result='deleted';
 
--- name: FindPendingErasure :one
--- Admitted evidence is immutable. A retry can reuse a pending erasure
--- when that erasure already covers the records it asks to scrub.
+-- name: FindCoveringErasure :one
+-- A completed erasure covers the records it captured and evidence already
+-- scrubbed. Pending erasures remain scoped to the actor who admitted them.
 SELECT * FROM billing.destructive_actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'erase_contact'
   AND target = sqlc.arg(target)::text
-  AND actor_issuer = sqlc.arg(actor_issuer)::text AND actor_id = sqlc.arg(actor_id)::text
-  AND request_digest = sqlc.arg(request_digest)::text AND state IN ('reserved', 'started', 'uncertain')
-  AND coalesce(import_record_ids, '{}'::uuid[]) @> sqlc.arg(required_record_ids)::uuid[]
-ORDER BY admission_sequence LIMIT 1 FOR UPDATE;
+  AND (
+    (state = 'succeeded' AND coalesce(import_record_ids, '{}'::uuid[]) @> coalesce(sqlc.arg(record_ids)::uuid[], '{}'::uuid[]))
+    OR (state IN ('reserved', 'started', 'uncertain')
+        AND actor_issuer = sqlc.arg(actor_issuer)::text AND actor_id = sqlc.arg(actor_id)::text
+        AND request_digest = sqlc.arg(request_digest)::text
+        AND (NOT sqlc.arg(has_supplied_emails)::boolean OR coalesce(import_record_ids, '{}'::uuid[]) @> coalesce(sqlc.arg(record_ids)::uuid[], '{}'::uuid[])))
+  )
+ORDER BY (state = 'succeeded') DESC,
+         CASE WHEN state = 'succeeded' THEN admission_sequence END DESC,
+         admission_sequence
+LIMIT 1 FOR UPDATE;
 
 -- A merchant's contact erasures, apart from every other budget: those
 -- running, and those done since the day began after a person last resolved

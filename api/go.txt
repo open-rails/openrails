@@ -83,7 +83,7 @@ pkg openrails, method (Customers) CreatePriceOverride(context.Context, billing.C
 pkg openrails, method (Customers) CreateSession(context.Context, billing.CreateCustomerSessionParams) (*billing.CustomerSession, error)
 pkg openrails, method (Customers) CreateToken(context.Context, billing.CustomerTokenParams) (*billing.CustomerToken, error)
 pkg openrails, method (Customers) Credit(context.Context, []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error)
-pkg openrails, method (Customers) Delete(context.Context, billing.CustomerID, ...billing.DeleteCustomerParams) (*billing.DeleteResult, error)
+pkg openrails, method (Customers) Delete(context.Context, billing.CustomerID, ...billing.DeleteCustomerParams) (*billing.CustomerErasureResult, error)
 pkg openrails, method (Customers) DeleteAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Ensure(context.Context, []billing.CustomerID) error
 pkg openrails, method (Customers) Get(context.Context, billing.CustomerID) (*billing.Customer, error)
@@ -556,6 +556,8 @@ pkg openrails/billing, const CustomerDiscountStatusActive CustomerDiscountStatus
 pkg openrails/billing, const CustomerDiscountStatusExpired CustomerDiscountStatus = "expired"
 pkg openrails/billing, const CustomerDiscountStatusRedeemed CustomerDiscountStatus = "redeemed"
 pkg openrails/billing, const CustomerDiscountStatusRevoked CustomerDiscountStatus = "revoked"
+pkg openrails/billing, const CustomerErasureCommitted CustomerErasureState = "committed"
+pkg openrails/billing, const CustomerErasureHeld CustomerErasureState = "held"
 pkg openrails/billing, const CustomerGroupPersona untyped string = "customer"
 pkg openrails/billing, const CustomerSessionScopeCheckout CustomerSessionScope = "checkout"
 pkg openrails/billing, const CustomerSessionScopePortal CustomerSessionScope = "portal"
@@ -2650,6 +2652,11 @@ pkg openrails/billing, type CustomerEntitlement struct, Quantity *int `json:"qua
 pkg openrails/billing, type CustomerErasedHostEvent struct
 pkg openrails/billing, type CustomerErasedHostEvent struct, AccountIssuer string `json:"account_issuer"`
 pkg openrails/billing, type CustomerErasedHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerErasureResult struct
+pkg openrails/billing, type CustomerErasureResult struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerErasureResult struct, ErasureID string `json:"erasure_id,omitempty"`
+pkg openrails/billing, type CustomerErasureResult struct, State CustomerErasureState `json:"state"`
+pkg openrails/billing, type CustomerErasureState string
 pkg openrails/billing, type CustomerHostEvent struct
 pkg openrails/billing, type CustomerHostEvent struct, AccountIssuer string `json:"account_issuer"`
 pkg openrails/billing, type CustomerHostEvent struct, CustomerID CustomerID `json:"customer_id"`

@@ -51,6 +51,31 @@ import (
 const receiptEvent = "one_off_purchase_completed"
 
 func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S97/a-retained-test-fact-keeps-its-book-label-after-deletion", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Environment = billing.MerchantEnvironmentTest
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		database := configuredDB(t, w)
+		mid := w.alpha.MerchantID()
+		hostFact(t, database, mid, "retained-test-fact")
+		read := func() billing.Event {
+			t.Helper()
+			page, err := eventlog.List(t.Context(), database, mid, currency.Registry{}, billing.EventListParams{}, time.Now())
+			require.NoError(t, err)
+			require.Len(t, page.Data, 1)
+			return page.Data[0]
+		}
+		before := read()
+		require.Equal(t, billing.MerchantEnvironmentTest, before.Environment)
+		_, err := database.GenDirectory().SoftDeletePlatformMerchant(t.Context(), mid.UUID())
+		require.NoError(t, err)
+		after := read()
+		require.Equal(t, before.ID, after.ID)
+		require.Equal(t, before.Environment, after.Environment)
+	})
+
 	t.Run("OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on", func(t *testing.T) {
 		w := newWorld(t, withoutEventStore)
 		ctx := t.Context()

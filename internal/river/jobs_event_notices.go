@@ -29,15 +29,9 @@ type EventNoticeWorker struct {
 	Log    *slog.Logger
 }
 
-// eventNoticeWait caps the wait between a failing destination's attempts.
-const eventNoticeWait = time.Hour
-
-// NextRetry waits attempt⁴ seconds, capped at eventNoticeWait: about a day of
-// attempts before River gives up; the next fact queues a new notice.
+// NextRetry backs off for about a day of attempts before River gives up.
 func (EventNoticeWorker) NextRetry(job *river.Job[eventnotice.Args]) time.Time {
-	attempt := min(job.Attempt, 8)
-	delay := min(time.Duration(attempt*attempt*attempt*attempt)*time.Second, eventNoticeWait)
-	return time.Now().Add(delay) //openrails:clock River schedules on its own wall clock
+	return time.Now().Add(eventnotice.RetryDelay(job.Attempt)) //openrails:clock River schedules on its own wall clock
 }
 
 func (w *EventNoticeWorker) Work(ctx context.Context, job *river.Job[eventnotice.Args]) error {
