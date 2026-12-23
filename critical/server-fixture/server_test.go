@@ -130,7 +130,11 @@ type noticeFile struct {
 }
 
 func (n *noticeFile) Channel(m billing.MerchantID) *embedded.NotificationChannel {
-	return &embedded.NotificationChannel{Merchant: m, Publisher: n, Operators: []string{"critical-operator"}}
+	return &embedded.NotificationChannel{
+		Merchant:  m,
+		Publisher: n,
+		Operators: func(context.Context) ([]string, error) { return []string{"critical-operator"}, nil },
+	}
 }
 
 func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...pgx.Tx) error {
@@ -286,7 +290,10 @@ func TestServerFixture(t *testing.T) {
 	if cfg.Notices != "" {
 		publisher := &noticeFile{path: cfg.Notices}
 		engineDeps.Notifications = publisher
-		engineDeps.DeploymentNotifications = &embedded.DeploymentNotifications{Publisher: publisher, Operators: []string{"critical-operator"}}
+		engineDeps.DeploymentNotifications = &embedded.DeploymentNotifications{
+			Publisher: publisher,
+			Operators: func(context.Context) ([]string, error) { return []string{"critical-operator"}, nil },
+		}
 	}
 	var consoleAssets fs.FS
 	if cfg.ConsoleShell {

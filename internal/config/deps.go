@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+
 	"github.com/open-rails/helpers/notify"
 
 	"github.com/open-rails/openrails/billing"
@@ -20,8 +22,9 @@ type NotificationChannels interface {
 type NotificationChannel struct {
 	Publisher notify.Publisher
 	Addresses func(issuer string) bool
-	// Operators are the inbox user IDs told of incidents.
-	Operators []string
+	// Operators resolves the live inbox user IDs told of incidents on each
+	// delivery. Nil or an empty slice tells no one.
+	Operators func(context.Context) ([]string, error)
 	// Endpoint names the destination among the merchant's: "default" or
 	// "issuer:<issuer>" for a document endpoint, "host" for the host's.
 	// Digest identifies a document endpoint's configuration, so a changed

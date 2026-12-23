@@ -63,7 +63,7 @@ func TestFindingAlerts(t *testing.T) {
 			require.NoError(t, err)
 			pub, err := in.Publisher("accounts", "billing")
 			require.NoError(t, err)
-			ch := notificationinbox.HostChannel(pub, nil, []string{operator})
+			ch := notificationinbox.HostChannel(pub, nil, func(context.Context) ([]string, error) { return []string{operator}, nil })
 			worker := riverjobs.IncidentNoticeWorker{DB: database, Channels: notificationinbox.NewChannels(incidentTestChannel{ch}, nil, nil)}
 			var deliveredThrough int64
 			waiting := func() []*rivertype.JobRow {

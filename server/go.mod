@@ -20,7 +20,7 @@ require (
 	github.com/open-rails/helpers v1.28.0
 	// The root module at the same release; tools/release pins it.
 	github.com/open-rails/openrails v0.298.1
-	github.com/open-rails/user-intelligence v0.19.2-0.20261213060528-782a159d0231
+	github.com/open-rails/user-intelligence v0.21.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/spf13/cobra v1.10.2
 	go.opentelemetry.io/otel v1.47.0

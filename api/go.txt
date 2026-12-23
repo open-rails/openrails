@@ -6774,7 +6774,7 @@ pkg openrails/embedded, type CustomerRoutes struct, Auth auth.Authenticator
 pkg openrails/embedded, type CustomerRoutes struct, Prefix string
 pkg openrails/embedded, type CustomerRoutes struct, Resolve func(*http.Request, auth.Verified) (CustomerBinding, error)
 pkg openrails/embedded, type DeploymentNotifications struct
-pkg openrails/embedded, type DeploymentNotifications struct, Operators []string
+pkg openrails/embedded, type DeploymentNotifications struct, Operators func(context.Context) ([]string, error)
 pkg openrails/embedded, type DeploymentNotifications struct, Publisher notify.Publisher
 pkg openrails/embedded, type Deps struct
 pkg openrails/embedded, type Deps struct, BasisTheoryTransport http.RoundTripper
@@ -6804,7 +6804,7 @@ pkg openrails/embedded, type NetworkDeps = network.Deps
 pkg openrails/embedded, type NotificationChannel struct
 pkg openrails/embedded, type NotificationChannel struct, Issuers []string
 pkg openrails/embedded, type NotificationChannel struct, Merchant billing.MerchantID
-pkg openrails/embedded, type NotificationChannel struct, Operators []string
+pkg openrails/embedded, type NotificationChannel struct, Operators func(context.Context) ([]string, error)
 pkg openrails/embedded, type NotificationChannel struct, Publisher notify.Publisher
 pkg openrails/embedded, type NotificationChannels interface
 pkg openrails/embedded, type NotificationChannels interface, Channel(billing.MerchantID) *NotificationChannel

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/open-rails/helpers/notify"
@@ -188,8 +189,9 @@ func (e endpointEntry) digest() string {
 // endpoint is e's channel, its publisher built once per configuration.
 func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operators []string) (*config.NotificationChannel, error) {
 	ch := &config.NotificationChannel{Addresses: func(string) bool { return true }, Endpoint: e.name, Digest: e.digest()}
-	if e.name == "default" {
-		ch.Operators = slices.Clone(operators)
+	if e.name == "default" && len(operators) > 0 {
+		ops := slices.Clone(operators)
+		ch.Operators = func(context.Context) ([]string, error) { return ops, nil }
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -227,10 +229,33 @@ func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) 
 			return nil, nil, err
 		}
 	}
-	if ch == nil || ch.Publisher == nil || len(ch.Operators) == 0 {
+	if ch == nil || ch.Publisher == nil || ch.Operators == nil {
 		return nil, nil, nil
 	}
-	return inbox{ch.Publisher}, ch.Operators, nil
+	raw, err := ch.Operators(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ops := normalizeOperators(raw)
+	if len(ops) == 0 {
+		return nil, nil, nil
+	}
+	return inbox{ch.Publisher}, ops, nil
+}
+
+func normalizeOperators(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || slices.Contains(out, id) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
 }
 
 func (c *Channels) deploymentChannel() *config.NotificationChannel {
@@ -294,11 +319,11 @@ func (c *Channels) destination(ctx context.Context, merchant billing.MerchantID)
 
 // HostChannel is the host's channel for one merchant: customers of the host
 // (no issuer) and of the listed issuers, compared exactly (or "*" for every
-// issuer), are addressed, and operators are told of its incidents.
-func HostChannel(publisher notify.Publisher, issuers, operators []string) *config.NotificationChannel {
+// issuer), are addressed, and operators resolves who is told of its incidents.
+func HostChannel(publisher notify.Publisher, issuers []string, operators func(context.Context) ([]string, error)) *config.NotificationChannel {
 	allowed := slices.Clone(issuers)
 	all := slices.Contains(allowed, "*")
-	return &config.NotificationChannel{Publisher: publisher, Operators: slices.Clone(operators), Endpoint: HostEndpoint, Addresses: func(issuer string) bool {
+	return &config.NotificationChannel{Publisher: publisher, Operators: operators, Endpoint: HostEndpoint, Addresses: func(issuer string) bool {
 		return all || issuer == "" || slices.Contains(allowed, issuer)
 	}}
 }

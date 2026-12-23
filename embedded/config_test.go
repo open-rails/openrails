@@ -92,8 +92,11 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresRead: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
-		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
+		Notifications: Notifications(stub{}, merchant, "https://accounts.example"),
+		DeploymentNotifications: &DeploymentNotifications{
+			Publisher: stub{},
+			Operators: func(context.Context) ([]string, error) { return []string{"operator-1"}, nil },
+		},
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},
 		TaxCalculator:           taxCalculatorStub{},
 		DeploymentConfigPins:    map[string]string{"pci_compliance": "env"},
@@ -116,8 +119,10 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
 		t.Errorf("the host's channel reaches the engine as %+v", c)
 	}
-	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || !slices.Equal(c.Operators, []string{"operator-1"}) {
+	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || c.Operators == nil {
 		t.Errorf("the deployment's channel reaches the engine as %+v", c)
+	} else if ops, err := c.Operators(context.Background()); err != nil || !slices.Equal(ops, []string{"operator-1"}) {
+		t.Errorf("the deployment's operators resolved to (%v, %v), want [operator-1]", ops, err)
 	}
 	if none := bootstrapOptions(Deps{}); none.Notifications != nil || none.DeploymentNotifications != nil {
 		t.Error("an unset hook must stay nil")

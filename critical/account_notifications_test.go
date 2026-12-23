@@ -92,7 +92,13 @@ func (c inboxChannels) Channel(merchant billing.MerchantID) *embedded.Notificati
 	if err != nil {
 		return nil
 	}
-	return &embedded.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}, Operators: c.operators}
+	ops := c.operators
+	return &embedded.NotificationChannel{
+		Merchant:  merchant,
+		Publisher: p,
+		Issuers:   []string{authtest.Issuer},
+		Operators: func(context.Context) ([]string, error) { return ops, nil },
+	}
 }
 
 // operatorInbox is the host's inbox in process with one operator, an inbox
@@ -1485,7 +1491,10 @@ func TestIncidentNotices(t *testing.T) {
 		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) {
 			p, err := box.store.Publisher(uinotify.Producer{Origin: uinotify.OriginScope{System: "openrails", Scope: "deployment"}, Visibility: uinotify.VisibilityTenant})
 			require.NoError(t, err)
-			w.deps.DeploymentNotifications = &embedded.DeploymentNotifications{Publisher: p, Operators: []string{deployment}}
+			w.deps.DeploymentNotifications = &embedded.DeploymentNotifications{
+				Publisher: p,
+				Operators: func(context.Context) ([]string, error) { return []string{deployment}, nil },
+			}
 		})
 		startFleet(t, a.world)
 		database := incidentDB(t, a.world)
@@ -1818,7 +1827,11 @@ func TestIncidentNotices(t *testing.T) {
 		counts(map[string]int64{"missing": 3})
 		require.Len(t, box.notices(t), 1)
 
-		route.Store(&embedded.NotificationChannel{Merchant: ready.Merchant, Publisher: ready.Publisher, Operators: []string{"invalid-recipient"}})
+		route.Store(&embedded.NotificationChannel{
+			Merchant:  ready.Merchant,
+			Publisher: ready.Publisher,
+			Operators: func(context.Context) ([]string, error) { return []string{"invalid-recipient"}, nil },
+		})
 		refusedIncident, refusedJob := open("refused")
 		refused := waitFor(refusedJob, rivertype.JobStateCancelled)
 		require.Contains(t, refused.Errors[0].Error, incidents.ErrRefused.Error())

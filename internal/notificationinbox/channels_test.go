@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 
@@ -114,5 +115,47 @@ func TestEachEndpointHasItsOwnDigest(t *testing.T) {
 	after := digests(n)
 	if after["default"] != before["default"] || after["issuer:https://one.example"] == before["issuer:https://one.example"] {
 		t.Errorf("a secret's rotation changes its endpoint's digest only: %v %v", before, after)
+	}
+}
+
+type noopPublisher struct{}
+
+func (noopPublisher) Publish(context.Context, []notify.Publication, ...pgx.Tx) error { return nil }
+func (noopPublisher) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
+
+func TestChannelsOperatorsResolvesDynamically(t *testing.T) {
+	roster := []string{"  op-a ", "op-b", "op-a", "  "}
+	var resolveErr error
+	deployment := HostChannel(noopPublisher{}, nil, func(context.Context) ([]string, error) {
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return roster, nil
+	})
+	channels := NewChannels(nil, deployment, nil)
+
+	box, ops, err := channels.Operators(context.Background(), nil)
+	if err != nil || box == nil || len(ops) != 2 || ops[0] != "op-a" || ops[1] != "op-b" {
+		t.Fatalf("first resolve = (%v, %v, %v), want [op-a op-b]", box, ops, err)
+	}
+
+	// Updating the live roster takes effect on the next delivery without rebuilding Channels.
+	roster = []string{"op-c"}
+	box, ops, err = channels.Operators(context.Background(), nil)
+	if err != nil || box == nil || len(ops) != 1 || ops[0] != "op-c" {
+		t.Fatalf("updated resolve = (%v, %v, %v), want [op-c]", box, ops, err)
+	}
+
+	// Empty or blank rosters resolve to no destination.
+	roster = []string{"  ", ""}
+	box, ops, err = channels.Operators(context.Background(), nil)
+	if err != nil || box != nil || len(ops) != 0 {
+		t.Fatalf("blank resolve = (%v, %v, %v), want (nil, nil, nil)", box, ops, err)
+	}
+
+	// Resolver errors propagate.
+	resolveErr = errors.New("directory unavailable")
+	if _, _, err := channels.Operators(context.Background(), nil); !errors.Is(err, resolveErr) {
+		t.Fatalf("error resolve = %v, want %v", err, resolveErr)
 	}
 }
