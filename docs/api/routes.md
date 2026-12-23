@@ -161,7 +161,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | PATCH | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerParams` | 200 `CustomerSettingsResult` | limit `grant` |
 | POST | `/v1/customers` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerParams` | 201 `Customer` |  |
 | POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
-| DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `DeleteCustomerParams` | 200 `DeleteResult` |  |
+| DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `DeleteCustomerParams` | 200 `CustomerErasureResult`<br>202 `CustomerErasureResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
 | GET | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerAddress>` |  |
 | POST | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |

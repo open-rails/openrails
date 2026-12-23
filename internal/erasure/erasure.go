@@ -59,7 +59,8 @@ type Eraser struct {
 // customer the merchant has no record of needs verified email evidence.
 // Admission keeps IDs of unmatched imports naming a supplied, directory or
 // kept email. A directory that does not answer refuses it (ErrDirectory).
-func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID, verifiedEmails []string) error {
+func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID, verifiedEmails []string) (*billing.CustomerErasureResult, error) {
+	result := &billing.CustomerErasureResult{CustomerID: billing.CustomerID(customer), State: billing.CustomerErasureCommitted}
 	ctx = merchant.WithID(ctx, mid)
 	q := e.DB.Gen(ctx)
 	supplied := mergeEmails(nil, verifiedEmails)
@@ -67,42 +68,44 @@ func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer u
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if len(supplied) == 0 {
-			return nil
+			return result, nil
 		}
 	case err != nil:
-		return err
+		return nil, err
 	}
 	directoryEmails, err := e.emails(ctx, mid, customer)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	emails := mergeEmails(supplied, directoryEmails)
-	// Each call names a new erasure; a pending one answers it.
+	// Admission reuses an erasure that covers the request.
 	key, err := uuid.NewV7()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	target := customer.String()
 	command, err := destructive.CommandFromContext(ctx, destructive.EraseContact, target, "erase:"+target+":"+key.String(), struct{ Customer string }{target})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	command.ImportRecords, err = q.ListErasureImportRecords(ctx, gen.ListErasureImportRecordsParams{MerchantID: mid.UUID(), CustomerID: customer, Emails: emails})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	required := []uuid.UUID{}
-	if len(supplied) > 0 {
-		required = append(required, command.ImportRecords...)
-	}
-	action, err := e.Admissions.AdmitErasure(ctx, command, required)
+	action, err := e.Admissions.AdmitErasure(ctx, command, len(supplied) > 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if action.State == destructive.StateStarted || action.State == destructive.StateUncertain {
-		return e.run(ctx, action, customer, emails)
+	result.ErasureID = action.ID.String()
+	switch action.State {
+	case destructive.StateReserved:
+		result.State = billing.CustomerErasureHeld
+	case destructive.StateStarted, destructive.StateUncertain:
+		if err := e.run(ctx, action, customer, emails); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return result, nil
 }
 
 // run runs a started erasure of customer and records its outcome with it:
@@ -112,8 +115,8 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	d, a := e.DB, e.Admissions
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
 	var (
-		eraseNow    bool
-		customerKey string
+		eraseNow bool
+		usage    UsageArgs
 	)
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -124,6 +127,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if current.State == string(destructive.StateSucceeded) {
 			return nil
 		}
+		var customerKey string
 		// Lock before touching checkouts, as settlement does. Keep the key
 		// for scrubbing usage telemetry and rating failures attributed by it.
 		if key, err := q.LockCustomerKeyForErasure(ctx, gen.LockCustomerKeyForErasureParams{MerchantID: action.MerchantID, CustomerID: customer}); err == nil && key != nil {
@@ -167,7 +171,12 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.DeleteCustomerDiscountsForCustomer(ctx, gen.DeleteCustomerDiscountsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
-		inline, err := queueUsageErasure(ctx, q, action.MerchantID, customer, customerKey)
+		at, err := q.TransactionStartedAt(ctx)
+		if err != nil {
+			return err
+		}
+		usage = UsageArgs{MerchantID: action.MerchantID, CustomerID: customer, CustomerKey: customerKey, Before: at}
+		inline, err := queueUsageErasure(ctx, q, usage)
 		if err != nil {
 			return err
 		}
@@ -176,10 +185,6 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 			return err
 		}
 		if _, err := incidents.ClearSubject(ctx, q, action.MerchantID, incidents.ErasuresHeld, "", action.ID.String()); err != nil {
-			return err
-		}
-		at, err := q.TransactionStartedAt(ctx)
-		if err != nil {
 			return err
 		}
 		erased := hostevents.Fact{MerchantID: action.MerchantID, EventType: string(billing.HostEventCustomerErased), SubjectType: "customer",
@@ -198,7 +203,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	if !eraseNow {
 		return nil
 	}
-	return EraseUsage(ctx, d.EventStore(), customer, customerKey)
+	return EraseUsage(ctx, d.EventStore(), usage)
 }
 
 // emails are the addresses the customer directory holds for customer, read
@@ -282,11 +287,11 @@ func (e Eraser) drained(ctx context.Context, action destructive.Action) (held bo
 // store with the rest: its events keep their quantities and money, and lose
 // who invoked them and what they carried. Without a River producer it runs
 // once the erasure committed (inline).
-func queueUsageErasure(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, customerKey string) (inline bool, err error) {
+func queueUsageErasure(ctx context.Context, q *gen.Queries, args UsageArgs) (inline bool, err error) {
 	if db.EventStoreOf(q) == nil {
 		return false, nil
 	}
-	_, err = db.InsertRiverJobWith(ctx, q, UsageArgs{MerchantID: mid, CustomerID: customer, CustomerKey: customerKey}, nil)
+	_, err = db.InsertRiverJobWith(ctx, q, args, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return true, nil
 	}

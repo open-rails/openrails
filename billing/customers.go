@@ -94,3 +94,19 @@ type DeleteCustomerParams struct {
 	// Emails are addresses the caller has verified belong to this customer.
 	Emails []string `json:"emails,omitempty"`
 }
+
+// CustomerErasureState describes whether the customer's core erasure can be acted on.
+type CustomerErasureState string
+
+const (
+	CustomerErasureHeld      CustomerErasureState = "held"
+	CustomerErasureCommitted CustomerErasureState = "committed"
+)
+
+// CustomerErasureResult is the receipt for a customer erasure. Committed means
+// the core scrub is complete or there was no customer or evidence to erase.
+type CustomerErasureResult struct {
+	CustomerID CustomerID           `json:"customer_id"`
+	ErasureID  string               `json:"erasure_id,omitempty"`
+	State      CustomerErasureState `json:"state"`
+}
