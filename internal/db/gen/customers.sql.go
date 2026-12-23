@@ -339,81 +339,76 @@ func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCust
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits, c.erased_at FROM billing.customers c
+SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits, c.erased_at, r.identified::boolean AS identified FROM billing.customers c
 LEFT JOIN billing.customer_contacts cc
   ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
-LEFT JOIN billing.customers ac
-  ON ac.merchant_id = c.merchant_id AND ac.id = $1::uuid
-LEFT JOIN billing.customer_contacts acc
-  ON acc.merchant_id = c.merchant_id AND acc.customer_id = $1::uuid
-WHERE c.merchant_id = $2
+CROSS JOIN LATERAL (SELECT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) AS identified) r
+WHERE c.merchant_id = $1
   AND (
-    $3::timestamptz IS NULL
-    OR (
-      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-      AND (c.created_at, c.id) < ($3::timestamptz, $1::uuid)
-    )
-    OR (
-      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-    )
+    $2::timestamptz IS NULL
+    OR (r.identified, c.created_at, c.id) <
+       ($3::boolean, $2::timestamptz, $4::uuid)
   )
-ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
-         c.created_at DESC,
-         c.id DESC
-LIMIT $4::int
+ORDER BY r.identified DESC, c.created_at DESC, c.id DESC
+LIMIT $5::int
 `
 
 type ListCustomersParams struct {
-	AfterID    *uuid.UUID
-	MerchantID uuid.UUID
-	AfterAt    *time.Time
-	RowLimit   int32
+	MerchantID      uuid.UUID
+	AfterAt         *time.Time
+	AfterIdentified *bool
+	AfterID         *uuid.UUID
+	RowLimit        int32
+}
+
+type ListCustomersRow struct {
+	BillingCustomer BillingCustomer
+	Identified      bool
 }
 
 // Identified customers (signed in or with a recorded contact) first, then
-// newest first. Keyset pagination derives the cursor's rank from after_id so
-// pagination.TimeID stays valid without changing cursor shape.
-func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([]BillingCustomer, error) {
+// newest first. Resume from the rank emitted with the cursor.
+func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([]ListCustomersRow, error) {
 	rows, err := q.db.Query(ctx, listCustomers,
-		arg.AfterID,
 		arg.MerchantID,
 		arg.AfterAt,
+		arg.AfterIdentified,
+		arg.AfterID,
 		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingCustomer
+	var items []ListCustomersRow
 	for rows.Next() {
-		var i BillingCustomer
+		var i ListCustomersRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Issuer,
-			&i.Key,
-			&i.CreatedAt,
-			&i.SignedInAt,
-			&i.InvoiceNetTermsDays,
-			&i.InvoiceCollectionMethod,
-			&i.InvoicePoNumber,
-			&i.InvoiceTax,
-			&i.InvoiceBillingContacts,
-			&i.InvoiceMemo,
-			&i.LowBalanceAmounts,
-			&i.DefaultPaymentMethodID,
-			&i.CollectionRevokedAt,
-			&i.UsageSuspendedAt,
-			&i.UsageSuspensionReason,
-			&i.TaxAddress,
-			&i.TaxIDType,
-			&i.TaxIDValue,
-			&i.TaxExempt,
-			&i.DefaultAddressID,
-			&i.Limits,
-			&i.ErasedAt,
+			&i.BillingCustomer.ID,
+			&i.BillingCustomer.MerchantID,
+			&i.BillingCustomer.Issuer,
+			&i.BillingCustomer.Key,
+			&i.BillingCustomer.CreatedAt,
+			&i.BillingCustomer.SignedInAt,
+			&i.BillingCustomer.InvoiceNetTermsDays,
+			&i.BillingCustomer.InvoiceCollectionMethod,
+			&i.BillingCustomer.InvoicePoNumber,
+			&i.BillingCustomer.InvoiceTax,
+			&i.BillingCustomer.InvoiceBillingContacts,
+			&i.BillingCustomer.InvoiceMemo,
+			&i.BillingCustomer.LowBalanceAmounts,
+			&i.BillingCustomer.DefaultPaymentMethodID,
+			&i.BillingCustomer.CollectionRevokedAt,
+			&i.BillingCustomer.UsageSuspendedAt,
+			&i.BillingCustomer.UsageSuspensionReason,
+			&i.BillingCustomer.TaxAddress,
+			&i.BillingCustomer.TaxIDType,
+			&i.BillingCustomer.TaxIDValue,
+			&i.BillingCustomer.TaxExempt,
+			&i.BillingCustomer.DefaultAddressID,
+			&i.BillingCustomer.Limits,
+			&i.BillingCustomer.ErasedAt,
+			&i.Identified,
 		); err != nil {
 			return nil, err
 		}
@@ -807,36 +802,26 @@ const listMemberCustomers = `-- name: ListMemberCustomers :many
 WITH params AS (
     SELECT $2::uuid AS merchant_id,
            $3::timestamptz AS after_at,
-           $4::uuid AS after_id,
-           $5::timestamptz AS at,
-           $6::boolean AS suspend_during_dunning,
-           $7::boolean AS suspend_when_held
+           $4::boolean AS after_identified,
+           $5::uuid AS after_id,
+           $6::timestamptz AS at,
+           $7::boolean AS suspend_during_dunning,
+           $8::boolean AS suspend_when_held
 )
 SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at,
        c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number,
        c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts,
        c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at,
        c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value,
-       c.tax_exempt, c.default_address_id, c.limits, c.erased_at
+       c.tax_exempt, c.default_address_id, c.limits, c.erased_at,
+       (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)::boolean AS identified
 FROM params p
 JOIN billing.customers c ON c.merchant_id = p.merchant_id
 LEFT JOIN billing.customer_contacts cc
   ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
-LEFT JOIN billing.customers ac
-  ON ac.merchant_id = c.merchant_id AND ac.id = p.after_id
-LEFT JOIN billing.customer_contacts acc
-  ON acc.merchant_id = c.merchant_id AND acc.customer_id = p.after_id
 WHERE (
     p.after_at IS NULL
-    OR (
-      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-      AND (c.created_at, c.id) < (p.after_at, p.after_id)
-    )
-    OR (
-      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
-      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
-    )
+    OR ((c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL), c.created_at, c.id) < (p.after_identified, p.after_at, p.after_id)
   )
   AND (EXISTS (
     SELECT 1 FROM billing.product_access pa
@@ -936,7 +921,7 @@ WHERE (
                AND ls.line_start >= s.ended_at)
       AND ls.line_start <= p.at AND ef.eff_end > p.at AND ls.line_start < ef.eff_end
   ))
-ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+ORDER BY identified DESC,
          c.created_at DESC,
          c.id DESC
 LIMIT $1::int
@@ -946,19 +931,49 @@ type ListMemberCustomersParams struct {
 	RowLimit             int32
 	MerchantID           uuid.UUID
 	AfterAt              *time.Time
+	AfterIdentified      *bool
 	AfterID              *uuid.UUID
 	At                   time.Time
 	SuspendDuringDunning bool
 	SuspendWhenHeld      bool
 }
 
+type ListMemberCustomersRow struct {
+	ID                      uuid.UUID
+	MerchantID              uuid.UUID
+	Issuer                  *string
+	Key                     *string
+	CreatedAt               time.Time
+	SignedInAt              *time.Time
+	InvoiceNetTermsDays     *int32
+	InvoiceCollectionMethod *string
+	InvoicePoNumber         *string
+	InvoiceTax              []byte
+	InvoiceBillingContacts  []byte
+	InvoiceMemo             *string
+	LowBalanceAmounts       []byte
+	DefaultPaymentMethodID  *uuid.UUID
+	CollectionRevokedAt     *time.Time
+	UsageSuspendedAt        *time.Time
+	UsageSuspensionReason   *string
+	TaxAddress              []byte
+	TaxIDType               *string
+	TaxIDValue              *string
+	TaxExempt               string
+	DefaultAddressID        *uuid.UUID
+	Limits                  []byte
+	ErasedAt                *time.Time
+	Identified              bool
+}
+
 // ListCustomers kept to the customers holding access at at, as
 // ListMemberCustomerIDs reads it.
-func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustomersParams) ([]BillingCustomer, error) {
+func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustomersParams) ([]ListMemberCustomersRow, error) {
 	rows, err := q.db.Query(ctx, listMemberCustomers,
 		arg.RowLimit,
 		arg.MerchantID,
 		arg.AfterAt,
+		arg.AfterIdentified,
 		arg.AfterID,
 		arg.At,
 		arg.SuspendDuringDunning,
@@ -968,9 +983,9 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingCustomer
+	var items []ListMemberCustomersRow
 	for rows.Next() {
-		var i BillingCustomer
+		var i ListMemberCustomersRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -996,6 +1011,7 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.DefaultAddressID,
 			&i.Limits,
 			&i.ErasedAt,
+			&i.Identified,
 		); err != nil {
 			return nil, err
 		}

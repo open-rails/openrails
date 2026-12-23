@@ -109,7 +109,8 @@ type customerRow struct {
 	issuer    string
 	createdAt time.Time
 	// signedIn: the customer signed in here with its own credential.
-	signedIn bool
+	signedIn   bool
+	identified bool
 }
 
 // customerRows is a live directory's read of the merchant's own customers.
@@ -137,10 +138,15 @@ func (d dbCustomers) countUpTo(ctx context.Context, mid billing.MerchantID, n in
 func (d dbCustomers) newest(ctx context.Context, mid billing.MerchantID, after *customerRow, limit int) ([]customerRow, error) {
 	params := gen.ListCustomersParams{MerchantID: mid.UUID(), RowLimit: int32(limit)} // #nosec G115 -- a bound of this package
 	if after != nil {
-		params.AfterAt, params.AfterID = &after.createdAt, &after.id
+		params.AfterAt, params.AfterID, params.AfterIdentified = &after.createdAt, &after.id, &after.identified
 	}
 	rows, err := d.db.Gen(ctx).ListCustomers(ctx, params)
-	return customerRowsOf(rows), err
+	out := make([]customerRow, 0, len(rows))
+	for _, row := range rows {
+		c := row.BillingCustomer
+		out = append(out, customerRow{id: c.ID, issuer: deref(c.Issuer), createdAt: c.CreatedAt, signedIn: c.SignedInAt != nil, identified: row.Identified})
+	}
+	return out, err
 }
 
 func (d dbCustomers) byIDs(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) ([]customerRow, error) {

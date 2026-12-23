@@ -183,8 +183,8 @@ func (s *Service) CustomerByRef(ctx context.Context, ref string) (billing.Custom
 	return id, nil
 }
 
-// ListCustomers lists the merchant's customers, newest first, or those a
-// search finds; Members keeps those holding access now.
+// ListCustomers lists the merchant's customers, identified first and then
+// newest first, or those a search finds. Members keeps those holding access now.
 func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerListParams) (billing.ListPage[billing.Customer], error) {
 	var page billing.ListPage[billing.Customer]
 	ctx, release, err := s.pin(ctx)
@@ -252,38 +252,82 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 		page.Items, err = s.customersWith(ctx, q, mid, rows)
 		return page, err
 	}
-	afterAt, afterID, err := pagination.After(params.Cursor)
+	type customerCursor struct {
+		pagination.TimeID
+		Identified *bool `json:"r"`
+	}
+	var after customerCursor
+	present, err := pagination.Decode(params.Cursor, &after)
 	if err != nil {
 		return page, err
 	}
-	var rows []gen.BillingCustomer
+	var afterAt *time.Time
+	var afterID *uuid.UUID
+	if present {
+		if after.At.IsZero() || after.ID == uuid.Nil || after.Identified == nil {
+			return page, pagination.ErrInvalidCursor
+		}
+		afterAt, afterID = &after.At, &after.ID
+	}
+	var rows []gen.ListCustomersRow
 	if params.Members {
-		var policy entitlements.DunningAccessPolicy
-		policy, err = entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+		policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
 		if err != nil {
 			return page, err
 		}
-		rows, err = q.ListMemberCustomers(ctx, gen.ListMemberCustomersParams{
+		members, err := q.ListMemberCustomers(ctx, gen.ListMemberCustomersParams{
 			MerchantID:           mid.UUID(),
 			AfterAt:              afterAt,
 			AfterID:              afterID,
+			AfterIdentified:      after.Identified,
 			At:                   s.now(),
 			SuspendDuringDunning: policy.SuspendDuringDunning,
 			SuspendWhenHeld:      policy.SuspendWhenHeld,
 			RowLimit:             pagination.Fetch(limit),
 		})
+		if err != nil {
+			return page, err
+		}
+		rows = make([]gen.ListCustomersRow, len(members))
+		for i, member := range members {
+			rows[i] = gen.ListCustomersRow{
+				BillingCustomer: gen.BillingCustomer{
+					ID: member.ID, MerchantID: member.MerchantID, Issuer: member.Issuer, Key: member.Key,
+					CreatedAt: member.CreatedAt, SignedInAt: member.SignedInAt,
+					InvoiceNetTermsDays: member.InvoiceNetTermsDays, InvoiceCollectionMethod: member.InvoiceCollectionMethod,
+					InvoicePoNumber: member.InvoicePoNumber, InvoiceTax: member.InvoiceTax,
+					InvoiceBillingContacts: member.InvoiceBillingContacts, InvoiceMemo: member.InvoiceMemo,
+					LowBalanceAmounts: member.LowBalanceAmounts, DefaultPaymentMethodID: member.DefaultPaymentMethodID,
+					CollectionRevokedAt: member.CollectionRevokedAt, UsageSuspendedAt: member.UsageSuspendedAt,
+					UsageSuspensionReason: member.UsageSuspensionReason, TaxAddress: member.TaxAddress,
+					TaxIDType: member.TaxIDType, TaxIDValue: member.TaxIDValue, TaxExempt: member.TaxExempt,
+					DefaultAddressID: member.DefaultAddressID, Limits: member.Limits, ErasedAt: member.ErasedAt,
+				},
+				Identified: member.Identified,
+			}
+		}
 	} else {
-		rows, err = q.ListCustomers(ctx, gen.ListCustomersParams{MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
+		rows, err = q.ListCustomers(ctx, gen.ListCustomersParams{
+			MerchantID: mid.UUID(), AfterAt: afterAt, AfterID: afterID,
+			AfterIdentified: after.Identified, RowLimit: pagination.Fetch(limit),
+		})
+		if err != nil {
+			return page, err
+		}
 	}
-	if err != nil {
-		return page, err
-	}
-	cut := pagination.Cut(rows, limit, func(c gen.BillingCustomer) any {
-		return pagination.TimeID{At: c.CreatedAt, ID: c.ID}
+	cut := pagination.Cut(rows, limit, func(c gen.ListCustomersRow) any {
+		return customerCursor{
+			TimeID:     pagination.TimeID{At: c.BillingCustomer.CreatedAt, ID: c.BillingCustomer.ID},
+			Identified: &c.Identified,
+		}
 	})
 	page.HasMore = cut.HasMore
 	page.Next = cut.Next
-	page.Items, err = s.customersWith(ctx, q, mid, cut.Items)
+	customers := make([]gen.BillingCustomer, len(cut.Items))
+	for i, row := range cut.Items {
+		customers[i] = row.BillingCustomer
+	}
+	page.Items, err = s.customersWith(ctx, q, mid, customers)
 	return page, err
 }
 
