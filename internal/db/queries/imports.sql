@@ -168,7 +168,8 @@ ORDER BY r.kind, r.state;
 -- name: UpsertPSPImportRecords :exec
 -- A pull stages each provider object by its PSP and ref: a re-pull refreshes
 -- what the provider says and takes the record into this import; links and
--- outcomes are kept.
+-- outcomes are kept. Once erasure has scrubbed a record, refs still refresh
+-- while facts and data stay scrubbed.
 INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' ||
     CASE WHEN r.kind = 'subscription' THEN billing.rail_subscription_key(p.rail, r.ref) ELSE r.ref END, sqlc.arg(psp_id)::uuid, r.ref,
@@ -178,11 +179,16 @@ FROM unnest(sqlc.arg(kinds)::text[], sqlc.arg(refs)::text[], sqlc.arg(customer_r
     AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
 JOIN billing.psps p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid
 ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, provider_ref = EXCLUDED.provider_ref, customer_ref = EXCLUDED.customer_ref,
-    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at, facts = EXCLUDED.facts, data = EXCLUDED.data, updated_at = now();
+    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at,
+    facts = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.facts, '{}'::jsonb) ELSE EXCLUDED.facts END,
+    data = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.data, '{}'::jsonb) ELSE EXCLUDED.data END,
+    updated_at = now();
 
 -- name: MergePSPImportRecords :exec
 -- Facts a provider states across several reads (a CCBill member's signup,
 -- then its end) fill one record: each read's keys replace only their own.
+-- Once erasure has scrubbed a record, refs still refresh while facts and data
+-- stay scrubbed.
 INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' ||
     CASE WHEN r.kind = 'subscription' THEN billing.rail_subscription_key(p.rail, r.ref) ELSE r.ref END, sqlc.arg(psp_id)::uuid, r.ref,
@@ -195,7 +201,9 @@ ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.im
     customer_ref = COALESCE(EXCLUDED.customer_ref, prior.customer_ref),
     subscription_ref = COALESCE(EXCLUDED.subscription_ref, prior.subscription_ref),
     occurred_at = COALESCE(EXCLUDED.occurred_at, prior.occurred_at),
-    facts = COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts, data = COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data, updated_at = now();
+    facts = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.facts, '{}'::jsonb) ELSE COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts END,
+    data = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.data, '{}'::jsonb) ELSE COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data END,
+    updated_at = now();
 
 -- name: ListPSPImportRecordsByKind :many
 -- One kind's records in id order, for linking and attribution.

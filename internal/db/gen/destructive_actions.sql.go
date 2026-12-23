@@ -14,9 +14,9 @@ import (
 
 const countErasureUnits = `-- name: CountErasureUnits :one
 WITH counted AS (
- SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
+ SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND origin<>'host' AND state IN ('started','uncertain')
  UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admitted_at,finished_at)>$3::timestamptz AND greatest(admitted_at,finished_at)>=$4::timestamptz
+ SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND origin<>'host' AND state='succeeded' AND greatest(admitted_at,finished_at)>$3::timestamptz AND greatest(admitted_at,finished_at)>=$4::timestamptz
 )
 SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM counted
@@ -36,7 +36,8 @@ type CountErasureUnitsRow struct {
 
 // A merchant's contact erasures, apart from every other budget: those
 // running, and those done since the day began after a person last resolved
-// its erasure hold (reset_at).
+// its erasure hold (reset_at). The in-process host's own erasures are
+// uncounted.
 func (q *Queries) CountErasureUnits(ctx context.Context, arg CountErasureUnitsParams) (CountErasureUnitsRow, error) {
 	row := q.db.QueryRow(ctx, countErasureUnits,
 		arg.HourSince,
