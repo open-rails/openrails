@@ -23,6 +23,7 @@ migration 0019_materialize_book_access_projection.up.sql sha256:41e668bf782402db
 migration 0020_approve_held_person_action.up.sql sha256:c198c76c39dd9df216477e2d0c8edffc7ec9c9b51f5d9ae8323a05484a4bb25e
 migration 0021_import_record_erasure.up.sql sha256:13341546f0080caedd52a8ab3b38f3f9f38be2b68313d00de5f35cb1626acc64
 migration 0022_usage_backfill_insufficient_detail.up.sql sha256:8e736ea81914fc43f1a3d2116f6ef1c20141c28c6deb1080e97eba2e35924655
+migration 0023_stage_open_usage_backfills.up.sql sha256:02c192860314f5728b768a17e17e03204b15166bcc6594c2b57624af92368f8a
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3615,6 +3616,8 @@ table billing.usage_backfill_jobs
   column diff_digest bytea
   column confirmed_at timestamp with time zone
   column discarded_at timestamp with time zone
+  column open_event_count integer NOT NULL DEFAULT 0
+  column staged_open_events jsonb NOT NULL DEFAULT '[]'::jsonb
   constraint usage_backfill_jobs_accepted_count_check CHECK ((accepted_count >= 0))
   constraint usage_backfill_jobs_closed_period_mode_check CHECK ((closed_period_mode = ANY (ARRAY['refuse'::text, 'preview'::text])))
   constraint usage_backfill_jobs_confirmed_check CHECK (((confirmed_at IS NULL) OR (status = 'completed'::text)))
@@ -3624,6 +3627,7 @@ table billing.usage_backfill_jobs
   constraint usage_backfill_jobs_idempotency_key_check CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (octet_length(idempotency_key) <= 255))))
   constraint usage_backfill_jobs_idempotency_pair_check CHECK (((idempotency_key IS NULL) = (request_digest IS NULL)))
   constraint usage_backfill_jobs_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_backfill_jobs_open_event_count_check CHECK ((open_event_count >= 0))
   constraint usage_backfill_jobs_pending_digest_check CHECK (((status <> 'pending_confirmation'::text) OR (diff_digest IS NOT NULL)))
   constraint usage_backfill_jobs_pkey PRIMARY KEY (merchant_id, id)
   constraint usage_backfill_jobs_reason_check CHECK (((btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024)))

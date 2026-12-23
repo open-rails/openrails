@@ -56,6 +56,7 @@ func backfillToPublic(row gen.BillingUsageBackfillJob) (*billing.UsageBackfill, 
 		Status:           billing.UsageBackfillStatus(row.Status),
 		ClosedPeriodMode: billing.UsageBackfillClosedPeriodMode(row.ClosedPeriodMode),
 		TotalEvents:      int(row.TotalEvents),
+		OpenEventCount:   int(row.OpenEventCount),
 		AcceptedCount:    int(row.AcceptedCount),
 		RefusedCount:     int(row.RefusedCount),
 		Refused:          refused,
@@ -98,7 +99,7 @@ func optionalIdempotencyKey(key string) (*string, error) {
 // prepareBackfill resolves customer keys and currencies, enforces credential
 // customer scope BEFORE opening any customer/wallet accounts, and then opens
 // accounts for the remaining valid events.
-func (s Syncer) prepareBackfill(ctx context.Context, merchantID uuid.UUID, events []billing.UsageEvent) (*batch, error) {
+func (s Syncer) prepareBackfill(ctx context.Context, merchantID uuid.UUID, events []billing.UsageEvent, preview bool) (*batch, error) {
 	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
 	if err != nil {
 		return nil, err
@@ -128,10 +129,12 @@ func (s Syncer) prepareBackfill(ctx context.Context, merchantID uuid.UUID, event
 			}
 		}
 	}
-	if err := s.openAccounts(ctx, merchantID, b); lockTimedOut(err) {
-		return nil, errLockBudget
-	} else if err != nil {
-		return nil, err
+	if !preview {
+		if err := s.openAccounts(ctx, merchantID, b); lockTimedOut(err) {
+			return nil, errLockBudget
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	return b, nil
 }
@@ -231,7 +234,7 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 	if mode == billing.UsageBackfillClosedPeriodPreview {
 		var b *batch
 		if len(p.Events) > 0 {
-			b, err = s.prepareBackfill(ctx, mid.UUID(), p.Events)
+			b, err = s.prepareBackfill(ctx, mid.UUID(), p.Events, true)
 			if err != nil {
 				return nil, false, err
 			}
@@ -241,7 +244,7 @@ func (s Syncer) CreateBackfill(ctx context.Context, idempotencyKey string, p bil
 		return s.createBackfillPreviewSync(ctx, mid.UUID(), reg, reason, keyPtr, digest, b, p.WindowFrom, p.WindowTo, p.CustomerIDs, now)
 	}
 
-	b, err := s.prepareBackfill(ctx, mid.UUID(), p.Events)
+	b, err := s.prepareBackfill(ctx, mid.UUID(), p.Events, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -447,7 +450,7 @@ func (s Syncer) createBackfillSync(
 			return err
 		}
 
-		refused, err := s.backfillBatchTx(ctx, q, tx, merchantID, b)
+		refused, err := s.backfillBatchTx(ctx, q, tx, merchantID, b, nil)
 		if err != nil {
 			return err
 		}
@@ -503,7 +506,7 @@ func (s Syncer) RunBackfillChunkItems(ctx context.Context, merchantID uuid.UUID,
 	for i, it := range items {
 		events[i] = it.Event
 	}
-	b, err := s.prepareBackfill(ctx, merchantID, events)
+	b, err := s.prepareBackfill(ctx, merchantID, events, false)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -521,7 +524,7 @@ func (s Syncer) RunBackfillChunkItems(ctx context.Context, merchantID uuid.UUID,
 		if err := lockBackfillCustomers(ctx, q, merchantID, b); err != nil {
 			return err
 		}
-		ref, err := s.backfillBatchTx(ctx, q, tx, merchantID, b)
+		ref, err := s.backfillBatchTx(ctx, q, tx, merchantID, b, nil)
 		if err != nil {
 			return err
 		}
@@ -552,7 +555,9 @@ func (s Syncer) RunBackfillChunkItems(ctx context.Context, merchantID uuid.UUID,
 // cutoff, assuming customer locks are already held, and strictly enforcing
 // closed-period protection (409 usage_period_closed) per event and sync
 // transaction timeout before commit.
-func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, merchantID uuid.UUID, b *batch) ([]billing.UsageEventRefusal, error) {
+// confirmedClosed is non-nil on confirmation. Closed events share the store write
+// with open intake, and any new refusal aborts confirmation before that write.
+func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, merchantID uuid.UUID, b *batch, confirmedClosed []eventstore.UsageEvent) ([]billing.UsageEventRefusal, error) {
 	store := s.DB.EventStore()
 	if store == nil {
 		return nil, eventstore.Required("usage")
@@ -610,6 +615,9 @@ func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 			continue
 		}
 		if c, ok := stored[ids[i]]; ok {
+			if confirmedClosed != nil && !c.CustomerID.IsZero() && c.CustomerID != u.CustomerID {
+				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "open-period usage changed since the backfill preview; preview again")
+			}
 			if c.Outcome == eventstore.UsageRefused {
 				run.answer(i, storedRefusal(c.Refusal, i))
 			} else {
@@ -678,11 +686,22 @@ func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 	}
 
 	run.answerCopies(copyOf)
-	if err := run.store(); err != nil {
+	if confirmedClosed != nil {
+		if len(run.refused) > 0 {
+			return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "open-period usage changed since the backfill preview; preview again")
+		}
+		accounts := run.ledger.NewUsageAccounts(merchantID, items, run.now)
+		if err := run.ledger.OpenUsageAccounts(ctx, q, merchantID, accounts); err != nil {
+			return nil, err
+		}
+	}
+	if err := run.store(confirmedClosed...); err != nil {
 		return nil, err
 	}
-	if err := run.withinTimeout(); err != nil {
-		return nil, err
+	if confirmedClosed == nil {
+		if err := run.withinTimeout(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Ensure deterministic order of refusals.

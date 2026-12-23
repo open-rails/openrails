@@ -449,9 +449,9 @@ func (r *intake) refuse(i int, err error) {
 // again. Every taken event's posting is queued, those too. What the events
 // it took count of rate allowances counts once the transaction ends,
 // committed or not: their resend finds them stored and counts nothing.
-func (r *intake) store() error {
+func (r *intake) store(closed ...eventstore.UsageEvent) error {
 	events := r.settled.Events()
-	if len(events) == 0 && len(r.storedQueued) == 0 {
+	if len(events) == 0 && len(r.storedQueued) == 0 && len(closed) == 0 {
 		return nil
 	}
 	store := r.DB.EventStore()
@@ -472,7 +472,7 @@ func (r *intake) store() error {
 	if err := r.ledger.QueueUsage(r.ctx, r.q, r.merchant, queued); err != nil {
 		return err
 	}
-	if err := store.InsertUsage(r.ctx, fresh); err != nil {
+	if err := store.InsertUsage(r.ctx, append(fresh, closed...)); err != nil {
 		return err
 	}
 	// The store holds the events now, whatever becomes of the transaction.

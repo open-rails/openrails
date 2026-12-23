@@ -4616,6 +4616,7 @@ export type UsageBackfill = {
   confirmed_at?: string
   discarded_at?: string
   last_error?: string
+  open_event_count: number
 }
 
 export type UsageBackfillDiff = {

@@ -100,16 +100,57 @@ SET status = 'pending_confirmation',
     refused_count = sqlc.arg(refused_count)::integer,
     refused_details = sqlc.arg(refused_details)::jsonb,
     diff_digest = sqlc.arg(diff_digest)::bytea,
+    open_event_count = sqlc.arg(open_event_count)::integer,
+    staged_open_events = sqlc.arg(staged_open_events)::jsonb,
     last_error = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND status IN ('queued', 'running')
 RETURNING *;
 
+-- name: LockUsageBackfillPreviewCreationForErasure :one
+-- Wait for in-flight previews before reading the pending jobs.
+SELECT id FROM billing.merchants
+WHERE id = sqlc.arg(merchant_id)::uuid
+FOR NO KEY UPDATE;
+
+-- name: LockPendingUsageBackfillOpenEvents :exec
+SELECT id FROM billing.usage_backfill_jobs
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status = 'pending_confirmation'
+  AND open_event_count > 0
+ORDER BY id
+FOR UPDATE;
+
+-- name: DropErasedCustomerBackfillOpenEvents :exec
+WITH remaining AS (
+    SELECT job.id, COALESCE(filtered.events, '[]'::jsonb) AS events
+    FROM billing.usage_backfill_jobs AS job
+    CROSS JOIN LATERAL (
+        SELECT jsonb_agg(event ORDER BY position) AS events
+        FROM jsonb_array_elements(job.staged_open_events) WITH ORDINALITY AS staged(event, position)
+        WHERE event->>'customer_id' IS DISTINCT FROM (sqlc.arg(customer_id)::uuid)::text
+          AND (event->>'customer_id' IS NOT NULL
+               OR sqlc.arg(customer_key)::text = ''
+               OR event->>'customer_key' IS DISTINCT FROM sqlc.arg(customer_key)::text)
+    ) AS filtered
+    WHERE job.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND job.status = 'pending_confirmation'
+      AND job.open_event_count > 0
+)
+UPDATE billing.usage_backfill_jobs AS job
+SET staged_open_events = remaining.events,
+    open_event_count = jsonb_array_length(remaining.events)
+FROM remaining
+WHERE job.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND job.id = remaining.id
+  AND job.open_event_count <> jsonb_array_length(remaining.events);
+
 -- name: ConfirmUsageBackfillJob :one
 UPDATE billing.usage_backfill_jobs
 SET status = 'completed',
     confirmed_at = sqlc.arg(now)::timestamptz,
+    staged_open_events = '[]'::jsonb,
     completed_at = COALESCE(completed_at, sqlc.arg(now)::timestamptz),
     last_error = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -121,6 +162,7 @@ RETURNING *;
 UPDATE billing.usage_backfill_jobs
 SET status = 'discarded',
     discarded_at = sqlc.arg(now)::timestamptz,
+    staged_open_events = '[]'::jsonb,
     completed_at = COALESCE(completed_at, sqlc.arg(now)::timestamptz)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid

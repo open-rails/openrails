@@ -23,7 +23,7 @@ SET status = 'completed',
 WHERE merchant_id = $5::uuid
   AND id = $6::uuid
   AND status IN ('queued', 'running')
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type CompleteUsageBackfillJobParams struct {
@@ -64,6 +64,8 @@ func (q *Queries) CompleteUsageBackfillJob(ctx context.Context, arg CompleteUsag
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
@@ -72,12 +74,13 @@ const confirmUsageBackfillJob = `-- name: ConfirmUsageBackfillJob :one
 UPDATE billing.usage_backfill_jobs
 SET status = 'completed',
     confirmed_at = $1::timestamptz,
+    staged_open_events = '[]'::jsonb,
     completed_at = COALESCE(completed_at, $1::timestamptz),
     last_error = NULL
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND status = 'pending_confirmation'
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type ConfirmUsageBackfillJobParams struct {
@@ -108,6 +111,8 @@ func (q *Queries) ConfirmUsageBackfillJob(ctx context.Context, arg ConfirmUsageB
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
@@ -158,11 +163,12 @@ const discardUsageBackfillJob = `-- name: DiscardUsageBackfillJob :one
 UPDATE billing.usage_backfill_jobs
 SET status = 'discarded',
     discarded_at = $1::timestamptz,
+    staged_open_events = '[]'::jsonb,
     completed_at = COALESCE(completed_at, $1::timestamptz)
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND status = 'pending_confirmation'
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type DiscardUsageBackfillJobParams struct {
@@ -193,8 +199,46 @@ func (q *Queries) DiscardUsageBackfillJob(ctx context.Context, arg DiscardUsageB
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
+}
+
+const dropErasedCustomerBackfillOpenEvents = `-- name: DropErasedCustomerBackfillOpenEvents :exec
+WITH remaining AS (
+    SELECT job.id, COALESCE(filtered.events, '[]'::jsonb) AS events
+    FROM billing.usage_backfill_jobs AS job
+    CROSS JOIN LATERAL (
+        SELECT jsonb_agg(event ORDER BY position) AS events
+        FROM jsonb_array_elements(job.staged_open_events) WITH ORDINALITY AS staged(event, position)
+        WHERE event->>'customer_id' IS DISTINCT FROM ($2::uuid)::text
+          AND (event->>'customer_id' IS NOT NULL
+               OR $3::text = ''
+               OR event->>'customer_key' IS DISTINCT FROM $3::text)
+    ) AS filtered
+    WHERE job.merchant_id = $1::uuid
+      AND job.status = 'pending_confirmation'
+      AND job.open_event_count > 0
+)
+UPDATE billing.usage_backfill_jobs AS job
+SET staged_open_events = remaining.events,
+    open_event_count = jsonb_array_length(remaining.events)
+FROM remaining
+WHERE job.merchant_id = $1::uuid
+  AND job.id = remaining.id
+  AND job.open_event_count <> jsonb_array_length(remaining.events)
+`
+
+type DropErasedCustomerBackfillOpenEventsParams struct {
+	MerchantID  uuid.UUID
+	CustomerID  uuid.UUID
+	CustomerKey string
+}
+
+func (q *Queries) DropErasedCustomerBackfillOpenEvents(ctx context.Context, arg DropErasedCustomerBackfillOpenEventsParams) error {
+	_, err := q.db.Exec(ctx, dropErasedCustomerBackfillOpenEvents, arg.MerchantID, arg.CustomerID, arg.CustomerKey)
+	return err
 }
 
 const eraseCustomerUsageCorrections = `-- name: EraseCustomerUsageCorrections :exec
@@ -400,7 +444,7 @@ func (q *Queries) GetLatestUsageEventCorrection(ctx context.Context, arg GetLate
 }
 
 const getUsageBackfillJob = `-- name: GetUsageBackfillJob :one
-SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events FROM billing.usage_backfill_jobs
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 `
@@ -432,12 +476,14 @@ func (q *Queries) GetUsageBackfillJob(ctx context.Context, arg GetUsageBackfillJ
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
 
 const getUsageBackfillJobByIdempotencyKey = `-- name: GetUsageBackfillJobByIdempotencyKey :one
-SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events FROM billing.usage_backfill_jobs
 WHERE merchant_id = $1::uuid
   AND idempotency_key = $2::text
 `
@@ -469,12 +515,14 @@ func (q *Queries) GetUsageBackfillJobByIdempotencyKey(ctx context.Context, arg G
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
 
 const getUsageBackfillJobForUpdate = `-- name: GetUsageBackfillJobForUpdate :one
-SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at FROM billing.usage_backfill_jobs
+SELECT merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events FROM billing.usage_backfill_jobs
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 FOR UPDATE
@@ -507,6 +555,8 @@ func (q *Queries) GetUsageBackfillJobForUpdate(ctx context.Context, arg GetUsage
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
@@ -638,7 +688,7 @@ INSERT INTO billing.usage_backfill_jobs (
     $13::timestamptz, $14::timestamptz,
     $15::timestamptz, $16::text
 )
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type InsertUsageBackfillJobParams struct {
@@ -699,6 +749,8 @@ func (q *Queries) InsertUsageBackfillJob(ctx context.Context, arg InsertUsageBac
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
@@ -1104,6 +1156,34 @@ func (q *Queries) ListUsageInvoiceMeteredLines(ctx context.Context, arg ListUsag
 	return items, nil
 }
 
+const lockPendingUsageBackfillOpenEvents = `-- name: LockPendingUsageBackfillOpenEvents :exec
+SELECT id FROM billing.usage_backfill_jobs
+WHERE merchant_id = $1::uuid
+  AND status = 'pending_confirmation'
+  AND open_event_count > 0
+ORDER BY id
+FOR UPDATE
+`
+
+func (q *Queries) LockPendingUsageBackfillOpenEvents(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockPendingUsageBackfillOpenEvents, merchantID)
+	return err
+}
+
+const lockUsageBackfillPreviewCreationForErasure = `-- name: LockUsageBackfillPreviewCreationForErasure :one
+SELECT id FROM billing.merchants
+WHERE id = $1::uuid
+FOR NO KEY UPDATE
+`
+
+// Wait for in-flight previews before reading the pending jobs.
+func (q *Queries) LockUsageBackfillPreviewCreationForErasure(ctx context.Context, merchantID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUsageBackfillPreviewCreationForErasure, merchantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const markUsageBackfillDiffApplied = `-- name: MarkUsageBackfillDiffApplied :one
 UPDATE billing.usage_backfill_diffs
 SET credit_note_id = COALESCE($1::uuid, credit_note_id),
@@ -1162,20 +1242,24 @@ SET status = 'pending_confirmation',
     refused_count = $2::integer,
     refused_details = $3::jsonb,
     diff_digest = $4::bytea,
+    open_event_count = $5::integer,
+    staged_open_events = $6::jsonb,
     last_error = NULL
-WHERE merchant_id = $5::uuid
-  AND id = $6::uuid
+WHERE merchant_id = $7::uuid
+  AND id = $8::uuid
   AND status IN ('queued', 'running')
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type ParkUsageBackfillJobPendingConfirmationParams struct {
-	AcceptedCount  int32
-	RefusedCount   int32
-	RefusedDetails []byte
-	DiffDigest     []byte
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
+	AcceptedCount    int32
+	RefusedCount     int32
+	RefusedDetails   []byte
+	DiffDigest       []byte
+	OpenEventCount   int32
+	StagedOpenEvents []byte
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
 }
 
 func (q *Queries) ParkUsageBackfillJobPendingConfirmation(ctx context.Context, arg ParkUsageBackfillJobPendingConfirmationParams) (BillingUsageBackfillJob, error) {
@@ -1184,6 +1268,8 @@ func (q *Queries) ParkUsageBackfillJobPendingConfirmation(ctx context.Context, a
 		arg.RefusedCount,
 		arg.RefusedDetails,
 		arg.DiffDigest,
+		arg.OpenEventCount,
+		arg.StagedOpenEvents,
 		arg.MerchantID,
 		arg.ID,
 	)
@@ -1207,6 +1293,8 @@ func (q *Queries) ParkUsageBackfillJobPendingConfirmation(ctx context.Context, a
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
@@ -1219,7 +1307,7 @@ SET status = 'running',
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND status IN ('queued', 'running')
-RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at
+RETURNING merchant_id, id, reason, status, total_events, accepted_count, refused_count, refused_details, idempotency_key, request_digest, created_at, started_at, completed_at, last_error, closed_period_mode, diff_digest, confirmed_at, discarded_at, open_event_count, staged_open_events
 `
 
 type StartUsageBackfillJobParams struct {
@@ -1250,6 +1338,8 @@ func (q *Queries) StartUsageBackfillJob(ctx context.Context, arg StartUsageBackf
 		&i.DiffDigest,
 		&i.ConfirmedAt,
 		&i.DiscardedAt,
+		&i.OpenEventCount,
+		&i.StagedOpenEvents,
 	)
 	return i, err
 }
