@@ -197,6 +197,27 @@ func (q *Queries) DiscardUsageBackfillJob(ctx context.Context, arg DiscardUsageB
 	return i, err
 }
 
+const eraseCustomerUsageBackfillDiffs = `-- name: EraseCustomerUsageBackfillDiffs :exec
+UPDATE billing.usage_backfill_diffs
+SET staged_events = (
+    SELECT jsonb_agg(event - ARRAY['Invoker', 'Properties'] ORDER BY position)
+    FROM jsonb_array_elements(staged_events) WITH ORDINALITY AS e(event, position)
+)
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND staged_events @? '$[*] ? (exists (@.Invoker) || exists (@.Properties))'
+`
+
+type EraseCustomerUsageBackfillDiffsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) EraseCustomerUsageBackfillDiffs(ctx context.Context, arg EraseCustomerUsageBackfillDiffsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerUsageBackfillDiffs, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
 const eraseCustomerUsageCorrections = `-- name: EraseCustomerUsageCorrections :exec
 UPDATE billing.usage_event_corrections
 SET before_snapshot = before_snapshot - ARRAY['invoker', 'properties'],
@@ -217,6 +238,33 @@ type EraseCustomerUsageCorrectionsParams struct {
 // limits, audit reason, and revision history.
 func (q *Queries) EraseCustomerUsageCorrections(ctx context.Context, arg EraseCustomerUsageCorrectionsParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerUsageCorrections, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const eraseUsageBackfillPreviewRefusalDetails = `-- name: EraseUsageBackfillPreviewRefusalDetails :exec
+WITH jobs AS (
+    SELECT merchant_id, id
+    FROM billing.usage_backfill_jobs
+    WHERE merchant_id = $1::uuid
+      AND closed_period_mode = 'preview'
+      AND refused_details @? '$[*].error ? (@.message != @.code || exists (@.param) || exists (@.metadata))'
+    ORDER BY id
+    FOR UPDATE
+)
+UPDATE billing.usage_backfill_jobs j
+SET refused_details = (
+    SELECT jsonb_agg(refusal || jsonb_build_object('error', jsonb_build_object(
+        'type', refusal->'error'->'type', 'code', refusal->'error'->'code', 'message', refusal->'error'->'code'
+    )) ORDER BY position)
+    FROM jsonb_array_elements(j.refused_details) WITH ORDINALITY AS r(refusal, position)
+)
+FROM jobs
+WHERE j.merchant_id = jobs.merchant_id AND j.id = jobs.id
+`
+
+// Preview refusals have no customer ID, and diagnostics can echo event data.
+func (q *Queries) EraseUsageBackfillPreviewRefusalDetails(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, eraseUsageBackfillPreviewRefusalDetails, merchantID)
 	return err
 }
 

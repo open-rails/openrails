@@ -11,11 +11,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -672,6 +676,175 @@ products:
 		require.Len(t, invoices, 1)
 		require.Equal(t, catalog.Decimal("1.02"), invoices[0].Total)
 		booksAudited(t, w)
+	})
+
+	t.Run("OR-J24-S265/erasure-scrubs-staged-backfills-and-keeps-the-preview-confirmable", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		ctx := t.Context()
+		earlyInMonth(w)
+		at := w.clock.Now()
+		usageMeter(t, w.alpha, 1_000_000)
+		customer := billing.CustomerID(uuid.New())
+		require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+		original := usageInput(customer, "original", 50)
+		original.Timestamp = at
+		require.Empty(t, createEvents(t, w.alpha, original).Refused)
+		fleet := quietFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+
+		preview := func(id string) *billing.UsageBackfill {
+			t.Helper()
+			late := usageInput(customer, id, 30)
+			late.Timestamp = at.Add(time.Hour)
+			late.Invoker = "personal-invoker"
+			late.Properties["note"] = "personal-metadata"
+			bad := usageInput(customer, id+"-refused", 1)
+			bad.Timestamp = late.Timestamp
+			bad.Properties["units"] = "personal-refusal-data"
+			bf, err := w.alpha.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{
+				Reason: "late usage", ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+				Events: []billing.UsageEvent{late, bad},
+			})
+			require.NoError(t, err)
+			require.Equal(t, billing.UsageBackfillPendingConfirmation, bf.Status)
+			require.Len(t, bf.Diffs, 1)
+			require.Equal(t, decUSD(30_000_000), bf.Diffs[0].DiffAmount)
+			require.Len(t, bf.Refused, 1)
+			return bf
+		}
+		staged := func(bf *billing.UsageBackfill) string {
+			t.Helper()
+			var events string
+			require.NoError(t, w.pool.QueryRow(ctx, "SELECT staged_events::text FROM "+
+				pgx.Identifier{w.schema, "usage_backfill_diffs"}.Sanitize()+" WHERE merchant_id = $1 AND backfill_id = $2",
+				w.alpha.MerchantID().UUID(), bf.ID.UUID()).Scan(&events))
+			return events
+		}
+		discarded := preview("discarded")
+		_, err := w.alpha.Usage().DiscardBackfill(ctx, discarded.ID, billing.DiscardUsageBackfillParams{Reason: "canceled preview"})
+		require.NoError(t, err)
+		pending := preview("pending")
+		// Simulate a retained preview refusal with an event value in its diagnostic.
+		_, err = w.pool.Exec(ctx, "UPDATE "+pgx.Identifier{w.schema, "usage_backfill_jobs"}.Sanitize()+
+			" SET refused_details = jsonb_set(refused_details, '{0,error,message}', to_jsonb($3::text)) WHERE merchant_id = $1 AND id = $2",
+			w.alpha.MerchantID().UUID(), discarded.ID.UUID(), "personal-refusal-data")
+		require.NoError(t, err)
+		for _, bf := range []*billing.UsageBackfill{discarded, pending} {
+			require.Contains(t, staged(bf), "personal-metadata")
+			require.Contains(t, staged(bf), "personal-invoker")
+		}
+
+		receipt, err := w.alpha.Customers().Delete(ctx, customer)
+		require.NoError(t, err)
+		require.Equal(t, billing.CustomerErasureCommitted, receipt.State)
+		later := preview("after-erasure")
+		for _, bf := range []*billing.UsageBackfill{discarded, pending, later} {
+			evidence := staged(bf)
+			require.NotContains(t, evidence, "personal-metadata")
+			require.NotContains(t, evidence, "personal-invoker")
+			var events []eventstore.UsageEvent
+			require.NoError(t, json.Unmarshal([]byte(evidence), &events))
+			require.Len(t, events, 1)
+			require.Len(t, events[0].Charges, 1)
+			require.Equal(t, qty("30"), events[0].Charges[0].Quantity)
+			scrubbed, err := w.alpha.Usage().GetBackfill(ctx, bf.ID)
+			require.NoError(t, err)
+			require.Len(t, scrubbed.Refused, 1)
+			require.Equal(t, bf.Refused[0].ID, scrubbed.Refused[0].ID)
+			require.Equal(t, bf.Refused[0].Error.Code, scrubbed.Refused[0].Error.Code)
+			require.Equal(t, string(scrubbed.Refused[0].Error.Code), scrubbed.Refused[0].Error.Message)
+		}
+		applied, err := w.alpha.Usage().ApplyBackfill(ctx, pending.ID, billing.ApplyUsageBackfillParams{
+			ExpectedDiffDigest: *pending.DiffDigest,
+		}, openrails.WithIdempotencyKey("confirm-scrubbed"))
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillCompleted, applied.Status)
+		invoice, err := w.alpha.Invoices().Get(ctx, *applied.Diffs[0].AdjustmentInvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(30_000_000), invoice.Total)
+		var invoker, properties string
+		require.NoError(t, w.deps.ClickHouse.QueryRow(ctx, "SELECT invoker, properties FROM `"+
+			w.schema+"`.usage_events FINAL WHERE merchant_id = ? AND id = ?", w.alpha.MerchantID().UUID(), "pending").Scan(&invoker, &properties))
+		require.Empty(t, invoker)
+		require.NotContains(t, properties, "personal-metadata")
+	})
+
+	t.Run("OR-J07-S43/usage-erasure-waits-for-a-recorded-store-to-return", func(t *testing.T) {
+		w := newWorld(t, func(w *world) { withoutEventStore(w) })
+		ctx := t.Context()
+		conn := criticalClickHouse(t, w.schema)
+		restart := func(attached bool) {
+			t.Helper()
+			require.NoError(t, w.engine.Close(ctx))
+			w.deps.ClickHouse = nil
+			if attached {
+				w.deps.ClickHouse = conn
+			}
+			var err error
+			w.engine, err = embedded.New(ctx, w.cfg, w.deps)
+			require.NoError(t, err)
+			w.alpha, err = declaredMerchant(w.engine, "alpha")
+			require.NoError(t, err)
+		}
+		jobs := func(fleet *river.Client[pgx.Tx]) []*rivertype.JobRow {
+			t.Helper()
+			result, err := fleet.JobList(ctx, river.NewJobListParams().Kinds(erasure.KindUsage))
+			require.NoError(t, err)
+			return result.Jobs
+		}
+
+		unused := billing.CustomerID(uuid.New())
+		require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{unused}))
+		_, err := w.alpha.Customers().Delete(ctx, unused)
+		require.NoError(t, err)
+		require.Empty(t, jobs(hostFleet(t, w)), "the deployment has never attached a store")
+
+		restart(true)
+		customer := billing.CustomerID(uuid.New())
+		const key = "detached-store-key"
+		_, err = w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{Key: catalog.Value(key)})
+		require.NoError(t, err)
+		mid := w.alpha.MerchantID()
+		ingested, err := w.alpha.Usage().IngestRaw(ctx, billing.IngestRawUsageParams{
+			Events: []billing.RawUsageEvent{{ID: "before-detach", Source: "web", CustomerKey: key,
+				EventType: "usage", Timestamp: w.clock.Now().Add(-time.Minute), Invoker: "private",
+				Properties: billing.UsageProperties{"tokens": 1}}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, ingested.Accepted)
+		restart(false)
+		receipt, err := w.alpha.Customers().Delete(ctx, customer)
+		require.NoError(t, err)
+		require.Equal(t, billing.CustomerErasureCommitted, receipt.State)
+		detached := quietFleet(t, w)
+		queued := jobs(detached)
+		require.Len(t, queued, 1, "erasure records the scrub while the store is detached")
+		jobID := queued[0].ID
+		eventually(t, func() bool {
+			job, err := detached.JobGet(ctx, jobID)
+			require.NoError(t, err)
+			return job.State == rivertype.JobStateScheduled
+		}, 10*time.Second, 100*time.Millisecond, "the worker snoozes while detached")
+		require.NoError(t, detached.Stop(ctx))
+
+		restart(true)
+		attached := quietFleet(t, w)
+		w.clock.Advance(time.Hour)
+		eventually(t, func() bool {
+			job, err := attached.JobGet(ctx, jobID)
+			require.NoError(t, err)
+			return job.State == rivertype.JobStateCompleted
+		}, 20*time.Second, 100*time.Millisecond, "the queued scrub completes after reattachment")
+		var invoker, properties, customerKey string
+		var erased uint8
+		require.NoError(t, conn.QueryRow(ctx, "SELECT invoker, properties, customer_key, erased FROM `"+
+			w.schema+"`.raw_usage_events FINAL WHERE merchant_id = ? AND id = ?", mid.UUID(), "before-detach").
+			Scan(&invoker, &properties, &customerKey, &erased))
+		require.Empty(t, invoker)
+		require.Equal(t, "{}", properties)
+		require.Empty(t, customerKey)
+		require.Equal(t, uint8(1), erased)
 	})
 
 	t.Run("OR-J24-S264/queued-erasure-preserves-raw-events-for-a-reused-key", func(t *testing.T) {
