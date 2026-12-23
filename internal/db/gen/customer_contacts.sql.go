@@ -45,9 +45,9 @@ func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerCon
 const eraseCustomerImportRecordContacts = `-- name: EraseCustomerImportRecordContacts :exec
 WITH emails AS (
   SELECT lower(n.email) AS email FROM billing.customer_contacts n
-  WHERE n.merchant_id = $1::uuid AND n.customer_id = $2::uuid AND n.email IS NOT NULL
+  WHERE n.merchant_id = $2::uuid AND n.customer_id = $3::uuid AND n.email IS NOT NULL
   UNION
-  SELECT lower(e) FROM unnest($3::text[]) AS e
+  SELECT lower(e) FROM unnest($4::text[]) AS e
 ), scrubbed AS (
   SELECT r.id,
     CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
@@ -58,18 +58,19 @@ WITH emails AS (
       WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
       ELSE r.data - 'evidence' END AS data
   FROM billing.import_records r
-  WHERE r.merchant_id = $1::uuid
-    AND (r.customer_id = $2::uuid OR r.manual_customer_id = $2::uuid
-      OR r.customer_id IS NULL AND r.manual_customer_id IS NULL AND (r.id = ANY($4::uuid[])
+  WHERE r.merchant_id = $2::uuid
+    AND (r.customer_id = $3::uuid OR r.manual_customer_id = $3::uuid
+      OR r.customer_id IS NULL AND r.manual_customer_id IS NULL AND (r.id = ANY($5::uuid[])
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
           JOIN emails ON emails.email = lower(e.v))))
 )
-UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, erased_at = COALESCE(r.erased_at, $1::timestamptz), updated_at = now()
 FROM scrubbed s
-WHERE r.merchant_id = $1::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data)
+WHERE r.merchant_id = $2::uuid AND r.id = s.id AND (r.erased_at IS NULL OR (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data))
 `
 
 type EraseCustomerImportRecordContactsParams struct {
+	ErasedAt   time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Emails     []string
@@ -85,6 +86,7 @@ type EraseCustomerImportRecordContactsParams struct {
 // whatever address it shares. It runs before the contact goes.
 func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts,
+		arg.ErasedAt,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Emails,
