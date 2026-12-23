@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/migrate"
 )
 
@@ -317,7 +318,7 @@ SELECT k.kind, coalesce(s.overrunning, 0), coalesce(s.retryable, 0), coalesce(s.
 FROM k LEFT JOIN stats s ON s.kind = k.kind
 ORDER BY k.kind`
 	oldMs, oldBuf, oldSeq := explainStats(prevScanQ, names, timeouts, periodic)
-	newMs, newBuf, newSeq := explainStats(readHealthSQL(jobsTable, leaderTable), names, timeouts, periodic, KindBillingPass)
+	newMs, newBuf, newSeq := explainStats(readHealthSQL(jobsTable, leaderTable), names, timeouts, periodic, KindBillingPass, eventnotice.Kind)
 	t.Logf("ReadHealth EXPLAIN: OLD=%.2fms buffers=%d seqScans=%d | NEW=%.2fms buffers=%d seqScans=%d",
 		oldMs, oldBuf, oldSeq, newMs, newBuf, newSeq)
 	require.Equal(t, 0, newSeq, "ReadHealth must not Seq Scan river_job")

@@ -6397,7 +6397,12 @@ pkg openrails/billing, type WorkerHealth struct, LastError *string `json:"last_e
 pkg openrails/billing, type WorkerHealth struct, Overrunning int64 `json:"overrunning"`
 pkg openrails/billing, type WorkerHealth struct, PeriodSeconds *int64 `json:"period_seconds"`
 pkg openrails/billing, type WorkerHealth struct, Retryable int64 `json:"retryable"`
+pkg openrails/billing, type WorkerHealth struct, TerminalFailures []WorkerTerminalFailure `json:"terminal_failures,omitempty"`
 pkg openrails/billing, type WorkerHealth struct, TimeoutSeconds int64 `json:"timeout_seconds"`
+pkg openrails/billing, type WorkerTerminalFailure struct
+pkg openrails/billing, type WorkerTerminalFailure struct, Cause string `json:"cause"`
+pkg openrails/billing, type WorkerTerminalFailure struct, FailedAt time.Time `json:"failed_at"`
+pkg openrails/billing, type WorkerTerminalFailure struct, MerchantID MerchantID `json:"merchant_id"`
 pkg openrails/billing, var ErrConflict error
 pkg openrails/billing, var ErrDenied error
 pkg openrails/billing, var ErrEventStoreRequired error

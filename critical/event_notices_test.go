@@ -403,6 +403,81 @@ func TestEventNotices(t *testing.T) {
 		require.Len(t, catchUp.Data, 3)
 	})
 
+	t.Run("OR-J39-S100/worker-health-reports-terminal-wakes-until-the-merchant-recovers", func(t *testing.T) {
+		ep, destination := newNoticeEndpoint(t)
+		a, _ := newPSPWorld(t, withoutEventStore)
+		rt := internalengine.Graph(a.engine).Runtime
+		mid := a.alpha.MerchantID()
+		setDestination := func(url string) {
+			t.Helper()
+			editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+				doc["event_notices"] = billing.EventNoticesConfig{URL: url, Secrets: destination.Secrets}
+			})
+			_, err := rt.MerchantConfig.Reload(t.Context(), mid)
+			require.NoError(t, err)
+		}
+		type failure struct {
+			MerchantID billing.MerchantID `json:"merchant_id"`
+			Cause      string             `json:"cause"`
+			FailedAt   time.Time          `json:"failed_at"`
+		}
+		failures := func() []failure {
+			t.Helper()
+			var health []struct {
+				Kind             string    `json:"kind"`
+				TerminalFailures []failure `json:"terminal_failures"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(hostCLI(t, a.world, "workers", "--json")), &health))
+			for _, kind := range health {
+				if kind.Kind == eventnotice.Kind {
+					return kind.TerminalFailures
+				}
+			}
+			t.Fatal("worker health is missing the event notice kind")
+			return nil
+		}
+		fleet := manualFleet(t, a.world)
+		assertFailure := func(state rivertype.JobState, cause string) {
+			t.Helper()
+			eventually(t, func() bool {
+				return len(eventNoticeJobs(t, fleet, state)) == 1
+			}, 20*time.Second, 20*time.Millisecond)
+			job := eventNoticeJobs(t, fleet, state)[0]
+			got := failures()
+			require.Len(t, got, 1)
+			require.Equal(t, mid, got[0].MerchantID)
+			require.Equal(t, cause, got[0].Cause)
+			sameInstant(t, *job.FinalizedAt, got[0].FailedAt)
+		}
+
+		setDestination("http://example.invalid/invalid-event-destination")
+		hostFact(t, rt.DB, mid, "invalid-destination")
+		assertFailure(rivertype.JobStateCancelled, "invalid_destination")
+
+		setDestination(destination.URL)
+		hostFact(t, rt.DB, mid, "destination-repaired")
+		eventually(t, func() bool {
+			return len(eventNoticeJobs(t, fleet, rivertype.JobStateCompleted)) == 1
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, []int64{2}, ep.accepted())
+		require.Empty(t, failures())
+		completed := eventNoticeJobs(t, fleet, rivertype.JobStateCompleted)
+		require.Len(t, completed, 1)
+		_, err := fleet.JobDelete(t.Context(), completed[0].ID)
+		require.NoError(t, err)
+		require.Empty(t, failures(), "recovery survives cleanup of the completed wake")
+
+		require.NoError(t, fleet.QueuePause(t.Context(), "billing", nil))
+		ep.fail(1)
+		hostFact(t, rt.DB, mid, "retry-exhausted")
+		table := pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()
+		updated, err := a.pool.Exec(t.Context(), "UPDATE "+table+" SET max_attempts = 1 WHERE kind = $1 AND state = 'available'", eventnotice.Kind)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, updated.RowsAffected())
+		require.NoError(t, fleet.QueueResume(t.Context(), "billing", nil))
+		assertFailure(rivertype.JobStateDiscarded, "retry_exhausted")
+	})
+
 	t.Run("OR-J39-S98/a-new-head-or-destination-gets-a-follow-up-wake", func(t *testing.T) {
 		t.Run("a-new-head-during-the-last-failed-attempt", func(t *testing.T) {
 			var ep *noticeEndpoint

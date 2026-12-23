@@ -55,4 +55,13 @@ type WorkerHealth struct {
 	// schema; a pass leased to another fleet completes in that fleet's.
 	LastCompletedAt *time.Time `json:"last_completed_at"`
 	LastError       *string    `json:"last_error"`
+	// TerminalFailures lists the latest unrecovered host wake failure per merchant.
+	TerminalFailures []WorkerTerminalFailure `json:"terminal_failures,omitempty"`
+}
+
+// WorkerTerminalFailure is a retained River failure awaiting a successful wake.
+type WorkerTerminalFailure struct {
+	MerchantID MerchantID `json:"merchant_id"`
+	Cause      string     `json:"cause"`
+	FailedAt   time.Time  `json:"failed_at"`
 }

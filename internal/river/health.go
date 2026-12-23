@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/eventnotice"
 )
 
 // Health is OpenRails' jobs as River's own tables in one schema hold them.
@@ -56,7 +57,7 @@ func ReadHealth(ctx context.Context, pool *pgxpool.Pool, schema string) (Health,
 		_, periodic[i] = every[kind]
 	}
 	jobs, leader := pgx.Identifier{schema, "river_job"}.Sanitize(), pgx.Identifier{schema, "river_leader"}.Sanitize()
-	rows, err := pool.Query(ctx, readHealthSQL(jobs, leader), names, timeouts, periodic, KindBillingPass)
+	rows, err := pool.Query(ctx, readHealthSQL(jobs, leader), names, timeouts, periodic, KindBillingPass, eventnotice.Kind)
 	if err != nil {
 		return Health{}, fmt.Errorf("job health: read %s: %w", jobs, err)
 	}
@@ -69,7 +70,7 @@ func ReadHealth(ctx context.Context, pool *pgxpool.Pool, schema string) (Health,
 		if err := rows.Scan(
 			&k.Kind, &k.Overrunning, &k.Retryable, &k.Discarded,
 			&k.LastCompletedAt, &k.LastError, &h.CheckedAt, &h.LeaderElectedAt,
-			&passFinishedAt, &passOutput, &h.PassQueuedAt,
+			&passFinishedAt, &passOutput, &h.PassQueuedAt, &k.TerminalFailures,
 		); err != nil {
 			return Health{}, fmt.Errorf("job health: %w", err)
 		}
@@ -128,6 +129,16 @@ next_pass AS (
     FROM ` + jobs + ` j
     WHERE j.kind = $4
       AND ((SELECT finalized_at FROM last_pass) IS NULL OR j.created_at > (SELECT finalized_at FROM last_pass))
+),
+wake_failures AS (
+    SELECT DISTINCT ON (j.args ->> 'merchant_id')
+           j.args ->> 'merchant_id' AS merchant_id,
+           CASE j.state WHEN 'discarded' THEN 'retry_exhausted' ELSE 'invalid_destination' END AS cause,
+           j.finalized_at AS failed_at
+    FROM ` + jobs + ` j
+    WHERE j.kind = $5 AND j.state IN ('cancelled', 'discarded') AND j.finalized_at IS NOT NULL
+      AND j.args ? 'merchant_id' AND NOT (j.metadata ? 'openrails_recovered')
+    ORDER BY j.args ->> 'merchant_id', j.finalized_at DESC, j.id DESC
 )
 SELECT k.kind,
        coalesce(u.overrunning, 0),
@@ -139,7 +150,8 @@ SELECT k.kind,
        (SELECT elected_at FROM ldr),
        (SELECT finalized_at FROM last_pass),
        (SELECT output FROM last_pass),
-       (SELECT queued_at FROM next_pass)
+       (SELECT queued_at FROM next_pass),
+       CASE WHEN k.kind = $5 THEN (SELECT jsonb_agg(w ORDER BY w.merchant_id) FROM wake_failures w) END
 FROM k
 LEFT JOIN unfinished u ON u.kind = k.kind
 LEFT JOIN LATERAL (
