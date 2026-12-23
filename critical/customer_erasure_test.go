@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/engine"
@@ -525,5 +526,187 @@ func TestCustomerErasure(t *testing.T) {
 		refused := incidentsOf(t, a.alpha, incidents.NoticesRefused, "", "")
 		require.Len(t, refused, 1, "the refused batch is an item")
 		require.Equal(t, erasureFacts(t, a)[0].ID, refused[0].ItemKey, "named by the erasure")
+	})
+
+	t.Run("OR-J07-S37/a-provider-refresh-keeps-erased-import-records-scrubbed", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		alice := customerOf(a.alice)
+		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+
+		mid := a.alpha.MerchantID()
+		var pspID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT id FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND key = 'stripe'",
+			mid.UUID()).Scan(&pspID))
+
+		database := engine.Graph(a.engine).Runtime.DB
+		mctx := merchant.WithID(t.Context(), mid)
+		now := a.clock.Now().UTC()
+		custFacts := []byte(`{"customer_ref":["cus_alice"],"billing_id":["b1"],"email":["` + a.alice.Email + `"],"name":["Alice Erased"]}`)
+		custData := []byte(`{"cards":[{"method_ref":"b1","last4":"4242"}],"remote":[{"customer_vault_id":"cus_alice","billing_id":"b1","email":"` + a.alice.Email + `","raw":{"first_name":"Alice"}}]}`)
+		subFacts := []byte(`{"subscription_ref":["sub_alice"],"customer_ref":["cus_alice"],"plan":["gold"],"email":["` + strings.ToUpper(a.alice.Email) + `"],"name":["Alice Erased"]}`)
+		subData := []byte(`{"plan":"gold","evidence":{"source":"stripe_psp_import","email":"` + a.alice.Email + `"},"remote":{"rail_subscription_id":"sub_alice","status":"active","email":"` + a.alice.Email + `","username":"alice","raw":{"x":1}}}`)
+		freshFacts := []byte(`{"customer_ref":["cus_unseen"],"email":["unseen@directory.invalid"],"name":["Unseen Person"]}`)
+		freshData := []byte(`{"remote":[{"customer_vault_id":"cus_unseen","email":"unseen@directory.invalid","raw":{"first_name":"Unseen"}}]}`)
+
+		var impID, linkedID, unmatchedID uuid.UUID
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			imp, err := q.CreatePSPImport(ctx, gen.CreatePSPImportParams{
+				MerchantID: mid.UUID(), PspID: pspID, Rail: "stripe", Rules: []byte("[]"),
+			})
+			if err != nil {
+				return err
+			}
+			impID = imp.ID
+			if err := q.UpsertPSPImportRecords(ctx, gen.UpsertPSPImportRecordsParams{
+				MerchantID: mid.UUID(), ImportID: impID, PspID: pspID,
+				Kinds: []string{"customer"}, Refs: []string{"cus_alice"},
+				CustomerRefs: []string{"cus_alice"}, SubscriptionRefs: []string{""},
+				OccurredAts: []time.Time{now}, Facts: [][]byte{custFacts}, Data: [][]byte{custData},
+			}); err != nil {
+				return err
+			}
+			if err := q.MergePSPImportRecords(ctx, gen.MergePSPImportRecordsParams{
+				MerchantID: mid.UUID(), ImportID: impID, PspID: pspID,
+				Kinds: []string{"subscription"}, Refs: []string{"sub_alice"},
+				CustomerRefs: []string{"cus_alice"}, SubscriptionRefs: []string{"sub_alice"},
+				OccurredAts: []time.Time{now}, Facts: [][]byte{subFacts}, Data: [][]byte{subData},
+			}); err != nil {
+				return err
+			}
+			custRows, err := q.ListImportRecordsBySource(ctx, gen.ListImportRecordsBySourceParams{
+				MerchantID: mid.UUID(), Kind: "customer", SourceIds: []string{pspID.String() + ":cus_alice"},
+			})
+			if err != nil {
+				return err
+			}
+			linkedID = custRows[0].ID
+			subRows, err := q.ListImportRecordsBySource(ctx, gen.ListImportRecordsBySourceParams{
+				MerchantID: mid.UUID(), Kind: "subscription", SourceIds: []string{pspID.String() + ":sub_alice"},
+			})
+			if err != nil {
+				return err
+			}
+			unmatchedID = subRows[0].ID
+			return q.SetPSPImportRecordLinks(ctx, gen.SetPSPImportRecordLinksParams{
+				MerchantID: mid.UUID(), ImportID: impID,
+				Ids: []uuid.UUID{linkedID}, States: []string{"linked"},
+				CustomerIds: []uuid.UUID{alice.UUID()}, LinkedVias: []string{"rule:1"}, Reasons: []string{""},
+			})
+		}))
+
+		// Erase the customer; both linked and email-matched import records are scrubbed.
+		_, err = a.alphaRemote.Customers().Delete(t.Context(), alice)
+		require.NoError(t, err)
+
+		// Re-run both staging upserts with the original email + raw payloads and updated refs,
+		// alongside a never-seen source record.
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			if err := q.UpsertPSPImportRecords(ctx, gen.UpsertPSPImportRecordsParams{
+				MerchantID: mid.UUID(), ImportID: impID, PspID: pspID,
+				Kinds: []string{"customer", "customer"}, Refs: []string{"cus_alice", "cus_unseen"},
+				CustomerRefs: []string{"cus_alice_ref2", "cus_unseen"}, SubscriptionRefs: []string{"", ""},
+				OccurredAts: []time.Time{now.Add(time.Minute), now.Add(time.Minute)},
+				Facts:       [][]byte{custFacts, freshFacts}, Data: [][]byte{custData, freshData},
+			}); err != nil {
+				return err
+			}
+			return q.MergePSPImportRecords(ctx, gen.MergePSPImportRecordsParams{
+				MerchantID: mid.UUID(), ImportID: impID, PspID: pspID,
+				Kinds: []string{"subscription"}, Refs: []string{"sub_alice"},
+				CustomerRefs: []string{"cus_alice_ref2"}, SubscriptionRefs: []string{"sub_alice"},
+				OccurredAts: []time.Time{now.Add(time.Minute)}, Facts: [][]byte{subFacts}, Data: [][]byte{subData},
+			})
+		}))
+
+		// Scrubbed records keep their record and import IDs, update refs, and never regain email or raw data.
+		var gotImportID uuid.UUID
+		var gotCustomerRef string
+		var erasedAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT import_id, customer_ref, erased_at FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			mid.UUID(), linkedID).Scan(&gotImportID, &gotCustomerRef, &erasedAt))
+		require.Equal(t, impID, gotImportID)
+		require.Equal(t, "cus_alice_ref2", gotCustomerRef)
+		require.NotNil(t, erasedAt)
+		facts, data := importedCopy(t, a.world, linkedID)
+		require.Equal(t, map[string]any{"customer_ref": []any{"cus_alice"}, "billing_id": []any{"b1"}}, facts)
+		require.Equal(t, map[string]any{
+			"cards":  []any{map[string]any{"method_ref": "b1", "last4": "4242"}},
+			"remote": []any{map[string]any{"customer_vault_id": "cus_alice", "billing_id": "b1"}},
+		}, data)
+
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT import_id, customer_ref, erased_at FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			mid.UUID(), unmatchedID).Scan(&gotImportID, &gotCustomerRef, &erasedAt))
+		require.Equal(t, impID, gotImportID)
+		require.Equal(t, "cus_alice_ref2", gotCustomerRef)
+		require.NotNil(t, erasedAt)
+		facts, data = importedCopy(t, a.world, unmatchedID)
+		require.Equal(t, map[string]any{"subscription_ref": []any{"sub_alice"}, "customer_ref": []any{"cus_alice"}, "plan": []any{"gold"}}, facts)
+		require.Equal(t, map[string]any{"plan": "gold", "remote": map[string]any{"rail_subscription_id": "sub_alice", "status": "active"}}, data)
+
+		// Never-seen source record still keeps its email and raw data.
+		var unseenID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT id, erased_at FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'customer' AND source_id = $2",
+			mid.UUID(), pspID.String()+":cus_unseen").Scan(&unseenID, &erasedAt))
+		require.Nil(t, erasedAt)
+		facts, data = importedCopy(t, a.world, unseenID)
+		require.Contains(t, facts, "email")
+		require.Contains(t, data["remote"].([]any)[0], "raw")
+	})
+
+	t.Run("OR-J07-S38/host-erasures-do-not-spend-the-staff-erasure-budget", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
+		})
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		hostOne, hostTwo := keptCustomer(t, a, "host-purge-one"), keptCustomer(t, a, "host-purge-two")
+		staffOne, staffTwo, staffThree := keptCustomer(t, a, "staff-erase-one"), keptCustomer(t, a, "staff-erase-two"), keptCustomer(t, a, "staff-erase-three")
+		contact := func(id billing.CustomerID) *billing.CustomerContact {
+			t.Helper()
+			read, err := a.alpha.Customers().Get(t.Context(), id)
+			require.NoError(t, err)
+			return read.Contact
+		}
+
+		// Two successful host-origin purges leave their audit rows intact and do not spend the hourly budget of two.
+		for _, id := range []billing.CustomerID{hostOne, hostTwo} {
+			_, err := a.alpha.Customers().Delete(t.Context(), id)
+			require.NoError(t, err)
+			require.Nil(t, contact(id))
+			var origin, state string
+			var units int64
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT origin, state, units FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+					" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2",
+				a.alpha.MerchantID().UUID(), id.UUID().String()).Scan(&origin, &state, &units))
+			require.Equal(t, "host", origin)
+			require.Equal(t, "succeeded", state)
+			require.Equal(t, int64(1), units)
+		}
+
+		// The next two staff erasures run immediately within the hourly limit of two.
+		for _, id := range []billing.CustomerID{staffOne, staffTwo} {
+			_, err := support.Customers().Delete(t.Context(), id)
+			require.NoError(t, err)
+			_, state := erasureState(t, a, id)
+			require.Equal(t, "succeeded", state)
+			require.Nil(t, contact(id))
+		}
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldErasures, "", billing.IncidentOpen))
+
+		// A third staff erasure exceeds the hourly limit of two and opens the hold.
+		_, err := support.Customers().Delete(t.Context(), staffThree)
+		require.NoError(t, err)
+		_, state := erasureState(t, a, staffThree)
+		require.Equal(t, "reserved", state)
+		require.NotNil(t, contact(staffThree))
+		require.Equal(t, incidents.HoldErasures, onlyErasureHold(t, a.alpha).Type)
 	})
 }

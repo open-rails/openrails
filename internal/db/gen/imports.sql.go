@@ -451,7 +451,7 @@ func (q *Queries) GetPSPImportSuccessor(ctx context.Context, arg GetPSPImportSuc
 }
 
 const listImportRecordsBySource = `-- name: ListImportRecordsBySource :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of, erased_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND kind = $2::text AND source_id = ANY($3::text[])
 `
 
@@ -496,6 +496,7 @@ func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportR
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -508,7 +509,7 @@ func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportR
 }
 
 const listPSPImportCustomerRecords = `-- name: ListPSPImportCustomerRecords :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of, erased_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
   AND customer_id = ANY($3::uuid[]) AND (facts IS NOT NULL OR data IS NOT NULL)
   AND state NOT IN ('unmatched', 'conflict', 'blocked')
@@ -557,6 +558,7 @@ func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPI
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -645,7 +647,7 @@ func (q *Queries) ListPSPImportLinkedPlans(ctx context.Context, arg ListPSPImpor
 }
 
 const listPSPImportRecordsByIDs = `-- name: ListPSPImportRecordsByIDs :many
-SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at, r.first_active_as_of
+SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at, r.first_active_as_of, r.erased_at
 FROM billing.import_records r
 JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
 WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid
@@ -694,6 +696,7 @@ func (q *Queries) ListPSPImportRecordsByIDs(ctx context.Context, arg ListPSPImpo
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -706,7 +709,7 @@ func (q *Queries) ListPSPImportRecordsByIDs(ctx context.Context, arg ListPSPImpo
 }
 
 const listPSPImportRecordsByKind = `-- name: ListPSPImportRecordsByKind :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of, erased_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = $3::text
   AND id > $4::uuid
 ORDER BY id
@@ -762,6 +765,7 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -774,7 +778,7 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 }
 
 const listPSPImportRecordsPage = `-- name: ListPSPImportRecordsPage :many
-SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at, r.first_active_as_of
+SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at, r.first_active_as_of, r.erased_at
 FROM billing.import_records r
 JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
 WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid
@@ -836,6 +840,7 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -848,7 +853,7 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 }
 
 const listPSPImportUnlandedSubscriptions = `-- name: ListPSPImportUnlandedSubscriptions :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at, first_active_as_of, erased_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription'
   AND state IN ('unmatched', 'linked', 'conflict', 'blocked') AND id > $3::uuid
 ORDER BY id
@@ -904,6 +909,7 @@ func (q *Queries) ListPSPImportUnlandedSubscriptions(ctx context.Context, arg Li
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstActiveAsOf,
+			&i.ErasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1286,7 +1292,9 @@ ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.im
     customer_ref = COALESCE(EXCLUDED.customer_ref, prior.customer_ref),
     subscription_ref = COALESCE(EXCLUDED.subscription_ref, prior.subscription_ref),
     occurred_at = COALESCE(EXCLUDED.occurred_at, prior.occurred_at),
-    facts = COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts, data = COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data, updated_at = now()
+    facts = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.facts, '{}'::jsonb) ELSE COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts END,
+    data = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.data, '{}'::jsonb) ELSE COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data END,
+    updated_at = now()
 `
 
 type MergePSPImportRecordsParams struct {
@@ -1304,6 +1312,8 @@ type MergePSPImportRecordsParams struct {
 
 // Facts a provider states across several reads (a CCBill member's signup,
 // then its end) fill one record: each read's keys replace only their own.
+// Once erasure has scrubbed a record, refs still refresh while facts and data
+// stay scrubbed.
 func (q *Queries) MergePSPImportRecords(ctx context.Context, arg MergePSPImportRecordsParams) error {
 	_, err := q.db.Exec(ctx, mergePSPImportRecords,
 		arg.MerchantID,
@@ -1783,7 +1793,10 @@ FROM unnest($4::text[], $5::text[], $6::text[], $7::text[],
     AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
 JOIN billing.psps p ON p.merchant_id = $1::uuid AND p.id = $3::uuid
 ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, provider_ref = EXCLUDED.provider_ref, customer_ref = EXCLUDED.customer_ref,
-    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at, facts = EXCLUDED.facts, data = EXCLUDED.data, updated_at = now()
+    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at,
+    facts = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.facts, '{}'::jsonb) ELSE EXCLUDED.facts END,
+    data = CASE WHEN prior.erased_at IS NOT NULL THEN COALESCE(prior.data, '{}'::jsonb) ELSE EXCLUDED.data END,
+    updated_at = now()
 `
 
 type UpsertPSPImportRecordsParams struct {
@@ -1801,7 +1814,8 @@ type UpsertPSPImportRecordsParams struct {
 
 // A pull stages each provider object by its PSP and ref: a re-pull refreshes
 // what the provider says and takes the record into this import; links and
-// outcomes are kept.
+// outcomes are kept. Once erasure has scrubbed a record, refs still refresh
+// while facts and data stay scrubbed.
 func (q *Queries) UpsertPSPImportRecords(ctx context.Context, arg UpsertPSPImportRecordsParams) error {
 	_, err := q.db.Exec(ctx, upsertPSPImportRecords,
 		arg.MerchantID,

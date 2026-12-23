@@ -23,6 +23,7 @@ sql:
       - "internal/migrate/postgres/0018_incident_dispatch_and_notices.up.sql"
       - "internal/migrate/postgres/0019_materialize_book_access_projection.up.sql"
       - "internal/migrate/postgres/0020_approve_held_person_action.up.sql"
+      - "internal/migrate/postgres/0021_import_record_erasure.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
