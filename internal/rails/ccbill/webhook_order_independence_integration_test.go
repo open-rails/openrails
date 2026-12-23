@@ -5,6 +5,7 @@ package ccbill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -201,6 +203,94 @@ func TestCCBillOutOfOrderLifecycleEventsParkAndReplay(t *testing.T) {
 		require.Equal(t, models.StatusEnded, sub.Status)
 		require.NotNil(t, sub.EndReason)
 		require.Equal(t, models.EndReasonDunningExhausted, *sub.EndReason)
+		return nil
+	}))
+}
+
+func TestCCBillCancellationOverlapsHistoryRoster(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	start, paidUntil := now.Add(-15*24*time.Hour), now.Add(15*24*time.Hour)
+	database, schema, mid, pspID, prodID, priceID, custID := seedCCBillWebhookFixture(t, "ccbill_cancel_roster", now)
+	ctx, cancel := context.WithTimeout(db.WithPSPID(merchant.WithID(t.Context(), mid), pspID), 15*time.Second)
+	defer cancel()
+	pool := database.DataPool()
+	subID := uuid.New()
+	const storedRef = "998877665544332200"
+	const callbackRef = "0" + storedRef
+	_, err := pool.Exec(ctx, `INSERT INTO billing.subscriptions
+		(merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, rail_state)
+		VALUES ($1, $2, $3, $4, $5, $6, 'ccbill', 'provider', true, $7, 'active', $8, $8, $9, '{"client_subacc":"0001"}')`,
+		mid.UUID(), subID, custID, prodID, priceID, pspID, storedRef, start, paidUntil)
+	require.NoError(t, err)
+
+	// Pause the cancellation's ID rewrite while it holds the subscription lock.
+	_, err = pool.Exec(ctx, fmt.Sprintf(`
+		CREATE FUNCTION %[1]s.pause_respell() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(hashtextextended(NEW.id::text, 0));
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER pause_respell AFTER UPDATE OF rail_subscription_id ON %[1]s.subscriptions
+		FOR EACH ROW WHEN (OLD.rail_subscription_id IS DISTINCT FROM NEW.rail_subscription_id)
+		EXECUTE FUNCTION %[1]s.pause_respell()`, pgx.Identifier{schema}.Sanitize()))
+	require.NoError(t, err)
+	gate, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = gate.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = gate.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", subID.String())
+	require.NoError(t, err)
+	waitForBlocked := func(blocker uint32, query string) uint32 {
+		t.Helper()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var pid uint32
+			err := pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+				WHERE $1::int = ANY(pg_blocking_pids(pid)) AND query ~ $2`, blocker, query).Scan(&pid)
+			if err == nil {
+				return pid
+			}
+			require.ErrorIs(t, err, pgx.ErrNoRows)
+			select {
+			case <-ctx.Done():
+				t.Fatalf("query %q did not block: %v", query, ctx.Err())
+			case <-ticker.C:
+			}
+		}
+	}
+
+	clock := clockwork.NewFakeClockAt(now)
+	repo := subscriptions.NewSubscriptionRepo(database, clock)
+	svc := &CCBillWebhookService{
+		DB: database, Log: database.Log, Clock: clock, SubscriptionRepo: repo,
+		Data: CCBillWebhookEvent{
+			EventType: EventTypeCancellation,
+			EventBody: json.RawMessage(fmt.Sprintf(`{"subscriptionId":%q,"reason":"user","source":"webAdmin"}`, callbackRef)),
+		},
+	}
+	cancellation := make(chan error, 1)
+	go func() {
+		cancellation <- database.RunInMerchantConn(ctx, svc.handleCCBillWebhookDispatch)
+	}()
+	callbackPID := waitForBlocked(gate.Conn().PgConn().PID(), "RespellSubscription")
+
+	roster := make(chan error, 1)
+	go func() {
+		roster <- database.RunInMerchantScope(ctx, mid, "ccbill history", func(ctx context.Context) error {
+			_, err := applyActiveMembers(ctx, database, mid.UUID(), pspID, []ccbillint.CCBillRecord{{
+				SubscriptionID: callbackRef, Subaccount: "0001", Status: "active", StartedAt: start, NextBillingAt: &paidUntil,
+			}}, []string{"0001"}, now)
+			return err
+		})
+	}()
+	// The roster reaches the subscription on the old order and the customer on the fixed order.
+	waitForBlocked(callbackPID, "GetSubscriptionByPSPSubIDForUpdate|LockCustomerForSpend")
+	require.NoError(t, gate.Commit(ctx))
+	require.NoError(t, errors.Join(<-cancellation, <-roster))
+	require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		sub, err := repo.GetByID(ctx, subID)
+		require.NoError(t, err)
+		require.True(t, sub.CancelAtPeriodEnd)
 		return nil
 	}))
 }
