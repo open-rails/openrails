@@ -251,7 +251,7 @@ func RemoteSubscription(rec ccbillint.CCBillRecord) reconcile.RemoteSubscription
 		Email:              strings.TrimSpace(rec.Email),
 		Username:           strings.TrimSpace(rec.Username),
 		PlanID:             rec.Subaccount,
-		NextBillingAt:      rec.NextBillingAt,
+		NextBillingAt:      activeMemberPaidThrough(rec),
 		Raw: reconcile.RawJSON(map[string]any{
 			"source": "ccbill_activemembers",
 			"record": rec,

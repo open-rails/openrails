@@ -1723,7 +1723,6 @@ func activeMemberPaidThrough(rec ccbillint.CCBillRecord) *time.Time {
 
 func activeMemberRemoteSubscription(rec ccbillint.CCBillRecord, now time.Time) reconcile.RemoteSubscription {
 	rs := RemoteSubscription(rec)
-	rs.NextBillingAt = activeMemberPaidThrough(rec)
 	if !rec.StartedAt.IsZero() && !rec.StartedAt.After(now) {
 		started := rec.StartedAt.UTC()
 		rs.StartedAt = &started

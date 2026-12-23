@@ -24,12 +24,13 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 
 	// Create three unused Solana devnet PSPs to test clean deletion, subscription guard,
 	// payment guard, and webhook guard.
-	unused, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+	input := billing.CreatePSPParams{
 		Key:         "sol-unused",
 		Rail:        billing.RailSolana,
 		Environment: billing.EnvironmentDevnet,
 		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryA},
-	})
+	}
+	unused, err := svc.CreatePSP(ctx, alpha, input)
 	require.NoError(t, err)
 	require.True(t, unused.Deletable, "newly created PSP with zero history must report Deletable=true")
 
@@ -96,13 +97,17 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, rowCount, "Postgres billing.psps row must be deleted")
 
-	// Recreating the same PSP key after deletion succeeds cleanly.
-	recreated, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
-		Key:         "sol-unused",
-		Rail:        billing.RailSolana,
-		Environment: billing.EnvironmentDevnet,
-		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryA},
-	})
+	recreated, err := svc.CreatePSP(ctx, alpha, input)
+	require.NoError(t, err)
+	require.True(t, recreated.Deletable)
+	repeated, err := svc.CreatePSP(ctx, alpha, input)
+	require.NoError(t, err)
+	require.Equal(t, recreated.ID, repeated.ID)
+	require.Equal(t, recreated.Revision, repeated.Revision)
+
+	// A second delete and create also have their own admissions.
+	require.NoError(t, svc.DeletePSP(ctx, alpha, recreated.ID))
+	recreated, err = svc.CreatePSP(ctx, alpha, input)
 	require.NoError(t, err)
 	require.True(t, recreated.Deletable)
 
