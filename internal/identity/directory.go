@@ -399,7 +399,7 @@ func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, que
 	if err != nil {
 		return nil, err
 	}
-	var found []Contact
+	var ids []uuid.UUID
 	created := map[uuid.UUID]time.Time{}
 	truncated := false
 	for _, issuer := range searched {
@@ -420,9 +420,19 @@ func (l Live) searchDirectories(ctx context.Context, mid billing.MerchantID, que
 				row, ok := rows[contact.CustomerID]
 				if _, seen := created[contact.CustomerID]; ok && !seen && src.names(row) {
 					created[contact.CustomerID] = row.createdAt
-					found = append(found, contact)
+					ids = append(ids, contact.CustomerID)
 				}
 			}
+		}
+	}
+	contacts, err := l.Contacts(ctx, mid, ids)
+	if err != nil {
+		return nil, err
+	}
+	var found []Contact
+	for _, id := range ids {
+		if contact, ok := contacts[id]; ok && contact.matches(query) {
+			found = append(found, contact)
 		}
 	}
 	found, err = eligible.contacts(ctx, found)

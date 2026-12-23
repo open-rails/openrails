@@ -279,6 +279,38 @@ func TestCustomerDirectory(t *testing.T) {
 			require.Equal(t, second, page.Items[0].ID, "members %t", members)
 		}
 	})
+	t.Run("OR-J07-S36/large-search-matches-the-authoritative-contact", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		const query = "asserted-contact@directory.invalid"
+		var asserted billing.CustomerToken
+		w.command(t, map[string]string{"Op": "customer-token", "Merchant": "alpha", "ID": w.AliceID, "Email": query}, &asserted)
+		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		search := func() []billing.Customer {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{
+				Search: query, PageRequest: billing.PageRequest{Limit: 1},
+			})
+			require.NoError(t, err)
+			return page.Items
+		}
+		found := search()
+		require.Len(t, found, 1)
+		require.Equal(t, alice, found[0].ID)
+
+		var native struct{ Value string }
+		w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": "alpha", "Account": "alice"}, &native)
+		status, raw = w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, search(), "small directory search")
+
+		customers := pgx.Identifier{w.schema, "customers"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+customers+" (merchant_id) SELECT $1::uuid FROM generate_series(1, 5001)", w.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		require.Empty(t, search(), "large directory search")
+	})
 	t.Run("OR-J07-S12/a-customer-tokens-verified-email-is-its-kept-contact-and-its-receipts-address", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, withDirectEmail(t, mail), func(w *world) {
