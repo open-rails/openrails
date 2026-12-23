@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 )
 
 func TestBalanceMovementCrossesAUsagePeriod(t *testing.T) {
@@ -76,4 +77,32 @@ func TestAPostingNetsFallsAndRises(t *testing.T) {
 	spend, credit = small.spent()
 	require.Equal(t, [2]int64{15, 20}, [2]int64{spend, credit})
 	require.Equal(t, int64(-5), spend-credit)
+}
+
+func TestBackfillDetailCoversStatementCutAndAllowances(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cut := start.Add(12 * time.Hour)
+	price := version(0)
+	before := eventstore.UsageEvent{
+		OccurredAt: cut.Add(-time.Minute),
+		Charges:    []eventstore.UsageCharge{{Meter: "work", PriceID: price, Quantity: 100 * u}},
+	}
+	after := eventstore.UsageEvent{
+		OccurredAt: cut,
+		Charges:    []eventstore.UsageCharge{{Meter: "work", PriceID: price, Quantity: 90 * u}},
+	}
+	billed := []gen.ListUsageInvoiceMeteredLinesRow{{
+		Source: ptr("metered:work"), PeriodStartsAt: &start, MeteredQuantity: ptr(int64(10 * u)),
+	}}
+	history := []eventstore.PeriodUsage{{
+		PeriodStartsAt: start, Meter: "work", PriceID: price, Quantity: 100 * u,
+	}}
+	require.True(t, BackfillDetailCovers(start, cut, cut, []eventstore.UsageEvent{before, after}, history, billed),
+		"the allowance leaves only ten of the hundred units billable")
+	require.False(t, BackfillDetailCovers(start, cut, cut, []eventstore.UsageEvent{after}, history, billed),
+		"usage at the cut does not cover earlier billed usage")
+
+	before.Charges[0].Quantity = 10 * u
+	require.False(t, BackfillDetailCovers(start, cut, cut, []eventstore.UsageEvent{before, after}, history, billed),
+		"matching the invoice's net quantity does not establish coverage")
 }

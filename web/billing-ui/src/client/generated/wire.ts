@@ -4637,7 +4637,7 @@ export type UsageBackfillDiff = {
   expected_amount: string
   diff_amount: string
   lines: UsageBackfillDiffLine[]
-  resolution: "adjustment_invoice" | "credit_note" | "none"
+  resolution: "adjustment_invoice" | "credit_note" | "insufficient_detail" | "none"
   credit_note_id?: string
   adjustment_invoice_id?: string
   applied_at?: string
