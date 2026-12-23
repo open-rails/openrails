@@ -11,7 +11,9 @@ import (
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
-// JobHealth reads OpenRails' jobs from its River tables.
+// JobHealth reads OpenRails' jobs from its River tables on the primary pool:
+// river_leader is UNLOGGED, so PostgreSQL standbys reject reads of it during
+// recovery (SQLSTATE 0A000).
 func (r *Runtime) JobHealth(ctx context.Context) (riverjobs.Health, error) {
 	if r == nil || r.DB == nil {
 		return riverjobs.Health{}, fmt.Errorf("job health: runtime not initialized")
@@ -19,7 +21,7 @@ func (r *Runtime) JobHealth(ctx context.Context) (riverjobs.Health, error) {
 	if r.riverClosed.Load() {
 		return riverjobs.Health{}, fmt.Errorf("runtime is closed")
 	}
-	return riverjobs.ReadHealth(ctx, r.DB.ReadPool(), r.riverSchema())
+	return riverjobs.ReadHealth(ctx, r.DB.Pool(), r.riverSchema())
 }
 
 // ListWorkerHealth is each OpenRails job kind in its River tables.
