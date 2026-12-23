@@ -133,7 +133,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		}
 		// Its imported records are found by its email too, before that goes.
 		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer,
-			Emails: emails, RecordIds: action.ImportRecords}); err != nil {
+			Emails: emails, RecordIds: action.ImportRecords, ErasedAt: action.AdmittedAt}); err != nil {
 			return err
 		}
 		// Dated by its arrival, so an older report cannot restore it.
