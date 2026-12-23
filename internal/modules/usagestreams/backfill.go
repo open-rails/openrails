@@ -95,7 +95,7 @@ func optionalIdempotencyKey(key string) (*string, error) {
 	return &key, nil
 }
 
-// prepareBackfill resolves customer keys and currencies, enforces credential
+// prepareBackfill resolves customer keys, enforces credential
 // customer scope BEFORE opening any customer/wallet accounts, and then opens
 // accounts for the remaining valid events.
 func (s Syncer) prepareBackfill(ctx context.Context, merchantID uuid.UUID, events []billing.UsageEvent) (*batch, error) {
@@ -113,9 +113,6 @@ func (s Syncer) prepareBackfill(ctx context.Context, merchantID uuid.UUID, event
 		}
 	}
 	if err := s.customers(ctx, merchantID, b); err != nil {
-		return nil, err
-	}
-	if err := s.currencies(ctx, merchantID, b); err != nil {
 		return nil, err
 	}
 	// Check credential customer scope BEFORE openAccounts so an out-of-scope
@@ -578,6 +575,9 @@ func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 		return end, ok, nil
 	}
 
+	if err := inferUsageCurrencies(ctx, q, merchantID, b, s.Now()); err != nil {
+		return nil, err
+	}
 	run := s.newIntake(ctx, q, tx, merchantID, s.Now(), b, uuid.Nil, EventsFailpointKind)
 	// Deliberately leave run.expiresBefore zero so historical events up to
 	// retention.UsageIngestWindow (35d) are admitted.

@@ -207,3 +207,18 @@ func TestClearResolvedIncidentsPropagatesError(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "clear usage.rating_failed incident")
 }
+
+func TestEventCurrencyWindows(t *testing.T) {
+	cut := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	old, next, override := "USD", "EUR", "GBP"
+	customer := uuid.New()
+	rows := []gen.ListEventTypeCurrenciesRow{
+		{Currency: &old, EffectiveUntil: &cut},
+		{Currency: &next, EffectiveFrom: &cut},
+		{Currency: &override, CustomerID: &customer, EffectiveFrom: &cut, RecordedAt: &cut},
+	}
+	require.Equal(t, []*string{&old}, eventCurrencies(rows, customer, cut.Add(-time.Microsecond), cut))
+	require.Equal(t, []*string{&next}, eventCurrencies(rows, uuid.New(), cut, cut))
+	require.Equal(t, []*string{&next}, eventCurrencies(rows, customer, cut, cut.Add(-time.Microsecond)))
+	require.Equal(t, []*string{&next, &override}, eventCurrencies(rows, customer, cut, cut))
+}
