@@ -1,17 +1,22 @@
 package invoices
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 func TestLineQuantity(t *testing.T) {
@@ -135,4 +140,49 @@ func TestCustomerType(t *testing.T) {
 	} {
 		require.Equal(t, c.want, customerType(c.row), "%+v", c.row)
 	}
+}
+
+func TestFulfilDispatchAndMissingHandler(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	hours := int32(720)
+	instSrc := fulfil.LineSourceInstallment
+	trueupSrc := fulfil.LineSourceTrueup
+
+	lines := []struct {
+		name string
+		line gen.BillingInvoiceLine
+	}{
+		{"access", gen.BillingInvoiceLine{ID: uuid.New()}},
+		{"credit", gen.BillingInvoiceLine{ID: uuid.New(), CreditGrant: []byte(`{"amount":100}`)}},
+		{"installment", gen.BillingInvoiceLine{ID: uuid.New(), Source: &instSrc}},
+		{"trueup", gen.BillingInvoiceLine{ID: uuid.New(), Source: &trueupSrc}},
+		{"recurring", gen.BillingInvoiceLine{ID: uuid.New(), BillingIntervalHours: &hours}},
+	}
+
+	empty := &Service{}
+	inv := &Invoice{Lines: make([]gen.BillingInvoiceLine, 1)}
+	for _, tc := range lines {
+		err := empty.fulfil(context.Background(), nil, inv, tc.line, nil, false, map[uuid.UUID]ledger.ServicePeriod{}, now)
+		require.Error(t, err, "missing handler for %s must fail", tc.name)
+	}
+	require.Error(t, empty.fulfilment.FulfilRenewal(context.Background(), nil, gen.BillingInvoice{}, now))
+
+	// A recurring line with a credit grant invokes recurring before credit and records its service period.
+	svc := &Service{}
+	var order []fulfil.Kind
+	periodEnd := now.Add(30 * 24 * time.Hour)
+	svc.RegisterFulfilment(fulfil.KindRecurring, fulfil.HandlerFunc(func(_ context.Context, _ *db.DB, _ fulfil.Request) (fulfil.Result, error) {
+		order = append(order, fulfil.KindRecurring)
+		return fulfil.Result{Service: &fulfil.ServicePeriod{Starts: now, Ends: periodEnd}}, nil
+	}))
+	svc.RegisterFulfilment(fulfil.KindCredit, fulfil.HandlerFunc(func(_ context.Context, _ *db.DB, _ fulfil.Request) (fulfil.Result, error) {
+		order = append(order, fulfil.KindCredit)
+		return fulfil.Result{}, nil
+	}))
+	recCreditLine := gen.BillingInvoiceLine{ID: uuid.New(), BillingIntervalHours: &hours, CreditGrant: []byte(`{"amount":100}`)}
+	services := map[uuid.UUID]ledger.ServicePeriod{}
+	require.NoError(t, svc.fulfil(context.Background(), nil, inv, recCreditLine, nil, false, services, now))
+	require.Equal(t, []fulfil.Kind{fulfil.KindRecurring, fulfil.KindCredit}, order)
+	require.True(t, services[recCreditLine.ID].Starts.Equal(now))
+	require.True(t, services[recCreditLine.ID].Ends.Equal(periodEnd))
 }

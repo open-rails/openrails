@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -58,7 +59,10 @@ func (h *SubscriptionCollectionHandler) renewalInvoicePaid(ctx context.Context, 
 	case !db.IsNotFound(err):
 		return err
 	}
-	return invoices.RenewalPaid(ctx, d, in.MerchantID, invID, in.ID, paid, transactionID, h.now(), h.Clock, keepCanceled)
+	if h.Invoices == nil {
+		return errors.New("invoice service is not configured")
+	}
+	return h.Invoices.RenewalPaid(ctx, d, in.MerchantID, invID, in.ID, paid, transactionID, h.now(), keepCanceled)
 }
 
 // renewalInvoiceUnpaid returns the collection's renewal invoice to the customer
