@@ -63,7 +63,7 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 		runUsageDue(t, fleet)
 	}
 	january := w.clock.Now()
-	settleUsage(t, a.alpha, newStream(), usageInput(customer, "january", 8))
+	settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), usageInput(customer, "january", 8))
 	bill()
 	first := oneUsageInvoice(t, a, customer)
 	require.Equal(t, money("80 USD"), first.Usage.AmountDue, "no credit paid January")
@@ -75,7 +75,7 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 	require.NoError(t, err)
 	w.clock.Advance(time.Hour)
 	february := w.clock.Now()
-	settleUsage(t, a.alpha, newStream(), usageInput(customer, "february", 8))
+	settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), usageInput(customer, "february", 8))
 	bill()
 	balance(t, a.alpha, customer, amount("20 USD"), 0, amount("20 USD"))
 
@@ -85,7 +85,7 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 	}{{"january-late", january}, {"february-late", february}} {
 		e := usageInput(customer, late.id, 4)
 		e.Timestamp = late.at
-		settleUsage(t, a.alpha, newStream(), e)
+		settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), e)
 	}
 	bill()
 
@@ -135,7 +135,7 @@ func lapsedCreditFalls(t *testing.T) {
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("50 USD"),
 		Source: "critical", SourceID: "lapsing-credit", ExpiresAt: &lapse}})
 	require.NoError(t, err)
-	settleUsage(t, a.alpha, newStream(), usageInput(customer, "january", 8))
+	settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), usageInput(customer, "january", 8))
 	fleet := quietFleet(t, w)
 	toBillDate(w)
 	runUsageDue(t, fleet)
@@ -148,7 +148,7 @@ func lapsedCreditFalls(t *testing.T) {
 	for i, units := range []int64{4, 9} {
 		e := usageInput(customer, fmt.Sprintf("late-%d", i), units)
 		e.Timestamp = january
-		settleUsage(t, a.alpha, newStream(), e)
+		settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), e)
 		billNow(t, w, customer, "USD")
 		w.clock.Advance(time.Hour)
 	}
@@ -173,7 +173,7 @@ func lapsedCreditFalls(t *testing.T) {
 func unitsOnAccountLineEarnsNothing(t *testing.T) {
 	a, customer := fallWorld(t)
 	w := a.world
-	settleUsage(t, a.alpha, newStream(), usageInput(customer, "work", 3))
+	settleUsage(t, a.alpha, streamMintedAt(w.clock.Now()), usageInput(customer, "work", 3))
 	fleet := quietFleet(t, w)
 	toBillDate(w)
 	runUsageDue(t, fleet)
@@ -250,7 +250,7 @@ products:
 	promo(otherOverdraft, "s248-other-overdraft", 100*credit)
 
 	for _, c := range []billing.CustomerID{lapsed, smallerRise, mixed, overdrawn, otherOverdraft} {
-		settleUsage(t, w.alpha, newStream(), computeUse(c, "s248-m1", 8))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(c, "s248-m1", 8))
 	}
 	// Close Month 1 at its end so its issued invoice ends at monthEnd; Month 2's
 	// posting then takes late Month 1 falls and Month 2 rises in one posting.
@@ -267,13 +267,13 @@ products:
 		t.Helper()
 		e := computeUse(c, id, units)
 		e.Timestamp = first.Add(time.Hour)
-		settleUsage(t, w.alpha, newStream(), e)
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), e)
 	}
 
 	// Rise (30) > fall (20), 100% lapsed: full 30 draws from the live grant;
 	// 20 is recorded lapsed.
 	late(lapsed, "s248-lapsed-late", 4)
-	settleUsage(t, w.alpha, newStream(), computeUse(lapsed, "s248-lapsed-rise", 3))
+	settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(lapsed, "s248-lapsed-rise", 3))
 	billNow(t, w, lapsed, walletUnit)
 	walletBalance(t, w.alpha, lapsed, 70*credit, 0, 70*credit)
 	lapsedBack(t, w, lapsed, 20*credit, lapse)
@@ -281,7 +281,7 @@ products:
 	// Rise (10) < fall (20), 100% lapsed: full 10 draws from the live grant;
 	// all 20 is recorded lapsed.
 	late(smallerRise, "s248-smaller-late", 4)
-	settleUsage(t, w.alpha, newStream(), computeUse(smallerRise, "s248-smaller-rise", 1))
+	settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(smallerRise, "s248-smaller-rise", 1))
 	billNow(t, w, smallerRise, walletUnit)
 	walletBalance(t, w.alpha, smallerRise, 90*credit, 0, 90*credit)
 	lapsedBack(t, w, smallerRise, 20*credit, lapse)
@@ -290,7 +290,7 @@ products:
 	// share nets against the rise (10 drawn from the pack's remaining 20), and
 	// the 8 lapsed share is recorded lapsed.
 	late(mixed, "s248-mixed-late", 13)
-	settleUsage(t, w.alpha, newStream(), computeUse(mixed, "s248-mixed-rise", 4))
+	settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(mixed, "s248-mixed-rise", 4))
 	billNow(t, w, mixed, walletUnit)
 	walletBalance(t, w.alpha, mixed, 10*credit, 0, 10*credit)
 	lapsedBack(t, w, mixed, 8*credit, lapse)
@@ -299,14 +299,14 @@ products:
 	// fall and 10 rise in one posting leaves 30 - 7.50 + 10 = 32.50 overdrawn
 	// and records the 12.50 lapsed share.
 	late(overdrawn, "s248-overdrawn-late", 4)
-	settleUsage(t, w.alpha, newStream(), computeUse(overdrawn, "s248-overdrawn-rise", 1))
+	settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(overdrawn, "s248-overdrawn-rise", 1))
 	billNow(t, w, overdrawn, walletUnit)
 	require.Equal(t, decCredits(3250), overdraftIn(t, w.alpha, overdrawn, walletUnit))
 	lapsedBack(t, w, overdrawn, 1250, lapse)
 
 	// Period 1 was 100% lapsed credit; Period 2 overdraws 30 first, then Period
 	// 1 falls by 20. The lapsed credit never reduces Period 2's overdraft.
-	settleUsage(t, w.alpha, newStream(), computeUse(otherOverdraft, "s248-other-m2", 3))
+	settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), computeUse(otherOverdraft, "s248-other-m2", 3))
 	billNow(t, w, otherOverdraft, walletUnit)
 	require.Equal(t, decCredits(30*credit), overdraftIn(t, w.alpha, otherOverdraft, walletUnit))
 	late(otherOverdraft, "s248-other-late", 4)
