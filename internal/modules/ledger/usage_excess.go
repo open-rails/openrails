@@ -400,6 +400,7 @@ func (s *Service) levelHistory(ctx context.Context, q *gen.Queries, merchantID u
 		HeldFrom:             from,
 		SuspendDuringDunning: policy.SuspendDuringDunning,
 		SuspendWhenHeld:      policy.SuspendWhenHeld,
+		Now:                  s.now(),
 	})
 	if err != nil {
 		return nil, err
