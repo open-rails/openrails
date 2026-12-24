@@ -325,7 +325,7 @@ func (q *Queries) FindCoveringErasure(ctx context.Context, arg FindCoveringErasu
 const findPendingDestructiveAction = `-- name: FindPendingDestructiveAction :one
 SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND target=$2::text
- AND actor_issuer=$3::text AND actor_id=$4::text
+ AND kind='configuration_change' AND actor_issuer=$3::text AND actor_id=$4::text
  AND request_digest=$5::text AND state IN ('reserved','started','uncertain')
 ORDER BY admission_sequence LIMIT 1
 `
@@ -479,6 +479,59 @@ func (q *Queries) GetDestructiveActionByKey(ctx context.Context, arg GetDestruct
 	return i, err
 }
 
+const listConfigurationAttempts = `-- name: ListConfigurationAttempts :many
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
+WHERE merchant_id=$1::uuid AND kind='configuration_change'
+ AND ($2::text IS NULL OR target=$2::text)
+ AND state IN ('started','uncertain') AND result IS NOT NULL
+ORDER BY admission_sequence
+`
+
+type ListConfigurationAttemptsParams struct {
+	MerchantID uuid.UUID
+	Target     *string
+}
+
+func (q *Queries) ListConfigurationAttempts(ctx context.Context, arg ListConfigurationAttemptsParams) ([]BillingDestructiveAction, error) {
+	rows, err := q.db.Query(ctx, listConfigurationAttempts, arg.MerchantID, arg.Target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingDestructiveAction
+	for rows.Next() {
+		var i BillingDestructiveAction
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.AdmissionSequence,
+			&i.Kind,
+			&i.Target,
+			&i.ActionKey,
+			&i.RequestDigest,
+			&i.Origin,
+			&i.ActorIssuer,
+			&i.ActorID,
+			&i.ActorKey,
+			&i.Credential,
+			&i.Units,
+			&i.AdmittedAt,
+			&i.State,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.Result,
+			&i.ImportRecordIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listErasureQueue = `-- name: ListErasureQueue :many
 SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND kind='erase_contact'
@@ -589,6 +642,26 @@ SELECT pg_advisory_xact_lock(hashtextextended('openrails:erasure-admissions:' ||
 func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockErasureAdmissions, merchantID)
 	return err
+}
+
+const rememberConfigurationAttempt = `-- name: RememberConfigurationAttempt :execrows
+UPDATE billing.destructive_actions SET result=$1::text
+WHERE merchant_id=$2::uuid AND id=$3::uuid
+ AND kind='configuration_change' AND state='started'
+`
+
+type RememberConfigurationAttemptParams struct {
+	Result     *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RememberConfigurationAttempt(ctx context.Context, arg RememberConfigurationAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rememberConfigurationAttempt, arg.Result, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startDestructiveAction = `-- name: StartDestructiveAction :one

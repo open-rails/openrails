@@ -69,16 +69,6 @@ func (c *ControlPlane) MerchantHasMembers(ctx context.Context, group string) (bo
 	return len(page.Items) > 0, nil
 }
 
-// SetMerchantDisplayName sets an active merchant's display name; an empty name
-// is a no-op.
-func (c *ControlPlane) SetMerchantDisplayName(ctx context.Context, id billing.MerchantID, displayName string) error {
-	directory, err := c.directory()
-	if err != nil {
-		return err
-	}
-	return directory.SetDisplayName(ctx, id, displayName)
-}
-
 // ListUserMerchants returns the live merchants userID holds a role in,
 // ordered by name, with the user's role there and what it grants: a declared
 // role's from AuthKit's catalog, a custom role's from its merchant's group.

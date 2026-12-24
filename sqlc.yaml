@@ -28,6 +28,8 @@ sql:
       - "internal/migrate/postgres/0023_stage_open_usage_backfills.up.sql"
       - "internal/migrate/postgres/0024_incident_notice_audience.up.sql"
       - "internal/migrate/postgres/0025_psp_deletions.up.sql"
+      - "internal/migrate/postgres/0026_configuration_unresolved.up.sql"
+      - "internal/migrate/postgres/0027_merchant_provision_claim.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

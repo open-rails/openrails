@@ -53,8 +53,9 @@ type ProvisionMerchantParams struct {
 	Slug string
 	// Environment is the book environment: live (default) or test.
 	Environment MerchantEnvironment
-	// DisplayName, when set, becomes the merchant's display name: an
-	// existing one's only for the operator (no OwnerUserID).
+	// DisplayName, when set, names the books created by the claim. An operator
+	// (no OwnerUserID) can name existing books, and the original owner can
+	// finish an interrupted claim by retrying the same request.
 	DisplayName string
 	// OwnerUserID becomes the new merchant group's owner, only when this call
 	// creates the merchant; an existing merchant's roles are never touched. A

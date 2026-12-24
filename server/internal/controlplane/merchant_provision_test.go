@@ -22,6 +22,7 @@ type fakeProvisionStore struct {
 	displayWritable    bool
 	lockCalls          int
 	memberLookupCalls  int
+	claimCalls         int
 	createErrOnce      map[string]error
 	raceWinnerOnCreate map[string]*merchants.Merchant
 }
@@ -86,6 +87,11 @@ func (f *fakeProvisionStore) GetBySlugAndEnvironment(_ context.Context, slug str
 		}
 	}
 	return nil, billing.ErrMerchantNotFound
+}
+
+func (f *fakeProvisionStore) Claim(ctx context.Context, slug string, env billing.MerchantEnvironment, ownerUserID, _ string) (*merchants.Merchant, error) {
+	f.claimCalls++
+	return f.Create(ctx, slug, env, ownerUserID, nil)
 }
 
 func (f *fakeProvisionStore) Create(_ context.Context, slug string, env billing.MerchantEnvironment, ownerUserID string, extraMembers []iam.GroupMember) (*merchants.Merchant, error) {
@@ -204,7 +210,7 @@ func TestProvisionMerchantAutoPairsTestBookAndIsIdempotent(t *testing.T) {
 	store := newFakeProvisionStore()
 
 	// 1. Provisioning a live merchant creates both live and test books paired to each other.
-	live, created, err := provisionMerchantIn(ctx, store, "acme-shop", billing.MerchantEnvironmentLive, "user-alice")
+	live, created, err := provisionMerchantIn(ctx, store, "acme-shop", billing.MerchantEnvironmentLive, "user-alice", "")
 	if err != nil {
 		t.Fatalf("first provision failed: %v", err)
 	}
@@ -236,10 +242,13 @@ func TestProvisionMerchantAutoPairsTestBookAndIsIdempotent(t *testing.T) {
 		t.Fatalf("test group members = %+v, want user-alice as owner", testMembers)
 	}
 
-	// 2. Calling ProvisionMerchantIn again is idempotent and creates nothing new.
-	replay, createdAgain, err := provisionMerchantIn(ctx, store, "acme-shop", billing.MerchantEnvironmentLive, "user-bob")
+	// An existing claim skips creation admission.
+	replay, createdAgain, err := provisionMerchantIn(ctx, store, "acme-shop", billing.MerchantEnvironmentLive, "user-bob", "")
 	if err != nil {
 		t.Fatalf("replay provision failed: %v", err)
+	}
+	if store.claimCalls != 1 {
+		t.Fatalf("creation claims = %d, want 1", store.claimCalls)
 	}
 	if createdAgain {
 		t.Fatalf("expected created=false on replay")
@@ -281,7 +290,7 @@ func TestProvisionMerchantExistingUnpairedLiveMirrorsActualOwnerNotCaller(t *tes
 	)
 
 	// A different user calls ProvisionMerchant on the existing slug: must NOT become owner of the test book.
-	got, created, err := provisionMerchantIn(ctx, store, "legacy-shop", billing.MerchantEnvironmentLive, "user-attacker")
+	got, created, err := provisionMerchantIn(ctx, store, "legacy-shop", billing.MerchantEnvironmentLive, "user-attacker", "")
 	if err != nil {
 		t.Fatalf("provision existing unpaired live failed: %v", err)
 	}
@@ -312,7 +321,7 @@ func TestProvisionMerchantTestEnvironmentDoesNotCreateLiveBook(t *testing.T) {
 	ctx := context.Background()
 	store := newFakeProvisionStore()
 
-	testOnly, created, err := provisionMerchantIn(ctx, store, "sandbox-only", billing.MerchantEnvironmentTest, "user-alice")
+	testOnly, created, err := provisionMerchantIn(ctx, store, "sandbox-only", billing.MerchantEnvironmentTest, "user-alice", "")
 	if err != nil {
 		t.Fatalf("provision test-only failed: %v", err)
 	}
@@ -531,7 +540,7 @@ func TestProvisionMerchantRefusesConflictingPairedTestBookBeforeCreatingLiveBook
 		PermissionGroupID: "grp-wedged-test",
 	})
 
-	_, created, err := provisionMerchantIn(ctx, store, "wedged-shop", billing.MerchantEnvironmentLive, "user-alice")
+	_, created, err := provisionMerchantIn(ctx, store, "wedged-shop", billing.MerchantEnvironmentLive, "user-alice", "")
 	if !errors.Is(err, billing.ErrConflict) {
 		t.Fatalf("expected billing.ErrConflict, got err=%v created=%v", err, created)
 	}
