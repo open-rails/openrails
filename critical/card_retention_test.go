@@ -626,6 +626,27 @@ func TestCardRetention(t *testing.T) {
 
 		rt := internalengine.Graph(a.engine).Runtime
 
+		// A stale inventory with the true row count is refused before any
+		// platform credential erasure is queued.
+		stale, err := rt.Merchants.TakePurgeInventory(t.Context(), mid)
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" (merchant_id, id, key) VALUES ($1, $2, 'after-inventory')",
+			mid.UUID(), uuid.New())
+		require.NoError(t, err)
+		_, err = rt.Merchants.Purge(t.Context(), mid, billing.PurgeMerchantParams{
+			InventoryID:   stale.ID,
+			ExpectRows:    stale.TotalRows + 1,
+			ConfirmPhrase: stale.ConfirmPhrase,
+			Actor:         "critical operator",
+		})
+		var staleErr *merchants.ErrPurgeInventoryStale
+		require.ErrorAs(t, err, &staleErr)
+		var erasures int
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete'",
+			mid.UUID()).Scan(&erasures))
+		require.Zero(t, erasures, "a stale inventory queues no erasure")
+
 		// First purge attempt must refuse until platform-held credentials are erased,
 		// while queueing durable erasure for the platform card.
 		inv, err := rt.Merchants.TakePurgeInventory(t.Context(), mid)

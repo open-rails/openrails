@@ -82,7 +82,9 @@ func (f *fakeShippingProviderSource) PutShippingProvider(_ context.Context, _ bi
 	f.docs[key] = next
 	return next, nil
 }
-func (f *fakeShippingProviderSource) Delete(context.Context, billing.MerchantID) error { return nil }
+func (f *fakeShippingProviderSource) Delete(context.Context, billing.MerchantID, []string) error {
+	return nil
+}
 
 func registerTestShippingDescriptor() {
 	shippingproviders.RegisterDescriptor(shippingproviders.Descriptor{
@@ -103,18 +105,6 @@ func registerTestShippingDescriptor() {
 			return nil
 		},
 	})
-}
-
-func TestDocumentNamesIncludesShippingProviders(t *testing.T) {
-	set := merchantdocs.Set{
-		HasMerchant: true,
-		ShippingProviders: map[string]merchantdocs.Doc[merchantdocs.ShippingProvider]{
-			"primary": {Revision: 1},
-			"backup":  {Revision: 2},
-		},
-	}
-	names := documentNames(set)
-	require.Equal(t, []string{"merchant", "shipping_providers/backup", "shipping_providers/primary"}, names)
 }
 
 func TestSetShippingProviderValidationProjectionAndDocs(t *testing.T) {
