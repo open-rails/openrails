@@ -498,12 +498,12 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				return err
 			}
 		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
-			canceled, member := rowMemberCancel(row)
-			if !reconcile.EndedUnknown(sub) || !member {
+			end := rowEnd(row)
+			if !reconcile.EndedUnknown(sub) || end.Reason != models.EndReasonUser {
 				continue
 			}
-			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)
-			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.EndReasonUser, &canceled, note, now); err != nil {
+			note := "CCBill's DataLink lists the member's cancel on " + end.CanceledAt.Format(time.DateOnly)
+			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.EndReasonUser, end.CanceledAt, note, now); err != nil {
 				return err
 			}
 		}

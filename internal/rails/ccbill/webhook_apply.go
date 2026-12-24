@@ -96,7 +96,6 @@ type ccbillCancelMirrorParams struct {
 	DedupeKey         string
 	Source            string
 	EndReason         models.EndReason
-	MirrorEndReason   string
 	Immediate         bool
 	CancelReason      string
 	IncludeReasonKey  bool
@@ -173,10 +172,6 @@ func (s *CCBillWebhookService) cancelAndMirrorSubscription(ctx context.Context, 
 	if mirrorCanceledAt == nil {
 		mirrorCanceledAt = &p.Now
 	}
-	mirrorEndReason := p.MirrorEndReason
-	if mirrorEndReason == "" {
-		mirrorEndReason = endReasonStr
-	}
 	var paidThrough *time.Time
 	if outcome.After.CancelAtPeriodEnd {
 		paidThrough = outcome.After.CurrentPeriodEndsAt
@@ -186,7 +181,7 @@ func (s *CCBillWebhookService) cancelAndMirrorSubscription(ctx context.Context, 
 		Status:             reconcile.SubscriptionStatusCanceled,
 		RawStatus:          p.RawStatus,
 		CanceledAt:         mirrorCanceledAt,
-		EndReason:          mirrorEndReason,
+		EndReason:          endReasonStr,
 		NextBillingAt:      paidThrough,
 	}, reprojectNow)
 	return outcome, nil

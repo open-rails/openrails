@@ -568,15 +568,9 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
-		cancelReason := models.EndReasonUnknown
-		immediate := false
-		switch {
-		case failed:
-			cancelReason = models.EndReasonDunningExhausted
-			immediate = true
-		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
-			cancelReason = models.EndReasonUser
-		}
+		facts := endFacts{CanceledOn: &canceled, FailedRebill: failed, PaidThrough: sub.CurrentPeriodEndsAt}
+		end := decideEnd(facts)
+		cancelReason, immediate := end.Reason, end.Immediate
 		needsPostCancelRefundCheck := false
 		if dated {
 			newerCharge, disputed, err := s.ccbillNewerThan(ctx, d, sub, canceled)
@@ -595,7 +589,8 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 					t := sub.CurrentPeriodStartsAt.UTC()
 					previousPeriodEnd = &t
 				}
-				if !failed && previousPeriodEnd != nil && ccbillDay(canceled).Before(ccbillDay(*previousPeriodEnd)) {
+				facts.PaidThrough = previousPeriodEnd
+				if decideEnd(facts).Reason == models.EndReasonUser {
 					// The member canceled before the period boundary of a renewal
 					// that landed first: apply the member cancel and raise refund
 					// review for the post-cancel charge so Renewal->Cancel
@@ -762,9 +757,7 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 			Now:               now,
 			DedupeKey:         "ccbill_expiration:" + s.stableDedupeEventKey(),
 			Source:            "provider",
-			EndReason:         models.EndReasonUnknown,
-			MirrorEndReason:   string(models.EndReasonDunningExhausted),
-			Immediate:         false,
+			EndReason:         decideEnd(endFacts{Ended: true, PaidThrough: sub.CurrentPeriodEndsAt}).Reason,
 			RawStatus:         string(EventTypeExpiration),
 			EndedNoticeReason: subscriptions.SubscriptionEndReasonAccessEnded,
 		})

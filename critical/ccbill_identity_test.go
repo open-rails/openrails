@@ -1085,6 +1085,20 @@ func TestCCBillIdentity(t *testing.T) {
 		}
 	})
 
+	t.Run("OR-J38-S176/a-ccbill-expiration-mirrors-the-unknown-end-it-records", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", now.Add(-25*time.Hour)))
+		status, body := ccbillNotice(t, a, "Expiration", map[string]any{"subscriptionId": ccbillProvider, "timestamp": now.Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body)
+		sub := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, billing.SubscriptionEnded, sub.Status)
+		require.Equal(t, "unknown", string(*sub.EndReason), "an expiry names no cause")
+		require.Equal(t, "unknown", ccbillMirroredEndReason(t, a.world), "the provider's schedule says what the subscription says")
+	})
+
 	t.Run("OR-J38-S39/provider-refresh-respells-and-records-the-rebill", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
@@ -1581,4 +1595,15 @@ func dataLinkFeedFor(t *testing.T, sub, txn string, rebill time.Time) *httptest.
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// ccbillMirroredEndReason is the end reason alpha's one CCBill schedule
+// mirrors.
+func ccbillMirroredEndReason(t *testing.T, w *world) string {
+	t.Helper()
+	var reason *string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT end_reason FROM "+pgx.Identifier{w.schema, "provider_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND rail = 'ccbill'",
+		w.alpha.MerchantID().UUID()).Scan(&reason))
+	require.NotNil(t, reason)
+	return *reason
 }
