@@ -63,11 +63,12 @@ func (s *Service) loadCached(ctx context.Context, id billing.MerchantID) (joined
 	if pspRows, custodianRows, ok := s.cache.getIdentities(id); ok {
 		return s.assembleJoined(id, set, pspRows, custodianRows), nil
 	}
+	seen := s.cache.generationOf(id)
 	pspRows, custodianRows, err := s.fetchIdentityRows(ctx, id)
 	if err != nil {
 		return joined{}, err
 	}
-	s.cache.setIdentities(id, pspRows, custodianRows)
+	s.cache.setIdentities(id, pspRows, custodianRows, seen)
 	return s.assembleJoined(id, set, pspRows, custodianRows), nil
 }
 
