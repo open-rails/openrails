@@ -127,7 +127,13 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if current.State == string(destructive.StateSucceeded) {
 			return nil
 		}
+		if _, err := q.LockUsageBackfillPreviewCreationForErasure(ctx, action.MerchantID); err != nil {
+			return err
+		}
 		// Confirmation locks its backfill job before taking the customer lock.
+		if err := q.LockPendingUsageBackfillOpenEvents(ctx, action.MerchantID); err != nil {
+			return err
+		}
 		if err := q.EraseUsageBackfillPreviewRefusalDetails(ctx, action.MerchantID); err != nil {
 			return err
 		}
@@ -164,6 +170,9 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 			return err
 		}
 		if err := q.EraseCustomerUsageRatingFailures(ctx, gen.EraseCustomerUsageRatingFailuresParams{MerchantID: action.MerchantID, CustomerID: customer, CustomerKey: customerKey}); err != nil {
+			return err
+		}
+		if err := q.DropErasedCustomerBackfillOpenEvents(ctx, gen.DropErasedCustomerBackfillOpenEventsParams{MerchantID: action.MerchantID, CustomerID: customer, CustomerKey: customerKey}); err != nil {
 			return err
 		}
 		if err := q.DeleteCustomerSessionsForCustomer(ctx, gen.DeleteCustomerSessionsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {

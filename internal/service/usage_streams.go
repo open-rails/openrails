@@ -104,9 +104,8 @@ func (s *Service) GetUsageBackfill(ctx context.Context, id billing.UsageBackfill
 	return s.usageSyncer(nil).GetBackfill(ctx, id)
 }
 
-// ApplyUsageBackfill confirms a pending_confirmation closed-period backfill
-// after verifying its diff digest, idempotently emitting GAAP credit notes or
-// finalized adjustment invoices and committing staged events to ClickHouse.
+// ApplyUsageBackfill verifies the preview digest, admits staged open events,
+// and applies eligible closed-period diffs.
 func (s *Service) ApplyUsageBackfill(ctx context.Context, idempotencyKey string, id billing.UsageBackfillID, params billing.ApplyUsageBackfillParams, allows func(billing.CustomerID) bool) (*billing.UsageBackfill, bool, error) {
 	key, err := RequireIdempotencyKey(idempotencyKey)
 	if err != nil {
@@ -120,8 +119,8 @@ func (s *Service) ApplyUsageBackfill(ctx context.Context, idempotencyKey string,
 	return s.usageSyncer(allows).ApplyBackfill(ctx, key, id, params)
 }
 
-// DiscardUsageBackfill explicitly discards a pending_confirmation closed-period
-// backfill without touching ClickHouse or issuing invoices/credit notes.
+// DiscardUsageBackfill discards a pending_confirmation backfill preview
+// without storing usage or changing invoices.
 func (s *Service) DiscardUsageBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.DiscardUsageBackfillParams) (*billing.UsageBackfill, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
