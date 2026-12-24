@@ -1,7 +1,8 @@
-package invoices
+package ledger
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,16 +12,28 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
+
+// CreditFulfilmentHandler delivers a paid invoice line's frozen service-credit
+// promise inside the settlement transaction.
+func CreditFulfilmentHandler() fulfil.Handler {
+	return fulfil.HandlerFunc(func(ctx context.Context, d *db.DB, req fulfil.Request) (fulfil.Result, error) {
+		if req.Charge == nil {
+			return fulfil.Result{}, errors.New("a credit line needs its charge")
+		}
+		return fulfil.Result{}, fundCreditLine(ctx, d, req.Line, req.Charge.PaymentID, req.Now, req.Clock)
+	})
+}
 
 // purchasedCreditParams contains the accepted payment's immutable benefit and
 // cash funding. Expiry is frozen by the purchase, never recomputed on replay.
@@ -37,6 +50,18 @@ type purchasedCreditParams struct {
 	Description   string
 }
 
+// creditOf reads a line's frozen credit benefit.
+func creditOf(l gen.BillingInvoiceLine) (*models.CreditGrantSnapshot, error) {
+	if len(l.CreditGrant) == 0 || string(l.CreditGrant) == "null" {
+		return nil, nil
+	}
+	var out models.CreditGrantSnapshot
+	if err := json.Unmarshal(l.CreditGrant, &out); err != nil {
+		return nil, err
+	}
+	return &out, out.Validate()
+}
+
 // fundCreditLine delivers the invoice's frozen service-credit promise. Money paid
 // is the line's amount, independently of the credit granted. The caller owns
 // the settlement transaction, so payment, grant and renewal advance together.
@@ -48,7 +73,7 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	if err := credit.Validate(); err != nil {
 		return err
 	}
-	quantity := int64(seats(line.Quantity))
+	quantity := int64(fulfil.Seats(line.Quantity))
 	if quantity <= 0 || credit.Amount > math.MaxInt64/quantity {
 		return fmt.Errorf("invoice credit amount overflows")
 	}
@@ -95,7 +120,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 	var result uuid.UUID
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		book := ledger.NewBook(q, mid.UUID(), now)
+		book := NewBook(q, mid.UUID(), now)
 		// A unit's first grant takes the units lock before the customer's.
 		if _, err := book.UnitScale(ctx, p.Currency); err != nil {
 			return err
@@ -135,15 +160,15 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
 		// A recurring price's line delivers its cycle's credit.
-		funding := ledger.Purchase
+		funding := Purchase
 		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
-			funding = ledger.Recurring
+			funding = Recurring
 		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description
 		}
-		grant, err := book.Issue(ctx, ledger.Issue{
+		grant, err := book.Issue(ctx, Issue{
 			Customer: p.CustomerID.UUID(), Currency: p.Currency, Amount: p.Amount, Funding: funding,
 			PaidAmount: p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
@@ -170,7 +195,7 @@ func sameCreditExpiry(a, b *time.Time) bool {
 // the currency and what the balance has not taken of it: pending usage and
 // running charges' accrual.
 func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, currency string, now func() time.Time) (int64, int64, error) {
-	book := ledger.NewBook(q, mid, now)
+	book := NewBook(q, mid, now)
 	if err := book.LockCustomer(ctx, customer); err != nil {
 		return 0, 0, err
 	}
@@ -178,7 +203,7 @@ func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid
 	if err != nil || !found {
 		return 0, 0, err
 	}
-	unposted, err := ledger.ReadUnposted(ctx, q, ledger.Ledger(q), mid, customer, currency, now(), nil)
+	unposted, err := ReadUnposted(ctx, q, Ledger(q), mid, customer, currency, now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}

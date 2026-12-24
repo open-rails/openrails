@@ -33,6 +33,7 @@ import (
 	modcatalog "github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -176,6 +177,10 @@ func TestPrepaidFiatCreditDrawdownRenewalsCheckoutsUpgradesAndFirewall(t *testin
 	paySvc := payments.NewPaymentService(database, clk)
 	lc := subscriptions.NewSubscriptionLifecycleService(database, prodSvc, priceSvc, entSvc, paySvc, clk)
 	invSvc := invoices.New(database, lc, clk)
+	invSvc.RegisterFulfilment(fulfil.KindAccess, entitlements.AccessFulfilmentHandler())
+	invSvc.RegisterFulfilment(fulfil.KindCredit, ledger.CreditFulfilmentHandler())
+	invSvc.RegisterFulfilment(fulfil.KindRecurring, subscriptions.RecurringFulfilmentHandler(lc))
+	invSvc.RegisterRenewalFulfilment(entitlements.RenewalFulfilmentHandler())
 	sessSvc, collector := New(Deps{
 		DB:            database,
 		Config:        &cfg,
