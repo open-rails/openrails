@@ -64,7 +64,8 @@ SET status = 'succeeded', result = sqlc.narg(result)::jsonb,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND operation = sqlc.arg(operation)::text
   AND idempotency_key = sqlc.arg(idempotency_key)::text
-  AND status = 'processing' AND token = sqlc.arg(token)::uuid;
+  AND status = 'processing' AND token = sqlc.arg(token)::uuid
+  AND (NOT sqlc.arg(require_live_lease)::boolean OR lease_expires_at > statement_timestamp());
 
 -- name: FailIdempotencyKey :execrows
 UPDATE billing.idempotency_keys

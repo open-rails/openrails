@@ -70,15 +70,17 @@ WHERE merchant_id = $3::uuid
   AND operation = $4::text
   AND idempotency_key = $5::text
   AND status = 'processing' AND token = $6::uuid
+  AND (NOT $7::boolean OR lease_expires_at > statement_timestamp())
 `
 
 type CompleteIdempotencyKeyParams struct {
-	Result         []byte
-	TtlSeconds     float64
-	MerchantID     uuid.UUID
-	Operation      string
-	IdempotencyKey string
-	Token          uuid.UUID
+	Result           []byte
+	TtlSeconds       float64
+	MerchantID       uuid.UUID
+	Operation        string
+	IdempotencyKey   string
+	Token            uuid.UUID
+	RequireLiveLease bool
 }
 
 func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempotencyKeyParams) (int64, error) {
@@ -89,6 +91,7 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 		arg.Operation,
 		arg.IdempotencyKey,
 		arg.Token,
+		arg.RequireLiveLease,
 	)
 	if err != nil {
 		return 0, err
