@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
@@ -47,7 +46,7 @@ func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Applica
 	if err := document.Validate(); err != nil {
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
 	}
-	return s.applyCatalog(ctx, document, "")
+	return s.applyCatalog(ctx, document, "", nil, "")
 }
 
 // ApplyCatalogWithKey applies a catalog document under idempotencyKey when
@@ -88,33 +87,29 @@ func (s *Service) ApplyCatalogWithKey(ctx context.Context, idempotencyKey string
 		if first.Digest != digest {
 			return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key was first sent with another catalog document")
 		}
+		if len(first.Receipt.Failed) > 0 {
+			return first.Receipt, &CatalogApplyError{Receipt: first.Receipt}
+		}
 		return first.Receipt, nil
 	}
 	work, stop := claim.Hold(ctx)
-	receipt, err := s.ApplyCatalog(db.WithCommitGuard(work, claim.InTx), document)
+	receipt, err := s.applyCatalog(work, document, "", claim, digest)
 	stop()
-	if err != nil {
+	var failed *CatalogApplyError
+	if err != nil && !errors.As(err, &failed) {
 		_ = claim.Fail(ctx, err)
-		return receipt, err
 	}
-	stored, err := json.Marshal(catalogApplyReplay{Digest: digest, Receipt: receipt})
-	if err == nil {
-		err = claim.Complete(ctx, stored)
-	}
-	if err != nil && !errors.Is(err, idempotency.ErrClaimLost) {
-		return nil, fmt.Errorf("settle idempotency key: %w", err)
-	}
-	return receipt, nil
+	return receipt, err
 }
 
 // ApplyOperatorCatalog applies a catalog file for trusted operator tooling,
 // which carries no verified identity. Its substantive changes are admitted on
 // the merchant's autonomous budget.
 func (s *Service) ApplyOperatorCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
-	return s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, "operator_catalog")
+	return s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, "operator_catalog", nil, "")
 }
 
-func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Application, origin string) (*billing.CatalogApplicationReceipt, error) {
+func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Application, origin string, claim *idempotency.Claim, requestDigest string) (*billing.CatalogApplicationReceipt, error) {
 	if err := params.Validate(); err != nil {
 		return nil, apperr.Invalidf("%s", err)
 	}
@@ -188,7 +183,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			return nil, err
 		}
 		receipt, err := catalogCommandOnce(ctx, &applier, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
-			return s.commitCatalogApplication(ctx, id, params, prepared, scales)
+			return s.commitCatalogApplication(ctx, id, params, prepared, scales, claim, requestDigest)
 		})
 		if errors.Is(err, errCatalogSnapshotMoved) {
 			if attempt == maxCatalogSnapshotAttempts {
@@ -211,7 +206,7 @@ const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
 // locked snapshot, each object in a savepoint of its own.
-func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation, scales map[string]int) (*billing.CatalogApplicationReceipt, error) {
+func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation, scales map[string]int, claim *idempotency.Claim, requestDigest string) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
@@ -310,6 +305,15 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		}
 		if err := q.SetCatalogBatchMerchant(ctx, ""); err != nil {
 			return nil, err
+		}
+		if claim != nil {
+			stored, err := json.Marshal(catalogApplyReplay{Digest: requestDigest, Receipt: receipt})
+			if err != nil {
+				return nil, err
+			}
+			if err := claim.CompleteInTx(ctx, scoped.catalogDatabase().Tx(), stored); err != nil {
+				return nil, fmt.Errorf("settle idempotency key: %w", err)
+			}
 		}
 		return receipt, nil
 	})

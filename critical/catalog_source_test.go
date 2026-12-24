@@ -727,11 +727,14 @@ products:
     provider_prices:
       legacy: {psp: nowhere, price_id: price_legacy}
 `)
-		receipt, err := a.alphaRemote.Catalog().Apply(ctx, document)
-		failure := requireCode(t, err, billing.CodeCatalogApplyFailed)
-		require.Equal(t, http.StatusUnprocessableEntity, failure.Status)
+		headers := map[string]string{"Idempotency-Key": "partial-catalog"}
+		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		var first struct{ Error billing.ErrorDetails }
+		require.NoError(t, json.Unmarshal(raw, &first))
+		require.Equal(t, billing.CodeCatalogApplyFailed, first.Error.Code)
+		receipt := first.Error.CatalogReceipt
 		require.NotNil(t, receipt, "the receipt comes with the error")
-		same(t, receipt, failure.CatalogReceipt)
 		require.ElementsMatch(t, []string{"price monthly of plus", "price legacy of coins"}, failed(receipt))
 		for _, f := range receipt.Failed {
 			require.NotEmpty(t, f.Message)
@@ -741,16 +744,18 @@ products:
 		require.Empty(t, collect(t, a.alphaRemote.Catalog().ListPrices(ctx, billing.PriceListParams{ProductKey: "plus"})))
 		require.Empty(t, collect(t, a.alphaRemote.Catalog().ListPrices(ctx, billing.PriceListParams{ProductKey: "coins"})))
 
-		// Over HTTP: a 422 whose error carries the receipt. What applied stays
-		// applied; what failed fails again.
-		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document)
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-		var envelope struct{ Error billing.ErrorDetails }
-		require.NoError(t, json.Unmarshal(raw, &envelope))
-		require.Equal(t, billing.CodeCatalogApplyFailed, envelope.Error.Code)
-		require.NotNil(t, envelope.Error.CatalogReceipt, string(raw))
-		require.Empty(t, envelope.Error.CatalogReceipt.Changes)
-		require.ElementsMatch(t, []string{"price monthly of plus", "price legacy of coins"}, failed(envelope.Error.CatalogReceipt))
+		var replay struct{ Error billing.ErrorDetails }
+		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Equal(t, billing.CodeCatalogApplyFailed, replay.Error.Code)
+		same(t, receipt, replay.Error.CatalogReceipt)
+
+		again, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		failure := requireCode(t, err, billing.CodeCatalogApplyFailed)
+		same(t, again, failure.CatalogReceipt)
+		require.Empty(t, again.Changes)
+		require.ElementsMatch(t, []string{"price monthly of plus", "price legacy of coins"}, failed(again))
 
 		// Fixed, the file applies whole.
 		fixed, err := a.alphaRemote.Catalog().Apply(ctx, catalogFile(t, `schema_version: 1
