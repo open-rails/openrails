@@ -201,9 +201,7 @@ func ccbillSignup(row ccbillint.DataLinkExportRow) rails.ImportRecord {
 
 // ccbillEnd fills a member's record from a cancellation or an expiry: its
 // paid time ends on the expire date, and a cancel date dates the decision.
-// The cancel is the member's only when CCBill dates it before the expire
-// date (a failed rebill's cancel falls on it); otherwise the reason stays
-// unknown. False for a row that dates no expiry.
+// Its reason is decideEnd's. False for a row that dates no expiry.
 func ccbillEnd(row ccbillint.DataLinkExportRow) (rails.ImportRecord, bool) {
 	expires, ok := ccbillDate(row.ExpireDate())
 	if !ok {
@@ -216,9 +214,9 @@ func ccbillEnd(row ccbillint.DataLinkExportRow) (rails.ImportRecord, bool) {
 	}
 	if canceled, ok := ccbillDate(row.CancelDate()); ok {
 		data["canceled_at"] = canceled
-		if canceled.UTC().Truncate(24 * time.Hour).Before(expires.UTC().Truncate(24 * time.Hour)) {
-			data["end_kind"] = "user_canceled"
-		}
+	}
+	if rowEnd(row).Reason == models.EndReasonUser {
+		data["end_kind"] = "user_canceled"
 	}
 	f := rails.ImportFacts{}
 	f.Add(pspimport.FactSubscriptionRef, row.SubscriptionID())
