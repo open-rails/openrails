@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -37,9 +38,9 @@ import (
 
 const (
 	// LineSourceInstallment marks an invoice line billing one prepaid commit tranche.
-	LineSourceInstallment = "commit_installment"
+	LineSourceInstallment = fulfil.LineSourceInstallment
 	// LineSourceTrueup marks an invoice line billing a postpaid MARC shortfall.
-	LineSourceTrueup = "commit_trueup"
+	LineSourceTrueup = fulfil.LineSourceTrueup
 
 	// MaxInstallments bounds the number of tranches in one commit schedule.
 	MaxInstallments = 120
