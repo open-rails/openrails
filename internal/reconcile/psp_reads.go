@@ -1406,8 +1406,11 @@ func (v *Verifier) settleOneBatchRead(ctx context.Context, lc *subscriptions.Sub
 	}
 	willDecide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
 	if read.Err == nil && !willDecide {
-		if mErr := MirrorSubscriptionRead(ctx, v.DB, sub, read, st.now, ObservationSourceProbe); mErr != nil {
-			v.Log.WarnContext(ctx, "psp reads: mirroring provider schedule failed", "subscription_id", sub.ID, "psp_id", st.psp, logx.Err(mErr))
+		// The mirror is written before anything marks the read: a read that
+		// could not mirror waits on the queue with its error.
+		if err := MirrorSubscriptionRead(ctx, v.DB, sub, read, st.now, ObservationSourceProbe); err != nil {
+			read.Err = fmt.Errorf("mirror the provider schedule: %w", err)
+			st.settlementErr[sub.ID] = read.Err
 		}
 	}
 	row := st.byID[sub.ID]
