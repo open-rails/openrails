@@ -264,9 +264,9 @@ func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *mod
 }
 
 // RecoverCCBillEndReason gives an ended subscription the cancel reason CCBill's
-// record states: unknown ends take any recovered reason, and a confirmed
-// chargeback also supersedes a member cancel so Cancellation and Chargeback
-// converge regardless of arrival order.
+// record states: an end of no stated reason (unknown or provider_ended) takes
+// any recovered reason, and a confirmed chargeback also supersedes a member
+// cancel so Cancellation and Chargeback converge regardless of arrival order.
 func RecoverCCBillEndReason(ctx context.Context, d *db.DB, id uuid.UUID, reason models.EndReason, canceledOn *time.Time, note string, now time.Time) error {
 	m, err := merchant.Require(ctx)
 	if err != nil {
@@ -307,10 +307,8 @@ func RecoverCCBillEndReason(ctx context.Context, d *db.DB, id uuid.UUID, reason 
 			if curReason != string(models.EndReasonUnknown) && curReason != string(models.EndReasonUser) && curReason != "" {
 				return nil
 			}
-		} else {
-			if curReason != string(models.EndReasonUnknown) && curReason != "" {
-				return nil
-			}
+		} else if models.EndReason(curReason).Reasoned() {
+			return nil
 		}
 		var canceledAt *time.Time
 		if canceledOn != nil && !canceledOn.IsZero() {

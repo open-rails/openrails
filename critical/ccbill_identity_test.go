@@ -1099,6 +1099,87 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, "unknown", ccbillMirroredEndReason(t, a.world), "the provider's schedule says what the subscription says")
 	})
 
+	t.Run("OR-J38-S177/a-ccbill-expiration-and-a-failed-rebill-cancel-end-the-same-in-either-order", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		expiredFirst, canceledFirst := customerOf(a.alice), customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		lapsed := now.Add(-25 * time.Hour)
+		land := importLegacyCCBill(t, a, now)
+		land(legacyCCBillMember(expiredFirst, price, "223344556600001771", "0812233445500001771", lapsed))
+		land(legacyCCBillMember(canceledFirst, price, "223344556600001772", "0812233445500001772", lapsed))
+		notice := func(event, ref string, fields map[string]any) {
+			t.Helper()
+			fields["subscriptionId"], fields["timestamp"] = ref, now.Format(time.DateTime)
+			status, body := ccbillNotice(t, a, event, fields)
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		expire := func(ref string) { notice("Expiration", ref, map[string]any{}) }
+		failed := func(ref string) {
+			notice("Cancellation", ref, map[string]any{"reason": "Failed Rebill", "source": "failedRB"})
+		}
+		deliver := func() {
+			expire("0223344556600001771")
+			failed("0223344556600001771")
+			failed("0223344556600001772")
+			expire("0223344556600001772")
+		}
+		ends := func() {
+			t.Helper()
+			for _, customer := range []billing.CustomerID{expiredFirst, canceledFirst} {
+				sub := onlySubscription(t, a.alpha, customer)
+				require.Equal(t, billing.SubscriptionEnded, sub.Status)
+				require.Equal(t, "dunning_exhausted", string(*sub.EndReason), "CCBill states a failed rebill, whichever notice came first")
+				require.False(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
+				require.Contains(t, ccbillEndedNotices(t, a.world, customer), "expired", "the member is told the renewal failed")
+			}
+		}
+		deliver()
+		ends()
+		told := [][]string{ccbillEndedNotices(t, a.world, expiredFirst), ccbillEndedNotices(t, a.world, canceledFirst)}
+		// CCBill redelivers them: nothing changes and nobody is told again.
+		deliver()
+		ends()
+		require.Equal(t, told, [][]string{ccbillEndedNotices(t, a.world, expiredFirst), ccbillEndedNotices(t, a.world, canceledFirst)})
+	})
+
+	t.Run("OR-J38-S178/a-ccbill-expiration-on-the-expiry-day-ends-access-at-the-period-end-never-earlier", func(t *testing.T) {
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		// Paid through the end of today; CCBill expires it this morning.
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", now))
+		status, body := ccbillNotice(t, a, "Expiration", map[string]any{"subscriptionId": ccbillProvider, "timestamp": now.Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body)
+		sub := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, billing.SubscriptionActive, sub.Status, "the paid day is kept")
+		require.True(t, sub.CancelAtPeriodEnd, "the expiry is recorded, not ignored")
+		require.Equal(t, "unknown", string(*sub.EndReason))
+		require.True(t, sub.CurrentPeriodEndsAt.Equal(ccbillPaidThrough(now)), "paid through %s", sub.CurrentPeriodEndsAt)
+		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
+		a.clock.advanceTo(ccbillPaidThrough(now).Add(time.Minute))
+		require.False(t, entitledTo(t, a.alpha, alice, "ccbill:member"), "access ends with the paid day")
+	})
+
+	t.Run("OR-J38-S179/a-ccbill-expiration-before-its-subscription-lands-is-kept-and-applied-when-it-lands", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		fleet := quietFleet(t, a.world)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		status, body := ccbillNotice(t, a, "Expiration", map[string]any{"subscriptionId": ccbillProvider, "timestamp": now.Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body, "answered, so CCBill stops retrying it")
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "subscription.unknown:", ""), 1, "kept for its subscription, not dropped")
+
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", now.Add(-25*time.Hour)))
+		wakeJobs(t, fleet, kindPlace)
+		eventually(t, func() bool { return onlySubscription(t, a.alpha, alice).Status == billing.SubscriptionEnded }, 30*time.Second, 100*time.Millisecond,
+			"the kept expiry ends the membership once it lands")
+		require.Equal(t, "unknown", string(*onlySubscription(t, a.alpha, alice).EndReason))
+		require.False(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
+	})
+
 	t.Run("OR-J38-S39/provider-refresh-respells-and-records-the-rebill", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
@@ -1606,4 +1687,17 @@ func ccbillMirroredEndReason(t *testing.T, w *world) string {
 		w.alpha.MerchantID().UUID()).Scan(&reason))
 	require.NotNil(t, reason)
 	return *reason
+}
+
+// ccbillEndedNotices are the reasons of the subscription_ended notices
+// customer was given, oldest first.
+func ccbillEndedNotices(t *testing.T, w *world, customer billing.CustomerID) []string {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT data->>'reason' FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'subscription_ended' AND subject_id = $2 ORDER BY position",
+		w.alpha.MerchantID().UUID(), customer.String())
+	require.NoError(t, err)
+	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return reasons
 }
