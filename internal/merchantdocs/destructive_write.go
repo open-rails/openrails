@@ -255,7 +255,11 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		if err != nil {
 			return WriteResult{}, err
 		}
-		if revision != original || edit.action.State == destructive.StateUncertain {
+		if next == nil && revision == original && edit.action.State != destructive.StateReserved {
+			// A started delete that left the document at the revision it was
+			// admitted at is repeated; it still removes only that revision.
+			edit.retryCAS = true
+		} else if revision != original || edit.action.State == destructive.StateUncertain {
 			currentDigest, err := configurationFingerprint(key, current)
 			if err != nil {
 				return WriteResult{}, err
