@@ -121,9 +121,32 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		if err != nil {
 			return err
 		}
+		deletions, err := q.ListPSPDeletions(ctx, id.UUID())
+		if err != nil {
+			return err
+		}
+		// A deleted PSP's document awaiting destruction never registers its
+		// row again. Once the document is gone or replaced, the deletion is over.
+		deleting := map[string]bool{}
+		for _, d := range deletions {
+			revision := set.RefusedRevisions[merchantdocs.PSPDoc(d.Key)]
+			if doc, ok := set.PSPs[d.Key]; ok {
+				revision = doc.Revision
+			}
+			if revision == d.Revision {
+				deleting[d.Key] = true
+				continue
+			}
+			if err := q.DeletePSPDeletion(ctx, gen.DeletePSPDeletionParams{MerchantID: id.UUID(), PspID: d.PspID}); err != nil {
+				return err
+			}
+		}
 		var declared []DeclaredCredential
 		candidates := map[pspIdentity][]string{}
 		for _, key := range set.PSPKeys() {
+			if deleting[key] {
+				continue
+			}
 			p := set.PSPs[key].Value
 			if _, refused := set.Rejected[merchantdocs.PSPDoc(key)]; refused {
 				continue

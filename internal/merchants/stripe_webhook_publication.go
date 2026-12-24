@@ -134,6 +134,18 @@ func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, c
 	// OpenRails' own reconciliation writes the secret, admitted as such: no
 	// person or credential asked for it.
 	ctx = withManagedWebhookPublication(merchantdocs.WithAutonomousWrites(ctx, "reconciliation"))
+	// Shared with PSP edits and held alone by a deletion: a PSP deleted since
+	// the load has no row, and its document is not written again.
+	unlock, err := s.database.LockMerchantConfiguration(ctx, p.merchant, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, ok, err := s.pspRowByID(ctx, p.merchant, p.pspID); err != nil {
+		return err
+	} else if !ok {
+		return ErrRevisionMismatch
+	}
 	set, err := s.config.Get(ctx, p.merchant)
 	if err != nil {
 		return err

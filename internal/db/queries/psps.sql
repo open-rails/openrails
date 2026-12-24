@@ -241,3 +241,19 @@ SELECT key FROM billing.psps
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe' AND id = sqlc.arg(id)::uuid
   AND superseded_at IS NULL
 FOR UPDATE;
+
+-- name: InsertPSPDeletion :exec
+INSERT INTO billing.psp_deletions (merchant_id, psp_id, key, revision)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(key)::text, sqlc.arg(revision)::bigint);
+
+-- name: GetPSPDeletion :one
+SELECT * FROM billing.psp_deletions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
+-- name: ListPSPDeletions :many
+SELECT * FROM billing.psp_deletions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+
+-- name: DeletePSPDeletion :exec
+DELETE FROM billing.psp_deletions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;

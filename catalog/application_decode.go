@@ -43,6 +43,10 @@ func ReadFile(path string) (*Application, error) {
 // ParseApplicationYAML rejects executable/reference-like YAML constructs and
 // converts losslessly to the same bounded typed JSON contract used by HTTP.
 func ParseApplicationYAML(raw []byte) (*Application, error) {
+	// A downloaded document ends with a newline its own size leaves out.
+	if len(bytes.TrimSuffix(raw, []byte("\n"))) > MaxApplicationBytes {
+		return nil, tooLarge(fmt.Sprintf("%d bytes", MaxApplicationBytes))
+	}
 	body, err := configdocument.YAMLToJSON(raw, MaxApplicationBytes)
 	if err != nil {
 		return nil, err
@@ -51,6 +55,10 @@ func ParseApplicationYAML(raw []byte) (*Application, error) {
 }
 
 func ParseApplicationJSON(raw []byte) (*Application, error) {
+	// A downloaded document ends with a newline its own size leaves out.
+	if len(bytes.TrimSuffix(raw, []byte("\n"))) > MaxApplicationBytes {
+		return nil, tooLarge(fmt.Sprintf("%d bytes", MaxApplicationBytes))
+	}
 	if err := configdocument.GuardJSON(raw, MaxApplicationBytes); err != nil {
 		return nil, err
 	}

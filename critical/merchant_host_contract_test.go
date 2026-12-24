@@ -23,6 +23,7 @@ import (
 	"time"
 
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchants"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -729,6 +730,15 @@ products:
 			return keys
 		}
 		require.NotEmpty(t, documents(), "the PSP's credentials live in Vault")
+		put := func(name string) {
+			t.Helper()
+			_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "data", name), map[string]any{"data": map[string]any{"not_a_field": true}})
+			require.NoError(t, err)
+		}
+		// A messages document and one OpenRails refuses are the merchant's
+		// configuration too.
+		put("messages")
+		put("psps/refused")
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 		purge := func(out any, args ...string) error {
@@ -746,10 +756,20 @@ products:
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
 		require.Equal(t, "alpha", inventory.Name)
-		require.Contains(t, inventory.Documents, "psps/stripe")
+		require.Subset(t, inventory.Documents, []string{"messages", "psps/refused", "psps/stripe"}, "the inventory names every document the cleanup deletes")
 		require.Equal(t, "purge merchant alpha permanently, no backup exists", inventory.ConfirmPhrase)
 		require.Equal(t, 2, inventory.RowCounts["checkout_sessions"])
 		require.Equal(t, 1, inventory.RowCounts["checkout_session_lines"])
+		// A document written after the inventory makes it stale: the purge
+		// refuses before it changes anything.
+		put("psps/late")
+		require.ErrorContains(t, purge(nil, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
+			"the purge inventory does not match")
+		var live bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at IS NULL FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id=$1", merchant).Scan(&live))
+		require.True(t, live, "the stale inventory changed nothing")
+		require.NoError(t, purge(&inventory))
+		require.Contains(t, inventory.Documents, "psps/late", "a fresh inventory names it")
 		confirm := []string{"--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase}
 		require.ErrorContains(t, purge(nil, append(confirm, "--expect-rows", strconv.Itoa(inventory.TotalRows+1))...), "refusing to purge")
 		var purged billing.MerchantPurge
@@ -784,6 +804,8 @@ products:
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id=$1", merchant).Scan(&deleted))
 		require.True(t, deleted, "the purge tombstones the merchant")
 		require.NotEmpty(t, documents(), "the cleanup waits for a worker")
+		// Written after the confirmed inventory, it is not this purge's to delete.
+		put("psps/after")
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -793,8 +815,12 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", merchant, purged.RunID.UUID()).Scan(&status))
 			return status
 		}
-		eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
+		eventually(t, func() bool { return run() == "completed" && len(documents()) == 1 },
 			30*time.Second, 100*time.Millisecond, "the job queued with the purge deletes the merchant's Vault configuration")
+		require.Equal(t, []any{"after"}, documents(), "only the documents the inventory named are deleted")
+		messages, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "metadata", "messages"))
+		require.NoError(t, err)
+		require.Nil(t, messages, "the messages document is deleted with the rest")
 	})
 	t.Run("OR-J32-S23/late-checkout-funds-block-merchant-purge", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
@@ -947,18 +973,58 @@ products:
 		}
 		out, err := purge().Output()
 		require.NoError(t, err)
+		var stale billing.MerchantPurgeInventory
+		require.NoError(t, json.Unmarshal(out, &stale))
+		// A customer key the stale inventory did not count.
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" (merchant_id, id, key) VALUES ($1, $2, 'after-inventory')",
+			a.alpha.MerchantID().UUID(), uuid.New())
+		require.NoError(t, err)
+		out, err = purge().Output()
+		require.NoError(t, err)
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, json.Unmarshal(out, &inventory))
+		require.Equal(t, stale.TotalRows+1, inventory.TotalRows)
+		// The stale inventory with the true row count is refused before her
+		// usage posts.
+		raw, err := purge("--inventory", stale.ID.String(), "--confirm", stale.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
+		require.Error(t, err, "%s", raw)
+		require.Contains(t, string(raw), "the purge inventory does not match")
+		require.Empty(t, usageInvoices(t, a.alpha, alice), "a refused purge posts nothing")
 		// The purge's own ledger posts her usage and issues its invoice, whose
 		// notice changes the rows counted: the purge refuses and her account
 		// stays to read.
-		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
+		raw, err = purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
 		require.Equal(t, decUSD(10_000_000), oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
 		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
+	})
+	t.Run("OR-J32-S28/a-purge-reports-its-queued-event-store-deletion-as-cleanup", func(t *testing.T) {
+		w := newWorld(t)
+		setControl(t, w, "destructive_armed", true, w.alpha.MerchantID())
+		overlay := map[string]any{"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema}}
+		purge := func(out any, args ...string) {
+			t.Helper()
+			stdout, err := hostCLICommand(t, w, overlay, append([]string{"merchant", "purge", "--merchant", merchantRef(w.alpha.MerchantID()), "--by", "critical operator"}, args...)...).Output()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				require.NoError(t, err, "%s", exit.Stderr)
+			}
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(stdout, out))
+		}
+		var inventory billing.MerchantPurgeInventory
+		purge(&inventory)
+		require.Empty(t, inventory.Documents, "a file holds the merchant's configuration")
+		var purged billing.MerchantPurge
+		purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows))
+		require.True(t, purged.CleanupQueued, "the event store's deletion is queued cleanup")
+		var queued int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+" WHERE kind = $1 AND args->>'merchant_id' = $2",
+			merchants.UsagePurgeArgs{}.Kind(), w.alpha.MerchantID().String()).Scan(&queued))
+		require.Equal(t, 1, queued)
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts-and-customer-keys", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })

@@ -41,6 +41,7 @@ var excludedTables = map[string]string{
 	"notice_circuits":     "transient: a failing notice destination of the source; the destination's notices open their own",
 	"payment_attempts":    "decline analytics, kept 25 months; money is payments, payment_collections, and actions",
 	"provider_schedules":  "derived: read-only external PSP schedule mirror rebuilt from live PSP reads, rosters, and webhooks",
+	"psp_deletions":       "the source's deleted PSPs whose documents it has still to destroy in its own Vault",
 	"psp_reads":           "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads",
 	"replicas":            "the processes running OpenRails on this database; the destination's register their own",

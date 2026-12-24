@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -965,6 +966,9 @@ func TestMerchantConfigEdits(t *testing.T) {
 						map[string]any{"reprice_notice_window_days": 31})
 					require.Equal(t, http.StatusOK, status, string(raw))
 				}
+				if !committed {
+					patch["expected_revision"] = before
+				}
 				status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch)
 				require.Equal(t, before+1, vaultVersion(t, a, "merchant"))
 				if committed {
@@ -975,7 +979,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 				} else {
 					require.Equal(t, http.StatusConflict, status, string(raw))
 					require.Equal(t, "Alpha", merchantConfigState(t, a)["display_name"])
-					require.Equal(t, append(spent, "uncertain", "succeeded"), configurationActions(t, a))
+					require.Equal(t, append(spent, "no_effect", "succeeded"), configurationActions(t, a))
 				}
 			}
 		})
@@ -1049,6 +1053,113 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Equal(t, http.StatusConflict, follower.status, string(follower.raw))
 			require.EqualValues(t, 1, attempts.Load())
 		})
+	})
+
+	t.Run("OR-J06-S196/configuration-attempts-reconcile-from-their-vault-version", func(t *testing.T) {
+		check := func(t *testing.T, state string, commit, destroy, historyFails bool) {
+			var gate *vaultGate
+			a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+			servedMerchantDoc(t, a)
+			mid := a.alpha.MerchantID()
+			revision := vaultVersion(t, a, "merchant") + 1
+			actor := objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, mid.String())[0].Actor
+			rt := internalengine.Graph(a.engine).Runtime
+			q := gen.New(rt.DB.DataPool())
+			// Both rolling windows have elapsed by this accounting cutoff.
+			cutoff := a.clock.Now().Add(48 * time.Hour)
+			spend := func(want int64) {
+				t.Helper()
+				m, err := q.BreakerMerchantSpend(t.Context(), gen.BreakerMerchantSpendParams{
+					MerchantID: mid.UUID(), HourSince: cutoff, DaySince: cutoff, ReservedSince: cutoff,
+				})
+				require.NoError(t, err)
+				d, err := q.BreakerDeploymentSpend(t.Context(), gen.BreakerDeploymentSpendParams{
+					HourSince: cutoff, DaySince: cutoff, ReservedSince: cutoff,
+				})
+				require.NoError(t, err)
+				require.Equal(t, want, m.Hourly)
+				require.Equal(t, want, m.Daily)
+				require.Equal(t, want, d.Hourly)
+				require.Equal(t, want, d.Daily)
+			}
+			spend(0)
+			historyTable := pgx.Identifier{a.schema, "merchant_config_changes"}.Sanitize()
+			if historyFails {
+				_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+historyTable+" ADD CONSTRAINT test_history CHECK (false) NOT VALID")
+				require.NoError(t, err)
+			} else {
+				var forwarded atomic.Bool
+				gate.intercept(func(out http.ResponseWriter, r *http.Request, proxy http.Handler) bool {
+					if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/merchant") {
+						return false
+					}
+					if commit && forwarded.CompareAndSwap(false, true) {
+						proxy.ServeHTTP(httptest.NewRecorder(), r)
+					}
+					http.Error(out, "Vault response unavailable", http.StatusServiceUnavailable)
+					return true
+				})
+			}
+			status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret,
+				map[string]any{"reprice_notice_window_days": 31})
+			gate.intercept(nil)
+			if historyFails {
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.Equal(t, revision, vaultVersion(t, a, "merchant"))
+				_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+historyTable+" DROP CONSTRAINT test_history")
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+				states := configurationActions(t, a)
+				require.Equal(t, "uncertain", states[len(states)-1])
+				spend(1)
+			}
+
+			// Make later legitimate Vault edits before giving OpenRails another load.
+			held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
+			require.NoError(t, err)
+			data := held.Data["data"].(map[string]any)
+			if !commit && !historyFails {
+				data["reprice_notice_window_days"] = 32
+				_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "data", "merchant"), map[string]any{"data": data})
+				require.NoError(t, err)
+			}
+			data["reprice_notice_window_days"] = 33
+			_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "data", "merchant"), map[string]any{"data": data})
+			require.NoError(t, err)
+			if destroy {
+				_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "destroy", "merchant"),
+					map[string]any{"versions": []int64{revision}})
+				require.NoError(t, err)
+			}
+
+			_, err = rt.MerchantConfig.Reload(t.Context(), mid)
+			require.NoError(t, err)
+			states := configurationActions(t, a)
+			require.Equal(t, state, states[len(states)-1])
+			spend(0)
+			if destroy {
+				var result string
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+					" WHERE merchant_id=$1 AND kind='configuration_change' ORDER BY admission_sequence DESC LIMIT 1", mid.UUID()).Scan(&result))
+				require.Equal(t, fmt.Sprintf("revision:%d:unavailable", revision), result)
+			}
+			var actors []billing.LogActor
+			for _, entry := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, mid.String()) {
+				if logged := changeOf(t, entry).Revision; logged != nil && *logged == revision {
+					actors = append(actors, entry.Actor)
+				}
+			}
+			if state == "succeeded" {
+				require.Equal(t, []billing.LogActor{actor}, actors)
+			} else {
+				require.Empty(t, actors)
+			}
+		}
+		t.Run("matching-version-survives-later-edits", func(t *testing.T) { check(t, "succeeded", true, false, false) })
+		t.Run("different-content-proves-no-effect", func(t *testing.T) { check(t, "no_effect", false, false, false) })
+		t.Run("destroyed-version-leaves-an-unresolved-disposition", func(t *testing.T) { check(t, "unresolved", true, true, false) })
+		t.Run("acknowledged-write-keeps-its-actor-after-history-fails", func(t *testing.T) { check(t, "succeeded", false, false, true) })
 	})
 
 	t.Run("OR-J06-S193/profile-patch-sets-clears-and-preserves-named-fields", func(t *testing.T) {

@@ -24,6 +24,9 @@ migration 0020_approve_held_person_action.up.sql sha256:c198c76c39dd9df216477e2d
 migration 0021_import_record_erasure.up.sql sha256:13341546f0080caedd52a8ab3b38f3f9f38be2b68313d00de5f35cb1626acc64
 migration 0022_usage_backfill_insufficient_detail.up.sql sha256:8e736ea81914fc43f1a3d2116f6ef1c20141c28c6deb1080e97eba2e35924655
 migration 0023_stage_open_usage_backfills.up.sql sha256:02c192860314f5728b768a17e17e03204b15166bcc6594c2b57624af92368f8a
+migration 0024_incident_notice_audience.up.sql sha256:3f9fd997d564bf15eede9abb33b44825c3367306edbbefb35f31db0e8eaf5b60
+migration 0025_psp_deletions.up.sql sha256:1bfee55974515cc0b15ba84894fe962dab304687362e35bac03fa78f64ecb720
+migration 0026_configuration_unresolved.up.sql sha256:95b44b2123259cd5a3534859975297ad2f90a63d1b1cde5c37a53a1148e7f9dd
 migration 0027_merchant_provision_claim.up.sql sha256:e158f56c1e724977858a99b090191aa112b5472c10f5ac87f8f941397ca5b46e
 
 table billing.actions
@@ -1147,13 +1150,13 @@ table billing.destructive_actions
   constraint destructive_actions_credential_check CHECK ((credential <> ''::text))
   constraint destructive_actions_import_record_ids_check CHECK (((import_record_ids IS NULL) OR ((kind = 'erase_contact'::text) AND (cardinality(import_record_ids) > 0))))
   constraint destructive_actions_kind_check CHECK ((kind = ANY (ARRAY['refund'::text, 'cancel_subscription'::text, 'delete_payment_method'::text, 'block_payment_method'::text, 'revoke_access'::text, 'waive_order'::text, 'mark_uncollectible'::text, 'catalog_change'::text, 'configuration_change'::text, 'erase_contact'::text])))
-  constraint destructive_actions_lifecycle_check CHECK ((((state = 'reserved'::text) AND (started_at IS NULL) AND (finished_at IS NULL)) OR ((state = ANY (ARRAY['started'::text, 'uncertain'::text])) AND (started_at IS NOT NULL) AND (finished_at IS NULL)) OR ((state = 'succeeded'::text) AND (started_at IS NOT NULL) AND (finished_at IS NOT NULL)) OR ((state = 'no_effect'::text) AND (finished_at IS NOT NULL))))
+  constraint destructive_actions_lifecycle_check CHECK ((((state = 'reserved'::text) AND (started_at IS NULL) AND (finished_at IS NULL)) OR ((state = ANY (ARRAY['started'::text, 'uncertain'::text])) AND (started_at IS NOT NULL) AND (finished_at IS NULL)) OR ((state = ANY (ARRAY['succeeded'::text, 'unresolved'::text])) AND (started_at IS NOT NULL) AND (finished_at IS NOT NULL)) OR ((state = 'no_effect'::text) AND (finished_at IS NOT NULL))))
   constraint destructive_actions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint destructive_actions_origin_check CHECK ((origin = ANY (ARRAY['staff'::text, 'host'::text, 'automation'::text])))
   constraint destructive_actions_pkey PRIMARY KEY (merchant_id, id)
   constraint destructive_actions_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text))
   constraint destructive_actions_result_check CHECK (((result <> ''::text) AND (octet_length(result) <= 2048)))
-  constraint destructive_actions_state_check CHECK ((state = ANY (ARRAY['reserved'::text, 'started'::text, 'succeeded'::text, 'no_effect'::text, 'uncertain'::text])))
+  constraint destructive_actions_state_check CHECK (((state = ANY (ARRAY['reserved'::text, 'started'::text, 'succeeded'::text, 'no_effect'::text, 'uncertain'::text])) OR ((state = 'unresolved'::text) AND (kind = 'configuration_change'::text))))
   constraint destructive_actions_target_check CHECK (((btrim(target) <> ''::text) AND (octet_length(target) <= 2048)))
   constraint destructive_actions_units_check CHECK (((units > 0) AND (units <= 1000000000)))
   index CREATE UNIQUE INDEX destructive_actions_admission_sequence_key ON billing.destructive_actions USING btree (admission_sequence)
@@ -1598,6 +1601,8 @@ table billing.incident_notice_groups
   column opened_at timestamp with time zone NOT NULL
   column open boolean NOT NULL
   column withdrawn_through bigint NOT NULL
+  column notice_endpoint text
+  column notice_recipients text[]
   constraint incident_notice_groups_check CHECK (((withdrawn_through >= 0) AND (withdrawn_through <= cycle)))
   constraint incident_notice_groups_cycle_check CHECK ((cycle > 0))
   constraint incident_notice_groups_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
@@ -1634,6 +1639,8 @@ table billing.incidents
   column import_id uuid
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column notice_endpoint text
+  column notice_recipients text[]
   constraint incidents_acknowledged_by_check CHECK ((acknowledged_by <> ''::text))
   constraint incidents_acknowledged_check CHECK (((acknowledged_at IS NULL) = (acknowledged_by IS NULL)))
   constraint incidents_action_check CHECK ((action <> ''::text))
@@ -2876,6 +2883,19 @@ table billing.psp_customers
   constraint psp_customers_remote_customer_ref_check CHECK ((btrim(remote_customer_ref) <> ''::text))
   index CREATE UNIQUE INDEX psp_customers_pkey ON billing.psp_customers USING btree (merchant_id, customer_id, psp_id)
   index CREATE UNIQUE INDEX psp_customers_psp_id_remote_customer_ref_key ON billing.psp_customers USING btree (merchant_id, psp_id, remote_customer_ref)
+
+table billing.psp_deletions
+  column merchant_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column key text NOT NULL
+  column revision bigint NOT NULL
+  column decided_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint psp_deletions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint psp_deletions_merchant_id_key_key UNIQUE (merchant_id, key)
+  constraint psp_deletions_pkey PRIMARY KEY (merchant_id, psp_id)
+  constraint psp_deletions_revision_check CHECK ((revision > 0))
+  index CREATE UNIQUE INDEX psp_deletions_merchant_id_key_key ON billing.psp_deletions USING btree (merchant_id, key)
+  index CREATE UNIQUE INDEX psp_deletions_pkey ON billing.psp_deletions USING btree (merchant_id, psp_id)
 
 table billing.psp_reads WITH (fillfactor=70, autovacuum_vacuum_scale_factor=0.05, autovacuum_vacuum_threshold=50)
   column merchant_id uuid NOT NULL
@@ -4347,7 +4367,7 @@ function billing.guard_destructive_action_state()
    LANGUAGE plpgsql
   AS $function$
   BEGIN
-   IF OLD.state IN ('succeeded','no_effect') AND NEW IS DISTINCT FROM OLD THEN
+   IF OLD.state IN ('succeeded','no_effect','unresolved') AND NEW IS DISTINCT FROM OLD THEN
      RAISE EXCEPTION 'destructive action is final' USING ERRCODE='23514';
    END IF;
    IF OLD.started_at IS NOT NULL AND NEW.started_at IS DISTINCT FROM OLD.started_at THEN

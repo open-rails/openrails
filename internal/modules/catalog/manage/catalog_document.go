@@ -19,8 +19,10 @@ import (
 
 // CatalogDocument is the merchant's live catalog as the document ApplyCatalog
 // takes. It includes retained metered schedules, even for ended offers and
-// archived products. Without the event store it leaves out metered prices.
-// The caps bound a submitted document, not the catalog written.
+// archived products. Without the event store it leaves out metered prices,
+// which ApplyCatalog then leaves as they are, and keeps meters and allowances.
+// It is written whole, past a submitted document's caps:
+// CatalogDocumentRefusal says whether it applies back as one file.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -37,6 +39,15 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		}
 		return catalogDocument(state, s.rt.EventStore != nil, units)
 	})
+}
+
+// CatalogDocumentRefusal is why ApplyCatalog would refuse document as one
+// file: past a document's caps, or declaring what needs the event store.
+func (s *Service) CatalogDocumentRefusal(document catalogwire.Application) error {
+	if err := document.Validate(); err != nil {
+		return err
+	}
+	return s.refuseUsageCatalog(document)
 }
 
 // catalogDocument is the live state written as a document and decoded as

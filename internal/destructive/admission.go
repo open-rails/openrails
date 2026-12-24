@@ -293,7 +293,7 @@ func (a *Admissions) FinishTx(ctx context.Context, tx pgx.Tx, mid, id uuid.UUID,
 	if err != nil {
 		return err
 	}
-	if row.State == string(StateSucceeded) || row.State == string(StateNoEffect) {
+	if row.State == string(StateSucceeded) || row.State == string(StateNoEffect) || row.State == string(StateUnresolved) {
 		if row.State == string(outcome) || row.State == string(StateSucceeded) && outcome == OutcomeNoEffect {
 			return nil
 		}
@@ -489,4 +489,28 @@ func (a *Admissions) FindPending(ctx context.Context, mid uuid.UUID, target stri
 		return nil
 	})
 	return out, found, err
+}
+
+// RememberConfigurationAttempt persists the candidate before sending it to Vault.
+func (a *Admissions) RememberConfigurationAttempt(ctx context.Context, action Action, result string) error {
+	return a.db.DataPool().CommittedMerchantTx(ctx, billing.MerchantID(action.MerchantID), func(ctx context.Context, tx pgx.Tx) error {
+		n, err := gen.New(tx).RememberConfigurationAttempt(ctx, gen.RememberConfigurationAttemptParams{
+			MerchantID: action.MerchantID, ID: action.ID, Result: optional(result),
+		})
+		if err == nil && n == 0 {
+			return ErrActionFinal
+		}
+		return err
+	})
+}
+
+// HasConfigurationAttempts reports whether an edit needs source reconciliation before admission.
+func (a *Admissions) HasConfigurationAttempts(ctx context.Context, mid uuid.UUID, target string) (bool, error) {
+	var found bool
+	err := a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
+		rows, err := a.db.Gen(ctx).ListConfigurationAttempts(ctx, gen.ListConfigurationAttemptsParams{MerchantID: mid, Target: &target})
+		found = len(rows) != 0
+		return err
+	})
+	return found, err
 }

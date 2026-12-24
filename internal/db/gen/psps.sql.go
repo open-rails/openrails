@@ -140,6 +140,21 @@ func (q *Queries) DeletePSPCardVaults(ctx context.Context, arg DeletePSPCardVaul
 	return err
 }
 
+const deletePSPDeletion = `-- name: DeletePSPDeletion :exec
+DELETE FROM billing.psp_deletions
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeletePSPDeletionParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPDeletion(ctx context.Context, arg DeletePSPDeletionParams) error {
+	_, err := q.db.Exec(ctx, deletePSPDeletion, arg.MerchantID, arg.PspID)
+	return err
+}
+
 const deletePSPIncidents = `-- name: DeletePSPIncidents :exec
 DELETE FROM billing.incidents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -236,6 +251,29 @@ func (q *Queries) GetPSP(ctx context.Context, arg GetPSPParams) (BillingPsp, err
 	return i, err
 }
 
+const getPSPDeletion = `-- name: GetPSPDeletion :one
+SELECT merchant_id, psp_id, key, revision, decided_at FROM billing.psp_deletions
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type GetPSPDeletionParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) GetPSPDeletion(ctx context.Context, arg GetPSPDeletionParams) (BillingPspDeletion, error) {
+	row := q.db.QueryRow(ctx, getPSPDeletion, arg.MerchantID, arg.PspID)
+	var i BillingPspDeletion
+	err := row.Scan(
+		&i.MerchantID,
+		&i.PspID,
+		&i.Key,
+		&i.Revision,
+		&i.DecidedAt,
+	)
+	return i, err
+}
+
 const getPSPForCutoverWrite = `-- name: GetPSPForCutoverWrite :one
 SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof FROM billing.psps
 WHERE id = $1::uuid AND merchant_id = $2::uuid
@@ -290,6 +328,59 @@ func (q *Queries) HasPSPLivePostureProof(ctx context.Context, arg HasPSPLivePost
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const insertPSPDeletion = `-- name: InsertPSPDeletion :exec
+INSERT INTO billing.psp_deletions (merchant_id, psp_id, key, revision)
+VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint)
+`
+
+type InsertPSPDeletionParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Key        string
+	Revision   int64
+}
+
+func (q *Queries) InsertPSPDeletion(ctx context.Context, arg InsertPSPDeletionParams) error {
+	_, err := q.db.Exec(ctx, insertPSPDeletion,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Key,
+		arg.Revision,
+	)
+	return err
+}
+
+const listPSPDeletions = `-- name: ListPSPDeletions :many
+SELECT merchant_id, psp_id, key, revision, decided_at FROM billing.psp_deletions
+WHERE merchant_id = $1::uuid
+`
+
+func (q *Queries) ListPSPDeletions(ctx context.Context, merchantID uuid.UUID) ([]BillingPspDeletion, error) {
+	rows, err := q.db.Query(ctx, listPSPDeletions, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPspDeletion
+	for rows.Next() {
+		var i BillingPspDeletion
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.PspID,
+			&i.Key,
+			&i.Revision,
+			&i.DecidedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPSPWebhookDigests = `-- name: ListPSPWebhookDigests :many

@@ -76,6 +76,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
 			}
 			r.recordRefusedDocuments(ctx, id, previous, set)
+			r.followIncidentAudience(ctx, id, previous, set)
 		}
 		return set, err
 	})
@@ -435,6 +436,19 @@ const awaitTimeout = 30 * time.Second
 // serveAwait bounds how long a serving process's boot waits on Vault holding
 // merchant configuration before it serves without it.
 const serveAwait = 5 * time.Second
+
+// followIncidentAudience redelivers the merchant's open incident notices
+// when the loaded configuration changed who they go to; a first load
+// compares with none.
+func (r *Runtime) followIncidentAudience(ctx context.Context, id billing.MerchantID, previous, set merchantdocs.Set) {
+	before, after := notificationinbox.IncidentAudience(previous.Merchant.Value.Notifications), notificationinbox.IncidentAudience(set.Merchant.Value.Notifications)
+	if before == after {
+		return
+	}
+	if err := incidents.Redeliver(merchant.WithID(ctx, id), r.DB, id, after); err != nil && ctx.Err() == nil {
+		r.Log.WarnContext(ctx, "incident notices: queueing their redelivery to the changed operators failed", logx.Err(err), "merchant_id", id.String())
+	}
+}
 
 // followNoticeCircuits closes the circuits of the merchant's notice
 // endpoints the loaded configuration changed, waking their notices.

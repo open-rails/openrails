@@ -85,7 +85,8 @@ SELECT count(*) FROM billing.maintenance_runs
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND kind = 'purge_inventory' AND status = 'completed'
   AND inventory_total_rows = sqlc.arg(total_rows)::bigint
-  AND inventory_manifest -> 'row_counts' = sqlc.arg(row_counts)::jsonb;
+  AND inventory_manifest -> 'row_counts' = sqlc.arg(row_counts)::jsonb
+  AND inventory_manifest -> 'secret_names' = sqlc.arg(secret_names)::jsonb;
 
 -- name: LockMerchantManifestBootstrap :exec
 SELECT pg_advisory_lock(sqlc.arg(lock_key)::bigint);

@@ -9,21 +9,24 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
 // Configuration history. A write through OpenRails records its change, as
 // its actor's, while it holds the merchant's history lock across the
 // source write; a load records what history has not, as the file's or
-// Vault's: a Vault document's new version once, a file's document whenever
+// Vault's, with the original actor when an attempt is proven: a Vault
+// document's new version once, a file's document whenever
 // its fields differ from what history last recorded. The reference is the
 // history itself, so every replica agrees and each change is recorded once.
 // A credential is compared only with the value the replica held at the
@@ -35,24 +38,27 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 		_, err := put()
 		return err
 	}
-	var putErr error
-	wrote := false
-	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+	return s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := q.LockConfigurationHistory(ctx, id.UUID()); err != nil {
 			return err
 		}
-		revision, err := put()
-		if err != nil {
-			putErr = err
-			return err
-		}
-		wrote = true
 		recorded, err := recordedConfig(ctx, q, id)
 		if err != nil {
 			return err
 		}
 		prior := before.Documents()
+		attempts, err := q.ListConfigurationAttempts(ctx, gen.ListConfigurationAttemptsParams{MerchantID: id.UUID(), Target: &name})
+		if err != nil {
+			return err
+		}
+		if err := s.reconcileConfigurationAttempts(ctx, tx, id, attempts, recorded, nil, prior); err != nil {
+			return err
+		}
+		revision, err := put()
+		if err != nil {
+			return err
+		}
 		// A change made outside OpenRails that history has not seen yet is
 		// recorded first, as the source's. One that does not decode is not
 		// read, so not recorded, and never as a deletion.
@@ -73,15 +79,6 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 		}
 		return nil
 	})
-	if putErr != nil {
-		return putErr
-	}
-	if err != nil && wrote {
-		// The write stands; a later load records it as the source's.
-		s.Log.WarnContext(ctx, "merchant config: recording a configuration change failed; a later load records it", logx.Err(err), "merchant_id", id.String(), "document", name)
-		return nil
-	}
-	return err
 }
 
 // RecordConfigLoad records what a load found that history has not:
@@ -91,7 +88,9 @@ func (s *Service) RecordConfigLoad(ctx context.Context, id billing.MerchantID, p
 		return nil
 	}
 	before, after := previous.Documents(), loaded.Documents()
-	if len(before) > 0 && sameDocuments(before, after) {
+	unchanged := len(before) > 0 && sameDocuments(before, after)
+	writable := s.config != nil && s.config.Writable()
+	if unchanged && !writable {
 		return nil
 	}
 	return s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -99,8 +98,22 @@ func (s *Service) RecordConfigLoad(ctx context.Context, id billing.MerchantID, p
 		if err := q.LockConfigurationHistory(ctx, id.UUID()); err != nil {
 			return err
 		}
+		var attempts []gen.BillingDestructiveAction
+		if writable {
+			var err error
+			attempts, err = q.ListConfigurationAttempts(ctx, gen.ListConfigurationAttemptsParams{MerchantID: id.UUID()})
+			if err != nil {
+				return err
+			}
+			if unchanged && len(attempts) == 0 {
+				return nil
+			}
+		}
 		recorded, err := recordedConfig(ctx, q, id)
 		if err != nil {
+			return err
+		}
+		if err := s.reconcileConfigurationAttempts(ctx, tx, id, attempts, recorded, before, after); err != nil {
 			return err
 		}
 		var gone []string
@@ -128,6 +141,108 @@ func (s *Service) RecordConfigLoad(ctx context.Context, id billing.MerchantID, p
 		names := append(slices.Collect(maps.Keys(after)), gone...)
 		return s.recordDocuments(ctx, tx, id, recorded, before, after, names, s.reloadProvenance())
 	})
+}
+
+// reconcileConfigurationAttempts runs under the history lock, before recording
+// the loaded document. History and the terminal outcome commit together.
+func (s *Service) reconcileConfigurationAttempts(ctx context.Context, tx pgx.Tx, id billing.MerchantID, attempts []gen.BillingDestructiveAction, recorded map[string]*recordedDocument, before, after map[string]merchantdocs.Document) error {
+	q := gen.New(tx)
+	now := s.now()
+	for _, row := range attempts {
+		name := row.Target
+		result, evidence, _ := strings.Cut(*row.Result, ":")
+		state := destructive.StateSucceeded
+		var written map[string]merchantdocs.Document
+		var revision int64
+		prior := before
+		if result == "revision" {
+			version, rest, _ := strings.Cut(evidence, ":")
+			evidence = rest
+			var err error
+			revision, err = strconv.ParseInt(version, 10, 64)
+			if err != nil {
+				return err
+			}
+			result += ":" + version
+		}
+		candidate, provenance, hasProvenance := strings.Cut(evidence, ":")
+		p := struct {
+			history.Provenance
+			Rollback bool
+		}{Provenance: history.Provenance{Actor: history.Staff(row.ActorID), Source: billing.LogSourceAPI}}
+		if row.Origin == "automation" {
+			p.Actor, p.Source = billing.LogActorSystem, billing.LogSourceJob
+		}
+		if hasProvenance {
+			if err := json.Unmarshal([]byte(provenance), &p); err != nil {
+				return err
+			}
+		}
+		p.At = now
+		switch {
+		case revision > 0:
+			if prior := recorded[name]; p.Rollback && prior != nil && prior.revision >= revision &&
+				row.State == string(destructive.StateStarted) && now.Before(row.StartedAt.Add(destructive.ReservationLife)) {
+				// The writer may still roll back a refused creation.
+				continue
+			}
+			doc, digest, found, unavailable, err := s.config.ConfigurationVersion(ctx, id, name, revision)
+			if err != nil {
+				return err
+			}
+			switch {
+			case !found:
+				if !unavailable && after[name].Revision < revision && now.Before(row.StartedAt.Add(destructive.ReservationLife)) {
+					continue
+				}
+				state, result = destructive.StateUnresolved, result+":unavailable"
+			case candidate != digest:
+				state, result = destructive.StateNoEffect, result+":different_content"
+			default:
+				written = map[string]merchantdocs.Document{name: doc}
+				if rec := recorded[name]; revision > 1 && (rec == nil || rec.revision < revision-1) {
+					previous, _, _, _, err := s.config.ConfigurationVersion(ctx, id, name, revision-1)
+					if err != nil {
+						return err
+					}
+					if previous.Revision != 0 {
+						prior = map[string]merchantdocs.Document{name: previous}
+						source := s.reloadProvenance()
+						source.At = now
+						if err := s.recordDocuments(ctx, tx, id, recorded, before, prior, []string{name}, source); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		case result == "deleted":
+			deleted, err := s.config.ConfigurationDeleted(ctx, id, name)
+			if err != nil {
+				return err
+			}
+			if !deleted {
+				if now.Before(row.StartedAt.Add(destructive.ReservationLife)) {
+					continue
+				}
+				state, result = destructive.StateUnresolved, "deleted:outcome_unavailable"
+			} else if after[name].Revision != 0 {
+				continue
+			}
+		default:
+			return errors.New("invalid configuration attempt result")
+		}
+		if state == destructive.StateSucceeded {
+			if err := s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, p.Provenance); err != nil {
+				return err
+			}
+		}
+		if _, err := q.FinishDestructiveAction(ctx, gen.FinishDestructiveActionParams{
+			MerchantID: id.UUID(), ID: row.ID, State: string(state), FinishedAt: &now, Result: &result,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) reloadProvenance() history.Provenance {
