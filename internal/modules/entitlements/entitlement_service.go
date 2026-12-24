@@ -87,7 +87,8 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, subscriptions, at.UTC(), true, int32(max(len(subscriptions)*8, 256))) // #nosec G115 -- bounded
+	paidLimit := int32(max(len(subscriptions)*8, 256)) // #nosec G115 -- bounded
+	rows, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, subscriptions, at.UTC(), true, &paidLimit)
 	if err != nil {
 		return nil, err
 	}

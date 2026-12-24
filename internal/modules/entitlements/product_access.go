@@ -282,7 +282,8 @@ func (s *EntitlementService) revokeDerivedAccessByID(ctx context.Context, access
 	if asOf != nil {
 		at = asOf.UTC()
 	}
-	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, nil, at, false, 5000)
+	paidLimit := int32(5000)
+	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, nil, at, false, &paidLimit)
 	if err != nil {
 		return false, err
 	}
@@ -465,12 +466,23 @@ type ProductAccessFilter struct {
 	LiveOnly  bool
 }
 
+// ProductAccessPosition is the last window's ordering key at the walk's read time.
+type ProductAccessPosition struct {
+	At   time.Time `json:"at"`
+	Rank int32     `json:"rank"`
+	ID   uuid.UUID `json:"id"`
+}
+
+func (p ProductAccessPosition) After(row gen.ListProductAccessPageRow) ProductAccessPosition {
+	return ProductAccessPosition{At: p.At, Rank: accessWindowRank(row, p.At), ID: row.ID}
+}
+
 // ListProductAccessPage returns one page of windows (persisted independent
 // grants/purchases/book_history merged with derived subscription and grace
 // windows), active first, then scheduled, then expired or revoked (newest first
 // within each group): those live now when f.LiveOnly, else every window that
 // was not removed. more: another page follows.
-func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f ProductAccessFilter, after *uuid.UUID, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
+func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f ProductAccessFilter, after *ProductAccessPosition, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
 	if limit < 1 || limit > 500 {
 		return nil, false, errors.New("limit must be between 1 and 500")
 	}
@@ -478,44 +490,35 @@ func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f Produc
 	if err != nil {
 		return nil, false, err
 	}
-	at := s.now().UTC()
-	fetchCap := int32(max((limit+1)*4, 2000)) // #nosec G115 -- bounded
-	persisted, err := s.db.ReadGen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
+	at := s.now().UTC().Truncate(time.Microsecond)
+	args := gen.ListProductAccessPageParams{
 		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products,
-		LiveOnly: f.LiveOnly, AtTime: at, FetchLimit: fetchCap,
-	})
-	if err != nil {
-		return nil, false, err
+		LiveOnly: f.LiveOnly, AtTime: at, FetchLimit: int32(limit + 1), // #nosec G115 -- bounded
 	}
-	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), f.Customers, f.Products, nil, at, f.LiveOnly, fetchCap)
-	if err != nil {
-		return nil, false, err
-	}
-	combined := make([]gen.ListProductAccessPageRow, 0, len(persisted)+len(derived))
-	combined = append(combined, persisted...)
-	combined = append(combined, derived...)
-	sortProductAccessPageRows(combined, at)
-
 	if after != nil {
-		afterIdx := -1
-		for i, row := range combined {
-			if row.ID == *after {
-				afterIdx = i
-				break
-			}
-		}
-		if afterIdx >= 0 {
-			combined = combined[afterIdx+1:]
-		} else {
-			filtered := combined[:0]
-			for _, row := range combined {
-				if bytes.Compare(row.ID[:], (*after)[:]) < 0 {
-					filtered = append(filtered, row)
-				}
-			}
-			combined = filtered
+		at = after.At
+		args.AtTime = at
+		if after.ID != uuid.Nil {
+			args.AfterID, args.AfterRank = &after.ID, after.Rank
 		}
 	}
+	persisted, err := s.db.ReadGen(ctx).ListProductAccessPage(ctx, args)
+	if err != nil {
+		return nil, false, err
+	}
+	// Paid and projected windows must be deduplicated before applying the
+	// cursor. Their source queries do not return windows in page order.
+	derived, err := s.listDerivedAccessRows(ctx, mid.UUID(), f.Customers, f.Products, nil, at, f.LiveOnly, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if args.AfterID != nil {
+		derived = slices.DeleteFunc(derived, func(row gen.ListProductAccessPageRow) bool {
+			return compareAccessKeys(accessWindowRank(row, at), row.ID, after.Rank, after.ID) <= 0
+		})
+	}
+	combined := append(derived, persisted...)
+	sortProductAccessPageRows(combined, at)
 	if len(combined) > limit {
 		return combined[:limit], true, nil
 	}

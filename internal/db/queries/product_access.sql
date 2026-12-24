@@ -499,22 +499,24 @@ SELECT (
 SELECT pa.*, p.key AS product_key, p.display_name AS product_name
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN pa.revoked_at IS NULL
+         AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
+         AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz) THEN 0
+        WHEN pa.revoked_at IS NULL AND pa.starts_at > sqlc.arg(at_time)::timestamptz THEN 1
+        ELSE 2
+    END AS rank
+) window_order
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR pa.customer_id = ANY (sqlc.narg(customer_ids)::uuid[]))
   AND (sqlc.narg(product_ids)::uuid[] IS NULL OR pa.product_id = ANY (sqlc.narg(product_ids)::uuid[]))
   AND pa.deleted_at IS NULL
-  AND (NOT sqlc.arg(live_only)::boolean OR (pa.revoked_at IS NULL
-       AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
-       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)))
-ORDER BY CASE
-             WHEN pa.revoked_at IS NULL
-              AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
-              AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz) THEN 0
-             WHEN pa.revoked_at IS NULL
-              AND pa.starts_at > sqlc.arg(at_time)::timestamptz THEN 1
-             ELSE 2
-         END ASC,
-         pa.id DESC
+  AND (NOT sqlc.arg(live_only)::boolean OR window_order.rank = 0)
+  AND (sqlc.narg(after_id)::uuid IS NULL OR
+       window_order.rank > sqlc.arg(after_rank)::int OR
+       (window_order.rank = sqlc.arg(after_rank)::int AND pa.id < sqlc.narg(after_id)::uuid))
+ORDER BY window_order.rank, pa.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
 
 -- name: ListDerivedSubscriptionAccessSources :many

@@ -137,12 +137,12 @@ func TestListProductAccessPage_ActiveFirstPagination(t *testing.T) {
 	// across rank boundaries and within ranks produce zero duplicates and zero skips.
 	for _, pageSize := range []int{1, 2, 3, 5} {
 		var collected []uuid.UUID
-		var after *uuid.UUID
+		position := ProductAccessPosition{At: now}
 		pages := 0
 		for {
 			pages++
 			require.LessOrEqual(t, pages, 20, "pagination loop must terminate")
-			rows, more, err := svc.ListProductAccessPage(mctx, ProductAccessFilter{Customers: []uuid.UUID{custID}}, after, pageSize)
+			rows, more, err := svc.ListProductAccessPage(mctx, ProductAccessFilter{Customers: []uuid.UUID{custID}}, &position, pageSize)
 			require.NoError(t, err)
 			for _, r := range rows {
 				collected = append(collected, r.ID)
@@ -151,8 +151,7 @@ func TestListProductAccessPage_ActiveFirstPagination(t *testing.T) {
 				break
 			}
 			require.NotEmpty(t, rows)
-			last := rows[len(rows)-1].ID
-			after = &last
+			position = position.After(rows[len(rows)-1])
 		}
 		require.Equal(t, wantOrder, collected, "pageSize=%d", pageSize)
 	}
