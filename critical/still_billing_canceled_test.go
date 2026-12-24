@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
@@ -21,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
@@ -1339,5 +1342,57 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftProviderEnded, "subscription:"+absentSub.UUID().String(), ""), 1)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftUnlinkedSchedule, unlinkedSched, ""), 1)
 		assertWorldInvariants(t, c.a.world)
+	})
+
+	t.Run("OR-J15-S339/a-provider-ended-subscription-whose-period-was-refunded-is-no-freeloader", func(t *testing.T) {
+		c := newClaimWorld(t)
+		mid := c.a.alpha.MerchantID()
+		sold := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		m := c.schedule(t, sold.Add(-7*claimDay), sold.Add(7*claimDay))
+		sale := c.p.core.AddScheduleSale(m.schedule, sold)
+		c.p.core.Settle(sale.TransactionID)
+		c.p.core.Refund(sale.TransactionID, 1000)
+		res := c.post(t, billing.DeclaredBilling{
+			Customers:     []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.NoError(t, c.p.persist(t.Context()))
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, psp)
+		readHistory(t, verifier, mid, psp)
+		fleet := quietFleet(t, c.a.world)
+		runRegistered(t, fleet, "openrails.psp_transactions", 1)
+
+		// The full refund revoked the paid period's access; the membership
+		// keeps renewing.
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionActive, sub.Status)
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL AND access_revoked_at IS NOT NULL", sub.ID.UUID()))
+		require.False(t, customerEntitled(t, c, m.customer))
+
+		// NMI no longer holds the schedule: the next read finds it absent.
+		c.p.core.ForgetSchedule(m.schedule)
+		require.NoError(t, c.p.persist(t.Context()))
+		rt := internalengine.Graph(c.a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			err := reconcile.QueuePSPReads(ctx, rt.DB, mid.UUID(), reconcile.PSPReadRequested, []uuid.UUID{sub.ID.UUID()}, c.a.clock.Now())
+			if errors.Is(err, db.ErrNoRiverProducer) {
+				return nil
+			}
+			return err
+		}))
+		drainReads(t, verifier, mid, psp)
+		_, err := fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: m.customer.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.customer_converge")
+
+		ended := incidentsOf(t, c.a.alpha, incidents.DriftProviderEnded, "subscription:"+sub.ID.UUID().String(), "")
+		require.Len(t, ended, 1, "the locally live subscription NMI no longer holds is provider-ended drift")
+		var hasAccess string
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT evidence->'local'->>'has_active_access' FROM "+pgx.Identifier{c.a.schema, "incidents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", mid.UUID(), ended[0].ID.UUID()).Scan(&hasAccess))
+		require.Equal(t, "false", hasAccess, "drift reads access as Check does: a refund-revoked period is no freeloader")
 	})
 }
