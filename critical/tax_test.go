@@ -1753,7 +1753,7 @@ func TestTax(t *testing.T) {
 					15*time.Second, 25*time.Millisecond, "the voided renewal's committed tax is reversed")
 				wakeJobs(t, fleet, "openrails.tax_reverse")
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				require.Never(t, func() bool { return calc.reverseCalls.Load() != 1 }, 500*time.Millisecond, 25*time.Millisecond, "the reversal reaches the provider once")
+				holds(t, func() bool { return calc.reverseCalls.Load() == 1 }, 500*time.Millisecond, 25*time.Millisecond, "the reversal reaches the provider once")
 				calc.mu.Lock()
 				defer calc.mu.Unlock()
 				require.Len(t, calc.reversals, 1)
@@ -1855,7 +1855,7 @@ func TestTax(t *testing.T) {
 		}
 		eventually(t, func() bool { return len(usageCommits()) == 1 }, 15*time.Second, 25*time.Millisecond, "the usage invoice commits its tax")
 		postDays(t, fleet)
-		require.Never(t, func() bool { return len(usageCommits()) != 1 }, 500*time.Millisecond, 25*time.Millisecond, "the usage invoice commits once")
+		holds(t, func() bool { return len(usageCommits()) == 1 }, 500*time.Millisecond, 25*time.Millisecond, "the usage invoice commits once")
 		committed := usageCommits()[0]
 		require.Equal(t, decUSD(50_000_000), committed.Subtotal)
 		require.Equal(t, decUSD(2_000_000), committed.TaxAmount)
