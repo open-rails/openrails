@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -463,6 +464,88 @@ products:
 		require.Equal(t, members[0].Slug, members[1].Slug)
 		require.NotNil(t, members[0].PairedMerchantID)
 		require.Equal(t, members[1].ID, *members[0].PairedMerchantID)
+	})
+	t.Run("OR-J32-S26/the-original-claim-finishes-naming-both-books-after-a-test-book-write-fails", func(t *testing.T) {
+		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+		vault := vaulttest.New(t)
+		proxy := &world{}
+		proxy.deps.Vault = vault.Client()
+		gate := gateVault(t, proxy)
+		w := newStandaloneWorld(t, func(s map[string]any) {
+			s["VaultAddr"], s["VaultToken"], s["VaultMount"] = proxy.deps.Vault.Address(), vault.Token, vault.Mount
+			s["MerchantCreation"], s["FreeAllowance"] = true, 1
+		})
+		var owner, other string
+		w.command(t, map[string]any{"Op": "host-user", "ID": "claimant@critical.invalid", "Account": "verified"}, &owner)
+		w.command(t, map[string]any{"Op": "host-user", "ID": "other-claimant@critical.invalid", "Account": "verified"}, &other)
+
+		var livePath atomic.Pointer[string]
+		gate.intercept(func(out http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+			if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/merchant") {
+				return false
+			}
+			path := r.URL.Path
+			livePath.CompareAndSwap(nil, &path)
+			if path == *livePath.Load() {
+				return false
+			}
+			http.Error(out, "test book write unavailable", http.StatusBadRequest)
+			return true
+		})
+
+		claim := billing.ProvisionMerchantParams{Slug: "resume-shop", OwnerUserID: owner, DisplayName: "Resume Shop"}
+		cmd := map[string]any{"Op": "host-provision", "Body": claim}
+		require.Contains(t, w.commandError(t, cmd), "test display name")
+		gate.intercept(nil)
+
+		var live, test billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-find", "ID": claim.Slug}, &live)
+		w.command(t, map[string]any{"Op": "host-find", "ID": claim.Slug + ":test"}, &test)
+		getBook := func(id billing.MerchantID) billing.Merchant {
+			t.Helper()
+			var book billing.Merchant
+			w.command(t, map[string]any{"Op": "host-get", "Merchant": id}, &book)
+			return book
+		}
+		require.Equal(t, &test.ID, getBook(live.ID).PairedMerchantID)
+		require.Equal(t, &claim.DisplayName, getBook(live.ID).DisplayName)
+		require.Nil(t, getBook(test.ID).DisplayName)
+
+		var result billing.ProvisionMerchantResult
+		changed := claim
+		changed.DisplayName = "Different Name"
+		w.command(t, map[string]any{"Op": "host-provision", "Body": changed}, &result)
+		changed.OwnerUserID = other
+		changed.DisplayName = claim.DisplayName
+		w.command(t, map[string]any{"Op": "host-provision", "Body": changed}, &result)
+		require.Equal(t, &claim.DisplayName, getBook(live.ID).DisplayName)
+		require.Nil(t, getBook(test.ID).DisplayName)
+
+		w.command(t, cmd, &result)
+		require.False(t, result.Created)
+		require.Equal(t, live.ID, result.MerchantID)
+		require.Equal(t, &test.ID, result.PairedMerchantID)
+		require.Equal(t, &claim.DisplayName, getBook(live.ID).DisplayName)
+		require.Equal(t, &claim.DisplayName, getBook(test.ID).DisplayName)
+		docPath := "openrails/merchants/" + test.ID.String() + "/merchant"
+		var doc struct {
+			DisplayName string `json:"display_name"`
+		}
+		revision := vault.Get(t, docPath, &doc)
+		require.Equal(t, claim.DisplayName, doc.DisplayName)
+		w.command(t, cmd, &result)
+		require.Equal(t, revision, vault.Get(t, docPath, &doc))
+	})
+	t.Run("OR-J32-S27/a-file-backed-name-claim-creates-neither-book", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		claim := billing.ProvisionMerchantParams{Slug: "file-backed-claim", OwnerUserID: w.AliceID, DisplayName: "File-backed Claim"}
+		w.commandError(t, map[string]any{"Op": "host-provision", "Body": claim})
+		w.commandError(t, map[string]any{"Op": "host-find", "ID": claim.Slug})
+		w.commandError(t, map[string]any{"Op": "host-find", "ID": claim.Slug + ":test"})
+		var members []billing.UserMerchant
+		w.command(t, map[string]any{"Op": "host-memberships", "ID": w.AliceID}, &members)
+		require.Empty(t, members)
 	})
 	t.Run("OR-J32-S15/under-a-creation-policy-a-user-whose-email-is-unverified-claims-no-merchant", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"] = true })

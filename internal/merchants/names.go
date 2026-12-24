@@ -127,11 +127,8 @@ func (s *Service) SetDisplayName(ctx context.Context, id billing.MerchantID, nam
 	if name == "" {
 		return nil
 	}
-	if s == nil || s.config == nil {
-		return errors.New("merchants: merchant configuration unavailable")
-	}
-	if !s.config.Writable() {
-		return ErrConfigReadOnly
+	if err := s.CheckDisplayNameWritable(); err != nil {
+		return err
 	}
 	for attempt := 0; ; attempt++ {
 		set, err := s.config.Reload(ctx, id)
@@ -152,6 +149,17 @@ func (s *Service) SetDisplayName(ctx context.Context, id billing.MerchantID, nam
 		}
 		return err
 	}
+}
+
+// CheckDisplayNameWritable checks whether the configured source accepts name writes.
+func (s *Service) CheckDisplayNameWritable() error {
+	if s == nil || s.config == nil {
+		return errors.New("merchants: merchant configuration unavailable")
+	}
+	if !s.config.Writable() {
+		return ErrConfigReadOnly
+	}
+	return nil
 }
 
 // nameClaimError maps the live-name index to its refusal.

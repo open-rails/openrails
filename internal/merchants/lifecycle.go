@@ -58,6 +58,8 @@ type ProvisionRequest struct {
 	// ManifestBound records, in the claim's transaction, that the standalone
 	// merchant manifest created the merchant (merchants.manifest_bound_at).
 	ManifestBound bool
+	// ProvisionClaim records the original claim until its display names are set.
+	ProvisionClaim []byte
 }
 
 // ErrPermissionGroupRequired indicates control-plane merchant provisioning
@@ -278,7 +280,7 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 			return nil, err
 		}
 	}
-	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, Environment: string(env), GroupID: groupID}); err != nil {
+	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, Environment: string(env), GroupID: groupID, ProvisionClaim: req.ProvisionClaim}); err != nil {
 		return nil, fmt.Errorf("merchants: provision %q: %w", slug, nameClaimError(err))
 	}
 	if req.ManifestBound {
