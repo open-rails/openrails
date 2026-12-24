@@ -223,7 +223,7 @@ func TestMaterializeImportedMRRRestatesCleanlyAndSettleRepairsFutureStart(t *tes
 		if lerr != nil {
 			return lerr
 		}
-		return settlePSPRead(ctx, database, nil, loaded, &PSPRead{
+		_, err := settlePSPRead(ctx, database, nil, loaded, &PSPRead{
 			Terms: &RemoteSubscription{
 				RailSubscriptionID: "12924553291",
 				Status:             SubscriptionStatusActive,
@@ -231,6 +231,7 @@ func TestMaterializeImportedMRRRestatesCleanlyAndSettleRepairsFutureStart(t *tes
 				IntervalDays:       30,
 			},
 		}, now)
+		return err
 	}))
 	var repairedStart time.Time
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
