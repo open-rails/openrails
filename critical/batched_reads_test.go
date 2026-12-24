@@ -1269,3 +1269,179 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during psp_history")
 	})
 }
+
+// A PSP's stale episode ends only once every live subscription's read has
+// settled: a read that failed to record, due or not, holds it open.
+func TestReadCompletion(t *testing.T) {
+	t.Run("OR-J60-S59/a-hot-window-settlement-failure-keeps-the-episode-open-until-its-read-settles", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		for i := range 3 {
+			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(i)*7*claimDay))
+		}
+		declared := c.subscription(m, "legacy-"+m.schedule, nil)
+		declared.StartedAt = &start
+		book := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{declared}})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		subs := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		// Read and verified, its period is left to the hot window's history,
+		// as a bootstrap's streamed read leaves it; that settlement fails.
+		v := worldVerifier(c.a.world)
+		_, err := v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		_, err = c.a.pool.Exec(t.Context(), "UPDATE "+subs+" SET current_period_starts_at = NULL, current_period_ends_at = NULL WHERE merchant_id = $1 AND id = $2", mid.UUID(), id)
+		require.NoError(t, err)
+		fn := pgx.Identifier{c.a.schema, "refuse_hot_window_period"}.Sanitize()
+		_, err = c.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
+			"IF OLD.current_period_ends_at IS NULL AND NEW.current_period_ends_at IS NOT NULL THEN RAISE EXCEPTION 'critical settlement failure'; END IF; RETURN NEW; END $$; "+
+			"CREATE TRIGGER refuse_hot_window_period BEFORE UPDATE ON "+subs+" FOR EACH ROW EXECUTE FUNCTION "+fn+"()")
+		require.NoError(t, err)
+
+		readHistory(t, v, mid, psp)
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "the episode stays open while the subscription is unsettled")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_ends_at IS NULL", id))
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND last_error LIKE '%critical settlement failure%'", id), "the failure waits on the read queue")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_hot_window_period ON "+subs)
+		require.NoError(t, err)
+		c.a.clock.Advance(2 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", id), "its read settles it")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_ends_at IS NOT NULL", id))
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		f := pspFreshness(t, c.a.alpha, "nmi")
+		require.True(t, f.Current, "the episode ends once its reads settle")
+		require.NotNil(t, f.CatchUp)
+	})
+	t.Run("OR-J60-S62/a-hot-window-row-left-unsettled-after-history-is-read-in-full-and-the-episode-ends-once", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		members := make([]claimed, 2)
+		declared := make([]billing.DeclaredSubscription, 2)
+		customers := make([]billing.DeclaredCustomer, 2)
+		for i := range members {
+			members[i] = c.schedule(t, start, c.now.Add(2*claimDay))
+			for k := range 3 {
+				c.p.core.AddScheduleSale(members[i].schedule, start.Add(time.Duration(k)*7*claimDay))
+			}
+			declared[i] = c.subscription(members[i], "legacy-"+members[i].schedule, nil)
+			declared[i].StartedAt = &start
+			customers[i] = billing.DeclaredCustomer{Customer: members[i].customer}
+		}
+		book := c.post(t, billing.DeclaredBilling{Customers: customers, Subscriptions: declared})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		first := onlySubscription(t, c.a.alpha, members[0].customer).ID.UUID()
+		second := onlySubscription(t, c.a.alpha, members[1].customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		subs, reads := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize(), pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()
+		// The second member's read waits, holding the episode open while the
+		// first is read and the PSP's history read to its end.
+		_, err := c.a.pool.Exec(t.Context(), "UPDATE "+reads+" SET due_at = $2 WHERE merchant_id = $1 AND subscription_id = $3", mid.UUID(), c.now.Add(3*time.Hour), second)
+		require.NoError(t, err)
+		v := worldVerifier(c.a.world)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		readHistory(t, v, mid, psp)
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current)
+
+		// Past the history, the first member is left without its period.
+		_, err = c.a.pool.Exec(t.Context(), "UPDATE "+subs+" SET current_period_starts_at = NULL, current_period_ends_at = NULL WHERE merchant_id = $1 AND id = $2", mid.UUID(), first)
+		require.NoError(t, err)
+		c.a.clock.Advance(4 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", second), "the second member is read")
+
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "an unsettled live subscription holds the episode open")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", first), "the catch-up queues its full read")
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_ends_at IS NOT NULL", first), "its read settles it")
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		f := pspFreshness(t, c.a.alpha, "nmi")
+		require.True(t, f.Current, "the episode ends")
+		require.NotNil(t, f.CatchUp)
+		through := f.CatchUp.Through
+		c.a.clock.Advance(time.Hour)
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.True(t, pspFreshness(t, c.a.alpha, "nmi").CatchUp.Through.Equal(through), "it ends once")
+	})
+	t.Run("OR-J60-S60/a-read-whose-recording-keeps-failing-raises-its-finding-and-keeps-the-psp-stale", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-5 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start)
+		book := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		mandates := pgx.Identifier{c.a.schema, "mandates"}.Sanitize()
+		fn := pgx.Identifier{c.a.schema, "refuse_read_agreement"}.Sanitize()
+		_, err := c.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical agreement write failure'; END $$; "+
+			"CREATE TRIGGER refuse_read_agreement BEFORE INSERT ON "+mandates+" FOR EACH ROW EXECUTE FUNCTION "+fn+"()")
+		require.NoError(t, err)
+		_, err = c.a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+" SET attempts = 9 WHERE merchant_id = $1 AND subscription_id = $2", mid.UUID(), id)
+		require.NoError(t, err)
+
+		v := worldVerifier(c.a.world)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND attempts = 10 AND last_error LIKE '%critical agreement write failure%'", id), "the read stays queued")
+		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "subscription:"+id.String()), "its attempts exhausted, the finding is raised")
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "a read not recorded keeps its PSP stale")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_read_agreement ON "+mandates)
+		require.NoError(t, err)
+		c.a.clock.Advance(25 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", id), "the retry records the read")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "subscription:"+id.String()), "the recorded read resolves its finding")
+	})
+	t.Run("OR-J60-S61/a-full-read-whose-decision-fails-leaves-no-read-mark-and-no-caught-up-psp", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		for i := range 3 {
+			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(i)*7*claimDay))
+		}
+		book := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		subs := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		fn := pgx.Identifier{c.a.schema, "refuse_decided_period"}.Sanitize()
+		_, err := c.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
+			"IF OLD.current_period_ends_at IS NULL AND NEW.current_period_ends_at IS NOT NULL THEN RAISE EXCEPTION 'critical decision failure'; END IF; RETURN NEW; END $$; "+
+			"CREATE TRIGGER refuse_decided_period BEFORE UPDATE ON "+subs+" FOR EACH ROW EXECUTE FUNCTION "+fn+"()")
+		require.NoError(t, err)
+
+		v := worldVerifier(c.a.world)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_read_at IS NULL", id), "a decision that failed leaves no read mark")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons) AND last_error LIKE '%critical decision failure%'", id))
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "its read, waiting out its backoff, holds the episode open")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_decided_period ON "+subs)
+		require.NoError(t, err)
+		c.a.clock.Advance(2 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_read_at IS NOT NULL AND current_period_ends_at IS NOT NULL", id), "the retry decides and marks it")
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", id))
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.True(t, pspFreshness(t, c.a.alpha, "nmi").Current, "the episode ends once the retry settles")
+	})
+}
