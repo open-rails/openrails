@@ -1723,6 +1723,13 @@ func (v *Verifier) persistSettledReads(ctx context.Context, st *readBatchState, 
 				return err
 			}
 		}
+		recorded := make([]string, 0, len(done)+len(inconclusive))
+		for _, id := range slices.Concat(done, inconclusive) {
+			recorded = append(recorded, subscriptionRecord(id))
+		}
+		if _, err := incidents.ClearSubject(ctx, q, st.mid.UUID(), incidents.ProviderUnapplied, pspReadUnreadableSubject, recorded...); err != nil {
+			return err
+		}
 		for customer := range customers {
 			if err := jobargs.QueueCustomerConverge(ctx, txdb, st.mid, customer); err != nil {
 				return err

@@ -1344,6 +1344,14 @@ func TestReadCompletion(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "subscription:"+id.String()), "its attempts exhausted, the finding is raised")
 		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
 		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "a read not recorded keeps its PSP stale")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_read_agreement ON "+mandates)
+		require.NoError(t, err)
+		c.a.clock.Advance(25 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", id), "the retry records the read")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "subscription:"+id.String()), "the recorded read resolves its finding")
 	})
 	t.Run("OR-J60-S61/a-full-read-whose-decision-fails-leaves-no-read-mark-and-no-caught-up-psp", func(t *testing.T) {
 		c := newClaimWorld(t)
