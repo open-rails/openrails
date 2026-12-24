@@ -172,6 +172,15 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 			if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, db.RiverTx(tx), job); err != nil {
 				return err
 			}
+			// Completed rows expire sooner than failed rows. Record recovery on the failures.
+			jobs := pgx.Identifier{river.ClientFromContext[pgx.Tx](ctx).Schema(), "river_job"}.Sanitize()
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s
+				SET metadata = metadata || '{"openrails_recovered":true}'::jsonb
+				WHERE kind = $1 AND id < $2 AND state IN ('cancelled', 'discarded')
+				  AND args @> jsonb_build_object('merchant_id', $3::text)
+				  AND NOT (metadata ? 'openrails_recovered')`, jobs), Kind, job.ID, mid.UUID().String()); err != nil {
+				return err
+			}
 		} else {
 			delay = RetryDelay(job.Attempt)
 			state := rivertype.JobStateDiscarded

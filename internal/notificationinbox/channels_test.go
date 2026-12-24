@@ -134,28 +134,29 @@ func TestChannelsOperatorsResolvesDynamically(t *testing.T) {
 	})
 	channels := NewChannels(nil, deployment, nil)
 
-	box, ops, err := channels.Operators(context.Background(), nil)
+	box, _, ops, err := channels.Operators(context.Background(), nil)
 	if err != nil || box == nil || len(ops) != 2 || ops[0] != "op-a" || ops[1] != "op-b" {
 		t.Fatalf("first resolve = (%v, %v, %v), want [op-a op-b]", box, ops, err)
 	}
 
 	// Updating the live roster takes effect on the next delivery without rebuilding Channels.
 	roster = []string{"op-c"}
-	box, ops, err = channels.Operators(context.Background(), nil)
+	box, _, ops, err = channels.Operators(context.Background(), nil)
 	if err != nil || box == nil || len(ops) != 1 || ops[0] != "op-c" {
 		t.Fatalf("updated resolve = (%v, %v, %v), want [op-c]", box, ops, err)
 	}
 
-	// Empty or blank rosters resolve to no destination.
+	// Empty or blank rosters name no operator; the inbox stays, to withdraw
+	// from those who held a notice.
 	roster = []string{"  ", ""}
-	box, ops, err = channels.Operators(context.Background(), nil)
-	if err != nil || box != nil || len(ops) != 0 {
-		t.Fatalf("blank resolve = (%v, %v, %v), want (nil, nil, nil)", box, ops, err)
+	box, _, ops, err = channels.Operators(context.Background(), nil)
+	if err != nil || box == nil || len(ops) != 0 {
+		t.Fatalf("blank resolve = (%v, %v, %v), want an inbox and no operator", box, ops, err)
 	}
 
 	// Resolver errors propagate.
 	resolveErr = errors.New("directory unavailable")
-	if _, _, err := channels.Operators(context.Background(), nil); !errors.Is(err, resolveErr) {
+	if _, _, _, err := channels.Operators(context.Background(), nil); !errors.Is(err, resolveErr) {
 		t.Fatalf("error resolve = %v, want %v", err, resolveErr)
 	}
 }
