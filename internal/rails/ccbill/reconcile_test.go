@@ -101,8 +101,18 @@ func TestDecideEnd(t *testing.T) {
 			end := decideEnd(c.facts)
 			require.Equal(t, c.reason, end.Reason)
 			require.Equal(t, c.immediate, end.Immediate)
-			require.Equal(t, c.paid, end.PaidThrough)
-			require.Equal(t, c.facts.CanceledOn, end.CanceledAt)
+			requireSameInstant(t, c.paid, end.PaidThrough)
+			requireSameInstant(t, c.facts.CanceledOn, end.CanceledAt)
 		})
 	}
+}
+
+func requireSameInstant(t *testing.T, want, got *time.Time) {
+	t.Helper()
+	if want == nil {
+		require.Nil(t, got)
+		return
+	}
+	require.NotNil(t, got)
+	require.True(t, want.Equal(*got), "want %s, got %s", want, got)
 }
