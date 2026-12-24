@@ -85,6 +85,7 @@ var Tables = map[string]Table{
 	"notice_circuits":              {Class: State},
 	"card_vaults":                  {Class: State},
 	"psps":                         {Class: State},
+	"psp_deletions":                {Class: State},
 	"psp_customers":                {Class: State},
 	"products":                     {Permanent, permanent},
 	"prices":                       {Permanent, permanent},

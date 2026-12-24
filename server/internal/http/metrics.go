@@ -198,4 +198,12 @@ func writeMetrics(w http.ResponseWriter, deps []app.ReadinessDependency, abuse *
 			_, _ = fmt.Fprintf(w, "openrails_job_last_completed_timestamp_seconds{kind=%q} %d\n", h.Kind, h.LastCompletedAt.Unix())
 		}
 	}
+	_, _ = fmt.Fprintln(w, "# HELP openrails_job_terminal_failure_timestamp_seconds When a merchant's latest unrecovered host wake failed (Unix seconds).")
+	_, _ = fmt.Fprintln(w, "# TYPE openrails_job_terminal_failure_timestamp_seconds gauge")
+	for _, h := range workers {
+		for _, failure := range h.TerminalFailures {
+			_, _ = fmt.Fprintf(w, "openrails_job_terminal_failure_timestamp_seconds{kind=%q,merchant_id=%q,cause=%q} %d\n",
+				h.Kind, failure.MerchantID.String(), failure.Cause, failure.FailedAt.Unix())
+		}
+	}
 }

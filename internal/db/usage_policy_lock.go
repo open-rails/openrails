@@ -21,8 +21,9 @@ func (d *DB) LockUsagePolicy(ctx context.Context, merchant billing.MerchantID) (
 	return d.lockMerchant(ctx, merchant, "usage policy", false)
 }
 
-// LockMerchantConfiguration excludes PSP deletion from merchant document edits.
-// Edits with an explicit Vault revision can share the lock and use CAS.
+// LockMerchantConfiguration excludes PSP deletion from merchant document and
+// PSP edits. PSP edits, and edits with an explicit Vault revision, share the
+// lock and use CAS.
 func (d *DB) LockMerchantConfiguration(ctx context.Context, merchant billing.MerchantID, shared bool) (func(), error) {
 	return d.lockMerchant(ctx, merchant, "merchant configuration", shared)
 }

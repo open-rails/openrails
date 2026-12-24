@@ -4,6 +4,7 @@ package merchants
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -191,4 +193,111 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, pgx.ErrNoRows, err)
+}
+
+func TestDeletePSPDecidesInPostgresBeforeDestroyingTheDocument(t *testing.T) {
+	input := billing.CreatePSPParams{
+		Key:         "sol-delete",
+		Rail:        billing.RailSolana,
+		Environment: billing.EnvironmentDevnet,
+		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryA},
+	}
+	count := func(t *testing.T, database *db.DB, mid billing.MerchantID, table string) int {
+		t.Helper()
+		var n int
+		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			return database.Pool().QueryRow(ctx, `SELECT count(*) FROM `+database.DataPool().Schema()+`.`+table+` WHERE merchant_id = $1`, mid.UUID()).Scan(&n)
+		}))
+		return n
+	}
+	inVault := func(t *testing.T, src *memWritableSource, mid billing.MerchantID) bool {
+		t.Helper()
+		set, err := src.Load(t.Context(), mid)
+		require.NoError(t, err)
+		_, ok := set.PSPs[input.Key]
+		return ok
+	}
+
+	t.Run("a-failed-row-deletion-destroys-no-document-and-a-retry-completes", func(t *testing.T) {
+		svc, database, src, alpha, _ := testSolanaPostgres(t)
+		ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+		psp, err := svc.CreatePSP(ctx, alpha, input)
+		require.NoError(t, err)
+
+		schema := database.DataPool().Schema()
+		_, err = database.Pool().Exec(ctx, `CREATE FUNCTION `+schema+`.refuse_psp_delete() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'injected row delete failure'; END$$`)
+		require.NoError(t, err)
+		_, err = database.Pool().Exec(ctx, `CREATE TRIGGER refuse_psp_delete BEFORE DELETE ON `+schema+`.psps FOR EACH ROW EXECUTE FUNCTION `+schema+`.refuse_psp_delete()`)
+		require.NoError(t, err)
+
+		require.Error(t, svc.DeletePSP(ctx, alpha, psp.ID))
+		require.Equal(t, 1, count(t, database, alpha, "psps"))
+		require.True(t, inVault(t, src, alpha), "the remaining row keeps its credentials")
+		_, err = svc.GetPSP(ctx, alpha, psp.ID)
+		require.NoError(t, err)
+
+		_, err = database.Pool().Exec(ctx, `DROP TRIGGER refuse_psp_delete ON `+schema+`.psps`)
+		require.NoError(t, err)
+		require.NoError(t, svc.DeletePSP(ctx, alpha, psp.ID))
+		require.Zero(t, count(t, database, alpha, "psps"))
+		require.Zero(t, count(t, database, alpha, "psp_deletions"))
+		require.False(t, inVault(t, src, alpha))
+	})
+
+	t.Run("a-failed-document-destruction-keeps-the-deletion-and-a-retry-finishes-it", func(t *testing.T) {
+		svc, database, src, alpha, _ := testSolanaPostgres(t)
+		ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+		psp, err := svc.CreatePSP(ctx, alpha, input)
+		require.NoError(t, err)
+
+		src.onDelete = func() error { return errors.New("injected vault failure") }
+		require.Error(t, svc.DeletePSP(ctx, alpha, psp.ID))
+		require.Zero(t, count(t, database, alpha, "psps"))
+		require.Equal(t, 1, count(t, database, alpha, "psp_deletions"))
+		require.True(t, inVault(t, src, alpha))
+
+		// A full reconciliation of the remaining document registers no row.
+		loaded, err := src.Load(ctx, alpha)
+		require.NoError(t, err)
+		_, err = svc.SyncConfig(ctx, alpha, merchantdocs.Set{}, loaded)
+		require.NoError(t, err)
+		require.Zero(t, count(t, database, alpha, "psps"))
+		_, err = svc.GetPSP(ctx, alpha, psp.ID)
+		require.ErrorIs(t, err, ErrPSPNotFound)
+
+		src.onDelete = nil
+		require.NoError(t, svc.DeletePSP(ctx, alpha, psp.ID))
+		require.Zero(t, count(t, database, alpha, "psp_deletions"))
+		require.False(t, inVault(t, src, alpha))
+		require.ErrorIs(t, svc.DeletePSP(ctx, alpha, psp.ID), ErrPSPNotFound)
+	})
+
+	t.Run("an-edit-racing-the-deletion-is-refused", func(t *testing.T) {
+		svc, database, src, alpha, _ := testSolanaPostgres(t)
+		ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+		psp, err := svc.CreatePSP(ctx, alpha, input)
+		require.NoError(t, err)
+
+		// The edit starts once the deletion has checked the document's
+		// revision and before it destroys the document.
+		edited := make(chan error, 1)
+		svc.config.SetRecord(func(rctx context.Context, id billing.MerchantID, name string, before merchantdocs.Set, next any, put func() (int64, error)) error {
+			if next == nil {
+				go func() {
+					_, err := svc.UpdatePSP(ctx, alpha, psp.ID, billing.UpdatePSPParams{TakesNewPayments: new(true)})
+					edited <- err
+				}()
+				select {
+				case err := <-edited:
+					edited <- err
+				case <-time.After(time.Second):
+				}
+			}
+			return svc.RecordConfigWrite(rctx, id, name, before, next, put)
+		})
+		require.NoError(t, svc.DeletePSP(ctx, alpha, psp.ID))
+		require.ErrorIs(t, <-edited, ErrPSPNotFound)
+		require.Zero(t, count(t, database, alpha, "psps"))
+		require.False(t, inVault(t, src, alpha))
+	})
 }

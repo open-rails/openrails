@@ -187,11 +187,12 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		}
 	}
 	var evidence string
+	var repeat bool // a started delete repeated at its admitted revision keeps its recorded evidence
 	var writtenRevision int64
 	var attempted, acknowledged bool
 	put := func() error {
 		err := c.recorded(ctx, id, name, before, next, func() (int64, error) {
-			if evidence != "" {
+			if evidence != "" && !repeat {
 				if err := admissions.RememberConfigurationAttempt(ctx, *edit.action, evidence); err != nil {
 					return 0, err
 				}
@@ -200,7 +201,7 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 			var err error
 			writtenRevision, err = waitOnSource(ctx, write)
 			acknowledged = err == nil
-			if evidence != "" && errors.Is(err, ErrRevisionMismatch) {
+			if evidence != "" && !repeat && errors.Is(err, ErrRevisionMismatch) {
 				if clearErr := admissions.RememberConfigurationAttempt(ctx, *edit.action, ""); clearErr != nil {
 					return 0, clearErr
 				}
@@ -262,7 +263,17 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 				case destructive.StateNoEffect:
 					return WriteResult{}, ErrRevisionMismatch
 				default:
-					return WriteResult{}, ErrWriteUncertain
+					// A delete whose document is still at its admitted
+					// revision is repeated below; any other attempt stays
+					// uncertain until its version proves it.
+					original, err := configurationRevision(action.Key)
+					if err != nil {
+						return WriteResult{}, err
+					}
+					if next != nil || revision != original {
+						return WriteResult{}, ErrWriteUncertain
+					}
+					edit.action = &action
 				}
 			}
 		}
@@ -302,7 +313,11 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		if err != nil {
 			return WriteResult{}, err
 		}
-		if revision != original || edit.action.State != destructive.StateReserved {
+		if next == nil && revision == original && edit.action.State != destructive.StateReserved {
+			// A started delete that left the document at the revision it was
+			// admitted at is repeated; it still removes only that revision.
+			edit.retryCAS = true
+		} else if revision != original || edit.action.State != destructive.StateReserved {
 			return WriteResult{}, ErrWriteUncertain
 		}
 	}
@@ -353,6 +368,10 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 	start := admissions.Start
 	if edit.retryCAS {
 		start = admissions.StartPending
+		repeat = edit.action.State == destructive.StateUncertain
+		if repeat {
+			evidence = edit.action.Result
+		}
 	}
 	action, err := start(ctx, id.UUID(), edit.action.ID)
 	if err != nil {
@@ -422,7 +441,10 @@ func (c *Cache) ConfigurationVersion(ctx context.Context, id billing.MerchantID,
 
 // ConfigurationDeleted reports whether a PSP's version metadata still exists.
 func (c *Cache) ConfigurationDeleted(ctx context.Context, id billing.MerchantID, name string) (bool, error) {
-	source := c.source.(*VaultSource)
+	source, ok := c.source.(*VaultSource)
+	if !ok {
+		return false, nil // only Vault keeps the version metadata that proves it
+	}
 	meta, err := source.kv.ReadDocumentMetadata(ctx, source.MerchantPath(id)+"/"+name)
 	return meta.CurrentVersion == 0, err
 }

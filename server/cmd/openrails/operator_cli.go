@@ -244,6 +244,18 @@ func newWorkersCmd() *cobra.Command {
 					}
 					fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%s\n", h.Kind, completed, h.Overrunning, h.Retryable, h.Discarded, last)
 				}
+				if err := tw.Flush(); err != nil {
+					return err
+				}
+				for _, h := range health.Kinds {
+					if len(h.TerminalFailures) == 0 {
+						continue
+					}
+					fmt.Fprintln(tw, "\nMERCHANT\tWAKE FAILURE\tFAILED AT")
+					for _, failure := range h.TerminalFailures {
+						fmt.Fprintf(tw, "%s\t%s\t%s\n", failure.MerchantID, failure.Cause, failure.FailedAt.UTC().Format(time.RFC3339))
+					}
+				}
 				return tw.Flush()
 			})
 		},

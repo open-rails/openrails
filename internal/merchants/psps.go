@@ -598,6 +598,13 @@ func (s *Service) runPSPUpdate(
 	forceReload bool,
 	mutate func(ctx context.Context, j joined, scope PSPScope, held merchantdocs.Doc[merchantdocs.PSP], next merchantdocs.PSP, hasHeldDoc bool) (pspUpdateOutcome, error),
 ) (billing.PSP, error) {
+	// PSP edits share this lock and race each other only by CAS; a deletion
+	// holds it alone, so no edit lands after its decision.
+	unlock, err := s.database.LockMerchantConfiguration(ctx, id, true)
+	if err != nil {
+		return billing.PSP{}, err
+	}
+	defer unlock()
 	terms := req
 	terms.ExpectedRevision = nil
 	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct {
@@ -671,10 +678,13 @@ func (s *Service) runPSPUpdate(
 	}
 }
 
-// DeletePSP permanently deletes a PSP that has no tied billing history,
-// removing both its Vault document (when one belongs to it) and its database
-// row plus operational scaffolding. Merchant settings references must first be
-// removed. A PSP with billing history must be archived.
+// DeletePSP permanently deletes a PSP that has no tied billing history: its
+// database row plus operational scaffolding, then its Vault document (when one
+// belongs to it). The row deletion commits first with a record of the document
+// revision it decided on, so a deleted PSP is never registered again from that
+// document, and a retry finishes destroying the document after a failure.
+// Merchant settings references must first be removed. A PSP with billing
+// history must be archived.
 func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID) error {
 	if !s.config.Writable() {
 		return ErrConfigReadOnly
@@ -694,58 +704,88 @@ func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return err
 	}
 	defer finishEdit()
-	for attempt := 0; ; attempt++ {
-		set, err := s.config.Reload(ctx, id)
-		if err != nil {
-			return err
+	set, err := s.config.Reload(ctx, id)
+	if err != nil {
+		return err
+	}
+	j, err := s.join(ctx, id, set)
+	if err != nil {
+		return err
+	}
+	scope, ok := j.byID(pspID.UUID())
+	if !ok {
+		return s.resumePSPDeletion(ctx, id, pspID, set)
+	}
+	key := strings.ToLower(scope.Key)
+	held, ownsVaultDoc := ownsPSPVaultDoc(scope, set.PSPs)
+	if ownsVaultDoc {
+		if path := pspSettingsReference(set.Merchant.Value.MerchantSettings, key); path != "" {
+			return apperr.Conflictf("PSP %q is referenced by %s; remove the reference before deleting it", key, path)
 		}
-		j, err := s.join(ctx, id, set)
-		if err != nil {
-			return err
-		}
-		scope, ok := j.byID(pspID.UUID())
-		if !ok {
-			return ErrPSPNotFound
-		}
-		key := strings.ToLower(scope.Key)
-		held, ownsVaultDoc := ownsPSPVaultDoc(scope, set.PSPs)
-		if ownsVaultDoc {
-			if path := pspSettingsReference(set.Merchant.Value.MerchantSettings, key); path != "" {
-				return apperr.Conflictf("PSP %q is referenced by %s; remove the reference before deleting it", key, path)
-			}
-		}
-		deletable, err := s.pspDeletable(ctx, id, pspID.UUID())
-		if err != nil {
-			return err
-		}
-		if !deletable {
-			return ErrPSPNotDeletable
-		}
-		if ownsVaultDoc {
-			if _, err := s.config.DeletePSP(ctx, id, key, held.Revision); err != nil {
-				if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
-					if attempt >= 2 {
-						return ErrRevisionMismatch
-					}
-					continue
-				}
-				return err
-			}
-		}
-		if err := s.deletePSPRow(ctx, id, pspID.UUID()); err != nil {
-			if ownsVaultDoc && errors.Is(err, ErrPSPNotDeletable) {
-				s.rollbackDeletedPSP(ctx, id, pspID, key, held.Value)
-			}
-			return err
-		}
-		s.InvalidateCache(id)
-		if !ownsVaultDoc {
-			if _, reloadErr := s.config.Reload(ctx, id); reloadErr != nil && s.Log != nil {
-				s.Log.WarnContext(ctx, "merchants: reload after deleting undeclared PSP row failed", "merchant_id", id.String(), "psp_id", pspID.String(), "err", reloadErr)
-			}
+	}
+	deletable, err := s.pspDeletable(ctx, id, pspID.UUID())
+	if err != nil {
+		return err
+	}
+	if !deletable {
+		return ErrPSPNotDeletable
+	}
+	var revision int64
+	if ownsVaultDoc {
+		revision = held.Revision
+	}
+	if err := s.deletePSPRow(ctx, id, pspID.UUID(), key, revision); err != nil {
+		return err
+	}
+	s.InvalidateCache(id)
+	if !ownsVaultDoc {
+		if _, reloadErr := s.config.Reload(ctx, id); reloadErr != nil && s.Log != nil {
+			s.Log.WarnContext(ctx, "merchants: reload after deleting undeclared PSP row failed", "merchant_id", id.String(), "psp_id", pspID.String(), "err", reloadErr)
 		}
 		return nil
 	}
+	return s.destroyDeletedPSP(ctx, id, pspID, key, revision)
+}
+
+// resumePSPDeletion finishes a deletion whose row is gone but whose document
+// may remain; with none pending the PSP is not found.
+func (s *Service) resumePSPDeletion(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, set merchantdocs.Set) error {
+	var deletion gen.BillingPspDeletion
+	err := s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+		var err error
+		deletion, err = s.database.Gen(ctx).GetPSPDeletion(ctx, gen.GetPSPDeletionParams{MerchantID: id.UUID(), PspID: pspID.UUID()})
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPSPNotFound
+	}
+	if err != nil {
+		return err
+	}
+	_, held := set.PSPs[deletion.Key]
+	_, refused := set.RefusedRevisions[merchantdocs.PSPDoc(deletion.Key)]
+	if !held && !refused {
+		return s.forgetPSPDeletion(ctx, id, pspID)
+	}
+	return s.destroyDeletedPSP(ctx, id, pspID, deletion.Key, deletion.Revision)
+}
+
+// destroyDeletedPSP destroys the document of a deleted PSP at the revision its
+// deletion decided on. A document changed since is refused, never destroyed.
+func (s *Service) destroyDeletedPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, key string, revision int64) error {
+	if _, err := s.config.DeletePSP(ctx, id, key, revision); err != nil {
+		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
+			return ErrRevisionMismatch
+		}
+		return err
+	}
+	return s.forgetPSPDeletion(ctx, id, pspID)
+}
+
+func (s *Service) forgetPSPDeletion(ctx context.Context, id billing.MerchantID, pspID billing.PSPID) error {
+	return s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+		return s.database.Gen(ctx).DeletePSPDeletion(ctx, gen.DeletePSPDeletionParams{MerchantID: id.UUID(), PspID: pspID.UUID()})
+	})
 }
 
 func pspSettingsReference(settings billing.MerchantSettings, key string) string {
@@ -781,7 +821,9 @@ func pspSettingsReference(settings billing.MerchantSettings, key string) string 
 	return ""
 }
 
-func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) error {
+// deletePSPRow deletes the PSP's row and scaffolding. A revision records the
+// document the deletion decided on, in the same transaction.
+func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID uuid.UUID, key string, revision int64) error {
 	return s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockPSPForDelete(ctx, gen.LockPSPForDeleteParams{MerchantID: id.UUID(), ID: pspID}); err != nil {
@@ -815,7 +857,10 @@ func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID
 		if _, err := q.DeletePSP(ctx, gen.DeletePSPParams{MerchantID: id.UUID(), ID: pspID}); err != nil {
 			return mapDeletePSPFKConflict(err)
 		}
-		return nil
+		if revision == 0 {
+			return nil
+		}
+		return q.InsertPSPDeletion(ctx, gen.InsertPSPDeletionParams{MerchantID: id.UUID(), PspID: pspID, Key: key, Revision: revision})
 	})
 }
 
@@ -839,22 +884,6 @@ func ownsPSPVaultDoc(scope PSPScope, psps map[string]merchantdocs.Doc[merchantdo
 		return merchantdocs.Doc[merchantdocs.PSP]{}, false
 	}
 	return held, true
-}
-
-func (s *Service) rollbackDeletedPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, key string, restore merchantdocs.PSP) {
-	rbCtx, finish, err := s.config.BeginEdit(ctx, struct {
-		RestoreDeleted billing.PSPID
-	}{pspID})
-	if err != nil {
-		if s.Log != nil {
-			s.Log.WarnContext(ctx, "merchants: failed to begin rollback for deleted PSP document", "merchant_id", id.String(), "psp", key, "err", err)
-		}
-		return
-	}
-	defer finish()
-	if _, err := s.config.PutPSP(rbCtx, id, key, restore, 0); err != nil && s.Log != nil {
-		s.Log.WarnContext(ctx, "merchants: failed to restore deleted PSP document after database conflict", "merchant_id", id.String(), "psp", key, "err", err)
-	}
 }
 
 // resolvePSPUpdateDoc picks the Vault document and CAS revision for UpdatePSP.
