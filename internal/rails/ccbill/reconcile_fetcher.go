@@ -279,56 +279,106 @@ func RemoteSubscription(rec ccbillint.CCBillRecord) reconcile.RemoteSubscription
 
 // normalizeTermination is a CANCELLATION or EXPIRE export row.
 func normalizeTermination(row ccbillint.DataLinkExportRow) reconcile.RemoteSubscription {
+	end := rowEnd(row)
 	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: row.SubscriptionID(),
 		Status:             reconcile.SubscriptionStatusCanceled,
 		RawStatus:          string(row.TransactionType),
 		Raw:                rowRaw(row),
-		EndReason:          string(models.EndReasonUnknown),
-	}
-	if _, member := rowMemberCancel(row); member {
-		sub.EndReason = string(models.EndReasonUser)
-	}
-	if canceled, err := ccbillint.ParseTime(row.CancelDate()); err == nil {
-		sub.CanceledAt = &canceled
+		EndReason:          string(end.Reason),
+		CanceledAt:         end.CanceledAt,
 	}
 	if row.TransactionType == ccbillint.DataLinkTxnExpire {
 		sub.Status = reconcile.SubscriptionStatusExpired
 		return sub
 	}
-	if expires, err := ccbillint.ParseDate(row.ExpireDate()); err == nil {
-		paid := ccbillint.DayEnd(expires)
-		sub.NextBillingAt = &paid
-	} else if expires, err := ccbillint.ParseInstant(row.ExpireDate()); err == nil {
-		sub.NextBillingAt = &expires
-	}
+	sub.NextBillingAt = end.PaidThrough
 	return sub
 }
 
-// rowMemberCancel is the day a CANCELLATION or EXPIRE row's member canceled.
-func rowMemberCancel(row ccbillint.DataLinkExportRow) (time.Time, bool) {
-	canceled, err1 := ccbillint.ParseDate(row.CancelDate())
-	expires, err2 := ccbillint.ParseDate(row.ExpireDate())
-	return canceled, err1 == nil && err2 == nil && canceled.Before(expires)
+// rowEnd decides a CANCELLATION or EXPIRE row's end from its cancel and
+// expire dates.
+func rowEnd(row ccbillint.DataLinkExportRow) endDecision {
+	facts := endFacts{Ended: row.TransactionType == ccbillint.DataLinkTxnExpire}
+	if canceled, err := ccbillint.ParseTime(row.CancelDate()); err == nil {
+		facts.CanceledOn = &canceled
+	}
+	if expires, err := ccbillint.ParseDate(row.ExpireDate()); err == nil {
+		paid := ccbillint.DayEnd(expires)
+		facts.ExpiresOn = &paid
+	} else if expires, err := ccbillint.ParseInstant(row.ExpireDate()); err == nil {
+		facts.ExpiresOn = &expires
+	}
+	return decideEnd(facts)
 }
 
-// statusMemberCancel is the member's cancel a status read states.
-func statusMemberCancel(status ccbillint.SubscriptionStatusResult) (*time.Time, bool) {
-	canceled, dated := status.CanceledOn()
-	var on *time.Time
-	if dated {
-		on = &canceled
+// statusEnd decides the end a status read of a subscription that no longer
+// rebills states.
+func statusEnd(status ccbillint.SubscriptionStatusResult) endDecision {
+	facts := endFacts{Ended: status.RawStatus != statusNotRebilling, PaidTimeLeft: status.RawStatus == statusNotRebilling}
+	if canceled, ok := status.CanceledOn(); ok {
+		facts.CanceledOn = &canceled
 	}
-	switch status.RawStatus {
-	case statusNotRebilling:
-		return on, true
-	case "0":
-		refunds, _ := status.Count(ccbillint.StatusRefunds)
-		voids, _ := status.Count(ccbillint.StatusVoids)
-		expires, ok := status.ExpiresOn()
-		return on, ok && dated && canceled.Before(expires) && refunds == 0 && voids == 0
+	if expires, ok := status.ExpiresOn(); ok {
+		facts.ExpiresOn = &expires
 	}
-	return nil, false
+	refunds, _ := status.Count(ccbillint.StatusRefunds)
+	voids, _ := status.Count(ccbillint.StatusVoids)
+	facts.Reversed = refunds > 0 || voids > 0
+	return decideEnd(facts)
+}
+
+// endFacts is what CCBill and OpenRails know of a membership's end.
+type endFacts struct {
+	// Ended: CCBill says the paid time ran out (an Expiration, an EXPIRE row,
+	// a status read of 0). Otherwise it stopped the renewal.
+	Ended bool
+	// CanceledOn and ExpiresOn are CCBill's cancel date and stated paid-through.
+	CanceledOn, ExpiresOn *time.Time
+	// FailedRebill: CCBill states the renewal failed.
+	FailedRebill bool
+	// PaidTimeLeft: CCBill states the renewal stopped with paid time left (a
+	// status read of 1).
+	PaidTimeLeft bool
+	// Reversed: a refund or void returned the paid time.
+	Reversed bool
+	// PaidThrough is OpenRails' own paid-through, read when CCBill states none.
+	PaidThrough *time.Time
+}
+
+// endDecision is how a CCBill end applies.
+type endDecision struct {
+	Reason models.EndReason
+	// Immediate: access ends now, not at the paid-through.
+	Immediate bool
+	// PaidThrough is when the paid time ends; nil when neither CCBill nor
+	// OpenRails knows.
+	PaidThrough *time.Time
+	CanceledAt  *time.Time
+}
+
+// decideEnd is the one reason rule for every CCBill source. CCBill
+// documents no member reason, so none is read as one: a cancel is the
+// member's only when CCBill dates it before the paid time ran out (or its
+// status read says so), dunning_exhausted only when CCBill states a failed
+// rebill, and anything else is unknown, restorable by CCBill's next rebill.
+// A failed rebill that stopped the renewal ends access now: CCBill could not
+// collect.
+func decideEnd(f endFacts) endDecision {
+	end := endDecision{Reason: models.EndReasonUnknown, PaidThrough: f.ExpiresOn, CanceledAt: f.CanceledOn}
+	if end.PaidThrough == nil {
+		end.PaidThrough = f.PaidThrough
+	}
+	switch {
+	case f.FailedRebill:
+		end.Reason, end.Immediate = models.EndReasonDunningExhausted, !f.Ended
+	case f.PaidTimeLeft:
+		end.Reason = models.EndReasonUser
+	case f.Reversed:
+	case f.CanceledOn != nil && end.PaidThrough != nil && ccbillDay(*f.CanceledOn).Before(ccbillDay(*end.PaidThrough)):
+		end.Reason = models.EndReasonUser
+	}
+	return end
 }
 
 // statusNotRebilling is a status read's subscriptionStatus for an active

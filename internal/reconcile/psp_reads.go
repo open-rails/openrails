@@ -335,10 +335,11 @@ func canonicalPSPReadUnreadableReason(cause error, permanent bool) string {
 
 // recordPSPReadUnreadable records a deduped operator incident for a
 // subscription whose provider read failed permanently or exhausted retries,
-// leaving the subscription's status and access untouched.
-func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Subscription, row gen.ListDuePSPReadsRow, cause error, permanent bool) error {
+// leaving the subscription's status and access untouched. A read whose
+// settlement keeps failing (retried) stays queued: its PSP stays stale.
+func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Subscription, row gen.ListDuePSPReadsRow, cause error, permanent, retried bool) error {
 	reason := truncate(cause.Error(), 400)
-	if row.Imported {
+	if row.Imported && !retried {
 		if err := ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, canonicalPSPReadUnreadableReason(cause, permanent)); err != nil {
 			return err
 		}
@@ -357,6 +358,10 @@ func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Su
 	}
 	action := fmt.Sprintf("OpenRails could not read %s subscription %s from its provider after %d attempt(s): %s. The subscription was left unchanged and removed from automatic retry; inspect the record at the provider and trigger a manual read once resolved.",
 		sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	if retried {
+		action = fmt.Sprintf("OpenRails read %s subscription %s from its provider but could not record the read after %d attempt(s): %s. The subscription was left unchanged and its read is retried; its PSP stays stale until the read is recorded.",
+			sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	}
 	severity := incidents.Medium
 	if liveStatus(sub.Status) {
 		severity = incidents.High
@@ -1275,6 +1280,7 @@ type readBatchState struct {
 	live           []*models.Subscription
 	snaps          map[uuid.UUID]*RemoteSnapshot
 	settlementErr  map[uuid.UUID]error
+	unstamped      map[uuid.UUID]readFinding
 	conclusive     map[uuid.UUID]bool
 	roster         []RemoteSubscription
 }
@@ -1317,6 +1323,7 @@ func (v *Verifier) loadReadBatch(ctx context.Context, reader PSPReader, provider
 		settled:       map[uuid.UUID]bool{},
 		snaps:         map[uuid.UUID]*RemoteSnapshot{},
 		settlementErr: map[uuid.UUID]error{},
+		unstamped:     map[uuid.UUID]readFinding{},
 	}
 	for _, row := range due {
 		st.byID[row.SubscriptionID] = row
@@ -1400,8 +1407,11 @@ func (v *Verifier) settleOneBatchRead(ctx context.Context, lc *subscriptions.Sub
 	}
 	willDecide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
 	if read.Err == nil && !willDecide {
-		if mErr := MirrorSubscriptionRead(ctx, v.DB, sub, read, st.now, ObservationSourceProbe); mErr != nil {
-			v.Log.WarnContext(ctx, "psp reads: mirroring provider schedule failed", "subscription_id", sub.ID, "psp_id", st.psp, logx.Err(mErr))
+		// The mirror is written before anything marks the read: a read that
+		// could not mirror waits on the queue with its error.
+		if err := MirrorSubscriptionRead(ctx, v.DB, sub, read, st.now, ObservationSourceProbe); err != nil {
+			read.Err = fmt.Errorf("mirror the provider schedule: %w", err)
+			st.settlementErr[sub.ID] = read.Err
 		}
 	}
 	row := st.byID[sub.ID]
@@ -1423,9 +1433,12 @@ func (v *Verifier) settleOneBatchRead(ctx context.Context, lc *subscriptions.Sub
 			read.Err = recordProviderRecordAbsent(ctx, st.q, sub)
 		}
 		if read.Err == nil && (!read.Unheld || row.Imported || !st.needsVerify[sub.ID]) {
-			read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, st.now)
+			var finding readFinding
+			finding, read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, st.now)
 			if read.Err != nil {
 				st.settlementErr[sub.ID] = read.Err
+			} else if liveStatus(sub.Status) && !read.Unheld {
+				st.unstamped[sub.ID] = finding
 			}
 		}
 	}
@@ -1478,6 +1491,23 @@ func (v *Verifier) applyBatchVerification(ctx context.Context, lc *subscriptions
 			delete(st.settled, id)
 			st.reads[id].Err = uerr
 			st.failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", uerr))
+		}
+	}
+	// A live row is marked read once its decision applied.
+	for id, finding := range st.unstamped {
+		if !st.settled[id] {
+			continue
+		}
+		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := v.DB.NewWithPgxTx(tx)
+			if err := subscriptions.StampProviderRead(ctx, txdb, st.mid.UUID(), id, st.now); err != nil {
+				return err
+			}
+			return finding.raise(ctx, txdb.Gen(ctx), st.mid.UUID(), id)
+		}); err != nil {
+			delete(st.settled, id)
+			st.settlementErr[id] = fmt.Errorf("mark read: %w", err)
+			st.failed.Add(billing.SubscriptionID(id).String(), st.settlementErr[id])
 		}
 	}
 	if err := settleHistory(ctx, v.DB, st.mid.UUID(), st.subs, st.reads, st.settled, st.now); err != nil {
@@ -1567,6 +1597,13 @@ func (v *Verifier) finalizeBatchQueue(ctx context.Context, st *readBatchState) (
 			continue
 		}
 		reason := truncate(cause.Error(), 400)
+		if settleFail && row.Attempts+1 >= maxPSPReadAttempts && st.subByID[id] != nil {
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return recordPSPReadUnreadable(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), st.subByID[id], row, cause, false, true)
+			}); err != nil {
+				return nil, err
+			}
+		}
 		if err := st.q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
 			DueAt: st.now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: st.now,
 			MerchantID: st.mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full,
@@ -1640,7 +1677,7 @@ func (v *Verifier) persistAbandonedReads(ctx context.Context, st *readBatchState
 	if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
 		for _, a := range rows {
-			if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent); err != nil {
+			if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent, false); err != nil {
 				return err
 			}
 		}
@@ -1693,6 +1730,13 @@ func (v *Verifier) persistSettledReads(ctx context.Context, st *readBatchState, 
 			if _, err := incidents.Clear(ctx, q, st.mid.UUID(), incidents.DriftWrongAccount, wrongAccountCleared...); err != nil {
 				return err
 			}
+		}
+		recorded := make([]string, 0, len(done)+len(inconclusive))
+		for _, id := range slices.Concat(done, inconclusive) {
+			recorded = append(recorded, subscriptionRecord(id))
+		}
+		if _, err := incidents.ClearSubject(ctx, q, st.mid.UUID(), incidents.ProviderUnapplied, pspReadUnreadableSubject, recorded...); err != nil {
+			return err
 		}
 		for customer := range customers {
 			if err := jobargs.QueueCustomerConverge(ctx, txdb, st.mid, customer); err != nil {
@@ -1863,27 +1907,28 @@ func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusEnd
 // settlePSPRead records what a provider's read gives of one subscription:
 // its start and, through its plan, its price, where no source recorded them.
 // An ended subscription's transactions are recorded here; a live one's by
-// its decision. The read then settles the row (subscriptions.StampProviderRead),
-// dating what its provider did not from the evidence recorded; one the
+// its decision. The read then settles an ended row
+// (subscriptions.StampProviderRead), dating what its provider did not from the
+// evidence recorded; a live row is settled once its decision applied. One the
 // provider does not hold, or whose price its record does not give, is an
 // import.subscription.unreadable finding.
-func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
+func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) (readFinding, error) {
 	if read.Unheld {
 		// An ended subscription (or one already scheduled to cancel at period
 		// end) its provider no longer holds is history / already canceled: read.
 		if !liveStatus(sub.Status) || sub.CancelAtPeriodEnd {
-			return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return readFinding{}, d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return subscriptions.StampProviderRead(ctx, d.NewWithPgxTx(tx), sub.MerchantID, sub.ID, now)
 			})
 		}
-		return importUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "absent", "its provider holds no such subscription under the PSP's credentials")
+		return readFinding{}, importUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "absent", "its provider holds no such subscription under the PSP's credentials")
 	}
 	var price *models.Price
 	reason := ""
 	if sub.PriceID == uuid.Nil && read.Terms != nil {
 		var err error
 		if price, reason, err = providerPrice(ctx, d.Gen(ctx), sub, read.Terms); err != nil {
-			return fmt.Errorf("plan price: %w", err)
+			return readFinding{}, fmt.Errorf("plan price: %w", err)
 		}
 	}
 	var txns []RemoteTransaction
@@ -1905,7 +1950,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		return err
 	})
 	if err != nil {
-		return err
+		return readFinding{}, err
 	}
 	billed := read.Billed
 	live := liveStatus(sub.Status)
@@ -1916,7 +1961,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return linkBilledCard(ctx, d.NewWithPgxTx(tx), sub, *billed, now)
 			}); err != nil {
-				return fmt.Errorf("link the billed card: %w", err)
+				return readFinding{}, fmt.Errorf("link the billed card: %w", err)
 			}
 			billed = nil
 		}
@@ -1924,16 +1969,23 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		// wait for its price; a receipt no bill can hold is kept as a finding.
 		current, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, sub.ID)
 		if err != nil {
-			return err
+			return readFinding{}, err
 		}
 		if current.PriceID != uuid.Nil {
 			var unresolved *UnresolvedReceiptError
 			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
-				return fmt.Errorf("record charges: %w", err)
+				return readFinding{}, fmt.Errorf("record charges: %w", err)
 			}
 		}
 	}
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var finding readFinding
+	if reason != "" {
+		finding = readFinding{cause: causeKey(reason), why: reason}
+		if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {
+			finding.cause = "plan:" + plan
+		}
+	}
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
 		if billed != nil {
@@ -1955,17 +2007,30 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		if err := applyPSPCards(ctx, txdb, lc, sub.MerchantID, read.Cards, now); err != nil {
 			return fmt.Errorf("apply card details: %w", err)
 		}
+		if live {
+			return nil
+		}
 		if err := subscriptions.StampProviderRead(ctx, txdb, sub.MerchantID, sub.ID, now); err != nil {
 			return err
 		}
-		if reason != "" {
-			if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {
-				return importUnreadable(ctx, q, sub.MerchantID, sub.ID, "plan:"+plan, reason)
-			}
-			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
-		}
-		return nil
+		return finding.raise(ctx, q, sub.MerchantID, sub.ID)
 	})
+	if err != nil || !live {
+		return readFinding{}, err
+	}
+	// A live read is marked, and its finding raised, once its decision applied.
+	return finding, nil
+}
+
+// readFinding is the import.subscription.unreadable cause a read found, raised
+// after the read is marked (marking reads the import's record).
+type readFinding struct{ cause, why string }
+
+func (f readFinding) raise(ctx context.Context, q *gen.Queries, merchantID, subscription uuid.UUID) error {
+	if f.why == "" {
+		return nil
+	}
+	return importUnreadable(ctx, q, merchantID, subscription, f.cause, f.why)
 }
 
 // recoverFutureStart derives a past-or-present started_at when a persisted
