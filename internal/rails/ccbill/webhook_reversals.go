@@ -563,7 +563,8 @@ type ccbillEndNotice struct {
 // stale (CCBill retried it late): it is answered and changes nothing, unless
 // it is the member's cancel before that renewal's period began. One dated
 // before a reactivation or resume OpenRails recorded is held: the row is
-// unverified, keeping access, until CCBill's status read decides. A stated
+// unverified, keeping access, until CCBill's status read decides, as is a
+// Cancellation on a row with no known paid period. A stated
 // failed rebill also gives an end of no stated reason its dunning_exhausted,
 // so either order of Cancellation and Expiration ends the same.
 func (s *CCBillWebhookService) applyEnd(ctx context.Context, n ccbillEndNotice) error {
@@ -644,6 +645,12 @@ func (s *CCBillWebhookService) applyEnd(ctx context.Context, n ccbillEndNotice) 
 				s.Log.WarnContext(ctx, "Holding a CCBill end notice dated before a reactivation; CCBill's status read decides", "event_type", s.Data.EventType, "subscription_id", sub.ID, "dated_at", at, "status", sub.Status)
 				return s.holdForStatusRead(ctx, d, sub, string(cancelReason), n.Reason, now)
 			}
+		}
+		if !n.Expired && !immediate && end.PaidThrough == nil && sub.Status != models.StatusEnded {
+			// No paid period is known to keep: CCBill's status read states it,
+			// the row unverified and its access unchanged until then.
+			s.Log.WarnContext(ctx, "Holding a CCBill cancellation with no known paid period; CCBill's status read decides", "subscription_id", sub.ID, "dated_at", at, "status", sub.Status)
+			return s.holdForStatusRead(ctx, d, sub, string(cancelReason), n.Reason, now)
 		}
 		detailReason := ""
 		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {

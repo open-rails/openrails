@@ -1180,6 +1180,54 @@ func TestCCBillIdentity(t *testing.T) {
 		require.False(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 	})
 
+	t.Run("OR-J38-S180/a-ccbill-cancellation-with-no-known-paid-period-keeps-access-until-ccbills-read-states-it", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		a := ccbillWebhookWorld(t, func(w *world) {
+			declareCCBillAccount(w, account, dataLink.URL())
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
+			dataLink.SetClock(w.clock.Now)
+			w.posture = "full"
+		})
+		armDestructive(t, a, true)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		// The book lands the membership with no paid period; CCBill has not
+		// been read yet.
+		importCCBillBook(t, a.alpha, now, billing.DeclaredSubscription{SourceID: "legacy-" + ccbillStored, Customer: alice, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored})
+		landed := onlySubscription(t, a.alpha, alice)
+		require.Nil(t, landed.CurrentPeriodEndsAt)
+		entitled := entitledTo(t, a.alpha, alice, "ccbill:member")
+
+		status, body := ccbillNoticeTo(t, a, account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "user", "source": "webAdmin",
+			"timestamp": now.Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body)
+		held := onlySubscription(t, a.alpha, alice)
+		require.NotEqual(t, billing.SubscriptionEnded, held.Status, "with no paid period known, the cancel ends nothing yet")
+		require.Equal(t, landed.Status, held.Status)
+		require.Equal(t, "unverified", subscriptionReadState(t, a.world, held.ID), "CCBill's status read decides")
+		require.Equal(t, entitled, entitledTo(t, a.alpha, alice, "ccbill:member"), "access is as it was")
+		require.Zero(t, recoveryCount(t, a.world, "actions", "subscription_id = $2", held.ID.UUID()), "nothing is canceled at CCBill")
+
+		// CCBill's read: renewal stopped, paid through ten days from now.
+		paid := now.Add(10 * 24 * time.Hour)
+		dataLink.SetStatus(ccbillmock.Status{SubscriptionID: ccbillProvider, Status: 1, Recurring: true, Signup: now.Add(-20 * 24 * time.Hour), Cancel: now, Expires: paid})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		verifier := worldVerifier(a.world)
+		verifier.Builder.WireClient = liveDataLink
+		drainReads(t, verifier, a.alpha.MerchantID(), psps.Items[0].ID.UUID())
+		read := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, "user", string(*read.EndReason), "CCBill's read dates the cancel inside the paid time")
+		require.NotNil(t, read.CurrentPeriodEndsAt)
+		require.True(t, read.CurrentPeriodEndsAt.Equal(ccbillPaidThrough(paid)), "paid through what CCBill states: %s", read.CurrentPeriodEndsAt)
+		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"), "the paid time CCBill states is kept")
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+	})
+
 	t.Run("OR-J38-S39/provider-refresh-respells-and-records-the-rebill", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
