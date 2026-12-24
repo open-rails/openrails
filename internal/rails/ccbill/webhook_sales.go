@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 
 	"github.com/open-rails/openrails/billing"
+	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -278,40 +279,144 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	return nil
 }
 
+type parsedCCBillUpgrade struct {
+	flexID                 string
+	ccBillSubID            string
+	transactionID          string
+	originalSubscriptionID string
+	billedAmountStr        string
+	recurringAmountStr     string
+	currency               string
+	purchasedAt            time.Time
+	periodEnd              time.Time
+	recurringDays          int
+}
+
+func parseCCBillUpgradeSuccess(data *CCBillUpgradeSuccessEvent) (parsedCCBillUpgrade, error) {
+	u := parsedCCBillUpgrade{
+		flexID:                 strings.TrimSpace(data.FlexID),
+		ccBillSubID:            strings.TrimSpace(data.SubscriptionID),
+		transactionID:          ccbillint.TransactionID(data.TransactionID),
+		originalSubscriptionID: strings.TrimSpace(data.OriginalSubscriptionID),
+		billedAmountStr:        strings.TrimSpace(data.BilledInitialPrice),
+		recurringAmountStr:     strings.TrimSpace(data.BilledRecurringPrice),
+	}
+	if u.billedAmountStr == "" {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "missing required field: billedInitialPrice", map[string]interface{}{"field": "billedInitialPrice"}, nil)
+	}
+	if u.ccBillSubID == "" {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "missing required field: subscriptionId", map[string]interface{}{"field": "subscriptionId"}, nil)
+	}
+	if u.originalSubscriptionID == "" {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "missing required field: originalSubscriptionId", map[string]interface{}{"field": "originalSubscriptionId"}, nil)
+	}
+	if u.transactionID == "" {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "missing required field: transactionId", map[string]interface{}{"field": "transactionId"}, nil)
+	}
+	currencyValue, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode")
+	if err != nil {
+		return u, err
+	}
+	u.currency = currencyValue
+
+	initialNative, err := moneyutil.ParseMoney(u.currency, catalogwire.Decimal(u.billedAmountStr))
+	if err != nil || initialNative < 0 {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "invalid billedInitialPrice", map[string]interface{}{"field": "billedInitialPrice", "value": u.billedAmountStr}, err)
+	}
+	purchasedAt := ccbillEventPurchasedAt(data.Timestamp)
+	periodEnd, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate)
+	if err != nil || purchasedAt == nil || periodEnd == nil || !periodEnd.After(*purchasedAt) {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "CCBill upgrade requires its receipt time and next billing boundary", map[string]interface{}{"timestamp": data.Timestamp, "next_renewal_date": data.NextRenewalDate}, err)
+	}
+	u.purchasedAt, u.periodEnd = *purchasedAt, *periodEnd
+
+	recurringDays, err := strconv.Atoi(strings.TrimSpace(string(data.RecurringPeriod)))
+	if err != nil || recurringDays <= 0 || recurringDays > 36500 {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "CCBill upgrade requires its accepted recurring period", map[string]interface{}{"field": "recurringPeriod", "value": string(data.RecurringPeriod)}, err)
+	}
+	u.recurringDays = recurringDays
+
+	if u.recurringAmountStr == "" {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "missing required field: billedRecurringPrice", map[string]interface{}{"field": "billedRecurringPrice"}, nil)
+	}
+	recurringNative, err := moneyutil.ParseMoney(u.currency, catalogwire.Decimal(u.recurringAmountStr))
+	if err != nil || recurringNative <= 0 {
+		return u, webhooks.NewBillingError(webhooks.ErrorTypeValidation, "invalid billedRecurringPrice", map[string]interface{}{"field": "billedRecurringPrice", "value": u.recurringAmountStr}, err)
+	}
+	return u, nil
+}
+
+func isCCBillValidationError(err error) bool {
+	var billingErr *webhooks.BillingError
+	return errors.As(err, &billingErr) && billingErr.Type == webhooks.ErrorTypeValidation
+}
+
+func (s *CCBillWebhookService) recordMalformedUpgrade(ctx context.Context, u parsedCCBillUpgrade, validationErr error) error {
+	if u.transactionID == "" {
+		return nil
+	}
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	meta := map[string]any{
+		"psp_id":     psp.String(),
+		"event_type": string(s.Data.EventType),
+	}
+	if u.originalSubscriptionID != "" {
+		meta["original_subscription_id"] = u.originalSubscriptionID
+	}
+	if u.ccBillSubID != "" {
+		meta["rail_subscription_id"] = u.ccBillSubID
+	}
+	return incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+		Provider:       string(models.RailCCBill),
+		Operation:      "malformed_upgrade",
+		TransactionID:  u.transactionID,
+		IdempotencyKey: "ccbill:upgrade_malformed:" + psp.String() + ":" + u.transactionID,
+		Err:            validationErr,
+		Metadata:       meta,
+		Action:         fmt.Sprintf("CCBill upgrade %s could not be parsed (%v) and was acknowledged without booking. Inspect the upgrade in CCBill and reconcile the subscription and payment manually.", u.transactionID, validationErr),
+	})
+}
+
 func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill upgrade success notification", "eventType", s.Data.EventType)
 
 	var data CCBillUpgradeSuccessEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
-		return err
+		validationErr := webhooks.NewBillingError(webhooks.ErrorTypeValidation, "invalid UpgradeSuccess payload", nil, err)
+		var raw map[string]any
+		if json.Unmarshal(s.Data.EventBody, &raw) == nil {
+			u := parsedCCBillUpgrade{
+				transactionID:          ccbillint.TransactionID(ccbillPayloadStringField(raw, "transactionId")),
+				ccBillSubID:            ccbillPayloadStringField(raw, "subscriptionId"),
+				originalSubscriptionID: ccbillPayloadStringField(raw, "originalSubscriptionId"),
+			}
+			if alertErr := s.recordMalformedUpgrade(ctx, u, validationErr); alertErr != nil {
+				return fmt.Errorf("record malformed CCBill upgrade repair alert: %w", alertErr)
+			}
+		}
+		return wrapCCBillWebhookErrorForRetry(validationErr)
 	}
 
-	flexID := strings.TrimSpace(data.FlexID)
-	ccBillSubID := strings.TrimSpace(data.SubscriptionID)
-	transactionID := ccbillint.TransactionID(data.TransactionID)
-	originalSubscriptionID := strings.TrimSpace(data.OriginalSubscriptionID)
-	billedAmountStr := strings.TrimSpace(data.BilledInitialPrice)
+	return wrapCCBillWebhookErrorForRetry(s.handleUpgradeSuccessInternal(ctx, &data))
+}
 
-	if billedAmountStr == "" {
-		return fmt.Errorf("missing required field: billedInitialPrice")
-	}
-
-	if strings.TrimSpace(ccBillSubID) == "" {
-		return fmt.Errorf("missing required field: subscriptionId")
-	}
-
-	if originalSubscriptionID == "" {
-		return fmt.Errorf("missing required field: originalSubscriptionId")
-	}
-
-	if transactionID == "" {
-		return fmt.Errorf("missing required field: transactionId")
-	}
-
-	currencyValue, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode")
+func (s *CCBillWebhookService) handleUpgradeSuccessInternal(ctx context.Context, data *CCBillUpgradeSuccessEvent) error {
+	u, err := parseCCBillUpgradeSuccess(data)
 	if err != nil {
+		if alertErr := s.recordMalformedUpgrade(ctx, u, err); alertErr != nil {
+			return fmt.Errorf("record malformed CCBill upgrade repair alert: %w", alertErr)
+		}
 		return err
 	}
+	flexID := u.flexID
+	ccBillSubID := u.ccBillSubID
+	transactionID := u.transactionID
+	originalSubscriptionID := u.originalSubscriptionID
+	billedAmountStr := u.billedAmountStr
+	currencyValue := u.currency
 
 	psp, err := db.RequirePSPID(ctx)
 	if err != nil {
@@ -352,10 +457,9 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		if err != nil {
 			if db.IsNotFound(err) {
 				minor, amountErr := parseCCBillPositiveAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount")
-				at := ccbillEventPurchasedAt(data.Timestamp)
-				end, dateErr := parseCCBillDateUsingTimestamp(data.NextRenewalDate)
-				missingOriginal = amountErr == nil && minor > 0 && dateErr == nil && at != nil && end != nil && end.After(*at)
-				return fmt.Errorf("subscription not found for original rail subscription ID: %s", originalSubscriptionID)
+				_, recurringErr := parseCCBillPositiveAmountCents(currencyValue, u.recurringAmountStr, "billedRecurringPrice", "billedRecurringPrice")
+				missingOriginal = amountErr == nil && minor > 0 && recurringErr == nil
+				return fmt.Errorf("subscription not found for original rail subscription ID %s: %w", originalSubscriptionID, err)
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -375,7 +479,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		// Another currency is a mismatch even when its amount does not parse.
 		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", newPrice.Amount == 0)
 		if err != nil && currencyValue == newPrice.Currency {
-			return err
+			return webhooks.NewBillingError(webhooks.ErrorTypeValidation, "invalid billedInitialPrice", map[string]interface{}{"field": "billedInitialPrice", "value": billedAmountStr}, err)
 		}
 		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, newPrice.Amount)
 		if err != nil {
@@ -416,22 +520,16 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 
 		now := s.now()
-		purchasedAt := ccbillEventPurchasedAt(data.Timestamp)
-		periodEnd, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate)
-		if err != nil || purchasedAt == nil || periodEnd == nil || !periodEnd.After(*purchasedAt) {
-			return errors.New("CCBill upgrade requires its receipt time and next billing boundary")
-		}
+		purchasedAt := &u.purchasedAt
+		periodEnd := &u.periodEnd
 		amount, err := moneyutil.RailMinorToNative(currencyValue, billedAmountCents)
 		if err != nil {
 			return err
 		}
-		recurringDays, err := strconv.Atoi(strings.TrimSpace(string(data.RecurringPeriod)))
-		if err != nil || recurringDays <= 0 || recurringDays > 36500 {
-			return errors.New("CCBill upgrade requires its accepted recurring period")
-		}
-		recurringCents, err := parseCCBillPositiveAmountCents(currencyValue, data.BilledRecurringPrice, "billedRecurringPrice", "billedRecurringPrice")
+		recurringDays := u.recurringDays
+		recurringCents, err := parseCCBillPositiveAmountCents(currencyValue, u.recurringAmountStr, "billedRecurringPrice", "billedRecurringPrice")
 		if err != nil {
-			return err
+			return webhooks.NewBillingError(webhooks.ErrorTypeValidation, "invalid billedRecurringPrice", map[string]interface{}{"field": "billedRecurringPrice", "value": u.recurringAmountStr}, err)
 		}
 		recurringAmount, err := moneyutil.RailMinorToNative(currencyValue, recurringCents)
 		if err != nil {
@@ -450,7 +548,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 		payments.SetCard(payment, models.ParseCard(data.CardType, data.Last4, ""))
 
-		bill := ccbillUpgradeBill(subscription, newPrice, &data, amount, currencyValue, *purchasedAt, *periodEnd)
+		bill := ccbillUpgradeBill(subscription, newPrice, data, amount, currencyValue, *purchasedAt, *periodEnd)
 		bill.Payment = payment
 		result, err := observed.Record(ctx, txdb, bill, now)
 		if err != nil {
@@ -588,6 +686,11 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 
 		return nil
 	}); err != nil {
+		if isCCBillValidationError(err) {
+			if alertErr := s.recordMalformedUpgrade(ctx, u, err); alertErr != nil {
+				return fmt.Errorf("record malformed CCBill upgrade repair alert: %w", alertErr)
+			}
+		}
 		if missingOriginal {
 			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider: "ccbill", Operation: "provider_bill_unresolved", TransactionID: transactionID, IdempotencyKey: repairKey, Err: err,
