@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/custodians/basistheory"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -1916,5 +1917,86 @@ func TestIncidentNotices(t *testing.T) {
 		waitFor(opsJob, rivertype.JobStateScheduled)
 		retry(opsIncident, opsJob, operator, http.StatusNotFound, billing.CodeResourceNotFound)
 		retry(opsIncident, opsJob, signIn(t, a.auth, a.alice).AccessToken, http.StatusNoContent, "")
+	})
+
+	t.Run("OR-J06-S195/an-open-incident-follows-a-changed-operator-roster-and-closes-for-everyone-it-reached", func(t *testing.T) {
+		refused := incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}
+
+		// The host's roster changes between delivery and resolution: the
+		// operator who left is withdrawn from too.
+		var box *operatorInbox
+		var route changingOperatorChannel
+		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) { w.deps.Notifications = &route })
+		left, joined := uuid.NewString(), uuid.NewString()
+		roster := func(ops ...string) *embedded.NotificationChannel {
+			return inboxChannels{store: box.store, operators: ops}.Channel(a.alpha.MerchantID())
+		}
+		route.Store(roster(left))
+		startFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		subscription := uuid.NewString()
+		raise(t, a.world, database, refused, incidents.Item{Key: subscription})
+		eventually(t, func() bool { return len(accountNotices(t, box.store, left)) == 1 }, 20*time.Second, 20*time.Millisecond,
+			"the open incident is published to the operator")
+		route.Store(roster(joined))
+		clearItem(t, a.world, database, incidents.RenewalStalled, subscription)
+		incidentNoticesDelivered(t, a.world)
+		require.Empty(t, accountNotices(t, box.store, left), "the operator who left holds no actionable notice of a resolved incident")
+		require.Empty(t, accountNotices(t, box.store, joined))
+
+		// The merchant document's operators change while it is open: the new
+		// one is told and the old one's notice withdrawn, and resolving it
+		// withdraws it from the new one.
+		var endpoint *signedEndpoint
+		before, after := uuid.NewString(), uuid.NewString()
+		b := newAuthorityWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Notifications.Operators = []string{before}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		fleet := startFleet(t, b.world)
+		database = incidentDB(t, b.world)
+		raise(t, b.world, database, refused, incidents.Item{Key: subscription})
+		incident := onlyIncident(t, b.world, incidents.RenewalStalled)
+		id := incidents.NoticeID(incident.ID.UUID(), incident.Episode)
+		// latest is the last change of the notice addressed to recipient.
+		latest := func(recipient string) *endpointChange {
+			changes := endpoint.changes(id)
+			for i := len(changes) - 1; i >= 0; i-- {
+				if changes[i].Recipient.ID == recipient {
+					return &changes[i]
+				}
+			}
+			return nil
+		}
+		eventually(t, func() bool { c := latest(before); return c != nil && !c.Withdrawn }, 20*time.Second, 20*time.Millisecond,
+			"the open incident is published to the document's operator")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fleet.Stop(ctx))
+
+		set := newReplicaSet(t, b.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
+			m := cfgMerchant(*cfg, "alpha")
+			n := *m.Notifications
+			n.Operators = []string{after}
+			m.Notifications = &n
+			setCfgMerchant(cfg, "alpha", m)
+		})
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		mid := b.alpha.MerchantID()
+		_, err := engine.Graph(second.engine).Runtime.MerchantConfig.Reload(merchant.WithID(t.Context(), mid), mid)
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			told, gone := latest(after), latest(before)
+			return told != nil && !told.Withdrawn && told.ActionRequested && gone != nil && gone.Withdrawn
+		}, 20*time.Second, 20*time.Millisecond, "the new operator is told of the open incident and the old one's notice is withdrawn")
+
+		clearItem(t, b.world, database, incidents.RenewalStalled, subscription)
+		eventually(t, func() bool { c := latest(after); return c != nil && c.Withdrawn }, 20*time.Second, 20*time.Millisecond,
+			"resolved, it is withdrawn from the new operator")
+		require.True(t, latest(before).Withdrawn)
 	})
 }
