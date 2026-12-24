@@ -1319,6 +1319,60 @@ func TestReadCompletion(t *testing.T) {
 		require.True(t, f.Current, "the episode ends once its reads settle")
 		require.NotNil(t, f.CatchUp)
 	})
+	t.Run("OR-J60-S62/a-hot-window-row-left-unsettled-after-history-is-read-in-full-and-the-episode-ends-once", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		members := make([]claimed, 2)
+		declared := make([]billing.DeclaredSubscription, 2)
+		customers := make([]billing.DeclaredCustomer, 2)
+		for i := range members {
+			members[i] = c.schedule(t, start, c.now.Add(2*claimDay))
+			for k := range 3 {
+				c.p.core.AddScheduleSale(members[i].schedule, start.Add(time.Duration(k)*7*claimDay))
+			}
+			declared[i] = c.subscription(members[i], "legacy-"+members[i].schedule, nil)
+			declared[i].StartedAt = &start
+			customers[i] = billing.DeclaredCustomer{Customer: members[i].customer}
+		}
+		book := c.post(t, billing.DeclaredBilling{Customers: customers, Subscriptions: declared})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		first := onlySubscription(t, c.a.alpha, members[0].customer).ID.UUID()
+		second := onlySubscription(t, c.a.alpha, members[1].customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		subs, reads := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize(), pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()
+		// The second member's read waits, holding the episode open while the
+		// first is read and the PSP's history read to its end.
+		_, err := c.a.pool.Exec(t.Context(), "UPDATE "+reads+" SET due_at = $2 WHERE merchant_id = $1 AND subscription_id = $3", mid.UUID(), c.now.Add(3*time.Hour), second)
+		require.NoError(t, err)
+		v := worldVerifier(c.a.world)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		readHistory(t, v, mid, psp)
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current)
+
+		// Past the history, the first member is left without its period.
+		_, err = c.a.pool.Exec(t.Context(), "UPDATE "+subs+" SET current_period_starts_at = NULL, current_period_ends_at = NULL WHERE merchant_id = $1 AND id = $2", mid.UUID(), first)
+		require.NoError(t, err)
+		c.a.clock.Advance(4 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", second), "the second member is read")
+
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "an unsettled live subscription holds the episode open")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", first), "the catch-up queues its full read")
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_ends_at IS NOT NULL", first), "its read settles it")
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		f := pspFreshness(t, c.a.alpha, "nmi")
+		require.True(t, f.Current, "the episode ends")
+		require.NotNil(t, f.CatchUp)
+		through := f.CatchUp.Through
+		c.a.clock.Advance(time.Hour)
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.True(t, pspFreshness(t, c.a.alpha, "nmi").CatchUp.Through.Equal(through), "it ends once")
+	})
 	t.Run("OR-J60-S60/a-read-whose-recording-keeps-failing-raises-its-finding-and-keeps-the-psp-stale", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-5 * claimDay)

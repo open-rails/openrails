@@ -113,17 +113,21 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		// During an initial import whose Phase 1 streaming deferred transaction
 		// reads to bulk history scans, let Phase 2a's hot-window history settle
 		// those live subscriptions and close the stale episode instead of
-		// firing thousands of per-subscription Verify calls here.
-		if rows[0].CaughtUpAt == nil && !historyCrossedHotWindow(rows[0], now) {
+		// firing thousands of per-subscription Verify calls here. One left
+		// unsettled once that history is past the window is read in full.
+		if rows[0].CaughtUpAt == nil {
 			if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); ok {
 				hasDeferred, err := v.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
 				if err != nil {
 					return fmt.Errorf("catch-up PSP %s: %w", psp, err)
 				}
-				if hasDeferred {
+				if hasDeferred && !historyCrossedHotWindow(rows[0], now) {
 					return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 						return queuePSPHistory(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
 					})
+				}
+				if hasDeferred {
+					return v.queueHotWindowReads(ctx, mid.UUID(), psp, now)
 				}
 			}
 		}
@@ -231,6 +235,30 @@ func (v *Verifier) catchUpFetcher(ctx context.Context, mid billing.MerchantID, p
 		return nil
 	}
 	return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
+}
+
+// queueHotWindowReads queues a full read of each live subscription the hot
+// window's history left unsettled, as an import's read.
+func (v *Verifier) queueHotWindowReads(ctx context.Context, mid, psp uuid.UUID, now time.Time) error {
+	var ids []uuid.UUID
+	for after := uuid.Nil; ; {
+		page, err := v.DB.Gen(ctx).ListHotWindowUnsettledSubscriptions(ctx, gen.ListHotWindowUnsettledSubscriptionsParams{MerchantID: mid, PspID: psp, AfterID: after, RowLimit: hotWindowSettlePage})
+		if err != nil {
+			return err
+		}
+		for _, r := range page {
+			if !r.AlreadyParked {
+				ids = append(ids, r.ID)
+			}
+		}
+		if len(page) < hotWindowSettlePage {
+			break
+		}
+		after = page[len(page)-1].ID
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return QueuePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid, PSPReadImport, ids, now)
+	})
 }
 
 // readsSettled is the one gate on ending a stale episode: no live
