@@ -6127,6 +6127,7 @@ pkg openrails/billing, type UsageBackfill struct, Diffs []UsageBackfillDiff `jso
 pkg openrails/billing, type UsageBackfill struct, DiscardedAt *time.Time `json:"discarded_at,omitempty"`
 pkg openrails/billing, type UsageBackfill struct, ID UsageBackfillID `json:"id"`
 pkg openrails/billing, type UsageBackfill struct, LastError *string `json:"last_error,omitempty"`
+pkg openrails/billing, type UsageBackfill struct, OpenEventCount int `json:"open_event_count"`
 pkg openrails/billing, type UsageBackfill struct, Reason string `json:"reason"`
 pkg openrails/billing, type UsageBackfill struct, Refused []UsageEventRefusal `json:"refused"`
 pkg openrails/billing, type UsageBackfill struct, RefusedCount int `json:"refused_count"`
