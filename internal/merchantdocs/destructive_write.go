@@ -2,6 +2,7 @@ package merchantdocs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -184,14 +186,25 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 			c.Log.WarnContext(ctx, "configuration edit: recording the write outcome failed", logx.Err(err), "merchant_id", id.String(), "action_id", edit.action.ID)
 		}
 	}
+	var evidence string
 	var writtenRevision int64
 	var attempted, acknowledged bool
 	put := func() error {
 		err := c.recorded(ctx, id, name, before, next, func() (int64, error) {
+			if evidence != "" {
+				if err := admissions.RememberConfigurationAttempt(ctx, *edit.action, evidence); err != nil {
+					return 0, err
+				}
+			}
 			attempted = true
 			var err error
 			writtenRevision, err = waitOnSource(ctx, write)
 			acknowledged = err == nil
+			if evidence != "" && errors.Is(err, ErrRevisionMismatch) {
+				if clearErr := admissions.RememberConfigurationAttempt(ctx, *edit.action, ""); clearErr != nil {
+					return 0, clearErr
+				}
+			}
 			return writtenRevision, err
 		})
 		if acknowledged && err != nil {
@@ -219,6 +232,39 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		}
 		if found {
 			edit.action = &pending
+		}
+	}
+	if admissions != nil && !edit.retryCAS {
+		pending, err := admissions.HasConfigurationAttempts(ctx, id.UUID(), name)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		if pending || edit.action != nil && edit.action.Result != "" {
+			set, err := c.Reload(ctx, id)
+			if err != nil {
+				return WriteResult{}, err
+			}
+			if edit.action != nil {
+				action, err := admissions.GetAction(ctx, id.UUID(), edit.action.ID)
+				if err != nil {
+					return WriteResult{}, err
+				}
+				switch action.State {
+				case destructive.StateSucceeded:
+					var written int64
+					if action.Result != "deleted" {
+						written, err = strconv.ParseInt(strings.TrimPrefix(action.Result, "revision:"), 10, 64)
+						if err != nil {
+							return WriteResult{}, err
+						}
+					}
+					return writeResult(set, name, written), nil
+				case destructive.StateNoEffect:
+					return WriteResult{}, ErrRevisionMismatch
+				default:
+					return WriteResult{}, ErrWriteUncertain
+				}
+			}
 		}
 	}
 	// Cosmetic writes and exact no-ops never borrow a destructive reservation.
@@ -250,30 +296,14 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 			return WriteResult{}, actorErr
 		}
 	}
+
 	if edit.action != nil && !edit.retryCAS {
 		original, err := configurationRevision(edit.action.Key)
 		if err != nil {
 			return WriteResult{}, err
 		}
-		if revision != original || edit.action.State == destructive.StateUncertain {
-			currentDigest, err := configurationFingerprint(key, current)
-			if err != nil {
-				return WriteResult{}, err
-			}
-			nextDigest, err := configurationFingerprint(key, next)
-			if err != nil {
-				return WriteResult{}, err
-			}
-			result := configurationResult(next, revision)
-			proven := revision == original+1 || next == nil && revision == 0
-			if edit.action.State == destructive.StateUncertain {
-				proven = edit.action.Result == result+":"+currentDigest && (next != nil || revision == 0)
-			}
-			if edit.action.State == destructive.StateReserved || !proven || currentDigest != nextDigest {
-				return WriteResult{}, ErrWriteUncertain
-			}
-			finishWrite(destructive.OutcomeSucceeded, result)
-			return c.readAfterWrite(ctx, id, name, revision), nil
+		if revision != original || edit.action.State != destructive.StateReserved {
+			return WriteResult{}, ErrWriteUncertain
 		}
 	}
 	if revision != cas {
@@ -295,6 +325,14 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 	if err != nil {
 		return WriteResult{}, err
 	}
+	provenance, err := json.Marshal(struct {
+		history.Provenance
+		Rollback bool
+	}{history.ProvenanceAt(ctx, time.Time{}), rollback != nil})
+	if err != nil {
+		return WriteResult{}, err
+	}
+	evidence = configurationResult(next, cas+1) + ":" + candidate + ":" + string(provenance)
 	if edit.action == nil {
 		command := destructive.Command{MerchantID: id.UUID(), Kind: destructive.ConfigurationChange, Target: name,
 			Key: fmt.Sprintf("%d:%s:%s", cas, name, digest), Digest: digest, Units: int64(len(changes)), Actor: actor}
@@ -330,10 +368,15 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 	edit.retryCAS = false
 	putErr := put()
 	if acknowledged {
+		if putErr != nil {
+			finishWrite(destructive.OutcomeUncertain, evidence)
+		} else if rollback == nil {
+			finishWrite(destructive.OutcomeSucceeded, configurationResult(next, writtenRevision))
+		}
 		result := c.readAfterWrite(ctx, id, name, writtenRevision)
 		if rollback != nil && result.Status == billing.ConfigurationRefused && rollback(result) {
 			finishWrite(destructive.OutcomeNoEffect, "")
-		} else {
+		} else if rollback != nil && putErr == nil {
 			finishWrite(destructive.OutcomeSucceeded, configurationResult(next, writtenRevision))
 		}
 		return result, nil
@@ -343,8 +386,7 @@ func (c *Cache) admittedWriteWithRollback(ctx context.Context, id billing.Mercha
 		edit.retryCAS = true
 		return WriteResult{}, putErr
 	}
-	result := configurationResult(next, cas+1) + ":" + candidate
-	finishWrite(destructive.OutcomeUncertain, result)
+	finishWrite(destructive.OutcomeUncertain, evidence)
 	return WriteResult{}, errors.Join(ErrWriteUncertain, putErr)
 }
 
@@ -353,4 +395,34 @@ func configurationResult(next any, revision int64) string {
 		return "deleted"
 	}
 	return fmt.Sprintf("revision:%d", revision)
+}
+
+// ConfigurationVersion returns the history projection and keyed digest of the exact Vault revision.
+func (c *Cache) ConfigurationVersion(ctx context.Context, id billing.MerchantID, name string, revision int64) (Document, string, bool, bool, error) {
+	source, ok := c.source.(*VaultSource)
+	if !ok {
+		return Document{}, "", false, false, ErrWriteUncertain
+	}
+	value, found, unavailable, err := source.readVersion(ctx, id, name, revision)
+	if err != nil || value == nil {
+		return Document{}, "", found, unavailable, err
+	}
+	c.mu.Lock()
+	key := c.fingerprintKey
+	c.mu.Unlock()
+	if len(key) == 0 {
+		key, err = source.FingerprintKey(ctx)
+		if err != nil {
+			return Document{}, "", true, false, err
+		}
+	}
+	digest, err := configurationFingerprint(key, value)
+	return DocumentOf(name, value, revision), digest, true, false, err
+}
+
+// ConfigurationDeleted reports whether a PSP's version metadata still exists.
+func (c *Cache) ConfigurationDeleted(ctx context.Context, id billing.MerchantID, name string) (bool, error) {
+	source := c.source.(*VaultSource)
+	meta, err := source.kv.ReadDocumentMetadata(ctx, source.MerchantPath(id)+"/"+name)
+	return meta.CurrentVersion == 0, err
 }

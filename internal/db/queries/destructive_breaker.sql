@@ -4,6 +4,7 @@
 -- customer's own cancel (its status change), a customer's own card removal
 -- (its provider operation's admitted_at), and an irreversible provider write
 -- no admitted command owns, once sent. Pending commands count in both windows.
+-- A verified configuration save spends at the attempt, even when readback is late.
 
 -- name: BreakerMerchantSpend :one
 WITH spent AS (
@@ -11,9 +12,10 @@ WITH spent AS (
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
  UNION ALL
- SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, CASE WHEN kind='configuration_change' THEN started_at ELSE greatest(admitted_at,finished_at) END, false FROM billing.destructive_actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
+   AND (kind<>'configuration_change' OR started_at>=sqlc.arg(day_since)::timestamptz)
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='status' AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
@@ -41,9 +43,10 @@ WITH spent AS (
  WHERE kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
  UNION ALL
- SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, CASE WHEN kind='configuration_change' THEN started_at ELSE greatest(admitted_at,finished_at) END, false FROM billing.destructive_actions
  WHERE kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
+   AND (kind<>'configuration_change' OR started_at>=sqlc.arg(day_since)::timestamptz)
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE kind='status' AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
