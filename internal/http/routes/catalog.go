@@ -33,10 +33,12 @@ var catalogRoutes = []Route{
 		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "invalid_param", "meter_price_conflict", "metered_price_overlap", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog), Service: (*catalogmanage.Service).ApplyCatalogWithKey},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
-			"changes nothing. It includes live products and fixed offers, plus retained metered schedules with explicit " +
-			"bounds, including ended intervals and their products. It reads a catalog of any size, past what a " +
-			"submitted document may hold. Without the event " +
-			"store it leaves out meters, limits and metered prices.",
+			"changes nothing. It includes live products and fixed offers, meters and allowances, plus retained metered " +
+			"schedules with explicit bounds, including ended intervals and their products. It reads a catalog of any size, " +
+			"past what a submitted document may hold. A document ApplyCatalog would refuse as one file, past a document's " +
+			"caps or declaring what needs the event store, carries the reason in the OpenRails-Catalog-Not-Applicable " +
+			"header: that catalog cannot be applied back as one file. Without the event store it leaves out metered " +
+			"prices, which applying it leaves as they are, and keeps meters and allowances.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument), Service: (*catalogmanage.Service).CatalogDocument},
 
 	{Method: GET, Path: "/v1/pricing-units", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListPricingUnits", Level: LevelRead,

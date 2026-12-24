@@ -438,16 +438,21 @@ func (a Application) Validate() error {
 		}
 	}
 	if count > MaxApplicationItems {
-		return fmt.Errorf("catalog application exceeds %d items", MaxApplicationItems)
+		return tooLarge(fmt.Sprintf("%d items", MaxApplicationItems))
 	}
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
 	if len(raw) > MaxApplicationBytes {
-		return fmt.Errorf("catalog application exceeds %d bytes", MaxApplicationBytes)
+		return tooLarge(fmt.Sprintf("%d bytes", MaxApplicationBytes))
 	}
 	return nil
+}
+
+// tooLarge refuses a document past the cap one file may hold.
+func tooLarge(limit string) error {
+	return fmt.Errorf("catalog application exceeds the cap of %s one file may hold: the catalog it describes is too large to apply back as one file", limit)
 }
 
 // refuseGranted refuses a list granting allowance key: entitlement lists and

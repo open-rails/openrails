@@ -32,8 +32,7 @@ type CatalogApplyOptions struct {
 	Merchant             string
 	File                 string
 	Manifest             []byte
-	// EventStore is the deployment's; nil refuses meters, limits and rate
-	// cards.
+	// EventStore is the deployment's; nil refuses metered prices.
 	EventStore *eventstore.Store
 	// StripeTransport carries the run's Stripe requests to a fake Stripe (a
 	// test seam, as Deps.StripeTransport); nil is Stripe itself. No live PSP

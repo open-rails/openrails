@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -324,5 +326,23 @@ products:
 	} {
 		_, err := ParseApplicationYAML([]byte(tc.doc))
 		require.ErrorContains(t, err, tc.refusal, tc.doc)
+	}
+}
+
+func TestApplicationCaps(t *testing.T) {
+	const tooLarge = "one file may hold: the catalog it describes is too large to apply back as one file"
+	products := map[string]ApplyProduct{}
+	for i := range MaxApplicationItems {
+		products[fmt.Sprintf("post-%04d", i)] = ApplyProduct{DisplayName: Value("Post")}
+	}
+	app := Application{SchemaVersion: ApplicationSchemaVersion, Products: products}
+	require.NoError(t, app.Validate(), "exactly at the item cap")
+	products["one-more"] = ApplyProduct{DisplayName: Value("Post")}
+	require.EqualError(t, app.Validate(), "catalog application exceeds the cap of 2000 items "+tooLarge)
+
+	big := []byte(`{"schema_version":1,"products":{"p":{"display_name":"` + strings.Repeat("x", MaxApplicationBytes) + `"}}}`)
+	for _, parse := range []func([]byte) (*Application, error){ParseApplicationJSON, ParseApplicationYAML} {
+		_, err := parse(big)
+		require.EqualError(t, err, "catalog application exceeds the cap of 1048576 bytes "+tooLarge)
 	}
 }
