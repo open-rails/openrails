@@ -48,6 +48,7 @@ type SubscriptionCollectionHandler struct {
 	Config      *billing.Config
 	Clock       clockwork.Clock
 	Log         *slog.Logger
+	Invoices    *invoices.Service
 	Breaker     *psphealth.Breaker
 	PSPDisarmed func(uuid.UUID) bool
 }

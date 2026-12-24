@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -417,11 +418,41 @@ func processPrepaidInstallmentLocked(
 	return recordCommitEvent(ctx, q, billing.HostEventCommitInstallmentInvoiced, commit, &updatedInst, now, "commit.installment_invoiced:"+updatedInst.ID.String())
 }
 
-// SettleInstallmentLine settles a paid commit_installment invoice line inside
+// InstallmentFulfilmentHandler settles a paid commit_installment invoice line
+// inside the invoice payment transaction.
+func InstallmentFulfilmentHandler() fulfil.Handler {
+	return fulfil.HandlerFunc(func(ctx context.Context, d *db.DB, req fulfil.Request) (fulfil.Result, error) {
+		var paymentID *uuid.UUID
+		if req.Charge != nil && req.Charge.PaymentID != uuid.Nil {
+			id := req.Charge.PaymentID
+			paymentID = &id
+		}
+		return fulfil.Result{}, settleInstallmentLine(ctx, d, *req.Invoice.Row, req.Line, paymentID, req.Now, req.Clock)
+	})
+}
+
+// TrueupFulfilmentHandler settles a paid commit_trueup invoice line inside the
+// invoice payment transaction and returns its service period.
+func TrueupFulfilmentHandler() fulfil.Handler {
+	return fulfil.HandlerFunc(func(ctx context.Context, d *db.DB, req fulfil.Request) (fulfil.Result, error) {
+		svc, err := settleTrueupLine(ctx, d, *req.Invoice.Row, req.Line, req.Now)
+		if err != nil {
+			return fulfil.Result{}, err
+		}
+		if svc == nil {
+			return fulfil.Result{}, nil
+		}
+		return fulfil.Result{
+			Service: &fulfil.ServicePeriod{Starts: svc.Starts, Ends: svc.Ends, Months: svc.Months},
+		}, nil
+	})
+}
+
+// settleInstallmentLine settles a paid commit_installment invoice line inside
 // the invoice payment transaction. For grant_on = 'paid', it mints the scoped
 // credit grant linked to the payment and invoice line; for grant_on = 'invoiced',
 // it marks the already-granted installment completed idempotently.
-func SettleInstallmentLine(
+func settleInstallmentLine(
 	ctx context.Context,
 	d *db.DB,
 	invoice gen.BillingInvoice,
@@ -476,10 +507,10 @@ func SettleInstallmentLine(
 	return err
 }
 
-// SettleTrueupLine settles a paid commit_trueup invoice line, marking the
+// settleTrueupLine settles a paid commit_trueup invoice line, marking the
 // postpaid installment completed and returning its service period for revenue
 // recognition without creating any product access window.
-func SettleTrueupLine(
+func settleTrueupLine(
 	ctx context.Context,
 	d *db.DB,
 	invoice gen.BillingInvoice,

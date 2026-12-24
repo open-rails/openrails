@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/shipping"
@@ -102,13 +103,30 @@ type Service struct {
 	Swaps subscriptions.PaymentSourceSwapper
 	// Abandon closes, at the provider, the attempt of an invoice that closed
 	// while its payment awaited the customer.
-	Abandon func(ctx context.Context, attemptID uuid.UUID) error
-	Log     *slog.Logger
+	Abandon    func(ctx context.Context, attemptID uuid.UUID) error
+	Log        *slog.Logger
+	fulfilment *fulfil.Registry
 }
 
 // New is the invoices service.
 func New(database *db.DB, memberships *subscriptions.SubscriptionLifecycleService, clocks ...clockwork.Clock) *Service {
-	return &Service{DB: database, Memberships: memberships, Clock: timeutil.FirstClock(clocks...), Log: database.Log}
+	return &Service{DB: database, Memberships: memberships, Clock: timeutil.FirstClock(clocks...), Log: database.Log, fulfilment: fulfil.NewRegistry()}
+}
+
+// RegisterFulfilment installs the handler for a paid invoice line kind.
+func (s *Service) RegisterFulfilment(kind fulfil.Kind, h fulfil.Handler) {
+	if s.fulfilment == nil {
+		s.fulfilment = fulfil.NewRegistry()
+	}
+	s.fulfilment.Register(kind, h)
+}
+
+// RegisterRenewalFulfilment installs the handler for settled renewal invoices.
+func (s *Service) RegisterRenewalFulfilment(h fulfil.RenewalHandler) {
+	if s.fulfilment == nil {
+		s.fulfilment = fulfil.NewRegistry()
+	}
+	s.fulfilment.RegisterRenewal(h)
 }
 
 func (s *Service) now() time.Time {
@@ -386,18 +404,6 @@ func LineInt32(v *int) (*int32, error) {
 	}
 	out := int32(*v)
 	return &out, nil
-}
-
-// creditOf reads a line's frozen credit benefit.
-func creditOf(l gen.BillingInvoiceLine) (*models.CreditGrantSnapshot, error) {
-	if len(l.CreditGrant) == 0 || string(l.CreditGrant) == "null" {
-		return nil, nil
-	}
-	var out models.CreditGrantSnapshot
-	if err := json.Unmarshal(l.CreditGrant, &out); err != nil {
-		return nil, err
-	}
-	return &out, out.Validate()
 }
 
 // uuidOf reads an optional typed id.
