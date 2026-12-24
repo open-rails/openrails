@@ -427,7 +427,7 @@ func InstallmentFulfilmentHandler() fulfil.Handler {
 			id := req.Charge.PaymentID
 			paymentID = &id
 		}
-		return fulfil.Result{}, SettleInstallmentLine(ctx, d, *req.Invoice.Row, req.Line, paymentID, req.Now, req.Clock)
+		return fulfil.Result{}, settleInstallmentLine(ctx, d, *req.Invoice.Row, req.Line, paymentID, req.Now, req.Clock)
 	})
 }
 
@@ -435,7 +435,7 @@ func InstallmentFulfilmentHandler() fulfil.Handler {
 // invoice payment transaction and returns its service period.
 func TrueupFulfilmentHandler() fulfil.Handler {
 	return fulfil.HandlerFunc(func(ctx context.Context, d *db.DB, req fulfil.Request) (fulfil.Result, error) {
-		svc, err := SettleTrueupLine(ctx, d, *req.Invoice.Row, req.Line, req.Now)
+		svc, err := settleTrueupLine(ctx, d, *req.Invoice.Row, req.Line, req.Now)
 		if err != nil {
 			return fulfil.Result{}, err
 		}
@@ -448,11 +448,11 @@ func TrueupFulfilmentHandler() fulfil.Handler {
 	})
 }
 
-// SettleInstallmentLine settles a paid commit_installment invoice line inside
+// settleInstallmentLine settles a paid commit_installment invoice line inside
 // the invoice payment transaction. For grant_on = 'paid', it mints the scoped
 // credit grant linked to the payment and invoice line; for grant_on = 'invoiced',
 // it marks the already-granted installment completed idempotently.
-func SettleInstallmentLine(
+func settleInstallmentLine(
 	ctx context.Context,
 	d *db.DB,
 	invoice gen.BillingInvoice,
@@ -507,10 +507,10 @@ func SettleInstallmentLine(
 	return err
 }
 
-// SettleTrueupLine settles a paid commit_trueup invoice line, marking the
+// settleTrueupLine settles a paid commit_trueup invoice line, marking the
 // postpaid installment completed and returning its service period for revenue
 // recognition without creating any product access window.
-func SettleTrueupLine(
+func settleTrueupLine(
 	ctx context.Context,
 	d *db.DB,
 	invoice gen.BillingInvoice,

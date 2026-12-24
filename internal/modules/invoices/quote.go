@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
@@ -969,10 +970,7 @@ func lineQuantity(price *models.Price, ownership catalog.Ownership, asked *int) 
 // accessDuration is one line's stacked pass duration (hours * quantity), false
 // when non-positive or past what time.Duration holds.
 func accessDuration(hours, quantity int) (time.Duration, bool) {
-	if hours <= 0 || quantity <= 0 || hours > syntax.MaxDurationHours/quantity {
-		return 0, false
-	}
-	return time.Duration(int64(hours)*int64(quantity)) * time.Hour, true
+	return fulfil.AccessDuration(hours, quantity)
 }
 
 // SeatBounds is a per-seat price's quantity bounds; a recurring price
