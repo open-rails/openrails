@@ -1026,6 +1026,9 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, int64(switchedAt.Sub(*sub.CurrentPeriodStartsAt)/time.Second), tenure.Seconds["membership:paid"])
+		readersAgreeWithCheck(t, a, sub.CustomerID, sub.ProductID, "membership:paid",
+			due.Add(-time.Microsecond), due.Add(time.Microsecond), keptAt, switchedAt.Add(time.Microsecond),
+			ended.EndedAt.Add(-time.Microsecond), ended.EndedAt.Add(time.Microsecond))
 
 		remit := func(at time.Time, transaction string) error {
 			_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{
