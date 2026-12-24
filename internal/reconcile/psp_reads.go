@@ -1280,6 +1280,7 @@ type readBatchState struct {
 	live           []*models.Subscription
 	snaps          map[uuid.UUID]*RemoteSnapshot
 	settlementErr  map[uuid.UUID]error
+	unstamped      []uuid.UUID
 	conclusive     map[uuid.UUID]bool
 	roster         []RemoteSubscription
 }
@@ -1431,6 +1432,8 @@ func (v *Verifier) settleOneBatchRead(ctx context.Context, lc *subscriptions.Sub
 			read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, st.now)
 			if read.Err != nil {
 				st.settlementErr[sub.ID] = read.Err
+			} else if liveStatus(sub.Status) && !read.Unheld {
+				st.unstamped = append(st.unstamped, sub.ID)
 			}
 		}
 	}
@@ -1483,6 +1486,17 @@ func (v *Verifier) applyBatchVerification(ctx context.Context, lc *subscriptions
 			delete(st.settled, id)
 			st.reads[id].Err = uerr
 			st.failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", uerr))
+		}
+	}
+	// A live row is marked read once its decision applied.
+	for _, id := range st.unstamped {
+		if !st.settled[id] {
+			continue
+		}
+		if err := subscriptions.StampProviderRead(ctx, v.DB, st.mid.UUID(), id, st.now); err != nil {
+			delete(st.settled, id)
+			st.settlementErr[id] = fmt.Errorf("mark read: %w", err)
+			st.failed.Add(billing.SubscriptionID(id).String(), st.settlementErr[id])
 		}
 	}
 	if err := settleHistory(ctx, v.DB, st.mid.UUID(), st.subs, st.reads, st.settled, st.now); err != nil {
@@ -1875,8 +1889,9 @@ func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusEnd
 // settlePSPRead records what a provider's read gives of one subscription:
 // its start and, through its plan, its price, where no source recorded them.
 // An ended subscription's transactions are recorded here; a live one's by
-// its decision. The read then settles the row (subscriptions.StampProviderRead),
-// dating what its provider did not from the evidence recorded; one the
+// its decision. The read then settles an ended row
+// (subscriptions.StampProviderRead), dating what its provider did not from the
+// evidence recorded; a live row is settled once its decision applied. One the
 // provider does not hold, or whose price its record does not give, is an
 // import.subscription.unreadable finding.
 func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
@@ -1967,8 +1982,10 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		if err := applyPSPCards(ctx, txdb, lc, sub.MerchantID, read.Cards, now); err != nil {
 			return fmt.Errorf("apply card details: %w", err)
 		}
-		if err := subscriptions.StampProviderRead(ctx, txdb, sub.MerchantID, sub.ID, now); err != nil {
-			return err
+		if !live {
+			if err := subscriptions.StampProviderRead(ctx, txdb, sub.MerchantID, sub.ID, now); err != nil {
+				return err
+			}
 		}
 		if reason != "" {
 			if plan := planOf(read.Terms); plan != "" && reason == unmappedPlanReason(plan, sub.PspID) {

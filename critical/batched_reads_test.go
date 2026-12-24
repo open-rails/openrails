@@ -1345,4 +1345,41 @@ func TestReadCompletion(t *testing.T) {
 		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
 		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "a read not recorded keeps its PSP stale")
 	})
+	t.Run("OR-J60-S61/a-full-read-whose-decision-fails-leaves-no-read-mark-and-no-caught-up-psp", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		for i := range 3 {
+			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(i)*7*claimDay))
+		}
+		book := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		mid, psp := c.a.alpha.MerchantID(), pspIDOf(t, c.a.alpha, "nmi").UUID()
+		subs := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		fn := pgx.Identifier{c.a.schema, "refuse_decided_period"}.Sanitize()
+		_, err := c.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
+			"IF OLD.current_period_ends_at IS NULL AND NEW.current_period_ends_at IS NOT NULL THEN RAISE EXCEPTION 'critical decision failure'; END IF; RETURN NEW; END $$; "+
+			"CREATE TRIGGER refuse_decided_period BEFORE UPDATE ON "+subs+" FOR EACH ROW EXECUTE FUNCTION "+fn+"()")
+		require.NoError(t, err)
+
+		v := worldVerifier(c.a.world)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_read_at IS NULL", id), "a decision that failed leaves no read mark")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons) AND last_error LIKE '%critical decision failure%'", id))
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.False(t, pspFreshness(t, c.a.alpha, "nmi").Current, "its read, waiting out its backoff, holds the episode open")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_decided_period ON "+subs)
+		require.NoError(t, err)
+		c.a.clock.Advance(2 * time.Hour)
+		_, err = v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_read_at IS NOT NULL AND current_period_ends_at IS NOT NULL", id), "the retry decides and marks it")
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2 AND 'import' = ANY(reasons)", id))
+		require.NoError(t, v.CatchUp(t.Context(), mid, psp))
+		require.True(t, pspFreshness(t, c.a.alpha, "nmi").Current, "the episode ends once the retry settles")
+	})
 }
