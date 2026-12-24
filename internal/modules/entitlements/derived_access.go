@@ -2,6 +2,7 @@ package entitlements
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -21,7 +22,7 @@ func derivedAccessID(startsAt time.Time, subID, productID uuid.UUID, sourceType 
 
 // accessWindowRank orders active (0), scheduled (1), and expired/revoked (2)
 // windows, matching ListProductAccessPage's ordering contract.
-func accessWindowRank(row gen.ListProductAccessPageRow, at time.Time) int {
+func accessWindowRank(row gen.ListProductAccessPageRow, at time.Time) int32 {
 	if row.RevokedAt == nil && !row.StartsAt.After(at) && (row.EndsAt == nil || row.EndsAt.After(at)) {
 		return 0
 	}
@@ -185,12 +186,15 @@ func synthesizeDerivedAccessRows(
 
 func sortProductAccessPageRows(rows []gen.ListProductAccessPageRow, at time.Time) {
 	slices.SortFunc(rows, func(a, b gen.ListProductAccessPageRow) int {
-		ra, rb := accessWindowRank(a, at), accessWindowRank(b, at)
-		if ra != rb {
-			return ra - rb
-		}
-		return bytes.Compare(b.ID[:], a.ID[:])
+		return compareAccessKeys(accessWindowRank(a, at), a.ID, accessWindowRank(b, at), b.ID)
 	})
+}
+
+func compareAccessKeys(aRank int32, aID uuid.UUID, bRank int32, bID uuid.UUID) int {
+	if order := cmp.Compare(aRank, bRank); order != 0 {
+		return order
+	}
+	return bytes.Compare(bID[:], aID[:])
 }
 
 func (s *EntitlementService) listDerivedAccessRows(
@@ -199,7 +203,7 @@ func (s *EntitlementService) listDerivedAccessRows(
 	customers, products, subscriptions []uuid.UUID,
 	at time.Time,
 	liveOnly bool,
-	paidLimit int32,
+	paidLimit *int32,
 ) ([]gen.ListProductAccessPageRow, error) {
 	policy, err := LoadDunningAccessPolicy(ctx, s.db)
 	if err != nil {
@@ -223,7 +227,7 @@ func (s *EntitlementService) listDerivedAccessRows(
 		CustomerIds:     customers,
 		ProductIds:      products,
 		SubscriptionIds: subscriptions,
-		FetchLimit:      &paidLimit,
+		FetchLimit:      paidLimit,
 	})
 	if err != nil {
 		return nil, err
