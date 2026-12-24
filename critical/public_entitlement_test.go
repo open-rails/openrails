@@ -23,8 +23,10 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1669,5 +1671,140 @@ func TestImportedAdminGrants(t *testing.T) {
 		require.Equal(t, []string{movedComp2.SourceID}, res.Updated)
 		check(endInRemainder.Add(-time.Microsecond), true)
 		check(endInRemainder, false)
+	})
+}
+
+func TestStaffAccessPaging(t *testing.T) {
+	t.Run("OR-J27-S34/staff-grants-page-through-independent-and-derived-history", func(t *testing.T) {
+		const count = 2100
+		a, _, sub := purchasedMembershipWith(t, 30*24, atMicrosecond)
+		ctx := t.Context()
+		at := a.clock.Now()
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		params := billing.EntitlementGrantListParams{
+			CustomerIDs: []billing.CustomerID{sub.CustomerID},
+			ProductIDs:  []billing.ProductID{sub.ProductID},
+			PageRequest: billing.PageRequest{Limit: 200},
+		}
+		page := func() *billing.ListPage[billing.EntitlementGrant] {
+			t.Helper()
+			result, err := invoke[*billing.ListPage[billing.EntitlementGrant]](ctx, a.alphaRemote, "ListEntitlementGrants", params)
+			require.NoError(t, err)
+			return result
+		}
+
+		type window struct {
+			id     billing.EntitlementGrantID
+			status string
+		}
+		var want []window
+		for _, item := range page().Items {
+			want = append(want, window{item.ID, item.Status})
+		}
+
+		rows, err := a.pool.Query(ctx, `
+			INSERT INTO `+table("product_access")+`
+				(merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, actor, grant_reason)
+			SELECT $1, $2, $3, 'grant', 'paging:' || n,
+			       $4::timestamptz + CASE n % 3 WHEN 0 THEN interval '1 hour' ELSE interval '-2 hours' END,
+			       $4::timestamptz + CASE n % 3 WHEN 1 THEN interval '-1 hour' ELSE interval '2 hours' END,
+			       'critical', 'comp'
+			FROM generate_series(1, $5::int) n
+			RETURNING id, starts_at, ends_at`, a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ProductID.UUID(), at, count)
+		require.NoError(t, err)
+		grants, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (window, error) {
+			var grant window
+			var start, end time.Time
+			err := row.Scan(&grant.id, &start, &end)
+			grant.status = "active"
+			if start.After(at) {
+				grant.status = "scheduled"
+			} else if !end.After(at) {
+				grant.status = "expired"
+			}
+			return grant, err
+		})
+		require.NoError(t, err)
+		require.Len(t, grants, count)
+		want = append(want, grants...)
+
+		rows, err = a.pool.Query(ctx, `
+			WITH invoices AS (
+				INSERT INTO `+table("invoices")+`
+					(merchant_id, customer_id, subscription_id, origin, status, payment_status, currency,
+					 total, subtotal, number, collection_method, subscription_bill_kind,
+					 period_starts_at, period_ends_at, due_at, completed_at, finalized_at,
+					 dunning_declines, dunning_transient_declines)
+				SELECT $1, $2, $3, 'subscription', 'paid', 'succeeded', 'USD', 0, 0, 10000 + n,
+				       'charge_automatically', 'renewal', starts_at, ends_at, starts_at, starts_at, starts_at, 0, 0
+				FROM generate_series(1, $6::int) n
+				CROSS JOIN LATERAL (
+					SELECT $5::timestamptz - n * interval '1 millisecond' AS starts_at,
+					       $5::timestamptz - n * interval '1 millisecond' + interval '1 hour' AS ends_at
+				) period
+				RETURNING merchant_id, customer_id, id, subscription_id, period_starts_at, period_ends_at
+			), lines AS (
+				INSERT INTO `+table("invoice_lines")+`
+					(merchant_id, customer_id, invoice_id, position, subscription_id, product_id, description,
+					 ownership, claim_key, quantity, unit_amount, amount, service_starts_at, service_ends_at)
+				SELECT merchant_id, customer_id, id, 0, subscription_id, $4, 'Access', 'unique', $4::uuid::text, 1, 0, 0,
+				       period_starts_at, period_ends_at
+				FROM invoices
+				RETURNING service_starts_at
+			)
+			SELECT service_starts_at FROM lines`,
+			a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID(), sub.ProductID.UUID(), at.Add(-24*time.Hour), count)
+		require.NoError(t, err)
+		derived, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (window, error) {
+			var start time.Time
+			err := row.Scan(&start)
+			id := uuidutil.DerivedV7(start, sub.ID.UUID(), string(models.AccessSourceSubscription)+":"+sub.ProductID.UUID().String())
+			return window{billing.EntitlementGrantID(id), "expired"}, err
+		})
+		require.NoError(t, err)
+		require.Len(t, derived, count)
+		want = append(want, derived...)
+
+		rank := map[string]int{"active": 0, "scheduled": 1, "expired": 2, "revoked": 2}
+		slices.SortFunc(want, func(a, b window) int {
+			if byRank := rank[a.status] - rank[b.status]; byRank != 0 {
+				return byRank
+			}
+			return strings.Compare(b.id.UUID().String(), a.id.UUID().String())
+		})
+
+		walk := func(afterFirstPage func()) {
+			t.Helper()
+			params.Cursor = ""
+			var got []window
+			for {
+				result := page()
+				for _, item := range result.Items {
+					got = append(got, window{item.ID, item.Status})
+				}
+				require.LessOrEqual(t, len(got), len(want), "paging repeated rows")
+				if params.Cursor == "" && afterFirstPage != nil {
+					afterFirstPage()
+				}
+				if result.Next == "" {
+					require.False(t, result.HasMore)
+					break
+				}
+				require.True(t, result.HasMore)
+				require.NotEmpty(t, result.Items)
+				require.NotEqual(t, params.Cursor, result.Next)
+				params.Cursor = result.Next
+			}
+			require.Len(t, got, len(want), "paging omitted rows")
+			for i := range want {
+				require.Equal(t, want[i], got[i], "position %d", i)
+			}
+		}
+		walk(nil)
+		walk(func() { a.clock.Advance(90 * time.Minute) })
+
+		params.Cursor = pagination.Encode(want[0].id.UUID())
+		_, err = invoke[*billing.ListPage[billing.EntitlementGrant]](ctx, a.alphaRemote, "ListEntitlementGrants", params)
+		requireCode(t, err, billing.CodeInvalidCursor)
 	})
 }

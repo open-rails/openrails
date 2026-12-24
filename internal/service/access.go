@@ -320,27 +320,30 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGr
 	if err != nil {
 		return out, err
 	}
-	var after uuid.UUID
-	started, err := pagination.Decode(p.Cursor, &after)
+	var position entitlements.ProductAccessPosition
+	started, err := pagination.Decode(p.Cursor, &position)
 	if err != nil {
 		return out, err
 	}
-	var afterID *uuid.UUID
 	if started {
-		afterID = &after
+		if position.At.IsZero() || position.ID == uuid.Nil || position.Rank < 0 || position.Rank > 2 {
+			return out, pagination.ErrInvalidCursor
+		}
+	} else {
+		position.At = now.UTC().Truncate(time.Microsecond)
 	}
 	filter := entitlements.ProductAccessFilter{Customers: uuidutil.Of(customers), Products: uuidutil.Of(products), LiveOnly: p.LiveOnly}
-	rows, more, err := svc.ListProductAccessPage(ctx, filter, afterID, limit)
+	rows, more, err := svc.ListProductAccessPage(ctx, filter, &position, limit)
 	if err != nil {
 		return out, err
 	}
 	out.Items = make([]billing.EntitlementGrant, len(rows))
 	for i, row := range rows {
-		out.Items[i] = productAccessGrant(row, now)
+		out.Items[i] = productAccessGrant(row, position.At)
 	}
 	if more {
 		out.HasMore = true
-		out.Next = pagination.Encode(rows[len(rows)-1].ID)
+		out.Next = pagination.Encode(position.After(rows[len(rows)-1]))
 	}
 	return out, nil
 }
