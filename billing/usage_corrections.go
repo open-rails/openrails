@@ -104,8 +104,8 @@ const (
 	UsageBackfillFailed              UsageBackfillStatus = "failed"
 )
 
-// UsageBackfillClosedPeriodMode controls how a backfill handles events or
-// windows covering closed (finalized) billing periods.
+// UsageBackfillClosedPeriodMode selects immediate open-period intake or a
+// preview of both open and closed billing periods.
 type UsageBackfillClosedPeriodMode string
 
 const (
@@ -179,9 +179,8 @@ type VoidUsageEventParams struct {
 }
 
 // CreateUsageBackfillParams submits historical usage events or a closed-period
-// re-rating window. When ClosedPeriodMode is "preview", closed periods produce
-// deterministic expected-vs-billed diffs parked in pending_confirmation until
-// explicitly applied or discarded.
+// re-rating window. Preview stages open events for automatic re-rating and
+// computes closed-period diffs. Usage and invoices change only on confirmation.
 type CreateUsageBackfillParams struct {
 	Reason           string                        `json:"reason"`
 	Events           []UsageEvent                  `json:"events,omitempty"`
@@ -192,13 +191,13 @@ type CreateUsageBackfillParams struct {
 }
 
 // ApplyUsageBackfillParams confirms and applies a pending_confirmation
-// closed-period backfill after verifying its canonical diff digest.
+// backfill preview after verifying its canonical diff digest.
 type ApplyUsageBackfillParams struct {
 	ExpectedDiffDigest string `json:"expected_diff_digest"`
 }
 
 // DiscardUsageBackfillParams explicitly discards a pending_confirmation
-// closed-period backfill without modifying ClickHouse or invoices.
+// backfill preview without storing usage, queueing posting, or changing invoices.
 type DiscardUsageBackfillParams struct {
 	Reason string `json:"reason,omitempty"`
 }
@@ -256,4 +255,7 @@ type UsageBackfill struct {
 	ConfirmedAt      *time.Time                    `json:"confirmed_at,omitempty"`
 	DiscardedAt      *time.Time                    `json:"discarded_at,omitempty"`
 	LastError        *string                       `json:"last_error,omitempty"`
+
+	// OpenEventCount is the number of open-period events staged by the preview for automatic re-rating on confirmation.
+	OpenEventCount int `json:"open_event_count"`
 }

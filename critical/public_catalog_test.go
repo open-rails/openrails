@@ -1063,4 +1063,81 @@ products:
 		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", keyed)
 		require.NoError(t, err)
 	})
+
+	t.Run("OR-J05-S52/the-keyed-receipt-commits-with-the-catalog", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		catalogFromFile(t, a.world)
+		ctx := t.Context()
+		schema := pgx.Identifier{a.schema}.Sanitize()
+		expireLease := "UPDATE " + schema + ".idempotency_keys SET lease_expires_at = now() WHERE operation = 'catalog_documents.apply' AND idempotency_key = $1 AND status = 'processing'"
+		key := "catalog-commit"
+		headers := map[string]string{"Idempotency-Key": key}
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"keyed":{"display_name":"Keyed"}}}`))
+		require.NoError(t, err)
+
+		// Disconnect a separate receipt write, and force a disconnect on a second key.
+		_, err = a.pool.Exec(ctx, fmt.Sprintf(`
+			CREATE FUNCTION %[1]s.mark_catalog_transaction() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				PERFORM set_config('test.catalog_written', 'yes', true);
+				RETURN NEW;
+			END;
+			$$;
+			CREATE TRIGGER mark_catalog_transaction AFTER UPDATE OF catalog_revision ON %[1]s.merchants
+				FOR EACH ROW EXECUTE FUNCTION %[1]s.mark_catalog_transaction();
+			CREATE FUNCTION %[1]s.interrupt_separate_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF NEW.idempotency_key = 'catalog-before-commit'
+					OR current_setting('test.catalog_written', true) IS DISTINCT FROM 'yes' THEN
+					PERFORM pg_terminate_backend(pg_backend_pid());
+				END IF;
+				RETURN NEW;
+			END;
+			$$;
+			CREATE TRIGGER interrupt_separate_completion BEFORE UPDATE ON %[1]s.idempotency_keys
+				FOR EACH ROW WHEN (NEW.operation = 'catalog_documents.apply' AND NEW.status = 'succeeded')
+				EXECUTE FUNCTION %[1]s.interrupt_separate_completion();
+		`, schema))
+		require.NoError(t, err)
+
+		_, lost := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
+		products := collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"keyed"}}))
+		require.Len(t, products, 1, "the catalog committed before the response was lost")
+		_, err = a.pool.Exec(ctx, "ALTER TABLE "+schema+".idempotency_keys DISABLE TRIGGER interrupt_separate_completion")
+		require.NoError(t, err)
+		_, err = a.pool.Exec(ctx, expireLease, key)
+		require.NoError(t, err)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var replay billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Len(t, replay.Changes, 1)
+		require.Greater(t, replay.AppliedRevision, replay.BaseRevision)
+		require.JSONEq(t, string(lost), string(raw))
+
+		_, err = a.pool.Exec(ctx, "ALTER TABLE "+schema+".idempotency_keys ENABLE TRIGGER interrupt_separate_completion")
+		require.NoError(t, err)
+		headers["Idempotency-Key"] = "catalog-before-commit"
+		product := document.Products["keyed"]
+		product.DisplayName = catalog.Value("Updated")
+		document.Products["keyed"] = product
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
+		require.Equal(t, http.StatusInternalServerError, status, string(raw))
+		products = collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"keyed"}}))
+		require.Len(t, products, 1)
+		require.Equal(t, "Keyed", products[0].DisplayName)
+
+		_, err = a.pool.Exec(ctx, "DROP TRIGGER interrupt_separate_completion ON "+schema+".idempotency_keys")
+		require.NoError(t, err)
+		_, err = a.pool.Exec(ctx, expireLease, headers["Idempotency-Key"])
+		require.NoError(t, err)
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, headers)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var retried billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &retried))
+		require.Len(t, retried.Changes, 1)
+		require.Equal(t, replay.AppliedRevision, retried.BaseRevision)
+		require.Greater(t, retried.AppliedRevision, retried.BaseRevision)
+	})
 }

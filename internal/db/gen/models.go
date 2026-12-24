@@ -2511,7 +2511,9 @@ type BillingUsageBackfillJob struct {
 	// When a previewed closed-period backfill was confirmed and applied.
 	ConfirmedAt *time.Time
 	// When a previewed closed-period backfill was explicitly discarded without modifying ClickHouse or invoices.
-	DiscardedAt *time.Time
+	DiscardedAt      *time.Time
+	OpenEventCount   int32
+	StagedOpenEvents []byte
 }
 
 // Append-only immutable audit, concurrency, and idempotency ledger of usage event amendments and voids. Retention: permanent, never pruned.

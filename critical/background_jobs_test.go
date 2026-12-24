@@ -147,6 +147,8 @@ func TestBackgroundJobs(t *testing.T) {
 		insert("openrails.usage_invoices", "state='running', attempted_at=now()-interval '11 minutes', attempted_by=ARRAY['stuck']")
 		insert(balanceDeadlineKind, "state='discarded', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute', "+
 			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: the balance deadline failed', 'trace', '')]")
+		insert(balanceDeadlineKind, "state='cancelled', attempted_at=now(), finalized_at=now(), "+
+			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: ignored cancellation', 'trace', '')]")
 		insert("openrails.billing_pass", "state='completed', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute'")
 
 		var kinds []billing.WorkerHealth
@@ -158,6 +160,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.EqualValues(t, 1, health["openrails.usage_invoices"].Overrunning)
 		require.EqualValues(t, 600, health["openrails.usage_invoices"].TimeoutSeconds)
 		require.EqualValues(t, 1, health[balanceDeadlineKind].Discarded)
+		require.Empty(t, health[balanceDeadlineKind].TerminalFailures)
 		require.NotNil(t, health[balanceDeadlineKind].LastError)
 		require.Equal(t, "critical: the balance deadline failed", *health[balanceDeadlineKind].LastError)
 		require.NotNil(t, health["openrails.billing_pass"].LastCompletedAt)
