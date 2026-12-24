@@ -26,7 +26,9 @@ const NoticeKind = "openrails.incident_notice"
 
 // NoticeArgs is one transition of one incident: it opened or grew graver
 // needing a person (state open), or closed. The job tells its audience the
-// incident as it then stands, so jobs may run in any order.
+// incident as it then stands, so jobs may run in any order. Audience names a
+// change of who a merchant's notices go to: its job, a redelivery, tells the
+// open notice to the operators who do not hold it.
 type NoticeArgs struct {
 	MerchantID *uuid.UUID `json:"merchant_id,omitempty"`
 	IncidentID uuid.UUID  `json:"incident_id"`
@@ -34,15 +36,61 @@ type NoticeArgs struct {
 	Severity   string     `json:"severity"`
 	State      string     `json:"state"`
 	GroupCycle int64      `json:"group_cycle,omitempty"`
+	Audience   string     `json:"audience,omitempty"`
 }
 
 func (NoticeArgs) Kind() string { return NoticeKind }
 
-// InsertOpts makes one job per transition, completed ones included.
-func (NoticeArgs) InsertOpts() river.InsertOpts {
+// InsertOpts makes one job per transition, completed ones included; one
+// redelivery per change waits, and each replica loading the change may
+// queue another once it ran.
+func (a NoticeArgs) InsertOpts() river.InsertOpts {
+	if a.Audience != "" {
+		return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+			rivertype.JobStateAvailable, rivertype.JobStatePending,
+			rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+	}
 	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// Redeliver queues a redelivery of each of the merchant's open notices after
+// who they go to changed (audience names the change): each is told to the
+// operators who do not hold it and withdrawn from those who left. A process
+// that binds no River queues none.
+func Redeliver(ctx context.Context, d *db.DB, merchant billing.MerchantID, audience string) error {
+	mid := merchant.UUID()
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		rows, err := q.ListToldIncidents(ctx, mid)
+		if err != nil {
+			return err
+		}
+		groups := map[uuid.UUID]bool{}
+		for _, row := range rows {
+			t, _ := Lookup(row.Type)
+			if t.Audience == AudienceOps {
+				continue
+			}
+			args := NoticeArgs{MerchantID: &mid, IncidentID: row.ID, Episode: row.Episode, Severity: row.Severity, State: StateOpen, Audience: audience}
+			if t.Grouped {
+				if row.GroupID == nil || groups[*row.GroupID] {
+					continue
+				}
+				groups[*row.GroupID] = true
+				args.GroupCycle = *row.GroupCycle
+			}
+			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	return err
 }
 
 // RetryNotice requeues a retained failure for an incident the operator can
