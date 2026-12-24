@@ -995,6 +995,67 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Nil(t, c.p.core.Vault(vault))
 	})
 
+	t.Run("OR-J12-S268/a-read-whose-schedule-mirror-fails-waits-on-the-queue-and-keeps-the-card-held", func(t *testing.T) {
+		c := newClaimWorld(t)
+		alice := customerOf(c.a.alice)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		m := claimed{customer: alice, schedule: "absent-legacy-schedule", vault: vault}
+		book := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: alice}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + vault, Customer: alice, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)},
+		})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		id := importedCardID(t, c, vault)
+		sub := onlySubscription(t, c.a.alpha, alice).ID.UUID()
+		mid := c.a.alpha.MerchantID()
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		rt := internalengine.Graph(c.a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), mid)
+		v := worldVerifier(c.a.world)
+		held := func() bool {
+			t.Helper()
+			var facts []payments.CardRetentionFacts
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				var err error
+				facts, err = payments.LoadCardRetentionFacts(ctx, rt.DB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, c.a.clock.Now())
+				return err
+			}))
+			require.Len(t, facts, 1)
+			return facts[0].HasNMIScheduleDependency
+		}
+		readAgain := func(reason string) {
+			t.Helper()
+			c.a.clock.Advance(time.Minute)
+			require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return reconcile.QueuePSPReads(ctx, rt.DB.NewWithPgxTx(tx), mid.UUID(), reason, []uuid.UUID{sub}, c.a.clock.Now())
+			}))
+			_, err := v.ReadQueued(ctx, mid, psp)
+			require.NoError(t, err)
+		}
+		// The import's read found the schedule absent; a day on, that absence
+		// no longer releases the card.
+		readAgain(reconcile.PSPReadImport)
+		c.a.clock.Advance(25 * time.Hour)
+		require.True(t, held(), "an unread schedule holds its card")
+
+		schedules := pgx.Identifier{c.a.schema, "provider_schedules"}.Sanitize()
+		fn := pgx.Identifier{c.a.schema, "refuse_schedule_mirror"}.Sanitize()
+		_, err := c.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical mirror failure'; END $$; "+
+			"CREATE TRIGGER refuse_schedule_mirror BEFORE INSERT OR UPDATE ON "+schedules+" FOR EACH ROW EXECUTE FUNCTION "+fn+"()")
+		require.NoError(t, err)
+		readAgain("unverified")
+		require.True(t, held(), "the card stays held")
+		require.Nil(t, c.stored(t, m).Read, "a read whose mirror failed is not marked read")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND last_error LIKE '%critical mirror failure%'", sub), "it waits on the queue with its error")
+
+		_, err = c.a.pool.Exec(t.Context(), "DROP TRIGGER refuse_schedule_mirror ON "+schedules)
+		require.NoError(t, err)
+		readAgain("unverified")
+		require.NotNil(t, c.stored(t, m).Read, "the retry mirrors the absence and marks the read")
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2 AND last_error IS NOT NULL", sub))
+	})
+
 	t.Run("OR-J12-S240/a-dead-card-an-unlinked-nmi-schedule-bills-is-held-by-retention-not-refused", func(t *testing.T) {
 		c := newClaimWorld(t)
 		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "--"})

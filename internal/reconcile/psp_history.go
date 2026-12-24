@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -343,14 +344,10 @@ func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.
 		}
 		return nil
 	}
-	if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
 	if unreadLive {
 		return nil
 	}
-	unsettledHot, err := q.HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
-	if err != nil || unsettledHot {
+	if settled, err := v.readsSettled(ctx, q, mid.UUID(), psp, provider, true); err != nil || !settled {
 		return err
 	}
 	nmiBefore, otherBefore := now.Add(-NMIRebillDeadline), now.Add(-PeriodGrace)
@@ -425,6 +422,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 	}
 	settledCount := 0
 	hadDeferred := false
+	failed := map[uuid.UUID]error{}
 
 	// 1. Settle unbounded Phase-1 deferred subscriptions (current_period_ends_at IS NULL).
 	after := uuid.Nil
@@ -450,13 +448,12 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
-			if err != nil {
-				v.Log.WarnContext(ctx, "psp history: could not settle hot-window subscription", "subscription_id", r.ID, logx.Err(err))
-				continue
+			if err == nil {
+				out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, false)
 			}
-			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, false)
 			if err != nil {
-				v.Log.WarnContext(ctx, "psp history: could not anchor hot-window dunning window", "subscription_id", r.ID, logx.Err(err))
+				failed[r.ID] = err
+				continue
 			}
 			if out.Conclusive {
 				settledIDs = append(settledIDs, r.ID)
@@ -524,13 +521,12 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
-			if err != nil {
-				v.Log.WarnContext(ctx, "psp history: could not settle declined active NMI subscription", "subscription_id", r.ID, logx.Err(err))
-				continue
+			if err == nil {
+				out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, true)
 			}
-			out, err = anchorHotWindowDunningWindow(applyCtx, v.DB, lc, mid, policy, out, reprojectOpts, now, true)
 			if err != nil {
-				v.Log.WarnContext(ctx, "psp history: could not anchor backlogged dunning window", "subscription_id", r.ID, logx.Err(err))
+				failed[r.ID] = err
+				continue
 			}
 			if out.Changed {
 				settledIDs = append(settledIDs, r.ID)
@@ -556,7 +552,35 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		}
 	}
 
-	return settledCount, hadDeferred, nil
+	return settledCount, hadDeferred, v.keepUnsettled(ctx, mid.UUID(), psp, failed, now)
+}
+
+// keepUnsettled leaves each subscription history could not settle on the
+// read queue with its error: its full read retries it, and the PSP's stale
+// episode waits for it (readsSettled).
+func (v *Verifier) keepUnsettled(ctx context.Context, mid, psp uuid.UUID, failed map[uuid.UUID]error, now time.Time) error {
+	if len(failed) == 0 {
+		return nil
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+		ids := slices.Collect(maps.Keys(failed))
+		if _, err := q.QueuePSPReads(ctx, gen.QueuePSPReadsParams{MerchantID: mid, Ids: ids, Reason: PSPReadImport, DueAt: now}); err != nil {
+			return err
+		}
+		for id, cause := range failed {
+			reason := truncate(cause.Error(), 400)
+			if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
+				MerchantID: mid, Ids: []uuid.UUID{id}, DueAt: now.Add(pspReadBackoff(0)), ReadAt: now, LastError: &reason, FullRead: true,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := jobargs.WakePSPReads(ctx, q, mid, psp); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return err
+		}
+		return nil
+	})
 }
 
 // anchorHotWindowDunningWindow appends FactCollectionResumed and reprojects

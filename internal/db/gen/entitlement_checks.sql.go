@@ -37,6 +37,7 @@ CROSS JOIN LATERAL (
              AND s.deleted_at IS NULL
              AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $3::timestamptz))
             LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+            -- fragment:begin sub_item_windows as_of=sqlc.arg(at_time)::timestamptz
             CROSS JOIN LATERAL (
                 SELECT s.collection_policy = 'engine' AND s.status = 'ended'
                        AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
@@ -112,6 +113,7 @@ CROSS JOIN LATERAL (
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $3::timestamptz)
             ) d
+            -- fragment:end sub_item_windows
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = c.customer_id AND si.product_id = p.id
               AND si.removed_at IS NULL
               AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
@@ -283,6 +285,7 @@ CROSS JOIN LATERAL (
              AND s.deleted_at IS NULL
              AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $2::timestamptz))
             LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+            -- fragment:begin sub_item_windows as_of=sqlc.arg(at_time)::timestamptz
             CROSS JOIN LATERAL (
                 SELECT s.collection_policy = 'engine' AND s.status = 'ended'
                        AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
@@ -358,6 +361,7 @@ CROSS JOIN LATERAL (
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $2::timestamptz)
             ) d
+            -- fragment:end sub_item_windows
             WHERE si.merchant_id = p.merchant_id AND si.customer_id = $3::uuid AND si.product_id = p.id
               AND si.removed_at IS NULL
               AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
@@ -542,6 +546,7 @@ CROSS JOIN LATERAL (
              AND s.deleted_at IS NULL
              AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $3::timestamptz))
             LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+            -- fragment:begin sub_item_windows as_of=sqlc.arg(at_time)::timestamptz holders=true
             CROSS JOIN LATERAL (
                 SELECT s.collection_policy = 'engine' AND s.status = 'ended'
                        AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
@@ -556,41 +561,41 @@ CROSS JOIN LATERAL (
             CROSS JOIN LATERAL (
                 SELECT proj.w_start, proj.w_end
                 FROM billing.project_sub_item_windows(
-                    CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
-                    s.collection_policy, s.cancel_at_period_end,
-                    CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
-                    s.end_reason, s.ended_at, s.provider_read_at, NULL::timestamptz,
-                    si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
-                    s.calendar_anchor_at, si.is_primary,
-                    s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
-                    pr.billing_interval_months, pr.billing_interval_hours,
-                    s.book_access_as_of, s.book_access_keeps_grace,
-                    NULL::timestamptz, NULL::timestamptz,
-                    (s.collection_policy = 'engine' AND s.status = 'active' AND $4::boolean AND EXISTS (
-                        SELECT 1 FROM billing.actions a
-                        WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
-                          AND a.intent_type = 'subscription_collection'
-                          AND a.status IN ('in_flight', 'unknown_needs_verify')
-                          AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
-                    )),
-                    COALESCE((
-                        SELECT EXISTS (
-                            SELECT 1 FROM billing.payments rp
-                            WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
-                              AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
-                              AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
-                        )
-                        FROM billing.invoice_lines l
-                        JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
-                        WHERE l.merchant_id = s.merchant_id AND l.customer_id = s.customer_id
-                          AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
-                          AND COALESCE(o.subscription_id, l.subscription_id) = s.id
-                        ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
-                        LIMIT 1
-                    ), false),
-                    (s.collection_policy <> 'engine' AND $5::boolean),
-                    $4::boolean,
-                    $3::timestamptz
+                CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
+                s.collection_policy, s.cancel_at_period_end,
+                CASE WHEN NOT closed_case.was_past_due THEN s.canceled_at END,
+                s.end_reason, s.ended_at, s.provider_read_at, NULL::timestamptz,
+                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                s.calendar_anchor_at, si.is_primary,
+                s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
+                pr.billing_interval_months, pr.billing_interval_hours,
+                s.book_access_as_of, s.book_access_keeps_grace,
+                NULL::timestamptz, NULL::timestamptz,
+                (s.collection_policy = 'engine' AND s.status = 'active' AND $4::boolean AND EXISTS (
+                    SELECT 1 FROM billing.actions a
+                    WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+                      AND a.intent_type = 'subscription_collection'
+                      AND a.status IN ('in_flight', 'unknown_needs_verify')
+                      AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+                )),
+                COALESCE((
+                    SELECT EXISTS (
+                        SELECT 1 FROM billing.payments rp
+                        WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                          AND rp.deleted_at IS NULL AND rp.access_revoked_at <= $3::timestamptz
+                    )
+                    FROM billing.invoice_lines l
+                    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.customer_id = l.customer_id AND o.id = l.invoice_id
+                    WHERE l.merchant_id = s.merchant_id AND l.customer_id = s.customer_id
+                      AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+                      AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+                    ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+                    LIMIT 1
+                ), false),
+                (s.collection_policy <> 'engine' AND $5::boolean),
+                $4::boolean,
+                $3::timestamptz
                 ) proj
                 OFFSET 0
             ) raw
@@ -621,6 +626,7 @@ CROSS JOIN LATERAL (
                   AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
                   AND (span.ends_at IS NULL OR span.ends_at > $3::timestamptz)
             ) d
+            -- fragment:end sub_item_windows
             WHERE si.merchant_id = $1::uuid AND si.product_id = p.id AND si.customer_id = candidate.customer_id
               AND si.removed_at IS NULL
               AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
@@ -769,6 +775,7 @@ WITH owned AS MATERIALIZED (
          AND s.deleted_at IS NULL
          AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > $8::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+        -- fragment:begin sub_item_windows as_of=sqlc.arg(at_time)::timestamptz
         CROSS JOIN LATERAL (
             SELECT s.collection_policy = 'engine' AND s.status = 'ended'
                    AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
@@ -844,6 +851,7 @@ WITH owned AS MATERIALIZED (
               AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
               AND (span.ends_at IS NULL OR span.ends_at > $8::timestamptz)
         ) d
+        -- fragment:end sub_item_windows
         WHERE si.merchant_id = $1::uuid AND si.customer_id = ANY ($7::uuid[])
           AND si.customer_id >= $3::uuid
           AND si.removed_at IS NULL
