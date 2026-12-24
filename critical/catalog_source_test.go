@@ -5,6 +5,7 @@ package critical_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -38,6 +39,23 @@ func catalogFrom(t *testing.T, host *openrails.Client, source billing.CatalogSou
 	controls, err := host.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
 	require.NoError(t, err)
 	require.Equal(t, source, controls.CatalogSource)
+}
+
+// catalogDocumentRead is GET /v1/catalog/document over HTTP: the document as
+// a file holds it, and why ApplyCatalog would refuse it as one file (its
+// OpenRails-Catalog-Not-Applicable header), empty when it applies back.
+func catalogDocumentRead(t *testing.T, a *authorityWorld) ([]byte, string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, a.server.URL+"/v1/catalog/document", nil)
+	require.NoError(t, err)
+	present(t, a.auth, request, a.alphaKey.Secret)
+	response, err := a.server.Client().Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+	return raw, response.Header.Get("OpenRails-Catalog-Not-Applicable")
 }
 
 // writtenUSD writes USD micros as a document does: "0.000001 USD".
@@ -953,6 +971,8 @@ products:
 		exported, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.ElementsMatch(t, slices.Collect(maps.Keys(next.Products)), slices.Collect(maps.Keys(exported.Products)))
+		_, refusal := catalogDocumentRead(t, a)
+		require.Empty(t, refusal, "a document within the caps applies back as one file")
 		back, err := a.alphaRemote.Catalog().Apply(ctx, exported)
 		require.NoError(t, err)
 		require.Empty(t, back.Changes)
@@ -968,6 +988,123 @@ products:
 		require.NoError(t, err)
 		require.Len(t, whole.Products, catalog.MaxApplicationItems+1)
 		require.Equal(t, essay.Description, whole.Products["essay"].Description.Value)
+		_, refusal = catalogDocumentRead(t, a)
+		require.Contains(t, refusal, `product "essay"`, "the read says why it cannot be applied back as one file")
+	})
+
+	t.Run("OR-J05-S53/a-catalog-at-a-documents-cap-applies-back-and-one-past-it-says-why-it-cannot", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		// A mixed catalog: default entitlements, a meter and its allowance,
+		// fields declared at their defaults, a credit grant in the
+		// merchant's unit, and posts filling it to exactly the item cap.
+		document := catalogFile(t, `schema_version: 1
+default_entitlements: [member]
+meters:
+  calls: {event_type: call, aggregation: count}
+allowances:
+  daily:
+    amount: "100"
+    meter: calls
+    usage_period: {interval: "1 day"}
+products:
+  plan:
+    display_name: Plan
+    description: ""
+    archived: false
+    entitlements: [plan]
+    prices:
+      monthly: {kind: fixed, archived: false, fixed: {amount: 9.99 USD, billing_interval: 1 month}}
+  pack:
+    display_name: Pack
+    credit_grant: {amount: 100 CREDITS}
+    prices:
+      buy: {kind: fixed, fixed: {amount: 10 USD}}
+`)
+		// Seven items so far: the list, the meter, the allowance, two
+		// products and their two prices.
+		for i := range catalog.MaxApplicationItems - 7 {
+			document.Products[fmt.Sprintf("post-%04d", i)] = catalog.ApplyProduct{DisplayName: catalog.Value(fmt.Sprintf("Post %d", i))}
+		}
+		require.NoError(t, document.Validate(), "exactly at the cap")
+		receipt, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+
+		// Read back, it is a file that applies as one, changing nothing.
+		raw, refusal := catalogDocumentRead(t, a)
+		require.Empty(t, refusal)
+		require.Contains(t, string(raw), `"amount":"100 CREDITS"`)
+		exported, err := catalog.ParseApplicationJSON(raw)
+		require.NoError(t, err)
+		require.Equal(t, catalog.Value([]string{"member"}), exported.DefaultEntitlements)
+		require.Contains(t, exported.Meters, "calls")
+		require.Contains(t, exported.Allowances, "daily")
+		back, err := a.alphaRemote.Catalog().Apply(ctx, exported)
+		require.NoError(t, err)
+		require.Empty(t, back.Changes, "the read document applies back unchanged")
+		require.Empty(t, back.Failed)
+
+		// The dashboard adds one product: the catalog is one item past the
+		// cap. It still reads whole, and says it cannot be applied back as
+		// one file.
+		catalogFrom(t, a.alpha, billing.CatalogSourceDashboard)
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "extra", DisplayName: "Extra"})
+		require.NoError(t, err)
+		raw, refusal = catalogDocumentRead(t, a)
+		const tooLarge = "catalog application exceeds the cap of 2000 items one file may hold: the catalog it describes is too large to apply back as one file"
+		require.Equal(t, tooLarge, refusal)
+		var whole catalog.Application
+		require.NoError(t, json.Unmarshal(raw, &whole))
+		require.Len(t, whole.Products, len(document.Products)+1)
+
+		// Back to a file, the operator's apply of that read refuses it whole,
+		// naming the cap, and applies nothing.
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		file := filepath.Join(t.TempDir(), "catalog.json")
+		require.NoError(t, os.WriteFile(file, raw, 0o600))
+		out, err := hostCLICommand(t, a.world, nil, "catalog", "apply", file, "--merchant", "alpha:test").CombinedOutput()
+		require.Error(t, err, string(out))
+		require.Contains(t, string(out), tooLarge)
+		require.False(t, productByKey(t, a.alphaRemote, "extra").Archived, "nothing applied")
+	})
+
+	t.Run("OR-J05-S54/without-the-event-store-the-read-keeps-meters-and-allowances-and-applies-back", func(t *testing.T) {
+		a := newAuthorityWorld(t, withoutEventStore)
+		ctx := t.Context()
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		receipt, err := a.alphaRemote.Catalog().Apply(ctx, catalogFile(t, `schema_version: 1
+meters:
+  tokens: {event_type: chat, value_property: tokens, aggregation: sum}
+allowances:
+  daily:
+    amount: "0"
+    levels: [{entitlement: basic, amount: "100"}]
+    meter: tokens
+    usage_period: {interval: "1 day"}
+products:
+  basic:
+    display_name: Basic
+    entitlements: [basic]
+    prices:
+      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
+`))
+		require.NoError(t, err)
+		require.Empty(t, receipt.Failed)
+
+		// The usage definitions stay in the read, which applies back as one
+		// file and changes nothing.
+		raw, refusal := catalogDocumentRead(t, a)
+		require.Empty(t, refusal)
+		exported, err := catalog.ParseApplicationJSON(raw)
+		require.NoError(t, err)
+		require.Contains(t, exported.Meters, "tokens")
+		require.Contains(t, exported.Allowances, "daily")
+		back, err := a.alphaRemote.Catalog().Apply(ctx, exported)
+		require.NoError(t, err)
+		require.Empty(t, back.Changes)
+		require.Empty(t, back.Failed)
 	})
 
 	t.Run("OR-J05-S32/a-document-whose-product-grants-a-key-it-replaces-is-refused", func(t *testing.T) {

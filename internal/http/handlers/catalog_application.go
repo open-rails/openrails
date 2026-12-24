@@ -47,6 +47,8 @@ func ApplyCatalog(r *httprequest.Request) {
 }
 
 // GetCatalogDocument reads the catalog as the document ApplyCatalog takes.
+// One ApplyCatalog would refuse as one file carries the reason in
+// OpenRails-Catalog-Not-Applicable.
 func GetCatalogDocument(r *httprequest.Request) {
 	svc, ok := catalogManager(r)
 	if !ok {
@@ -56,6 +58,9 @@ func GetCatalogDocument(r *httprequest.Request) {
 	if err != nil {
 		writeRefusal(r, err, "catalog operation failed")
 		return
+	}
+	if err := svc.CatalogDocumentRefusal(*document); err != nil {
+		r.SetHeader("OpenRails-Catalog-Not-Applicable", err.Error())
 	}
 	r.JSON(http.StatusOK, document)
 }

@@ -4212,7 +4212,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it changes nothing. It includes live products and fixed offers, plus retained metered schedules with explicit bounds, including ended intervals and their products. It reads a catalog of any size, past what a submitted document may hold. Without the event store it leaves out meters, limits and metered prices.",
+        "description": "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it changes nothing. It includes live products and fixed offers, meters and allowances, plus retained metered schedules with explicit bounds, including ended intervals and their products. It reads a catalog of any size, past what a submitted document may hold. A document ApplyCatalog would refuse as one file, past a document's caps or declaring what needs the event store, carries the reason in the OpenRails-Catalog-Not-Applicable header: that catalog cannot be applied back as one file. Without the event store it leaves out metered prices, which applying it leaves as they are, and keeps meters and allowances.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
