@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"path"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
@@ -311,22 +312,40 @@ func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (
 	return written, nil
 }
 
-// Delete removes every document of the merchant, every version.
-func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
+// DocumentNames lists every document under the merchant's subtree, refused
+// ones and names that are not keys included, relative to it and sorted.
+func (v *VaultSource) DocumentNames(ctx context.Context, id billing.MerchantID) ([]string, error) {
 	base := v.MerchantPath(id) + "/"
-	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, shippingProviderDir} {
-		names, err := v.kv.ListDocuments(ctx, base+dir)
+	names := []string{}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {
 			return unavailable(err)
 		}
-		for _, name := range names {
-			if err := v.kv.DeleteDocument(ctx, base+dir+strings.TrimSuffix(name, "/")); err != nil {
-				return unavailable(err)
+		for _, entry := range entries {
+			if strings.HasSuffix(entry, "/") {
+				if err := walk(dir + entry); err != nil {
+					return err
+				}
+				continue
 			}
+			names = append(names, dir+entry)
 		}
+		return nil
 	}
-	for _, doc := range []string{messagesDoc, merchantDoc} {
-		if err := v.kv.DeleteDocument(ctx, base+doc); err != nil {
+	if err := walk(""); err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// Delete removes the merchant's named documents, every version.
+func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID, names []string) error {
+	base := v.MerchantPath(id) + "/"
+	for _, name := range names {
+		if err := v.kv.DeleteDocument(ctx, base+name); err != nil {
 			return unavailable(err)
 		}
 	}

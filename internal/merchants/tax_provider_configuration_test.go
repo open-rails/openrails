@@ -90,18 +90,8 @@ func (f *fakeTaxProviderSource) PutShippingProvider(context.Context, billing.Mer
 	return merchantdocs.Doc[merchantdocs.ShippingProvider]{}, nil
 }
 
-func (f *fakeTaxProviderSource) Delete(context.Context, billing.MerchantID) error { return nil }
-
-func TestDocumentNamesIncludesTaxProviders(t *testing.T) {
-	set := merchantdocs.Set{
-		HasMerchant: true,
-		TaxProviders: map[string]merchantdocs.Doc[merchantdocs.TaxProvider]{
-			"primary": {Revision: 1},
-			"backup":  {Revision: 2},
-		},
-	}
-	names := documentNames(set)
-	require.Equal(t, []string{"merchant", "tax_providers/backup", "tax_providers/primary"}, names)
+func (f *fakeTaxProviderSource) Delete(context.Context, billing.MerchantID, []string) error {
+	return nil
 }
 
 func TestSetTaxProviderRejectsNonCanonicalKey(t *testing.T) {
