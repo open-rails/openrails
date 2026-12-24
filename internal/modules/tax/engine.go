@@ -131,21 +131,26 @@ type Precomputed struct {
 type precomputedKey struct{}
 
 // WithPrecomputed attaches a precomputed external tax result to ctx for use
-// inside a subsequent write transaction.
+// inside a subsequent write transaction. Results attached before it stay: a
+// transaction that calculates several (one per renewal a usage close
+// consolidates) finds each by its input fingerprint.
 func WithPrecomputed(ctx context.Context, p *Precomputed) context.Context {
 	if p == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, precomputedKey{}, p)
+	held, _ := ctx.Value(precomputedKey{}).([]*Precomputed)
+	return context.WithValue(ctx, precomputedKey{}, append(held[:len(held):len(held)], p))
 }
 
-// PrecomputedFromContext retrieves a precomputed external tax result from ctx.
-func PrecomputedFromContext(ctx context.Context) *Precomputed {
-	if ctx == nil {
-		return nil
+// precomputed is the result attached to ctx for inputs with fingerprint.
+func precomputed(ctx context.Context, fingerprint string) *Calculation {
+	held, _ := ctx.Value(precomputedKey{}).([]*Precomputed)
+	for i := len(held) - 1; i >= 0; i-- {
+		if held[i].Calculation != nil && held[i].Fingerprint == fingerprint {
+			return held[i].Calculation
+		}
 	}
-	p, _ := ctx.Value(precomputedKey{}).(*Precomputed)
-	return p
+	return nil
 }
 
 // CustomerIPFromContext returns the verified client IP attached to ctx by the
@@ -299,11 +304,11 @@ func CalculateInTx(ctx context.Context, q *gen.Queries, log *slog.Logger, settin
 			LineInclusiveTax: map[int]int64{},
 		}, nil
 	}
-	pre := PrecomputedFromContext(ctx)
-	if pre == nil || pre.Calculation == nil || pre.Fingerprint != InputFingerprint(in) {
+	calc := precomputed(ctx, InputFingerprint(in))
+	if calc == nil {
 		return nil, ErrExternalRecalcNeeded
 	}
-	return pre.Calculation, nil
+	return calc, nil
 }
 
 // DefaultSettings returns the zero-overhead default TaxSettings.

@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -95,12 +96,20 @@ func createDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID
 	return draft, nil
 }
 
+// Tax is the tax lines added to a draft carry: Amount is part of their total,
+// Inclusive is inside their amounts.
+type Tax struct {
+	Amount    int64
+	Inclusive int64
+}
+
 // AddDraftAmounts adds a posting's or a reopened debt's lines' total to the
 // customer's draft and due of it what the wallet did not pay, moving what the
 // customer owes by due (negative: a fall took back what it billed).
-func AddDraftAmounts(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, total, due int64, now time.Time) (gen.BillingInvoice, error) {
+func AddDraftAmounts(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, total, due int64, tax Tax, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
-	draft, err := q.AddUsageDraftAmounts(ctx, gen.AddUsageDraftAmountsParams{MerchantID: merchantID, ID: invoiceID, Total: total, Due: due, Now: now})
+	draft, err := q.AddUsageDraftAmounts(ctx, gen.AddUsageDraftAmountsParams{MerchantID: merchantID, ID: invoiceID, Total: total,
+		TaxAmount: tax.Amount, TaxInclusiveAmount: tax.Inclusive, Due: due, Now: now})
 	if err != nil {
 		return draft, err
 	}
@@ -174,6 +183,11 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 	}
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{Number: invoice.Number}); err != nil {
 		return invoice, err
+	}
+	if invoice.TaxProvider == string(billing.TaxProviderExternal) {
+		if err := jobargs.QueueTaxCommit(ctx, q, invoice.MerchantID, invoice.ID); err != nil {
+			return invoice, err
+		}
 	}
 	if !paid {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
@@ -420,6 +434,13 @@ func VoidInvoice(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoi
 	// What it had due is written off: the customer no longer owes it.
 	if err := moveDue(ctx, q, invoice, -Due(invoice), now); err != nil {
 		return false, err
+	}
+	// Its committed tax is reversed; a commit still in flight queues its own
+	// reversal when it lands on the void (tax.RecordCommitResult).
+	if invoice.TaxProvider == string(billing.TaxProviderExternal) && invoice.ExternalTaxTransactionID != nil {
+		if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{MerchantID: invoice.MerchantID, InvoiceID: invoice.ID, InvoiceVoid: true}); err != nil {
+			return false, err
+		}
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, hostevents.Invoice{}); err != nil {

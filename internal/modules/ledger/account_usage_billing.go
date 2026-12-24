@@ -427,7 +427,8 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 		return false, err
 	}
 	billed := false
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.closeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		billed = false
 		q := gen.New(tx)
 		svc := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now)
 		// The periods that ended are billed whichever job runs first.

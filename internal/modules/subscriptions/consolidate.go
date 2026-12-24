@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -66,8 +68,11 @@ func (s *AdminSubscriptionService) UpdateConsolidateWithUsage(ctx context.Contex
 // consolidate_with_usage = true engine subscriptions belonging to
 // (merchantID, customerID) in currency onto draftInvoiceID, advancing each
 // subscription's billing period via subscription facts and ReprojectEngine in
-// the same transaction. Returns the total face amount added and per-line scoped
-// credit allocations (origin = subscription, product = line.ProductID).
+// the same transaction. Returns the total face amount added, its tax, and
+// per-line scoped credit allocations (origin = subscription, product =
+// line.ProductID). An externally taxed renewal's tax lines and provider go on
+// the draft; its tax must be calculated before the transaction
+// (ledger.ConsolidatedTaxNeeded).
 func ConsolidateSubscriptionsTx(
 	ctx context.Context,
 	d *db.DB,
@@ -75,7 +80,8 @@ func ConsolidateSubscriptionsTx(
 	currency string,
 	draftInvoiceID uuid.UUID,
 	periodEnd, now time.Time,
-) (int64, []ledger.ScopedAllocation, error) {
+) (ledger.ConsolidateDraftResult, error) {
+	var res ledger.ConsolidateDraftResult
 	q := d.Gen(ctx)
 	rows, err := q.ListDueConsolidatedSubscriptionsForCustomer(ctx, gen.ListDueConsolidatedSubscriptionsForCustomerParams{
 		MerchantID: merchantID,
@@ -83,24 +89,25 @@ func ConsolidateSubscriptionsTx(
 		PeriodEnd:  periodEnd.UTC(),
 	})
 	if err != nil || len(rows) == 0 {
-		return 0, nil, err
+		return res, err
 	}
 
 	normCur := strings.ToUpper(strings.TrimSpace(currency))
-	var addedTotal int64
-	var allocs []ledger.ScopedAllocation
 
 	for _, row := range rows {
 		sub, err := models.SubscriptionFromGen(row)
 		if err != nil {
-			return 0, nil, err
+			return res, err
 		}
 		if sub.CurrentPeriodEndsAt == nil {
 			continue
 		}
 		terms, err := PrepareRenewalTerms(ctx, d, sub, periodEnd.UTC())
+		if errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			return res, &ledger.ConsolidatedTaxNeeded{SubscriptionID: sub.ID, At: periodEnd.UTC()}
+		}
 		if err != nil {
-			return 0, nil, fmt.Errorf("prepare consolidated renewal for subscription %s: %w", sub.ID, err)
+			return res, fmt.Errorf("prepare consolidated renewal for subscription %s: %w", sub.ID, err)
 		}
 		if strings.ToUpper(strings.TrimSpace(terms.Currency)) != normCur {
 			continue
@@ -111,7 +118,7 @@ func ConsolidateSubscriptionsTx(
 			ServiceStartsAt: terms.PeriodStart.UTC(),
 		})
 		if err != nil {
-			return 0, nil, err
+			return res, err
 		}
 		if exists {
 			continue
@@ -126,7 +133,7 @@ func ConsolidateSubscriptionsTx(
 			}); perr == nil {
 				primaryItemID = primary.ID
 			} else if !errors.Is(perr, pgx.ErrNoRows) {
-				return 0, nil, perr
+				return res, perr
 			}
 			items = []RenewalItemTerms{{
 				SubscriptionItemID:    primaryItemID,
@@ -160,13 +167,14 @@ func ConsolidateSubscriptionsTx(
 			}
 		}
 
-		for _, item := range items {
+		lineIDs := make([]uuid.UUID, len(items))
+		for i, item := range items {
 			product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{
 				MerchantID: merchantID,
 				ID:         item.ProductID,
 			})
 			if err != nil {
-				return 0, nil, err
+				return res, err
 			}
 			claim := ownership.Key(product.ID, product.TierGroup)
 			desc := strings.TrimSpace(item.Description)
@@ -193,7 +201,7 @@ func ConsolidateSubscriptionsTx(
 			if item.CreditGrant != nil {
 				creditJSON, err = json.Marshal(item.CreditGrant)
 				if err != nil {
-					return 0, nil, err
+					return res, err
 				}
 			}
 			var subItemID *uuid.UUID
@@ -201,9 +209,10 @@ func ConsolidateSubscriptionsTx(
 				id := item.SubscriptionItemID
 				subItemID = &id
 			}
+			lineIDs[i] = uuidutil.NewV7()
 			if err := q.AddUsageConsolidatedSubLine(ctx, gen.AddUsageConsolidatedSubLineParams{
 				MerchantID:            merchantID,
-				ID:                    uuidutil.NewV7(),
+				ID:                    lineIDs[i],
 				InvoiceID:             draftInvoiceID,
 				CustomerID:            customerID,
 				PriceID:               item.PriceID,
@@ -227,17 +236,24 @@ func ConsolidateSubscriptionsTx(
 				ServiceEndsAt:         terms.PeriodEnd.UTC(),
 				Now:                   now,
 			}); err != nil {
-				return 0, nil, err
+				return res, err
 			}
 
 			lineNet := max(item.Amount-item.DiscountAmount+item.TaxAmount, 0)
-			addedTotal += lineNet
+			res.AddedTotal += lineNet
+			res.Tax.Amount += item.TaxAmount
+			res.Tax.Inclusive += item.TaxInclusiveAmount
 			if lineNet > 0 && item.CreditGrant == nil {
 				pid := item.ProductID
-				allocs = append(allocs, ledger.ScopedAllocation{
+				res.Allocations = append(res.Allocations, ledger.ScopedAllocation{
 					Scope:  ledger.DrawScope{Origin: billing.InvoiceOriginSubscription, ProductID: &pid},
 					Amount: lineNet,
 				})
+			}
+		}
+		if terms.TaxProvider == billing.TaxProviderExternal {
+			if err := addConsolidatedTax(ctx, q, merchantID, draftInvoiceID, terms, lineIDs, now); err != nil {
+				return res, err
 			}
 		}
 
@@ -248,7 +264,7 @@ func ConsolidateSubscriptionsTx(
 		if terms.ScheduledChangeAt != nil {
 			appAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, now, subscriptionlog.FactScheduledChangeApplied)
 			if err != nil {
-				return 0, nil, err
+				return res, err
 			}
 			pid := terms.PriceID
 			prodID := terms.ProductID
@@ -276,14 +292,14 @@ func ConsolidateSubscriptionsTx(
 					"decision":                         "applied",
 				},
 			}); err != nil {
-				return 0, nil, err
+				return res, err
 			}
 			renewFactAt = maxTime(renewFactAt, appAt)
 		}
 
 		planAt, err := monotonicFactTime(ctx, q, sub.MerchantID, sub.ID, maxTime(now, renewFactAt), subscriptionlog.FactPlanChanged)
 		if err != nil {
-			return 0, nil, err
+			return res, err
 		}
 		pid := terms.PriceID
 		prodID := terms.ProductID
@@ -311,14 +327,68 @@ func ConsolidateSubscriptionsTx(
 				"period_end":                       terms.PeriodEnd.UTC(),
 			},
 		}); err != nil {
-			return 0, nil, err
+			return res, err
 		}
 		renewFactAt = maxTime(renewFactAt, planAt)
 
 		if _, err := ReprojectEngine(ctx, d, sub, maxTime(now, renewFactAt), by); err != nil {
-			return 0, nil, fmt.Errorf("reproject consolidated subscription %s: %w", sub.ID, err)
+			return res, fmt.Errorf("reproject consolidated subscription %s: %w", sub.ID, err)
 		}
 	}
 
-	return addedTotal, allocs, nil
+	return res, nil
+}
+
+// addConsolidatedTax records on the draft usage invoice a consolidated
+// renewal's external tax lines, after any earlier renewal's, against the
+// lines lineIDs (by item position), and the provider and tax facts it was
+// calculated with.
+func addConsolidatedTax(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID, terms RenewalTerms, lineIDs []uuid.UUID, now time.Time) error {
+	held, err := q.ListInvoiceTaxLines(ctx, gen.ListInvoiceTaxLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})
+	if err != nil {
+		return err
+	}
+	for _, tl := range terms.TaxLines {
+		var lineID *uuid.UUID
+		if tl.LinePosition != nil && *tl.LinePosition >= 0 && *tl.LinePosition < len(lineIDs) {
+			lineID = &lineIDs[*tl.LinePosition]
+		}
+		position, err := safecast.Convert[int32](len(held) + tl.Position)
+		if err != nil {
+			return err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return err
+		}
+		if err := q.CreateInvoiceTaxLine(ctx, gen.CreateInvoiceTaxLineParams{
+			MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoiceID, Position: position, InvoiceLineID: lineID,
+			DisplayName: tl.DisplayName, Jurisdiction: tl.Jurisdiction, TaxType: string(tl.TaxType), RatePpm: ratePPM, Inclusive: tl.Inclusive,
+			TaxableAmount: tl.TaxableAmount, TaxAmount: tl.TaxAmount, TaxabilityReason: string(tl.TaxabilityReason), ProviderRef: tl.ProviderRef,
+			Now: now,
+		}); err != nil {
+			return err
+		}
+	}
+	address, err := tax.MarshalOptionalJSON(terms.TaxAddress)
+	if err != nil {
+		return err
+	}
+	taxID, err := tax.MarshalOptionalJSON(terms.CustomerTaxID)
+	if err != nil {
+		return err
+	}
+	valuation, err := tax.MarshalOptionalJSON(terms.TaxValuation)
+	if err != nil {
+		return err
+	}
+	exempt := terms.TaxExempt
+	if exempt == "" {
+		exempt = billing.TaxExemptNone
+	}
+	return q.SetUsageDraftTax(ctx, gen.SetUsageDraftTaxParams{
+		MerchantID: merchantID, ID: invoiceID, TaxProvider: string(terms.TaxProvider), TaxProviderKey: terms.TaxProviderKey,
+		TaxBehavior: tax.BehaviorStringPtr(terms.TaxBehavior), TaxValuation: valuation, TaxAddress: address,
+		TaxExempt: string(exempt), CustomerTaxID: taxID, Now: now,
+	})
 }

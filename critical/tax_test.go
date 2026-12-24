@@ -38,12 +38,14 @@ type mockExternalTaxCalculator struct {
 	reverseCalls atomic.Int32
 	lastCalc     billing.TaxCalculationRequest
 	lastCommit   billing.TaxCommitRequest
+	commits      []billing.TaxCommitRequest
 	reversals    []billing.TaxReversalRequest
 	ratePPM      int
 	displayName  string
 	providerKey  string
 	calcFn       func(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error)
 	onCalc       func(ctx context.Context, req billing.TaxCalculationRequest) error
+	onCommit     func(req billing.TaxCommitRequest)
 }
 
 func formatCentsDecimal(cents int64) catalog.Decimal {
@@ -132,8 +134,12 @@ func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.T
 }
 
 func (m *mockExternalTaxCalculator) Commit(_ context.Context, req billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
+	if m.onCommit != nil {
+		m.onCommit(req)
+	}
 	m.mu.Lock()
 	m.lastCommit = req
+	m.commits = append(m.commits, req)
 	m.mu.Unlock()
 	m.commitCalls.Add(1)
 	return billing.TaxCommitResult{TransactionID: "ext_txn_" + req.InvoiceID.String()}, nil
@@ -1641,6 +1647,220 @@ func TestTax(t *testing.T) {
 		require.Equal(t, decUSD(200_000_000), solCommit.Subtotal)
 		require.Equal(t, decUSD(20_000_000), solCommit.TaxAmount)
 		require.Equal(t, decUSD(220_000_000), solCommit.Total)
+	})
+
+	t.Run("OR-J08-S159/a-renewal-voided-unpaid-reverses-its-committed-tax-once", func(t *testing.T) {
+		for _, inFlight := range []bool{false, true} {
+			name := "voided-after-the-commit"
+			if inFlight {
+				name = "voided-while-the-commit-is-in-flight"
+			}
+			t.Run(name, func(t *testing.T) {
+				calc := &mockExternalTaxCalculator{ratePPM: 100_000}
+				var purchase billing.InvoiceID
+				committing := make(chan billing.InvoiceID, 1)
+				release := make(chan struct{})
+				var releaseOnce sync.Once
+				if inFlight {
+					// The renewal's commit holds at the provider until the void lands.
+					calc.onCommit = func(req billing.TaxCommitRequest) {
+						if req.InvoiceID != purchase {
+							committing <- req.InvoiceID
+							<-release
+						}
+					}
+				}
+				a, provider := newPaymentWorld(t, func(w *world) {
+					w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+					w.deps.TaxCalculator = calc
+				})
+				// Before the world stops its workers: a held commit lets go.
+				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+				aliceID, err := billing.ParseCustomerID(a.alice.ID)
+				require.NoError(t, err)
+				_, err = a.alphaRemote.Customers().Update(t.Context(), aliceID, billing.UpdateCustomerParams{
+					TaxAddress: catalog.Value(billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001"}),
+				})
+				require.NoError(t, err)
+				prod, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{
+					Key: "tax-void-renewal", DisplayName: "Taxed Weekly", Ownership: catalog.OwnershipUnique, Entitlements: []string{"library:read"},
+				})
+				require.NoError(t, err)
+				price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{
+					ProductID: prod.ID, Key: "weekly", Currency: "USD", Kind: "fixed",
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)},
+				})
+				require.NoError(t, err)
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+					Lines:         []billing.LineParams{{PriceID: price.ID}},
+					ExpectedTotal: ptr(decUSD(22_000_000)),
+					Reusable:      ptr(true),
+					Payment:       &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+				}, map[string]string{"Idempotency-Key": "tax-void-renewal-purchase"})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				sess := readCheckout(t, raw)
+				require.NotNil(t, sess.InvoiceID)
+				purchase = *sess.InvoiceID
+				bought, err := a.alphaRemote.Invoices().Get(t.Context(), purchase)
+				require.NoError(t, err)
+				sub, err := a.alpha.Subscriptions().Get(t.Context(), *bought.Lines[0].SubscriptionID)
+				require.NoError(t, err)
+
+				// The renewal's card declines: its invoice stays open with
+				// $2 tax, which it commits at once.
+				provider.core.SetDecline("4242", "insufficient_funds")
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+				fleet := startFleet(t, a.world)
+				runRegistered(t, fleet, "openrails.billing_pass", 2)
+				subscriptionState(t, a, sub.ID, "past_due")
+				renewals, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{
+					SubscriptionID: sub.ID, Origin: billing.InvoiceOriginSubscription,
+				})
+				require.NoError(t, err)
+				require.Len(t, renewals.Items, 1)
+				renewal := renewals.Items[0]
+				require.Equal(t, billing.InvoiceOpen, renewal.Status)
+				require.Equal(t, decUSD(2_000_000), renewal.TaxAmount)
+				invoiceColumn := func(column string) *string {
+					var v *string
+					require.NoError(t, a.pool.QueryRow(t.Context(),
+						"SELECT "+column+" FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+						a.alpha.MerchantID().UUID(), renewal.ID.UUID()).Scan(&v))
+					return v
+				}
+				if inFlight {
+					select {
+					case id := <-committing:
+						require.Equal(t, renewal.ID, id)
+					case <-time.After(15 * time.Second):
+						require.FailNow(t, "the renewal's tax commit never reached the provider")
+					}
+					require.Nil(t, invoiceColumn("external_tax_transaction_id"))
+				} else {
+					eventually(t, func() bool { return invoiceColumn("external_tax_transaction_id") != nil },
+						15*time.Second, 25*time.Millisecond, "the open renewal commits its tax")
+				}
+
+				// Canceling the subscription voids the unpaid renewal.
+				status, raw = a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Stop the unpaid renewal"})
+				require.Equal(t, http.StatusOK, status, string(raw))
+				voided, err := a.alpha.Invoices().Get(t.Context(), renewal.ID)
+				require.NoError(t, err)
+				require.Equal(t, billing.InvoiceVoid, voided.Status)
+				releaseOnce.Do(func() { close(release) })
+
+				eventually(t, func() bool { return invoiceColumn("external_tax_void_reversal_id") != nil },
+					15*time.Second, 25*time.Millisecond, "the voided renewal's committed tax is reversed")
+				wakeJobs(t, fleet, "openrails.tax_reverse")
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				require.Never(t, func() bool { return calc.reverseCalls.Load() != 1 }, 500*time.Millisecond, 25*time.Millisecond, "the reversal reaches the provider once")
+				calc.mu.Lock()
+				defer calc.mu.Unlock()
+				require.Len(t, calc.reversals, 1)
+				require.Equal(t, renewal.ID, calc.reversals[0].InvoiceID)
+				require.True(t, calc.reversals[0].IsVoid)
+				require.Equal(t, decUSD(2_000_000), calc.reversals[0].TaxAmount)
+			})
+		}
+	})
+
+	t.Run("OR-J08-S160/a-consolidated-usage-invoice-carries-its-renewals-external-tax-and-reports-it-once", func(t *testing.T) {
+		calc := &mockExternalTaxCalculator{ratePPM: 100_000}
+		a, provider := newPaymentWorld(t, calendarMonths, withRedis(t), func(w *world) {
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
+		})
+		ctx := t.Context()
+		now := a.clock.Now().UTC()
+		m1Start := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		m2Start := m1Start.AddDate(0, 1, 0)
+		a.clock.advanceTo(m1Start)
+		aliceID, err := billing.ParseCustomerID(a.alice.ID)
+		require.NoError(t, err)
+		_, err = a.alphaRemote.Customers().Update(ctx, aliceID, billing.UpdateCustomerParams{
+			TaxAddress: catalog.Value(billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001"}),
+		})
+		require.NoError(t, err)
+		prod, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "tax-consolidated-seats", DisplayName: "Taxed Seats", Entitlements: []string{"hybrid:pro"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: prod.ID, Key: "monthly", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(1)},
+		})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID}},
+			ExpectedTotal: ptr(decUSD(22_000_000)),
+			Reusable:      ptr(true),
+			Payment:       &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}, map[string]string{"Idempotency-Key": "tax-consolidated-purchase"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		sess := readCheckout(t, raw)
+		require.NotNil(t, sess.InvoiceID)
+		bought, err := a.alpha.Invoices().Get(ctx, *sess.InvoiceID)
+		require.NoError(t, err)
+		sub, err := a.alpha.Subscriptions().Update(ctx, *bought.Lines[0].SubscriptionID, billing.UpdateSubscriptionParams{ConsolidateWithUsage: ptr(true)})
+		require.NoError(t, err)
+		require.True(t, sub.ConsolidateWithUsage)
+		sameInstant(t, m2Start, *sub.CurrentPeriodEndsAt)
+
+		usageMeter(t, a.alpha, 1_000_000)
+		a.clock.advanceTo(m1Start.Add(24 * time.Hour))
+		ev := usageInput(aliceID, "tax-consolidated-compute-30", 30)
+		ev.Timestamp = a.clock.Now().UTC()
+		require.Empty(t, createEvents(t, a.alpha, ev).Refused)
+		fleet := quietFleet(t, a.world)
+		nextMonth(a.world)
+		postDays(t, fleet)
+
+		// One usage invoice: $30 usage + $20 renewal + its $2 tax, the tax
+		// carried as tax, not in the subtotal.
+		usageInvs := periodUsageInvoices(t, a.alpha, aliceID)
+		require.Len(t, usageInvs, 1)
+		inv := usageInvs[0]
+		require.Equal(t, billing.InvoiceOpen, inv.Status)
+		require.Equal(t, decUSD(50_000_000), inv.Subtotal)
+		require.Equal(t, decUSD(2_000_000), inv.TaxAmount)
+		require.Equal(t, decUSD(52_000_000), inv.Total)
+		require.Equal(t, decUSD(52_000_000), inv.AmountDue)
+		var seats *billing.InvoiceLine
+		for i := range inv.Lines {
+			if inv.Lines[i].SubscriptionID != nil && *inv.Lines[i].SubscriptionID == sub.ID {
+				seats = &inv.Lines[i]
+			}
+		}
+		require.NotNil(t, seats)
+		require.Equal(t, decUSD(20_000_000), seats.Amount)
+		require.Len(t, inv.TaxLines, 1)
+		require.Equal(t, decUSD(2_000_000), inv.TaxLines[0].TaxAmount)
+		require.NotNil(t, inv.TaxLines[0].InvoiceLineID)
+		require.Equal(t, seats.ID, *inv.TaxLines[0].InvoiceLineID)
+		renewed, err := a.alpha.Subscriptions().Get(ctx, sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, m2Start, *renewed.CurrentPeriodStartsAt)
+
+		// The issued invoice reports its tax to the provider once.
+		usageCommits := func() []billing.TaxCommitRequest {
+			calc.mu.Lock()
+			defer calc.mu.Unlock()
+			var out []billing.TaxCommitRequest
+			for _, c := range calc.commits {
+				if c.InvoiceID == inv.ID {
+					out = append(out, c)
+				}
+			}
+			return out
+		}
+		eventually(t, func() bool { return len(usageCommits()) == 1 }, 15*time.Second, 25*time.Millisecond, "the usage invoice commits its tax")
+		postDays(t, fleet)
+		require.Never(t, func() bool { return len(usageCommits()) != 1 }, 500*time.Millisecond, 25*time.Millisecond, "the usage invoice commits once")
+		committed := usageCommits()[0]
+		require.Equal(t, decUSD(50_000_000), committed.Subtotal)
+		require.Equal(t, decUSD(2_000_000), committed.TaxAmount)
+		require.Equal(t, decUSD(52_000_000), committed.Total)
+		require.Len(t, committed.TaxLines, 1)
 	})
 }
 

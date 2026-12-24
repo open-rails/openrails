@@ -2990,7 +2990,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1:
     dunning_retry_reason = NULL, dunning_scheduled_window = NULL
 WHERE o.merchant_id = $2::uuid AND o.subscription_id = $3::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at
+RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at, o.tax_provider, o.external_tax_transaction_id
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -3000,13 +3000,15 @@ type VoidEndedRenewalInvoicesParams struct {
 }
 
 type VoidEndedRenewalInvoicesRow struct {
-	ID             uuid.UUID
-	CustomerID     uuid.UUID
-	Total          int64
-	CreditedAmount int64
-	Currency       string
-	Number         *int64
-	VoidedAt       *time.Time
+	ID                       uuid.UUID
+	CustomerID               uuid.UUID
+	Total                    int64
+	CreditedAmount           int64
+	Currency                 string
+	Number                   *int64
+	VoidedAt                 *time.Time
+	TaxProvider              string
+	ExternalTaxTransactionID *string
 }
 
 // A canceled or deleted subscription's open engine renewal invoices are void
@@ -3028,6 +3030,8 @@ func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRen
 			&i.Currency,
 			&i.Number,
 			&i.VoidedAt,
+			&i.TaxProvider,
+			&i.ExternalTaxTransactionID,
 		); err != nil {
 			return nil, err
 		}
@@ -3108,7 +3112,7 @@ SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, 
 WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < $4::timestamptz
-RETURNING id, customer_id, total, credited_amount, currency, number, voided_at
+RETURNING id, customer_id, total, credited_amount, currency, number, voided_at, tax_provider, external_tax_transaction_id
 `
 
 type VoidPassedOverRenewalsParams struct {
@@ -3119,13 +3123,15 @@ type VoidPassedOverRenewalsParams struct {
 }
 
 type VoidPassedOverRenewalsRow struct {
-	ID             uuid.UUID
-	CustomerID     uuid.UUID
-	Total          int64
-	CreditedAmount int64
-	Currency       string
-	Number         *int64
-	VoidedAt       *time.Time
+	ID                       uuid.UUID
+	CustomerID               uuid.UUID
+	Total                    int64
+	CreditedAmount           int64
+	Currency                 string
+	Number                   *int64
+	VoidedAt                 *time.Time
+	TaxProvider              string
+	ExternalTaxTransactionID *string
 }
 
 // A subscription's open renewal bills of cycles before due, which collection
@@ -3152,6 +3158,8 @@ func (q *Queries) VoidPassedOverRenewals(ctx context.Context, arg VoidPassedOver
 			&i.Currency,
 			&i.Number,
 			&i.VoidedAt,
+			&i.TaxProvider,
+			&i.ExternalTaxTransactionID,
 		); err != nil {
 			return nil, err
 		}
