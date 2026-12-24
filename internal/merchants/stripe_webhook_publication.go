@@ -52,11 +52,15 @@ func (s *Service) StripeWebhookPublication(id billing.MerchantID, pspID uuid.UUI
 	return &StripeWebhookPublication{service: s, merchant: id, pspID: pspID}
 }
 
+// Load reads the PSP's endpoint binding from PostgreSQL, not the identity
+// cache: a replica may have cached it while another pass was publishing, and
+// a stale binding would send this pass to create an endpoint again.
 func (p *StripeWebhookPublication) Load(ctx context.Context) (StripeWebhookCredentialState, error) {
-	scope, ok, err := p.service.PSPScopeByID(ctx, p.merchant, p.pspID)
+	j, err := p.service.load(ctx, p.merchant)
 	if err != nil {
 		return StripeWebhookCredentialState{}, err
 	}
+	scope, ok := j.byID(p.pspID)
 	if !ok || scope.Archived || scope.Rail != string(models.RailStripe) {
 		return StripeWebhookCredentialState{}, ErrPSPNotFound
 	}

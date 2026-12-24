@@ -424,12 +424,35 @@ func TestReplicaSet(t *testing.T) {
 		const otherBase = "https://billing-other-host.example.test"
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) { cfg.PublicURL = otherBase })
 		first, other := set.replicas[0], set.replicas[1]
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		require.NoError(t, err)
 		// The host at the other URL works the queue first and registers the
-		// endpoint at its own callback.
+		// endpoint at its own callback. Binding the endpoint to the PSP waits
+		// on a lock the scenario holds, so the first host reads the PSP after
+		// the endpoint's signing secret is published and before it is bound.
+		hold, err := pgx.ConnectConfig(t.Context(), a.pool.Config().ConnConfig.Copy())
+		require.NoError(t, err)
+		defer hold.Close(context.Background())
+		_, err = hold.Exec(t.Context(), "SELECT pg_advisory_lock(hashtext($1))", a.schema)
+		require.NoError(t, err)
+		fn := pgx.Identifier{a.schema, "critical_hold_webhook_binding"}.Sanitize()
+		_, err = a.pool.Exec(t.Context(), fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN PERFORM pg_advisory_xact_lock(hashtext(TG_TABLE_SCHEMA)); RETURN NULL; END $$;
+CREATE TRIGGER critical_hold_webhook_binding BEFORE UPDATE OF webhook_endpoint_id ON %s FOR EACH STATEMENT EXECUTE FUNCTION %s()`,
+			fn, pgx.Identifier{a.schema, "psps"}.Sanitize(), fn))
+		require.NoError(t, err)
 		other.river = engineRiver(t, other.engine)
 		other.river.PeriodicJobs().Clear()
 		require.NoError(t, other.engine.Start(t.Context()))
-		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		firstMerchants := engine.Graph(first.engine).Runtime.Merchants
+		eventually(t, func() bool {
+			scope, ok, err := firstMerchants.PSPScopeByID(t.Context(), a.alpha.MerchantID(), psp.ID.UUID())
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Empty(t, scope.WebhookEndpointID)
+			return scope.Secret("webhook_signing_secret") != pspInput().Credentials["webhook_signing_secret"]
+		}, 20*time.Second, 20*time.Millisecond, "the first host reads the published secret before the endpoint is bound")
+		_, err = hold.Exec(t.Context(), "SELECT pg_advisory_unlock(hashtext($1))", a.schema)
 		require.NoError(t, err)
 		otherURL := otherBase + "/v1/webhooks/stripe/acct_e2e"
 		eventually(t, func() bool {
