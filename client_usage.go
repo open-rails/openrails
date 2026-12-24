@@ -92,8 +92,8 @@ func (g Usage) VoidEvent(ctx context.Context, eventID string, params billing.Voi
 }
 
 // CreateBackfill submits 1 to billing.MaxUsageEvents historical usage events
-// dated up to 35 days back into open billing periods. Pass WithIdempotencyKey
-// to make retries replay the same backfill job.
+// dated up to 35 days back. Preview stages open events and calculates closed-
+// period diffs without posting usage. Pass WithIdempotencyKey for safe retries.
 func (g Usage) CreateBackfill(ctx context.Context, params billing.CreateUsageBackfillParams, opts ...CallOption) (*billing.UsageBackfill, error) {
 	key := resolveCallOptions(opts).idempotencyKey
 	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills", nil, key, params)
@@ -105,7 +105,7 @@ func (g Usage) GetBackfill(ctx context.Context, id billing.UsageBackfillID) (*bi
 	return call[*billing.UsageBackfill](ctx, g.c, "GET /v1/usage/backfills/{id}", []string{id.String()}, "", nil)
 }
 
-// ApplyBackfill confirms a pending_confirmation closed-period backfill after
+// ApplyBackfill confirms a pending_confirmation backfill preview after
 // verifying its expected_diff_digest. Pass WithIdempotencyKey (required) so
 // retries replay the applied result idempotently.
 func (g Usage) ApplyBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.ApplyUsageBackfillParams, opts ...CallOption) (*billing.UsageBackfill, error) {
@@ -113,8 +113,8 @@ func (g Usage) ApplyBackfill(ctx context.Context, id billing.UsageBackfillID, pa
 	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills/{id}/apply", []string{id.String()}, key, params)
 }
 
-// DiscardBackfill explicitly discards a pending_confirmation closed-period
-// backfill without touching ClickHouse or issuing invoices or credit notes.
+// DiscardBackfill discards a pending_confirmation backfill preview without
+// storing events or rollups, queueing posting, or changing invoices.
 func (g Usage) DiscardBackfill(ctx context.Context, id billing.UsageBackfillID, params billing.DiscardUsageBackfillParams) (*billing.UsageBackfill, error) {
 	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills/{id}/discard", []string{id.String()}, "", params)
 }
