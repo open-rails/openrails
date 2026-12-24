@@ -94,6 +94,10 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		if err == nil && result == nil {
 			result, err = changes.Hint(ctx, subscriptionID, targetPrice.ID, signature)
 		}
+		if errors.Is(err, recurring.ErrPaymentNotLanded) {
+			r.APIError(api.Coded(billing.CodeSubscriptionChangeInFlight, "the plan change's transaction is not final on-chain yet; confirm again shortly"))
+			return
+		}
 		if err != nil {
 			r.APIError(solanaClientError(r.Log, err))
 			return

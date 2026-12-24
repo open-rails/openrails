@@ -46,6 +46,19 @@ type merchantCache struct {
 	identities    map[billing.MerchantID]identityCacheEntry
 	pspRejections map[billing.MerchantID]map[string]pspRejectionCode
 	now           func() time.Time
+	// Invalidations so far, all merchants' and each one's: a fill fetched
+	// before an invalidation is not stored after it.
+	generation  uint64
+	generations map[billing.MerchantID]uint64
+}
+
+// cacheGeneration is a merchant's invalidation count when a fill began.
+type cacheGeneration struct{ all, merchant uint64 }
+
+func (c *merchantCache) generationOf(id billing.MerchantID) cacheGeneration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cacheGeneration{c.generation, c.generations[id]}
 }
 
 func (c *merchantCache) currentTime() time.Time {
@@ -66,9 +79,13 @@ func (c *merchantCache) getDirectory(id billing.MerchantID) (directoryCacheEntry
 	return entry, true
 }
 
-func (c *merchantCache) setDirectory(id billing.MerchantID, entry directoryCacheEntry) {
+func (c *merchantCache) setDirectory(id billing.MerchantID, entry directoryCacheEntry, seen cacheGeneration) {
 	entry.expiresAt = c.currentTime().Add(merchantCacheTTL)
 	c.mu.Lock()
+	if seen != (cacheGeneration{c.generation, c.generations[id]}) {
+		c.mu.Unlock()
+		return
+	}
 	if c.dir == nil {
 		c.dir = make(map[billing.MerchantID]directoryCacheEntry)
 	}
@@ -87,13 +104,17 @@ func (c *merchantCache) getIdentities(id billing.MerchantID) ([]gen.BillingPsp, 
 	return entry.pspRows, entry.custodianRows, true
 }
 
-func (c *merchantCache) setIdentities(id billing.MerchantID, pspRows []gen.BillingPsp, custodianRows []gen.BillingCardVault) {
+func (c *merchantCache) setIdentities(id billing.MerchantID, pspRows []gen.BillingPsp, custodianRows []gen.BillingCardVault, seen cacheGeneration) {
 	entry := identityCacheEntry{
 		pspRows:       slices.Clone(pspRows),
 		custodianRows: slices.Clone(custodianRows),
 		expiresAt:     c.currentTime().Add(merchantCacheTTL),
 	}
 	c.mu.Lock()
+	if seen != (cacheGeneration{c.generation, c.generations[id]}) {
+		c.mu.Unlock()
+		return
+	}
 	if c.identities == nil {
 		c.identities = make(map[billing.MerchantID]identityCacheEntry)
 	}
@@ -128,9 +149,14 @@ func (c *merchantCache) getPSPRejection(id billing.MerchantID, docName string) p
 func (c *merchantCache) invalidate(id billing.MerchantID) {
 	c.mu.Lock()
 	if id.IsZero() {
+		c.generation++
 		clear(c.dir)
 		clear(c.identities)
 	} else {
+		if c.generations == nil {
+			c.generations = make(map[billing.MerchantID]uint64)
+		}
+		c.generations[id]++
 		delete(c.dir, id)
 		delete(c.identities, id)
 	}
@@ -158,6 +184,7 @@ func (s *Service) loadDirectoryEntry(ctx context.Context, id billing.MerchantID)
 	if entry, ok := s.cache.getDirectory(id); ok {
 		return entry, true, nil
 	}
+	seen := s.cache.generationOf(id)
 	row, err := s.database.GenDirectory().GetMerchantDirectoryByID(ctx, id.UUID())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return directoryCacheEntry{}, false, nil
@@ -174,7 +201,7 @@ func (s *Service) loadDirectoryEntry(ctx context.Context, id billing.MerchantID)
 		env:      env,
 		pairedID: pairedMerchantID(row.PairedMerchantID),
 	}
-	s.cache.setDirectory(id, entry)
+	s.cache.setDirectory(id, entry, seen)
 	return entry, true, nil
 }
 

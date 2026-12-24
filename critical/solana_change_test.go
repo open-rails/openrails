@@ -302,6 +302,52 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.EqualValues(t, 10_000_000+dueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		require.Empty(t, s.unbooked(t))
 	})
+	t.Run("OR-J37-S98/a-confirm-before-the-change-is-final-is-in-flight-and-a-repeat-settles-it-once", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+
+		change, tx := s.prepareChange(t, sub, gold)
+		sig, err := s.node.LandConfirmed(tx, s.clock.Now())
+		require.NoError(t, err)
+		confirm := func() (int, []byte) {
+			return s.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", s.aliceToken,
+				map[string]any{"price_id": gold.ID, "signature": sig.String()}, map[string]string{"Idempotency-Key": "gold-change"})
+		}
+
+		// Confirmed is not final: the change is unresolved, not refused.
+		status, raw := confirm()
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		var refusal struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeSubscriptionChangeInFlight, refusal.Error.Code)
+		require.Equal(t, []string{"pending"}, s.changeOperations(t))
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.Equal(t, sub.PriceID, current.PriceID)
+		require.Empty(t, s.charges(t, sub.CustomerID, sig.String()))
+
+		// Finalized, the same confirm records the change once.
+		s.node.Finalize(sig.String())
+		status, raw = confirm()
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var confirmed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &confirmed))
+		require.Equal(t, "succeeded", confirmed.Status)
+		upgraded := s.changedTo(t, sub, gold)
+		require.Equal(t, upgraded.ID, *confirmed.SubscriptionID)
+		status, raw = confirm()
+		require.Equal(t, http.StatusOK, status, string(raw))
+		dueNow := parseUSD(t, change.AmountDueNow)
+		require.Equal(t, []int64{dueNow}, s.charges(t, sub.CustomerID, sig.String()), "one upgrade charge")
+		require.EqualValues(t, 10_000_000+dueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
+		require.Empty(t, s.unbooked(t))
+	})
 	t.Run("OR-J37-S68/a-pull-due-while-its-change-is-pending-waits-for-it-and-cancels-nothing", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
