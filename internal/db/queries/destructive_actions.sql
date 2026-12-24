@@ -93,7 +93,7 @@ SELECT count(*)::bigint AS active FROM (
 -- name: FindPendingDestructiveAction :one
 SELECT * FROM billing.destructive_actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
- AND actor_issuer=sqlc.arg(actor_issuer)::text AND actor_id=sqlc.arg(actor_id)::text
+ AND kind='configuration_change' AND actor_issuer=sqlc.arg(actor_issuer)::text AND actor_id=sqlc.arg(actor_id)::text
  AND request_digest=sqlc.arg(request_digest)::text AND state IN ('reserved','started','uncertain')
 ORDER BY admission_sequence LIMIT 1;
 
@@ -145,3 +145,15 @@ ORDER BY admission_sequence LIMIT sqlc.arg(row_limit)::int;
 -- name: ErasureQueuedBefore :one
 SELECT EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact'
  AND state='reserved' AND admission_sequence<sqlc.arg(admission_sequence)::bigint)::boolean AS queued;
+
+-- name: RememberConfigurationAttempt :execrows
+UPDATE billing.destructive_actions SET result=sqlc.narg(result)::text
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
+ AND kind='configuration_change' AND state='started';
+
+-- name: ListConfigurationAttempts :many
+SELECT * FROM billing.destructive_actions
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='configuration_change'
+ AND (sqlc.narg(target)::text IS NULL OR target=sqlc.narg(target)::text)
+ AND state IN ('started','uncertain') AND result IS NOT NULL
+ORDER BY admission_sequence;

@@ -184,6 +184,37 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	return set, nil
 }
 
+// readVersion reads only the document revision named by a write attempt.
+func (v *VaultSource) readVersion(ctx context.Context, id billing.MerchantID, name string, revision int64) (any, bool, bool, error) {
+	rel := v.MerchantPath(id) + "/" + name
+	doc, err := v.kv.ReadDocumentVersion(ctx, rel, revision)
+	if err != nil || !doc.Found {
+		return nil, false, doc.Version == revision, err
+	}
+	data := doc.Data
+	var value any
+	switch {
+	case name == MerchantDoc:
+		value = new(Merchant)
+		data, err = readMerchantAmounts(data)
+	case name == MessagesDoc:
+		value = new(billing.MessageSettings)
+	case strings.HasPrefix(name, pspDir):
+		value = new(PSP)
+	case strings.HasPrefix(name, custodianDir):
+		value = new(Custodian)
+	case strings.HasPrefix(name, taxProviderDir):
+		value = new(TaxProvider)
+	case strings.HasPrefix(name, shippingProviderDir):
+		value = new(ShippingProvider)
+	}
+	if err != nil || decodeStrict(data, value) != nil {
+		// This revision contains data that the attempted write could not produce.
+		return nil, true, false, nil
+	}
+	return reflect.ValueOf(value).Elem().Interface(), true, false, nil
+}
+
 // badKeyNoted holds the Vault entries already logged as not keys.
 var badKeyNoted logx.States
 

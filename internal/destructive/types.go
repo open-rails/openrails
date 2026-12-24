@@ -149,11 +149,12 @@ const ReservationLife = 15 * time.Minute
 type State string
 
 const (
-	StateReserved  State = "reserved"
-	StateStarted   State = "started"
-	StateSucceeded State = "succeeded"
-	StateNoEffect  State = "no_effect"
-	StateUncertain State = "uncertain"
+	StateReserved   State = "reserved"
+	StateStarted    State = "started"
+	StateSucceeded  State = "succeeded"
+	StateNoEffect   State = "no_effect"
+	StateUncertain  State = "uncertain"
+	StateUnresolved State = "unresolved"
 )
 
 type Outcome string
