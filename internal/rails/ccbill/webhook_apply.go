@@ -257,6 +257,14 @@ func requireCCBillCurrency(currencyCode rails.Stringish, fieldName string) (stri
 	if currency, ok := ccbillint.CurrencyFromCode(currencyCode.Trimmed()); ok {
 		return currency, nil
 	}
+	if err := moneyutil.ValidateCurrency(normalized); err != nil {
+		return "", webhooks.NewBillingError(
+			webhooks.ErrorTypeValidation,
+			"invalid currency code",
+			map[string]interface{}{"field": fieldName, "value": normalized},
+			err,
+		)
+	}
 	return normalized, nil
 }
 
@@ -405,9 +413,9 @@ func shouldTreatCCBillErrorAsNonRetryable(err error) bool {
 	var billingErr *webhooks.BillingError
 	if errors.As(err, &billingErr) {
 		switch billingErr.Type {
-		case webhooks.ErrorTypeValidation, webhooks.ErrorTypeAmount, webhooks.ErrorTypeDuplicate, webhooks.ErrorTypeStatusChange:
+		case webhooks.ErrorTypeValidation, webhooks.ErrorTypeDuplicate, webhooks.ErrorTypeStatusChange:
 			return true
-		case webhooks.ErrorTypeBusinessLogic, webhooks.ErrorTypeDatabase, webhooks.ErrorTypeNotFound:
+		case webhooks.ErrorTypeAmount, webhooks.ErrorTypeBusinessLogic, webhooks.ErrorTypeDatabase, webhooks.ErrorTypeNotFound:
 			return false
 		}
 	}
@@ -422,9 +430,7 @@ func shouldTreatCCBillErrorAsNonRetryable(err error) bool {
 	if strings.Contains(msg, "failed to parse billedinitialprice") ||
 		strings.Contains(msg, "failed to parse billedamount") ||
 		strings.Contains(msg, "invalid billedamount") ||
-		strings.Contains(msg, "failed to parse nextrenewaldate") ||
-		strings.Contains(msg, "payment form id mismatch") ||
-		strings.Contains(msg, "payment form name mismatch") {
+		strings.Contains(msg, "failed to parse nextrenewaldate") {
 		return true
 	}
 

@@ -1229,6 +1229,99 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 
+	t.Run("OR-J38-S181/a-malformed-ccbill-upgrade-commits-dedupe-with-one-incident-while-a-transient-db-error-retries", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		bob := customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", now.Add(5*24*time.Hour)))
+		before := onlySubscription(t, a.alpha, bob)
+		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
+			Currency: "USD", UnitAmount: ptr(decUSD(20_000_000)), BillingIntervalHours: ptr(720)})
+		require.NoError(t, err)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		pspID := psps.Items[0].ID.UUID().String()
+		dedupeCount := func(eventID string) int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT count(*) FROM "+pgx.Identifier{a.schema, "webhook_events"}.Sanitize()+" WHERE merchant_id = $1 AND op = 'webhook.ccbill.UpgradeSuccess' AND event_id = $2",
+				a.alpha.MerchantID().UUID(), eventID).Scan(&n))
+			return n
+		}
+		next := a.clock.Now().UTC().Add(720 * time.Hour)
+
+		t.Run("malformed-with-transaction-records-one-incident-and-dedupes", func(t *testing.T) {
+			const malformedTx = "0812233445566778818"
+			fields := map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+				"transactionId": malformedTx, "flexId": "critical-plus-flex", "billedInitialPrice": "not-a-number", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+				"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly)}
+			for range 2 {
+				status, body := ccbillNotice(t, a, "UpgradeSuccess", fields)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			require.Equal(t, 1, dedupeCount("tx:"+ccbill.TransactionID(malformedTx)), "terminal dedupe committed for the malformed upgrade")
+			require.NotContains(t, ccbillPayments(t, a.world, bob), ccbill.TransactionID(malformedTx))
+			same(t, before, onlySubscription(t, a.alpha, bob))
+			unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+			require.Len(t, unbooked, 1)
+			require.EqualValues(t, 1, unbooked[0].OpenItems)
+			require.Equal(t, "malformed_upgrade", unbooked[0].Evidence["operation"])
+			require.Equal(t, ccbill.TransactionID(malformedTx), unbooked[0].Evidence["transaction_id"])
+			require.Equal(t, "ccbill:upgrade_malformed:"+pspID+":"+ccbill.TransactionID(malformedTx), unbooked[0].ItemKey)
+		})
+
+		t.Run("malformed-without-transaction-dedupes-with-no-incident", func(t *testing.T) {
+			fields := map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+				"transactionId": "", "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+				"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly)}
+			for range 2 {
+				status, body := ccbillNotice(t, a, "UpgradeSuccess", fields)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+			require.Len(t, unbooked, 1)
+			require.EqualValues(t, 1, unbooked[0].OpenItems, "a malformed upgrade with no transaction reference raises no new incident")
+		})
+
+		t.Run("transient-db-error-retries-and-books-once", func(t *testing.T) {
+			const tx = "0812233445566778819"
+			canon := ccbill.TransactionID(tx)
+			fn := pgx.Identifier{a.schema, "refuse_ccbill_upgrade_payment"}.Sanitize()
+			table := pgx.Identifier{a.schema, "payments"}.Sanitize()
+			_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical upgrade storage fault'; END $$; "+
+				"CREATE TRIGGER critical_refuse_ccbill_upgrade BEFORE INSERT ON "+table+" FOR EACH ROW WHEN (NEW.transaction_id = '"+canon+"') EXECUTE FUNCTION "+fn+"()")
+			require.NoError(t, err)
+
+			fields := map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+				"transactionId": tx, "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+				"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"}
+			status, body := ccbillNotice(t, a, "UpgradeSuccess", fields)
+			require.Equal(t, http.StatusInternalServerError, status, body)
+			require.Equal(t, 0, dedupeCount("tx:"+canon), "a transient DB error must not commit terminal dedupe")
+			require.NotContains(t, ccbillPayments(t, a.world, bob), canon)
+
+			_, err = a.pool.Exec(t.Context(), "DROP TRIGGER critical_refuse_ccbill_upgrade ON "+table+"; DROP FUNCTION "+fn+"()")
+			require.NoError(t, err)
+
+			for range 2 {
+				status, body = ccbillNotice(t, a, "UpgradeSuccess", fields)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+			require.Equal(t, 1, dedupeCount("tx:"+canon))
+			require.EqualValues(t, 20_000_000, ccbillPayments(t, a.world, bob)[canon])
+			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: bob})
+			require.NoError(t, err)
+			require.Len(t, payments.Items, 2, "original sale plus one upgrade booking")
+			require.True(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+			require.False(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
+		})
+	})
+
 	t.Run("OR-J38-S39/provider-refresh-respells-and-records-the-rebill", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
