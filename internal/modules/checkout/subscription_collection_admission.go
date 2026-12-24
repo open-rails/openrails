@@ -285,7 +285,10 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 				}); err != nil {
 					return err
 				}
-				if err := invoices.RenewalPaid(ctx, d, mid.UUID(), invoiceID, uuid.Nil, nil, "", admittedAt, s.deps.clock, false); err != nil {
+				if s.deps.invoices == nil {
+					return errors.New("invoice service is not configured")
+				}
+				if err := s.deps.invoices.RenewalPaid(ctx, d, mid.UUID(), invoiceID, uuid.Nil, nil, "", admittedAt, false); err != nil {
 					return err
 				}
 				settledZero = true
