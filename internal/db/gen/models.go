@@ -2000,6 +2000,17 @@ type BillingPspCustomer struct {
 	UpdatedAt         time.Time
 }
 
+// A deleted PSP whose configuration document is still to be destroyed: written with the row deletion, removed once the document at that revision is gone. Its document is never registered again meanwhile.
+type BillingPspDeletion struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	// The lowercase document key of the deleted PSP.
+	Key string
+	// The document revision the deletion decided on; only that revision is destroyed.
+	Revision  int64
+	DecidedAt time.Time
+}
+
 // Subscriptions queued for a read of their PSP, one row each (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes what a read settled.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
