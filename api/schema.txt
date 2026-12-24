@@ -24,6 +24,7 @@ migration 0020_approve_held_person_action.up.sql sha256:c198c76c39dd9df216477e2d
 migration 0021_import_record_erasure.up.sql sha256:13341546f0080caedd52a8ab3b38f3f9f38be2b68313d00de5f35cb1626acc64
 migration 0022_usage_backfill_insufficient_detail.up.sql sha256:8e736ea81914fc43f1a3d2116f6ef1c20141c28c6deb1080e97eba2e35924655
 migration 0023_stage_open_usage_backfills.up.sql sha256:02c192860314f5728b768a17e17e03204b15166bcc6594c2b57624af92368f8a
+migration 0024_incident_notice_audience.up.sql sha256:3f9fd997d564bf15eede9abb33b44825c3367306edbbefb35f31db0e8eaf5b60
 migration 0025_psp_deletions.up.sql sha256:1bfee55974515cc0b15ba84894fe962dab304687362e35bac03fa78f64ecb720
 
 table billing.actions
@@ -1598,6 +1599,8 @@ table billing.incident_notice_groups
   column opened_at timestamp with time zone NOT NULL
   column open boolean NOT NULL
   column withdrawn_through bigint NOT NULL
+  column notice_endpoint text
+  column notice_recipients text[]
   constraint incident_notice_groups_check CHECK (((withdrawn_through >= 0) AND (withdrawn_through <= cycle)))
   constraint incident_notice_groups_cycle_check CHECK ((cycle > 0))
   constraint incident_notice_groups_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
@@ -1634,6 +1637,8 @@ table billing.incidents
   column import_id uuid
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column notice_endpoint text
+  column notice_recipients text[]
   constraint incidents_acknowledged_by_check CHECK ((acknowledged_by <> ''::text))
   constraint incidents_acknowledged_check CHECK (((acknowledged_at IS NULL) = (acknowledged_by IS NULL)))
   constraint incidents_action_check CHECK ((action <> ''::text))

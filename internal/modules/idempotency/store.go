@@ -6,7 +6,7 @@
 // A processing claim is leased on the database's clock and renewed by Hold on
 // its own small pool; Hold cancels the owner's context before the lease could
 // lapse. A lapsed claim passes to exactly one later Begin, and its token fences
-// the superseded owner: Complete, Fail, Renew and InTx refuse it.
+// the superseded owner: Complete, CompleteInTx, Fail, Renew and InTx refuse it.
 package idempotency
 
 import (
@@ -213,7 +213,8 @@ func (c *Claim) renew(ctx context.Context) (time.Time, error) {
 // Hold renews the lease every quarter lease and returns the context the owner
 // works under. It is canceled with ErrClaimLost once a renewal is refused,
 // or when none was confirmed in time to be sure the lease has not lapsed.
-// stop ends the renewals; call it before Complete or Fail.
+// stop ends the renewals; call it before Complete or Fail, or after the
+// transaction using CompleteInTx has ended.
 func (c *Claim) Hold(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	quit := make(chan struct{})
@@ -277,13 +278,22 @@ func (c *Claim) InTx(ctx context.Context, tx pgx.Tx) error {
 func (c *Claim) Complete(ctx context.Context, result json.RawMessage) error {
 	ctx, cancel := detached(ctx)
 	defer cancel()
+	return c.complete(ctx, c.s.queries(ctx), result, false)
+}
+
+// CompleteInTx records the result under a live lease in the work transaction.
+func (c *Claim) CompleteInTx(ctx context.Context, tx pgx.Tx, result json.RawMessage) error {
+	return c.complete(ctx, gen.New(tx), result, true)
+}
+
+func (c *Claim) complete(ctx context.Context, q *gen.Queries, result json.RawMessage, requireLiveLease bool) error {
 	var body []byte
 	if len(result) > 0 {
 		body = result
 	}
-	n, err := c.s.queries(ctx).CompleteIdempotencyKey(ctx, gen.CompleteIdempotencyKeyParams{
+	n, err := q.CompleteIdempotencyKey(ctx, gen.CompleteIdempotencyKeyParams{
 		MerchantID: c.merchantID, Operation: c.operation, IdempotencyKey: c.key, Token: c.token,
-		Result: body, TtlSeconds: c.s.ttl.Seconds(),
+		Result: body, TtlSeconds: c.s.ttl.Seconds(), RequireLiveLease: requireLiveLease,
 	})
 	return fenced(n, err)
 }

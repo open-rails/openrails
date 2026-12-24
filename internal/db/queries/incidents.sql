@@ -388,6 +388,25 @@ UPDATE billing.incident_notice_groups SET withdrawn_through = sqlc.arg(through):
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND withdrawn_through < sqlc.arg(through)::bigint;
 
+-- name: RecordIncidentNoticeAudience :exec
+-- Who holds the incident's current notice open, at which destination.
+UPDATE billing.incidents SET notice_endpoint = sqlc.narg(endpoint)::text, notice_recipients = sqlc.narg(recipients)::text[]
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: RecordIncidentGroupNoticeAudience :exec
+-- Who holds the group's current notice open, at which destination.
+UPDATE billing.incident_notice_groups SET notice_endpoint = sqlc.narg(endpoint)::text, notice_recipients = sqlc.narg(recipients)::text[]
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: ListToldIncidents :many
+-- The merchant's open incidents needing a person, with the notice group of
+-- a grouped type's.
+SELECT i.id, i.type, i.episode, i.severity, g.id AS group_id, g.cycle AS group_cycle
+FROM billing.incidents i
+LEFT JOIN billing.incident_notice_groups g ON g.merchant_id = i.merchant_id AND g.type = i.type
+    AND g.psp_id IS NOT DISTINCT FROM i.psp_id AND g.open
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.state = 'open' AND i.needs_person;
+
 -- name: NoticeClock :one
 -- The database's clock now: a notice change's sequence, read under its lock.
 SELECT clock_timestamp()::timestamptz AS now;

@@ -109,7 +109,9 @@ func (r *settleRows) Scan(dest ...any) error {
 	*dest[23].(**uuid.UUID) = f.ImportID
 	*dest[24].(*time.Time) = f.CreatedAt
 	*dest[25].(*time.Time) = f.UpdatedAt
-	*dest[26].(*string) = r.row.PreviousState
+	*dest[26].(**string) = f.NoticeEndpoint
+	*dest[27].(*[]string) = f.NoticeRecipients
+	*dest[28].(*string) = r.row.PreviousState
 	return nil
 }
 

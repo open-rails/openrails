@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,10 +21,10 @@ import (
 )
 
 // NoticeAudience is who incidents are told to: a merchant's operators, or with
-// no merchant the deployment's, through their inbox. No inbox or no operator
-// tells no one.
+// no merchant the deployment's, through their inbox at endpoint (its name and
+// configuration). No inbox tells no one.
 type NoticeAudience interface {
-	Operators(ctx context.Context, merchant *billing.MerchantID) (Inbox, []string, error)
+	Operators(ctx context.Context, merchant *billing.MerchantID) (inbox Inbox, endpoint string, operators []string, err error)
 }
 
 // Inbox applies notice changes: the operators' inbox's producer channel (a
@@ -67,16 +68,21 @@ type Notice struct {
 const NoticeKindOf = "openrails.incident"
 
 // notice is an incident's notice as it stands: published, or withdrawn;
-// previous is its episode before's, withdrawn with a publication.
+// previous is its episode before's, withdrawn with a publication. endpoint
+// and recipients are who holds it open, as last delivered; past is an
+// episode the incident has left, whose delivery records none.
 type notice struct {
-	id        string
-	previous  string
-	group     *gen.BillingIncidentNoticeGroup
-	withdrawn bool
-	readAt    time.Time
-	severity  string
-	createdAt time.Time
-	data      map[string]any
+	id         string
+	previous   string
+	group      *gen.BillingIncidentNoticeGroup
+	withdrawn  bool
+	past       bool
+	endpoint   *string
+	recipients []string
+	readAt     time.Time
+	severity   string
+	createdAt  time.Time
+	data       map[string]any
 }
 
 func (n notice) supersededGroup(args NoticeArgs) bool {
@@ -90,6 +96,11 @@ func (n notice) supersededGroup(args NoticeArgs) bool {
 // any is open. Each change
 // carries the database's clock at the read, taken under the notice's lock,
 // so the latest read wins whatever order jobs run in.
+//
+// A merchant's notice is withdrawn from everyone it was delivered to, also
+// those since gone from its destination's operators, and once it is told to
+// operators it records them. A redelivery (NoticeArgs.Audience) tells an open
+// notice to operators who do not yet hold it.
 func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL string, args NoticeArgs) error {
 	var scope *billing.MerchantID
 	if args.MerchantID != nil {
@@ -142,11 +153,25 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		}
 		return &CriticalDeliveryError{Type: typ, Audience: target, ReadAt: n.readAt, Err: err}
 	}
-	inbox, operators, err := audience.Operators(ctx, scope)
+	inbox, endpoint, operators, err := audience.Operators(ctx, scope)
 	if err != nil {
 		return failure(err)
 	}
-	if inbox == nil || len(operators) == 0 {
+	// gone hold it here but are no longer among the operators; at a
+	// destination since replaced it cannot be withdrawn.
+	here := scope != nil && inbox != nil && n.endpoint != nil && *n.endpoint == endpoint
+	var gone []string
+	if here {
+		for _, r := range n.recipients {
+			if !slices.Contains(operators, r) {
+				gone = append(gone, r)
+			}
+		}
+	}
+	if args.Audience != "" && (n.withdrawn || len(gone) == 0 && (len(operators) == 0 || here && len(n.recipients) == len(operators))) {
+		return nil // every operator holds it already
+	}
+	if inbox == nil || len(operators)+len(gone) == 0 {
 		if critical {
 			return failure(ErrNoNoticeRoute)
 		}
@@ -165,10 +190,10 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 			retireThrough--
 		}
 	}
-	for _, op := range operators {
+	for i, op := range slices.Concat(operators, gone) {
 		if n.group == nil || !n.withdrawn {
-			c := Notice{Recipient: op, ID: n.id, Sequence: sequence, Withdrawn: n.withdrawn}
-			if !n.withdrawn {
+			c := Notice{Recipient: op, ID: n.id, Sequence: sequence, Withdrawn: n.withdrawn || i >= len(operators)}
+			if !c.Withdrawn {
 				c.Kind, c.Data, c.CreatedAt, c.Severity = NoticeKindOf, data, n.createdAt, n.severity
 			}
 			changes = append(changes, c)
@@ -186,10 +211,35 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 	if err := inbox.Send(ctx, changes); err != nil {
 		return failure(err)
 	}
+	q := d.Gen(ctx)
+	if scope != nil && !n.past {
+		var at *string
+		var holders []string
+		if !n.withdrawn && len(operators) > 0 {
+			at, holders = &endpoint, operators
+		}
+		if n.group != nil {
+			err = q.RecordIncidentGroupNoticeAudience(ctx, gen.RecordIncidentGroupNoticeAudienceParams{
+				MerchantID: n.group.MerchantID, ID: n.group.ID, Endpoint: at, Recipients: holders,
+			})
+		} else {
+			err = q.RecordIncidentNoticeAudience(ctx, gen.RecordIncidentNoticeAudienceParams{
+				MerchantID: *args.MerchantID, ID: args.IncidentID, Endpoint: at, Recipients: holders,
+			})
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if n.group != nil && retireThrough > n.group.WithdrawnThrough {
-		return d.Gen(ctx).RecordIncidentGroupWithdrawals(ctx, gen.RecordIncidentGroupWithdrawalsParams{
+		if err := q.RecordIncidentGroupWithdrawals(ctx, gen.RecordIncidentGroupWithdrawalsParams{
 			MerchantID: n.group.MerchantID, ID: n.group.ID, Through: retireThrough,
-		})
+		}); err != nil {
+			return err
+		}
+	}
+	if critical && len(operators) == 0 {
+		return failure(ErrNoNoticeRoute)
 	}
 	return nil
 }
@@ -230,7 +280,9 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 		n.data["items_dropped"] = row.ItemsDropped
 	}
 	if !t.Grouped {
-		n.withdrawn = !told(row) || row.Episode != episode
+		n.past = row.Episode != episode
+		n.withdrawn = !told(row) || n.past
+		n.endpoint, n.recipients = row.NoticeEndpoint, row.NoticeRecipients
 		if !n.withdrawn && episode > 1 {
 			n.previous = NoticeID(row.ID, episode-1)
 		}
@@ -245,6 +297,7 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 		return notice{}, err
 	}
 	n.group = &cycle
+	n.endpoint, n.recipients = cycle.NoticeEndpoint, cycle.NoticeRecipients
 	n.id = groupedNoticeID(cycle.ID, cycle.Cycle)
 	n.createdAt = cycle.OpenedAt
 	n.withdrawn = !cycle.Open
