@@ -24,8 +24,8 @@ func TestMerchantCacheTTLAndInvalidation(t *testing.T) {
 		active:   true,
 		env:      billing.MerchantEnvironmentTest,
 		pairedID: &paired,
-	})
-	svc.cache.setIdentities(mid, []gen.BillingPsp{{ID: uuid.New(), Key: "stripe-main", Rail: "stripe"}}, nil)
+	}, svc.cache.generationOf(mid))
+	svc.cache.setIdentities(mid, []gen.BillingPsp{{ID: uuid.New(), Key: "stripe-main", Rail: "stripe"}}, nil, svc.cache.generationOf(mid))
 
 	entry, ok := svc.cache.getDirectory(mid)
 	if !ok || !entry.active || entry.env != billing.MerchantEnvironmentTest || entry.pairedID == nil || *entry.pairedID != paired {
@@ -55,14 +55,49 @@ func TestMerchantCacheTTLAndInvalidation(t *testing.T) {
 	}
 
 	// Re-populate and verify explicit invalidation drops both maps.
-	svc.cache.setDirectory(mid, directoryCacheEntry{active: true, env: billing.MerchantEnvironmentLive})
-	svc.cache.setIdentities(mid, []gen.BillingPsp{{ID: uuid.New(), Key: "nmi-main", Rail: "nmi"}}, nil)
+	svc.cache.setDirectory(mid, directoryCacheEntry{active: true, env: billing.MerchantEnvironmentLive}, svc.cache.generationOf(mid))
+	svc.cache.setIdentities(mid, []gen.BillingPsp{{ID: uuid.New(), Key: "nmi-main", Rail: "nmi"}}, nil, svc.cache.generationOf(mid))
 	svc.InvalidateCache(mid)
 	if _, ok := svc.cache.getDirectory(mid); ok {
 		t.Fatal("expected directory cache miss after InvalidateCache")
 	}
 	if _, _, ok := svc.cache.getIdentities(mid); ok {
 		t.Fatal("expected identities cache miss after InvalidateCache")
+	}
+}
+
+func TestMerchantCacheRefusesFillFetchedBeforeInvalidation(t *testing.T) {
+	svc := &Service{}
+	mid := billing.MerchantID(uuid.New())
+	other := billing.MerchantID(uuid.New())
+
+	seen := svc.cache.generationOf(mid)
+	svc.InvalidateCache(mid)
+	svc.cache.setIdentities(mid, []gen.BillingPsp{{ID: uuid.New(), Key: "stripe-main", Rail: "stripe"}}, nil, seen)
+	svc.cache.setDirectory(mid, directoryCacheEntry{active: true}, seen)
+	_, _, ok := svc.cache.getIdentities(mid)
+	if ok {
+		t.Fatal("identities read before the invalidation are not stored after it")
+	}
+	_, ok = svc.cache.getDirectory(mid)
+	if ok {
+		t.Fatal("a directory row read before the invalidation is not stored after it")
+	}
+
+	seen = svc.cache.generationOf(other)
+	svc.InvalidateCache(billing.MerchantID{})
+	svc.cache.setIdentities(other, nil, nil, seen)
+	_, _, ok = svc.cache.getIdentities(other)
+	if ok {
+		t.Fatal("an invalidation of every merchant refuses fills begun before it")
+	}
+
+	seen = svc.cache.generationOf(mid)
+	svc.InvalidateCache(other)
+	svc.cache.setIdentities(mid, nil, nil, seen)
+	_, _, ok = svc.cache.getIdentities(mid)
+	if !ok {
+		t.Fatal("another merchant's invalidation leaves the fill alone")
 	}
 }
 
