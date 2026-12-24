@@ -335,10 +335,11 @@ func canonicalPSPReadUnreadableReason(cause error, permanent bool) string {
 
 // recordPSPReadUnreadable records a deduped operator incident for a
 // subscription whose provider read failed permanently or exhausted retries,
-// leaving the subscription's status and access untouched.
-func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Subscription, row gen.ListDuePSPReadsRow, cause error, permanent bool) error {
+// leaving the subscription's status and access untouched. A read whose
+// settlement keeps failing (retried) stays queued: its PSP stays stale.
+func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Subscription, row gen.ListDuePSPReadsRow, cause error, permanent, retried bool) error {
 	reason := truncate(cause.Error(), 400)
-	if row.Imported {
+	if row.Imported && !retried {
 		if err := ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, canonicalPSPReadUnreadableReason(cause, permanent)); err != nil {
 			return err
 		}
@@ -357,6 +358,10 @@ func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Su
 	}
 	action := fmt.Sprintf("OpenRails could not read %s subscription %s from its provider after %d attempt(s): %s. The subscription was left unchanged and removed from automatic retry; inspect the record at the provider and trigger a manual read once resolved.",
 		sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	if retried {
+		action = fmt.Sprintf("OpenRails read %s subscription %s from its provider but could not record the read after %d attempt(s): %s. The subscription was left unchanged and its read is retried; its PSP stays stale until the read is recorded.",
+			sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	}
 	severity := incidents.Medium
 	if liveStatus(sub.Status) {
 		severity = incidents.High
@@ -1567,6 +1572,13 @@ func (v *Verifier) finalizeBatchQueue(ctx context.Context, st *readBatchState) (
 			continue
 		}
 		reason := truncate(cause.Error(), 400)
+		if settleFail && row.Attempts+1 >= maxPSPReadAttempts && st.subByID[id] != nil {
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return recordPSPReadUnreadable(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), st.subByID[id], row, cause, false, true)
+			}); err != nil {
+				return nil, err
+			}
+		}
 		if err := st.q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
 			DueAt: st.now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: st.now,
 			MerchantID: st.mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full,
@@ -1640,7 +1652,7 @@ func (v *Verifier) persistAbandonedReads(ctx context.Context, st *readBatchState
 	if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
 		for _, a := range rows {
-			if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent); err != nil {
+			if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent, false); err != nil {
 				return err
 			}
 		}

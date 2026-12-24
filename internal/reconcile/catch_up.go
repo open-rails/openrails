@@ -233,8 +233,27 @@ func (v *Verifier) catchUpFetcher(ctx context.Context, mid billing.MerchantID, p
 	return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
 }
 
+// readsSettled is the one gate on ending a stale episode: no live
+// subscription's read waits on the queue, due or not (a failed one waits on its
+// backoff), and, before the PSP was ever caught up, no live subscription the
+// hot window's history has yet to settle.
+func (v *Verifier) readsSettled(ctx context.Context, q *gen.Queries, mid, psp uuid.UUID, provider Provider, initial bool) (bool, error) {
+	if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid, PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if !initial {
+		return true, nil
+	}
+	if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); !ok {
+		return true, nil
+	}
+	unsettled, err := q.HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid, PspID: psp})
+	return !unsettled, err
+}
+
 // completeCatchUp ends the stale episode with what its gap hid, and tells the
-// merchant it recovered when it was told it went stale.
+// merchant it recovered when it was told it went stale. It ends none whose
+// reads have not settled (readsSettled).
 func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, provider Provider, episode, from, through time.Time) error {
 	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := v.DB.NewWithPgxTx(tx)
@@ -245,6 +264,9 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, prov
 		}
 		if row.StaleSince == nil || !row.StaleSince.Equal(episode) {
 			return nil // another catch-up ended it
+		}
+		if settled, err := v.readsSettled(ctx, q, mid, psp, provider, row.CaughtUpAt == nil); err != nil || !settled {
+			return err
 		}
 		counts, err := q.PSPCatchUpSummary(ctx, gen.PSPCatchUpSummaryParams{MerchantID: mid, PspID: psp, FromAt: from, Through: through})
 		if err != nil {
