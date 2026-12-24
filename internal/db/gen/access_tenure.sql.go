@@ -36,6 +36,7 @@ WITH windows AS (
      AND s.deleted_at IS NULL
      AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at IS NOT NULL))
     LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+    -- fragment:begin sub_item_windows as_of=sqlc.arg(at_time)::timestamptz mode=interval
     CROSS JOIN LATERAL (
         SELECT s.collection_policy = 'engine' AND s.status = 'ended'
                AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at < s.ended_at
@@ -80,13 +81,13 @@ WITH windows AS (
                          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
                          AND rp.deleted_at IS NULL AND rp.access_revoked_at IS NOT NULL
                    )
-                   FROM billing.invoices o
-                   JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
-                   WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
-                     AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
-                     AND COALESCE(o.subscription_id, l.subscription_id) = s.id
-                   ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
-                   LIMIT 1
+            FROM billing.invoices o
+            JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+            WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+              AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+              AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+            ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+            LIMIT 1
                ) AS access_revoked_at
     ) raw
     CROSS JOIN LATERAL (
@@ -115,6 +116,7 @@ WITH windows AS (
         WHERE s.collection_policy = 'engine' AND (s.status = 'past_due' OR closed_case.was_past_due)
           AND raw.w_start IS NOT NULL AND raw.w_end = 'infinity'::timestamptz AND NOT span.suspend
     ) d
+    -- fragment:end sub_item_windows
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE si.merchant_id = $3::uuid
       AND si.customer_id = $4::uuid

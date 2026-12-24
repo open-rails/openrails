@@ -226,6 +226,7 @@ tasks:
         sh: 'if [ -n "${SQLC_DATABASE_URL:-}" ]; then echo "$SQLC_DATABASE_URL"; else go -C tools run ./contracts sqlc-db; fi'
     cmds:
       - 'test -n "$SQLC_DATABASE_URL"'
+      - go -C tools run ./sqlfrag
       - '{{.SQLC}} generate'
       - '{{.SQLC}} vet'
 
@@ -233,7 +234,7 @@ tasks:
     desc: Verify SQL bindings and query preparation
     cmds:
       - task: sqlc
-      - git diff --exit-code -- internal/db/gen
+      - git diff --exit-code -- internal/db/queries internal/db/gen
 
   lint:
     desc: go vet and OpenRails' analyzers over every module (tools/lint), then golangci-lint over the root and server modules
