@@ -3,17 +3,21 @@ package server
 import (
 	"bytes"
 	"context"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/eventnotice"
 )
 
 // The engine's instruments read as Prometheus series: a counter as _total,
@@ -47,6 +51,24 @@ func TestInstrumentsRenderAsPrometheus(t *testing.T) {
 		if !strings.Contains(out.String(), line+"\n") {
 			t.Errorf("missing %q in\n%s", line, out.String())
 		}
+	}
+}
+
+func TestWorkerHealthRendersTerminalWakeFailure(t *testing.T) {
+	mid := billing.MerchantID(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
+	workers := []billing.WorkerHealth{{
+		Kind: eventnotice.Kind,
+		TerminalFailures: []billing.WorkerTerminalFailure{{
+			MerchantID: mid,
+			Cause:      "invalid_destination",
+			FailedAt:   time.Unix(42, 0),
+		}},
+	}}
+	out := httptest.NewRecorder()
+	writeMetrics(out, nil, nil, workers)
+	want := "openrails_job_terminal_failure_timestamp_seconds{kind=\"openrails.event_notice\",merchant_id=\"00000000-0000-0000-0000-000000000001\",cause=\"invalid_destination\"} 42\n"
+	if !strings.Contains(out.Body.String(), want) {
+		t.Errorf("missing %q in\n%s", want, out.Body.String())
 	}
 }
 
