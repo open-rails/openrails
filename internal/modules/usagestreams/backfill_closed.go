@@ -385,11 +385,8 @@ func buildDiffLines(
 	return out, billedTotal, nil
 }
 
-// ApplyBackfill confirms a pending_confirmation closed-period backfill after
-// verifying expected_diff_digest. It idempotently emits GAAP credit notes
-// (diff < 0) or finalized merchant adjustment invoices (diff > 0), commits
-// staged events to ClickHouse while advancing usage_totals, and marks the
-// backfill completed.
+// ApplyBackfill verifies the preview digest, applies closed diffs, and admits
+// staged open events through normal backfill intake.
 func (s Syncer) ApplyBackfill(
 	ctx context.Context,
 	idempotencyKey string,
@@ -457,6 +454,10 @@ func (s Syncer) ApplyBackfill(
 			}
 		}
 
+		if _, err := q.ReadMerchantSettingsLock(ctx, mid.UUID()); err != nil {
+			return err
+		}
+
 		row, err := q.GetUsageBackfillJobForUpdate(ctx, gen.GetUsageBackfillJobForUpdateParams{
 			MerchantID: mid.UUID(),
 			ID:         id.UUID(),
@@ -484,6 +485,11 @@ func (s Syncer) ApplyBackfill(
 			return apperr.New(http.StatusConflict, billing.CodeResourceConflict, "backfill diff digest mismatch").WithParam("expected_diff_digest")
 		}
 
+		var openEvents []billing.UsageEvent
+		if err := json.Unmarshal(row.StagedOpenEvents, &openEvents); err != nil {
+			return err
+		}
+
 		// Lock all distinct affected customers in sorted UUID order before
 		// locking their diffs, as erasure also takes the customer lock first.
 		var custIDs []uuid.UUID
@@ -494,12 +500,26 @@ func (s Syncer) ApplyBackfill(
 				custIDs = append(custIDs, d.CustomerID)
 			}
 		}
+		for _, ev := range openEvents {
+			cid := ev.CustomerID.UUID()
+			if !seenCust[cid] {
+				seenCust[cid] = true
+				custIDs = append(custIDs, cid)
+			}
+		}
 		slices.SortFunc(custIDs, compareUUID)
 		for _, cid := range custIDs {
 			if s.Allows != nil && !s.Allows(billing.CustomerID(cid)) {
 				return apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied,
 					"the credential's customer scope does not include the customer").WithParam("customer_id")
 			}
+		}
+		if len(openEvents) > 0 {
+			if err := db.EnsureCustomerRowsQ(ctx, q, mid.UUID(), custIDs); err != nil {
+				return err
+			}
+		}
+		for _, cid := range custIDs {
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: cid}); err != nil {
 				return err
 			}
@@ -518,7 +538,7 @@ func (s Syncer) ApplyBackfill(
 			return err
 		}
 
-		var allStaged []eventstore.UsageEvent
+		allStaged := []eventstore.UsageEvent{}
 		for _, d := range diffs {
 			if d.AppliedAt != nil || d.Resolution == string(billing.UsageBackfillDiffInsufficientDetail) {
 				continue
@@ -601,10 +621,13 @@ func (s Syncer) ApplyBackfill(
 			}
 		}
 
-		// Commit staged events to ClickHouse idempotently right before
-		// PostgreSQL commits so ClickHouse stays consistent for future audits.
-		if len(allStaged) > 0 {
-			if err := store.InsertUsage(merchant.WithID(ctx, mid), allStaged); err != nil {
+		if len(openEvents) > 0 {
+			b := &batch{events: openEvents, reg: reg}
+			if _, err := s.backfillBatchTx(ctx, q, tx, mid.UUID(), b, allStaged); err != nil {
+				return err
+			}
+		} else if len(allStaged) > 0 {
+			if err := store.InsertUsage(ctx, allStaged); err != nil {
 				return err
 			}
 		}
@@ -963,9 +986,8 @@ func (s Syncer) recordStagedUsagePositionsTx(
 	return q.AddUsagePositions(ctx, arg)
 }
 
-// DiscardBackfill marks a pending_confirmation closed-period backfill as
-// discarded without modifying ClickHouse or issuing any invoices or credit
-// notes. Replays idempotently if already discarded.
+// DiscardBackfill marks a backfill preview discarded without posting usage.
+// Replays idempotently if already discarded.
 func (s Syncer) DiscardBackfill(
 	ctx context.Context,
 	id billing.UsageBackfillID,
@@ -1152,9 +1174,18 @@ func (s Syncer) createBackfillPreviewSync(
 		}
 
 		var refused []billing.UsageEventRefusal
+		openEvents := []billing.UsageEvent{}
 		if len(b.events) > 0 {
-			var err error
-			refused, err = s.backfillPreviewBatchTx(ctx, q, tx, merchantID, b, closedBuckets)
+			// Roll back account preparation as well as withholding the usage itself.
+			previewTx, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = previewTx.Rollback(context.WithoutCancel(ctx)) }()
+			refused, err = s.backfillPreviewBatchTx(ctx, gen.New(previewTx), previewTx, merchantID, b, closedBuckets, &openEvents)
+			if err == nil {
+				err = previewTx.Rollback(ctx)
+			}
 			if err != nil {
 				return err
 			}
@@ -1175,8 +1206,7 @@ func (s Syncer) createBackfillPreviewSync(
 		refusedCount := len(refused)
 		acceptedCount := max(total-refusedCount, 0)
 
-		if len(closedBuckets) == 0 {
-			// No closed periods affected: complete immediately just like open-period backfill.
+		if len(closedBuckets) == 0 && len(openEvents) == 0 {
 			finishedAt := s.Now().UTC()
 			row, err := q.CompleteUsageBackfillJob(ctx, gen.CompleteUsageBackfillJobParams{
 				MerchantID:     merchantID,
@@ -1372,14 +1402,20 @@ func (s Syncer) createBackfillPreviewSync(
 			})
 		}
 
+		openJSON, err := json.Marshal(openEvents)
+		if err != nil {
+			return err
+		}
 		diffDigest := ComputeBackfillDiffDigest(jobID, canonicalDiffs)
 		parkedRow, err := q.ParkUsageBackfillJobPendingConfirmation(ctx, gen.ParkUsageBackfillJobPendingConfirmationParams{
-			MerchantID:     merchantID,
-			ID:             jobID,
-			AcceptedCount:  int32(acceptedCount), // #nosec G115 -- bounded by UsageBackfillSyncLimit
-			RefusedCount:   int32(refusedCount),  // #nosec G115 -- bounded by UsageBackfillSyncLimit
-			RefusedDetails: refusedJSON,
-			DiffDigest:     diffDigest,
+			MerchantID:       merchantID,
+			ID:               jobID,
+			AcceptedCount:    int32(acceptedCount), // #nosec G115 -- bounded by UsageBackfillSyncLimit
+			RefusedCount:     int32(refusedCount),  // #nosec G115 -- bounded by UsageBackfillSyncLimit
+			RefusedDetails:   refusedJSON,
+			DiffDigest:       diffDigest,
+			OpenEventCount:   int32(len(openEvents)), // #nosec G115 -- bounded by UsageBackfillSyncLimit
+			StagedOpenEvents: openJSON,
 		})
 		if err != nil {
 			return err
@@ -1406,9 +1442,7 @@ func (s Syncer) createBackfillPreviewSync(
 	return out, replayed, nil
 }
 
-// backfillPreviewBatchTx partitions prepared events into open-period events
-// (committed immediately to ClickHouse) and closed-period events (staged into
-// closedBuckets without touching ClickHouse or closed invoices).
+// backfillPreviewBatchTx stages open events and groups closed events by issued invoice.
 func (s Syncer) backfillPreviewBatchTx(
 	ctx context.Context,
 	q *gen.Queries,
@@ -1416,6 +1450,7 @@ func (s Syncer) backfillPreviewBatchTx(
 	merchantID uuid.UUID,
 	b *batch,
 	closedBuckets map[closedPeriodKey]*closedPeriodBucket,
+	openEvents *[]billing.UsageEvent,
 ) ([]billing.UsageEventRefusal, error) {
 	store := s.DB.EventStore()
 	if store == nil {
@@ -1465,9 +1500,7 @@ func (s Syncer) backfillPreviewBatchTx(
 	if err != nil {
 		return nil, err
 	}
-	run.settled.SetStored(stored)
 
-	var copies []eventstore.UsageEvent
 	var items []ledger.UsageItem
 	var index []int
 	for i, u := range b.events {
@@ -1477,8 +1510,6 @@ func (s Syncer) backfillPreviewBatchTx(
 		if c, ok := stored[ids[i]]; ok {
 			if c.Outcome == eventstore.UsageRefused {
 				run.answer(i, storedRefusal(c.Refusal, i))
-			} else {
-				copies = append(copies, c)
 			}
 			continue
 		}
@@ -1499,14 +1530,6 @@ func (s Syncer) backfillPreviewBatchTx(
 		index = append(index, i)
 	}
 
-	if len(copies) > 0 {
-		queued, err := run.ledger.StoredUsage(ctx, q, merchantID, copies)
-		if err != nil {
-			return nil, err
-		}
-		run.storedQueued = queued
-	}
-
 	if len(items) > 0 {
 		in, err := run.ledger.PrepareUsageTx(ctx, q, run.settled, items)
 		if err != nil {
@@ -1523,8 +1546,11 @@ func (s Syncer) backfillPreviewBatchTx(
 				return false, nil
 			}
 			if !ok || (!ev.OccurredAt.Before(end) && !ev.PeriodStartsAt.Before(end)) {
-				// Open period: commit immediately.
-				return false, nil
+				open := b.events[index[j]]
+				open.CustomerKey = ""
+				open.Timestamp = ev.OccurredAt
+				*openEvents = append(*openEvents, open)
+				return true, nil
 			}
 			// Closed period: resolve the covering issued usage invoice and stage.
 			inv, err := q.FindClosedUsageInvoiceForInstant(ctx, gen.FindClosedUsageInvoiceForInstantParams{
@@ -1567,7 +1593,6 @@ func (s Syncer) backfillPreviewBatchTx(
 		if closedCheckErr != nil {
 			return nil, closedCheckErr
 		}
-		run.ledger.CommitUsageTx(q, in)
 		for j, res := range in.Results {
 			if res.Err == nil {
 				continue
@@ -1580,9 +1605,6 @@ func (s Syncer) backfillPreviewBatchTx(
 	}
 
 	run.answerCopies(copyOf)
-	if err := run.store(); err != nil {
-		return nil, err
-	}
 	if err := run.withinTimeout(); err != nil {
 		return nil, err
 	}

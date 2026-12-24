@@ -24,6 +24,7 @@ func TestBackfillAndHybridInvoices(t *testing.T) {
 	t.Run("OR-J24-S260/consolidated-hybrid-invoice-subscription-usage-marc-scoped-credits-and-zero-usage", consolidatedHybridInvoiceSubscriptionUsageMARCAndZeroUsage)
 	t.Run("OR-J24-S262/closed-period-backfill-refuses-stale-confirmation", closedPeriodBackfillRefusesStaleConfirmation)
 	t.Run("OR-J24-S263/closed-period-backfill-refuses-partial-detail", closedPeriodBackfillRefusesPartialDetail)
+	t.Run("OR-J24-S266/mixed-backfill-preview", mixedBackfillPreview)
 }
 
 func wrongSHA256Hex(actual string) string {
@@ -814,4 +815,137 @@ func closedPeriodBackfillRefusesPartialDetail(t *testing.T) {
 	require.Len(t, rolledUp.Diffs, 1)
 	require.Equal(t, billing.UsageBackfillDiffNone, rolledUp.Diffs[0].Resolution)
 	require.Equal(t, invoice.Total, rolledUp.Diffs[0].ExpectedAmount)
+}
+
+func mixedBackfillPreview(t *testing.T) {
+	t.Run("discard", func(t *testing.T) { exerciseMixedBackfillPreview(t, false) })
+	t.Run("confirm", func(t *testing.T) { exerciseMixedBackfillPreview(t, true) })
+	t.Run("confirm-after-customer-erasure", confirmMixedBackfillAfterErasure)
+}
+
+func exerciseMixedBackfillPreview(t *testing.T, confirm bool) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	usageMeter(t, w.alpha, 1_000_000)
+	customer := billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{customer}))
+
+	original := usageInput(customer, "mixed-original", 50)
+	original.Timestamp = w.clock.Now().UTC()
+	require.Empty(t, createEvents(t, w.alpha, original).Refused)
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+	require.Len(t, periodUsageInvoices(t, w.alpha, customer), 1)
+
+	closed := usageInput(customer, "mixed-closed", 30)
+	closed.Timestamp = original.Timestamp.Add(time.Hour)
+	open := usageInput(customer, "mixed-open", 10)
+	open.Timestamp = w.clock.Now().UTC()
+	preview, err := w.alpha.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{
+		Reason:           "late usage across a billing boundary",
+		ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+		Events:           []billing.UsageEvent{open, closed},
+	})
+	require.NoError(t, err)
+	require.Equal(t, billing.UsageBackfillPendingConfirmation, preview.Status)
+	require.Equal(t, 2, preview.AcceptedCount)
+	require.Len(t, preview.Diffs, 1)
+	require.Equal(t, decUSD(30_000_000), preview.Diffs[0].DiffAmount)
+	before := billedUsage{Requests: 1, Quantity: qty("50"), PeriodQuantity: qty("50")}
+	assert.Equal(t, before, readUsage(t, w, w.alpha.MerchantID()), "preview must leave usage untouched")
+	rawCount := "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"
+	assert.EqualValues(t, 1, storeCount(t, w, rawCount), "preview must store neither event")
+
+	if confirm {
+		require.NotNil(t, preview.DiffDigest)
+		applied, err := w.alpha.Usage().ApplyBackfill(ctx, preview.ID, billing.ApplyUsageBackfillParams{
+			ExpectedDiffDigest: *preview.DiffDigest,
+		}, openrails.WithIdempotencyKey("mixed-confirm"))
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillCompleted, applied.Status)
+		require.NotNil(t, applied.Diffs[0].AdjustmentInvoiceID)
+		adjustment, err := w.alpha.Invoices().Get(ctx, *applied.Diffs[0].AdjustmentInvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(30_000_000), adjustment.Total)
+		require.Equal(t, billedUsage{Requests: 3, Quantity: qty("90"), PeriodQuantity: qty("90")}, readUsage(t, w, w.alpha.MerchantID()))
+	} else {
+		discarded, err := w.alpha.Usage().DiscardBackfill(ctx, preview.ID, billing.DiscardUsageBackfillParams{})
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillDiscarded, discarded.Status)
+		assert.Equal(t, before, readUsage(t, w, w.alpha.MerchantID()), "discard must leave usage untouched")
+		assert.EqualValues(t, 1, storeCount(t, w, rawCount), "discard must store neither event")
+		adjustments, err := invoke[*billing.ListPage[billing.Invoice]](ctx, w.alpha, "ListInvoices", billing.InvoiceListParams{
+			CustomerID: customer, Origin: billing.InvoiceOriginMerchant,
+		})
+		require.NoError(t, err)
+		require.Empty(t, adjustments.Items)
+	}
+
+	nextMonth(w)
+	postDays(t, fleet)
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	if confirm {
+		require.Len(t, invoices, 2)
+		require.Equal(t, decUSD(10_000_000), invoices[1].Total)
+	} else {
+		require.Len(t, invoices, 1)
+	}
+}
+
+func confirmMixedBackfillAfterErasure(t *testing.T) {
+	w := newWorld(t, calendarMonths)
+	ctx := t.Context()
+	earlyInMonth(w)
+	usageMeter(t, w.alpha, 1_000_000)
+	erased, remaining := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+	require.NoError(t, w.alpha.Customers().Ensure(ctx, []billing.CustomerID{erased, remaining}))
+
+	original := usageInput(remaining, "erasure-original", 50)
+	original.Timestamp = w.clock.Now().UTC()
+	require.Empty(t, createEvents(t, w.alpha, original).Refused)
+	fleet := quietFleet(t, w)
+	nextMonth(w)
+	postDays(t, fleet)
+
+	closed := usageInput(remaining, "erasure-closed", 30)
+	closed.Timestamp = original.Timestamp.Add(time.Hour)
+	keep := usageInput(remaining, "erasure-keep", 10)
+	keep.Timestamp = w.clock.Now().UTC()
+	drop := usageInput(erased, "erasure-drop", 20)
+	drop.Timestamp = keep.Timestamp
+	preview, err := w.alpha.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{
+		Reason:           "late usage for two customers",
+		ClosedPeriodMode: billing.UsageBackfillClosedPeriodPreview,
+		Events:           []billing.UsageEvent{closed, keep, drop},
+	})
+	require.NoError(t, err)
+	require.Equal(t, billing.UsageBackfillPendingConfirmation, preview.Status)
+	require.Equal(t, 2, preview.OpenEventCount)
+	require.Len(t, preview.Diffs, 1)
+	require.NotNil(t, preview.DiffDigest)
+
+	receipt, err := w.alpha.Customers().Delete(ctx, erased)
+	require.NoError(t, err)
+	require.Equal(t, billing.CustomerErasureCommitted, receipt.State)
+	pending, err := w.alpha.Usage().GetBackfill(ctx, preview.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, pending.OpenEventCount)
+
+	applied, err := w.alpha.Usage().ApplyBackfill(ctx, preview.ID, billing.ApplyUsageBackfillParams{
+		ExpectedDiffDigest: *preview.DiffDigest,
+	}, openrails.WithIdempotencyKey("mixed-confirm-after-erasure"))
+	require.NoError(t, err)
+	require.Equal(t, billing.UsageBackfillCompleted, applied.Status)
+	const rawEvents = "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"
+	assert.Zero(t, storeCount(t, w, rawEvents+" AND id = 'erasure-drop'"))
+	assert.EqualValues(t, 1, storeCount(t, w, rawEvents+" AND id = 'erasure-keep'"))
+
+	nextMonth(w)
+	postDays(t, fleet)
+	assert.Empty(t, periodUsageInvoices(t, w.alpha, erased))
+	invoices := periodUsageInvoices(t, w.alpha, remaining)
+	require.Len(t, invoices, 2)
+	assert.Equal(t, decUSD(10_000_000), invoices[1].Total)
 }
