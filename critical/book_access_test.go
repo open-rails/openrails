@@ -545,6 +545,8 @@ func TestBookAccess(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, !at.Before(cutover), check.Entitlements["nmi:member"])
 		}
+		readersAgreeWithCheck(t, c.a, m.customer, sub.ProductID, "nmi:member",
+			cutover.Add(-time.Hour), cutover.Add(-time.Microsecond), cutover, cutover.Add(time.Microsecond))
 	})
 
 	t.Run("OR-J61-S45/a-redeclared-unread-import-keeps-its-open-grace", func(t *testing.T) {

@@ -56,6 +56,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
@@ -467,6 +468,12 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.EntitlementService.SetOnAccessEnded(func(ctx context.Context, txDB *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, reason models.AccessRevokeReason) error {
 		return subscriptions.RecordAccessEnded(ctx, txDB, customer, product, subscription, closedAt, now, "admin_manual", subscriptions.EndReasonForAccessRevoke(reason))
 	})
+	runtime.Invoices.RegisterFulfilment(fulfil.KindAccess, entitlements.AccessFulfilmentHandler())
+	runtime.Invoices.RegisterFulfilment(fulfil.KindCredit, ledger.CreditFulfilmentHandler())
+	runtime.Invoices.RegisterFulfilment(fulfil.KindInstallment, commits.InstallmentFulfilmentHandler())
+	runtime.Invoices.RegisterFulfilment(fulfil.KindTrueup, commits.TrueupFulfilmentHandler())
+	runtime.Invoices.RegisterFulfilment(fulfil.KindRecurring, subscriptions.RecurringFulfilmentHandler(runtime.SubscriptionLifecycleService))
+	runtime.Invoices.RegisterRenewalFulfilment(entitlements.RenewalFulfilmentHandler())
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.CustodianTransports = custodianTransports
 		runtime.RailPaymentMethodService.Rails = runtime.Rails

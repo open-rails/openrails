@@ -25,7 +25,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -136,6 +138,8 @@ func newCheckoutShippingEnv(t *testing.T) *checkoutShippingEnv {
 	require.NoError(t, err)
 
 	invSvc := invoices.New(database, nil, clk)
+	invSvc.RegisterFulfilment(fulfil.KindAccess, entitlements.AccessFulfilmentHandler())
+	invSvc.RegisterRenewalFulfilment(entitlements.RenewalFulfilmentHandler())
 	chkSvc, _ := checkout.New(checkout.Deps{
 		DB:       database,
 		Clock:    clk,

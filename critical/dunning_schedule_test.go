@@ -3,15 +3,19 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
@@ -359,6 +363,57 @@ func TestDunningSchedule(t *testing.T) {
 
 }
 
+// readersAgreeWithCheck requires that usage rating's held plans and the
+// allowance levels' history hold key at each instant exactly when Check does,
+// under today's policy (keep). The level history reads an allowance with a
+// level of key, declared here.
+func readersAgreeWithCheck(t *testing.T, a *authorityWorld, customer billing.CustomerID, product billing.ProductID, key string, instants ...time.Time) {
+	t.Helper()
+	_, err := invoke[*billing.Meter](t.Context(), a.alpha, "SetMeter", "access-reads", billing.SetMeterParams{EventType: "access-read", Aggregation: catalog.AggregationCount})
+	require.NoError(t, err)
+	_, err = invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "access-reads", billing.SetAllowanceParams{
+		Meter: "access-reads", Amount: "1", Levels: []catalog.AllowanceLevel{{Entitlement: key, Amount: "2"}},
+		UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"},
+	})
+	require.NoError(t, err)
+	within := func(at, from time.Time, until *time.Time) bool {
+		return !at.Before(from) && (until == nil || at.Before(*until))
+	}
+	for _, at := range instants {
+		check, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}, At: at})
+		require.NoError(t, err)
+		var rated, leveled bool
+		require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
+			windows, err := q.ListHeldProductWindows(ctx, gen.ListHeldProductWindowsParams{
+				MerchantID: a.alpha.MerchantID().UUID(), CustomerIds: []uuid.UUID{customer.UUID()}, ProductIds: []uuid.UUID{product.UUID()},
+				Since: at, Until: at,
+			})
+			if err != nil {
+				return err
+			}
+			for _, w := range windows {
+				end := w.EndsAt
+				if w.RevokedAt != nil && (end == nil || w.RevokedAt.Before(*end)) {
+					end = w.RevokedAt
+				}
+				rated = rated || within(at, w.StartsAt, end)
+			}
+			history, err := q.ListCustomersProductEntitlementIntervals(ctx, gen.ListCustomersProductEntitlementIntervalsParams{
+				MerchantID: a.alpha.MerchantID().UUID(), CustomerIds: []uuid.UUID{customer.UUID()}, HeldFrom: at, Now: a.clock.Now(),
+			})
+			if err != nil {
+				return err
+			}
+			for _, h := range history {
+				leveled = leveled || (h.Entitlement == key && within(at, h.StartsAt, h.EndsAt))
+			}
+			return nil
+		}))
+		require.Equal(t, check.Entitlements[key], rated, "rating at %s", at)
+		require.Equal(t, check.Entitlements[key], leveled, "level history at %s", at)
+	}
+}
+
 func TestHistoricalDunningAccess(t *testing.T) {
 	t.Run("OR-J16-S230/keep-grace-survives-exhaustion-up-to-the-actual-final-decline", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, atMicrosecond)
@@ -427,6 +482,8 @@ func TestHistoricalDunningAccess(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, int64(actual.Sub(*sub.CurrentPeriodStartsAt)/time.Second), tenure.Seconds[key])
+		readersAgreeWithCheck(t, a, sub.CustomerID, sub.ProductID, key,
+			due.Add(-time.Microsecond), due.Add(time.Microsecond), actual.Add(-time.Microsecond), actual.Add(time.Microsecond))
 
 		compStarts := actual.Add(time.Hour)
 		a.clock.advanceTo(compStarts)
@@ -460,7 +517,7 @@ func TestHistoricalDunningAccess(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "second retry scheduled")
 		a.clock.advanceTo(*second.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "ended")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		a.clock.Advance(time.Hour)
 		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = nil })
 		followed(t, fleet)
@@ -469,5 +526,7 @@ func TestHistoricalDunningAccess(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.False(t, check.Entitlements["membership:paid"])
+		readersAgreeWithCheck(t, a, sub.CustomerID, sub.ProductID, "membership:paid",
+			due.Add(-time.Microsecond), due.Add(time.Microsecond), ended.EndedAt.Add(-time.Microsecond), ended.EndedAt.Add(time.Microsecond))
 	})
 }
