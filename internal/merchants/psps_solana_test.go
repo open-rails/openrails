@@ -151,6 +151,9 @@ type memWritableSource struct {
 	merchantdocs.FileSource
 	mu   sync.Mutex
 	sets map[billing.MerchantID]merchantdocs.Set
+	// onDelete, when set, runs before a PSP document is deleted; an error
+	// leaves the document in place.
+	onDelete func() error
 }
 
 func newMemWritableSource() *memWritableSource {
@@ -200,6 +203,11 @@ func (m *memWritableSource) PutPSP(_ context.Context, id billing.MerchantID, key
 }
 
 func (m *memWritableSource) DeletePSP(_ context.Context, id billing.MerchantID, key string) error {
+	if m.onDelete != nil {
+		if err := m.onDelete(); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.sets[id].Clone()
