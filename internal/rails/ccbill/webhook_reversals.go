@@ -678,11 +678,10 @@ func (s *CCBillWebhookService) applyEnd(ctx context.Context, n ccbillEndNotice) 
 		if err != nil {
 			return err
 		}
+		// The end's own notice was given when it ended: the reason changes, the
+		// customer is not told twice.
 		if n.FailedRebill && outcome.After.Status == models.StatusEnded && (outcome.After.EndReason == nil || !outcome.After.EndReason.Reasoned()) {
 			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.EndReasonDunningExhausted, canceledAtPayload, "CCBill states a failed rebill", now); err != nil {
-				return err
-			}
-			if err := s.recordNotices(ctx, d, ccbillEndedNotice(outcome.After, subscriptions.SubscriptionEndReasonExpired)); err != nil {
 				return err
 			}
 		}

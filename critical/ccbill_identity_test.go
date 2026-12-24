@@ -1131,8 +1131,9 @@ func TestCCBillIdentity(t *testing.T) {
 				require.Equal(t, billing.SubscriptionEnded, sub.Status)
 				require.Equal(t, "dunning_exhausted", string(*sub.EndReason), "CCBill states a failed rebill, whichever notice came first")
 				require.False(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
-				require.Contains(t, ccbillEndedNotices(t, a.world, customer), "expired", "the member is told the renewal failed")
 			}
+			require.Equal(t, []string{"access_ended"}, ccbillEndedNotices(t, a.world, expiredFirst), "one end, one notice: the expiry's")
+			require.Equal(t, []string{"expired"}, ccbillEndedNotices(t, a.world, canceledFirst), "one end, one notice: the failed rebill's")
 		}
 		deliver()
 		ends()
