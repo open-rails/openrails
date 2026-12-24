@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -107,6 +108,13 @@ func recordVoidedRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: merchantID, EventType: string(billing.HostEventInvoiceVoided), SubjectType: "invoice",
 		SubjectID: v.ID, Amount: &v.Total, Currency: &v.Currency, OccurredAt: *v.VoidedAt, Data: data, DedupeKey: "invoice.voided:" + v.ID.String()}); err != nil {
 		return fmt.Errorf("renewals: invoice.voided %s: %w", v.ID, err)
+	}
+	// Tax committed before the void is reversed; a commit still in flight
+	// queues its own reversal when it lands on the void (tax.RecordCommitResult).
+	if v.TaxProvider == string(billing.TaxProviderExternal) && v.ExternalTaxTransactionID != nil {
+		if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{MerchantID: merchantID, InvoiceID: v.ID, InvoiceVoid: true}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

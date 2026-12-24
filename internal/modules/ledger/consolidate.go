@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -32,10 +33,59 @@ type ConsolidateDraftInput struct {
 // ConsolidateDraftResult reports the net total face amount of consolidated
 // subscription renewal lines and postpaid commit shortfall true-up lines
 // attached onto the draft, together with their per-line scoped credit
-// allocations.
+// allocations and the tax of the renewal lines (part of AddedTotal).
 type ConsolidateDraftResult struct {
 	AddedTotal  int64
 	Allocations []ScopedAllocation
+	Tax         usage.Tax
+}
+
+// ConsolidatedTaxNeeded is a consolidated renewal whose external tax a usage
+// close's transaction needs but was not calculated before it: the close
+// rolls back, and closeTx calculates it outside and closes again.
+type ConsolidatedTaxNeeded struct {
+	SubscriptionID uuid.UUID
+	At             time.Time
+}
+
+func (e *ConsolidatedTaxNeeded) Error() string {
+	return fmt.Sprintf("consolidated renewal of subscription %s at %s needs its external tax calculated outside the transaction", e.SubscriptionID, e.At.Format(time.RFC3339Nano))
+}
+
+func (e *ConsolidatedTaxNeeded) Unwrap() error { return tax.ErrExternalRecalcNeeded }
+
+// ConsolidatedTaxPrecomputer calculates, outside any transaction, the
+// external tax of a subscription's renewal as a close at at prepares it.
+type ConsolidatedTaxPrecomputer func(ctx context.Context, subscriptionID uuid.UUID, at time.Time) (*tax.Precomputed, error)
+
+// SetConsolidatedTaxPrecomputer wires the external tax calculation of the
+// renewals a usage close consolidates.
+func (s *Service) SetConsolidatedTaxPrecomputer(fn ConsolidatedTaxPrecomputer) {
+	s.precomputeConsolidatedTax = fn
+}
+
+// closeTx runs fn, which may close a usage period, in a merchant
+// transaction. Each consolidated renewal whose external tax it needs is
+// calculated outside it and fn runs again; a renewal that needs it again
+// (its inputs changed meanwhile) fails the close, which its job retries.
+func (s *Service) closeTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	asked := map[ConsolidatedTaxNeeded]bool{}
+	for {
+		err := s.db.MerchantTx(ctx, fn)
+		var need *ConsolidatedTaxNeeded
+		if !errors.As(err, &need) || s.precomputeConsolidatedTax == nil || asked[*need] {
+			return err
+		}
+		asked[*need] = true
+		pre, perr := s.precomputeConsolidatedTax(ctx, need.SubscriptionID, need.At)
+		if perr != nil {
+			return perr
+		}
+		if pre == nil {
+			return err
+		}
+		ctx = tax.WithPrecomputed(ctx, pre)
+	}
 }
 
 // DraftConsolidator attaches aligned consolidated subscription renewal lines
@@ -87,7 +137,8 @@ func (s *Service) BillDueConsolidatedAccount(ctx context.Context, customer uuid.
 		return false, err
 	}
 	billed := false
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.closeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		billed = false
 		q := gen.New(tx)
 		svc := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now)
 		a, err := svc.lockIssued(ctx, q, mid.UUID(), customer, currency)
@@ -205,7 +256,7 @@ func (s *Service) attachConsolidatedLines(ctx context.Context, q *gen.Queries, a
 		return err
 	}
 	addedDue := max(res.AddedTotal-drawn, 0)
-	updated, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, a.draft.ID, res.AddedTotal, addedDue, a.now)
+	updated, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, a.draft.ID, res.AddedTotal, addedDue, res.Tax, a.now)
 	if err != nil {
 		return err
 	}

@@ -622,7 +622,7 @@ SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.a
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < sqlc.arg(due)::timestamptz
-RETURNING id, customer_id, total, credited_amount, currency, number, voided_at;
+RETURNING id, customer_id, total, credited_amount, currency, number, voided_at, tax_provider, external_tax_transaction_id;
 
 -- name: VoidEndedRenewalInvoices :many
 -- A canceled or deleted subscription's open engine renewal invoices are void
@@ -633,7 +633,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = sql
     dunning_retry_reason = NULL, dunning_scheduled_window = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at;
+RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at, o.tax_provider, o.external_tax_transaction_id;
 
 -- name: RepointRenewalInvoices :exec
 -- A subscription moved to another PSP: its open engine renewal invoices on the

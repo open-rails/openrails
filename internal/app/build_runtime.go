@@ -716,7 +716,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	ledgerService := ledger.NewService(database, collector.CanCollectUsage, clock)
 	ledgerService.SetDraftConsolidator(func(ctx context.Context, q *gen.Queries, in ledger.ConsolidateDraftInput) (ledger.ConsolidateDraftResult, error) {
 		txDB := database.InTx(q)
-		subTotal, subAllocs, err := subscriptions.ConsolidateSubscriptionsTx(
+		res, err := subscriptions.ConsolidateSubscriptionsTx(
 			ctx, txDB, in.MerchantID, in.CustomerID, in.Currency, in.InvoiceID, in.PeriodEndsAt, in.Now,
 		)
 		if err != nil {
@@ -728,10 +728,16 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 		if err != nil {
 			return ledger.ConsolidateDraftResult{}, err
 		}
-		return ledger.ConsolidateDraftResult{
-			AddedTotal:  subTotal + commitTotal,
-			Allocations: append(subAllocs, commitAllocs...),
-		}, nil
+		res.AddedTotal += commitTotal
+		res.Allocations = append(res.Allocations, commitAllocs...)
+		return res, nil
+	})
+	ledgerService.SetConsolidatedTaxPrecomputer(func(ctx context.Context, subscriptionID uuid.UUID, at time.Time) (*tax.Precomputed, error) {
+		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subscriptionID)
+		if err != nil {
+			return nil, err
+		}
+		return subscriptions.PrecomputeRenewalExternalTax(ctx, database, sub, at)
 	})
 
 	// Deliveries are claimed in Postgres; webhook_events is the applied fact.

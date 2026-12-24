@@ -228,28 +228,35 @@ func (q *Queries) AddUsageConsolidatedSubLine(ctx context.Context, arg AddUsageC
 
 const addUsageDraftAmounts = `-- name: AddUsageDraftAmounts :one
 UPDATE billing.invoices
-SET subtotal = subtotal + $1::bigint,
+SET subtotal = subtotal + $1::bigint - $2::bigint,
+    tax_amount = tax_amount + $2::bigint,
+    tax_inclusive_amount = tax_inclusive_amount + $3::bigint,
     total = total + $1::bigint,
-    amount_paid = amount_paid + $1::bigint - $2::bigint,
-    updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND origin = 'usage' AND status = 'draft'
+    amount_paid = amount_paid + $1::bigint - $4::bigint,
+    updated_at = $5::timestamptz
+WHERE merchant_id = $6::uuid AND id = $7::uuid AND origin = 'usage' AND status = 'draft'
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id, dunning_retry_reason, dunning_scheduled_window
 `
 
 type AddUsageDraftAmountsParams struct {
-	Total      int64
-	Due        int64
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	Total              int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
+	Due                int64
+	Now                time.Time
+	MerchantID         uuid.UUID
+	ID                 uuid.UUID
 }
 
 // A posting's change to the draft: its total moves by what the posting took
 // net, and what it still has due by the owed the posting accrued less what
-// a fall took back.
+// a fall took back. Tax its lines carry is part of the total, not of the
+// subtotal.
 func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmountsParams) (BillingInvoice, error) {
 	row := q.db.QueryRow(ctx, addUsageDraftAmounts,
 		arg.Total,
+		arg.TaxAmount,
+		arg.TaxInclusiveAmount,
 		arg.Due,
 		arg.Now,
 		arg.MerchantID,
@@ -2647,6 +2654,46 @@ func (q *Queries) ResumeStoppedUsageCollection(ctx context.Context, arg ResumeSt
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setUsageDraftTax = `-- name: SetUsageDraftTax :exec
+UPDATE billing.invoices
+SET tax_provider = $1::text, tax_provider_key = $2::text,
+    tax_behavior = $3::text, tax_valuation = $4::jsonb,
+    tax_address = $5::jsonb, tax_exempt = $6::text,
+    customer_tax_id = $7::jsonb, updated_at = $8::timestamptz
+WHERE merchant_id = $9::uuid AND id = $10::uuid AND origin = 'usage' AND status = 'draft'
+`
+
+type SetUsageDraftTaxParams struct {
+	TaxProvider    string
+	TaxProviderKey *string
+	TaxBehavior    *string
+	TaxValuation   []byte
+	TaxAddress     []byte
+	TaxExempt      string
+	CustomerTaxID  []byte
+	Now            time.Time
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+}
+
+// Who calculated the tax a consolidated renewal's lines bring to the draft,
+// and on which of the customer's tax facts.
+func (q *Queries) SetUsageDraftTax(ctx context.Context, arg SetUsageDraftTaxParams) error {
+	_, err := q.db.Exec(ctx, setUsageDraftTax,
+		arg.TaxProvider,
+		arg.TaxProviderKey,
+		arg.TaxBehavior,
+		arg.TaxValuation,
+		arg.TaxAddress,
+		arg.TaxExempt,
+		arg.CustomerTaxID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
 }
 
 const startUsageCollection = `-- name: StartUsageCollection :execrows

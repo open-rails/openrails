@@ -469,6 +469,14 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if err != nil || n == 0 {
 		return err
 	}
+	// An unpaid renewal's committed tax is reversed with its void; a commit
+	// still in flight queues its own reversal when it lands on the void
+	// (tax.RecordCommitResult). A paid one's is reversed by its refund.
+	if payment == nil && invoice.TaxProvider == string(billing.TaxProviderExternal) && invoice.ExternalTaxTransactionID != nil {
+		if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{MerchantID: invoice.MerchantID, InvoiceID: invoice.ID, InvoiceVoid: true}); err != nil {
+			return err
+		}
+	}
 	if payment == nil && invoice.CreditedAmount > 0 && moneyutil.RequireFiatCurrency(invoice.Currency) == nil {
 		key := "void_renewal:" + invoice.ID.String()
 		book := ledger.NewBook(q, invoice.MerchantID, func() time.Time { return now })

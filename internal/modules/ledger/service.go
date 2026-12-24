@@ -74,6 +74,9 @@ type Service struct {
 	// and due postpaid commit shortfall true-up lines onto a usage draft right
 	// before issuance.
 	consolidateDraft DraftConsolidator
+	// precomputeConsolidatedTax calculates a consolidated renewal's external
+	// tax outside the close's transaction.
+	precomputeConsolidatedTax ConsolidatedTaxPrecomputer
 	// posting is set on the service a usage posting's ledger write runs on.
 	posting *ledgerPosting
 	// known is pending usage a batch already read, by account.

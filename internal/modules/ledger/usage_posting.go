@@ -1130,7 +1130,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return err
 		}
 	}
-	draft, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, invoice, total, due, now)
+	draft, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, invoice, total, due, usage.Tax{}, now)
 	if err != nil {
 		return err
 	}
@@ -1365,7 +1365,8 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 		return false, err
 	}
 	var posted bool
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.closeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		posted = false
 		svc, q := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now), gen.New(tx)
 		a, err := svc.lockIssued(ctx, q, mid.UUID(), customer, currency)
 		if err != nil || !a.queued {
@@ -1399,7 +1400,7 @@ func (s *Service) BillUsageNow(ctx context.Context, customer uuid.UUID, currency
 		return nil, err
 	}
 	var out *gen.BillingInvoice
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.closeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, gen.New(tx), mid.UUID(), customer, currency, instant(now), billForced, nil)
 		return err
@@ -1610,7 +1611,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 		return nil, err
 	}
 	var out *gen.BillingInvoice
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.closeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		// Concurrent closes and money writes serialize on the customer.
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer.UUID()}); err != nil {
@@ -1653,7 +1654,7 @@ func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUI
 		Amount: amount, Now: a.now}); err != nil {
 		return err
 	}
-	if claim, err = usage.AddDraftAmounts(ctx, d, merchantID, claim.ID, amount, amount, a.now); err != nil {
+	if claim, err = usage.AddDraftAmounts(ctx, d, merchantID, claim.ID, amount, amount, usage.Tax{}, a.now); err != nil {
 		return err
 	}
 	draft := a.draft

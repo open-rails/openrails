@@ -115,9 +115,12 @@ SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(
 -- name: AddUsageDraftAmounts :one
 -- A posting's change to the draft: its total moves by what the posting took
 -- net, and what it still has due by the owed the posting accrued less what
--- a fall took back.
+-- a fall took back. Tax its lines carry is part of the total, not of the
+-- subtotal.
 UPDATE billing.invoices
-SET subtotal = subtotal + sqlc.arg(total)::bigint,
+SET subtotal = subtotal + sqlc.arg(total)::bigint - sqlc.arg(tax_amount)::bigint,
+    tax_amount = tax_amount + sqlc.arg(tax_amount)::bigint,
+    tax_inclusive_amount = tax_inclusive_amount + sqlc.arg(tax_inclusive_amount)::bigint,
     total = total + sqlc.arg(total)::bigint,
     amount_paid = amount_paid + sqlc.arg(total)::bigint - sqlc.arg(due)::bigint,
     updated_at = sqlc.arg(now)::timestamptz
@@ -624,6 +627,16 @@ INSERT INTO billing.invoice_lines (
     sqlc.arg(subscription_id)::uuid, sqlc.narg(subscription_item_id)::uuid,
     sqlc.arg(service_starts_at)::timestamptz, sqlc.arg(service_ends_at)::timestamptz, sqlc.arg(now)::timestamptz
 );
+
+-- name: SetUsageDraftTax :exec
+-- Who calculated the tax a consolidated renewal's lines bring to the draft,
+-- and on which of the customer's tax facts.
+UPDATE billing.invoices
+SET tax_provider = sqlc.arg(tax_provider)::text, tax_provider_key = sqlc.narg(tax_provider_key)::text,
+    tax_behavior = sqlc.narg(tax_behavior)::text, tax_valuation = sqlc.narg(tax_valuation)::jsonb,
+    tax_address = sqlc.narg(tax_address)::jsonb, tax_exempt = sqlc.arg(tax_exempt)::text,
+    customer_tax_id = sqlc.narg(customer_tax_id)::jsonb, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft';
 
 -- name: AddUsageCommitTrueupLine :exec
 -- Attaches a postpaid commit (MARC) shortfall true-up line directly onto the
